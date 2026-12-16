@@ -2,6 +2,8 @@ package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaRightsConsentAuthority;
 import com.ghatana.media.runtime.MediaOperationDeadline;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationOrigin;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationRecord;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.DerivedLicenseParent;
@@ -339,6 +341,39 @@ final class MediaDevDerivedLicenseSupport {
         }
         if (!outputAdmission.admitted() || !outputAdmission.attestationIds().contains(attestationId)) {
             throw failure(503, "DERIVED_LICENSE_READBACK_FAILED");
+        }
+        // A derived attestation is not a source-use grant. Register only the exact mapped uses through
+        // the separately authenticated registrar; the source authority checks every nonhuman leaf.
+        var pairs = MediaSourceRightsAdministration.licensedSourceUsePairs(purposes);
+        if (!pairs.isEmpty()) {
+            var operations = pairs.stream().map(MediaSourceRightsAdministration.OperationPurposePair::operation)
+                    .collect(java.util.stream.Collectors.toUnmodifiableSet());
+            var allowed = pairs.stream().map(MediaSourceRightsAdministration.OperationPurposePair::purpose)
+                    .collect(java.util.stream.Collectors.toUnmodifiableSet());
+            var request = new MediaSourceRightsAdministration.RegisterRequest(exactOutput.tenantId(),
+                    exactOutput.principalId(), exactOutput.artifactId(), exactOutput.versionId(), exactOutput.sha256(),
+                    MediaSourceRightsAdministration.derivedSourceOwner(attestationId),
+                    MediaSourceAuthorizationContracts.SourceKind.LICENSED_NONHUMAN,
+                    MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT, "",
+                    operations, allowed, pairs, Set.of("local"), MediaSourceRightsAdministration.licensedRetentions(pairs),
+                    "source-clock:not-applicable:license:" + attestationId, "derived-license:" + attestationId,
+                    Instant.ofEpochMilli(expiresAt.toEpochMilli()), "derived-source-use:" + attestationId,
+                    workspace, attestationId);
+            try {
+                var source = registrar.registerDerivedSource(request, deadline);
+                if (!source.principalId().equals(exactOutput.principalId())
+                        || !source.sourceWorkspaceId().equals(workspace)
+                        || !source.licenseAttestationId().equals(attestationId)
+                        || !source.allowedOperationPurposePairs().equals(pairs)) {
+                    throw failure(503, "DERIVED_SOURCE_READBACK_FAILED");
+                }
+            } catch (RegistrationFailure refused) {
+                throw refused;
+            } catch (MediaOperationDeadline.DeadlineExceededException expired) {
+                throw failure(503, "DERIVED_LICENSE_FINALIZATION_UNKNOWN");
+            } catch (RuntimeException unavailable) {
+                throw failure(503, "DERIVED_SOURCE_RIGHTS_UNAVAILABLE");
+            }
         }
         return new Result(true, "REGISTERED", attestationId, created.replayed(), parents,
                 purposes, attribution, provenance.provenanceRef(), provenanceSha);

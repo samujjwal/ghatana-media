@@ -232,6 +232,10 @@ class MediaRightsConsentAuthorityTest {
         assertThat(replay.replayed()).isTrue();
         assertThat(created.record().attestation().origin()).isEqualTo(AttestationOrigin.DERIVED_LICENSE);
         assertThat(created.record().attestation().scopes()).containsExactly(Scope.PROCESSING);
+        assertThat(MediaRightsConsentAuthority.currentDerivedLicenseAllows(created.record(), "audio.restore", T0,
+                store::find)).isTrue();
+        assertThat(MediaRightsConsentAuthority.currentDerivedLicenseAllows(created.record(), "audio.master", T0,
+                store::find)).isFalse();
         ResolutionRequest outputRequest = new ResolutionRequest(TENANT, "artifact-derived-output", outputVersion,
                 outputDigest, Scope.PROCESSING, "audio.restore");
         Resolution admitted = authority.resolve(outputRequest);
@@ -246,6 +250,8 @@ class MediaRightsConsentAuthorityTest {
 
         configuredRegistrar.revoke(workload, source.attestationId(), "TEST: source grant withdrawn");
         assertThat(configuredRegistrar.resolve(outputRequest).verdict()).isEqualTo(Verdict.REVOKED);
+        assertThat(MediaRightsConsentAuthority.currentDerivedLicenseAllows(created.record(), "audio.restore", T0,
+                store::find)).isFalse();
     }
 
     @Test

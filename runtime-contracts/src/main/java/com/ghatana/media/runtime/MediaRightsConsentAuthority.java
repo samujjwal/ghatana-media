@@ -421,6 +421,29 @@ public final class MediaRightsConsentAuthority implements RightsConsentResolver 
     private LineageCheck checkDerivedLineage(AttestationRecord record, DerivedLicenseParent expectedParent,
             String tenantId, Instant now, String purpose, MediaOperationDeadline deadline,
             int depth, LineageContext context) {
+        return checkDerivedLineage(record, expectedParent, tenantId, now, purpose, deadline,
+                depth, context, this::findRecord);
+    }
+
+    @FunctionalInterface
+    private interface LineageLookup {
+        Optional<AttestationRecord> find(String tenantId, String id, MediaOperationDeadline deadline);
+    }
+
+    /** Reuses the same bounded lineage checks with a transaction-bound, locking store lookup. */
+    public static boolean currentDerivedLicenseAllows(AttestationRecord record, String purpose, Instant now,
+            java.util.function.BiFunction<String, String, Optional<AttestationRecord>> lookup) {
+        if (record == null || record.attestation().origin() != AttestationOrigin.DERIVED_LICENSE
+                || record.attestation().statementKind() != StatementKind.MEDIA_RIGHTS
+                || !record.attestation().scopes().equals(Set.of(Scope.PROCESSING))
+                || purpose == null || purpose.isBlank()) return false;
+        return checkDerivedLineage(record, null, record.attestation().tenantId(), now, purpose, null,
+                0, new LineageContext(), (tenant, id, ignored) -> lookup.apply(tenant, id)).reason() == null;
+    }
+
+    private static LineageCheck checkDerivedLineage(AttestationRecord record, DerivedLicenseParent expectedParent,
+            String tenantId, Instant now, String purpose, MediaOperationDeadline deadline,
+            int depth, LineageContext context, LineageLookup lookup) {
         if (deadline != null) deadline.requireRemainingNanos();
         Attestation current = record.attestation();
         String id = current.attestationId();
@@ -476,11 +499,11 @@ public final class MediaRightsConsentAuthority implements RightsConsentResolver 
                     if (parent.parentExpiresAt().isBefore(current.expiresAt())) {
                         return new LineageCheck(Reason.DERIVED_PARENT_STALE, null, 0);
                     }
-                    Optional<AttestationRecord> found = findRecord(tenantId, parent.attestationId(), deadline);
+                    Optional<AttestationRecord> found = lookup.find(tenantId, parent.attestationId(), deadline);
                     if (deadline != null) deadline.requireRemainingNanos();
                     if (found.isEmpty()) return new LineageCheck(Reason.DERIVED_PARENT_STALE, null, 0);
                     LineageCheck ancestor = checkDerivedLineage(found.orElseThrow(), parent, tenantId, now,
-                            purpose, deadline, depth + 1, context);
+                            purpose, deadline, depth + 1, context, lookup);
                     if (ancestor.reason() != null) return ancestor;
                     maximumDepth = Math.max(maximumDepth, ancestor.maximumDepth() + 1);
                     if (ancestor.latestExpiry().isBefore(latestExpiry)) latestExpiry = ancestor.latestExpiry();

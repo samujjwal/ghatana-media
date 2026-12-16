@@ -13081,13 +13081,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 // The live submitter may still be between the ACCEPTED commit and its first claim.
                 if (!startup && job.status() == JobStatus.ACCEPTED) continue;
                 try {
+                    Map<String, Object> cancellationRequest = canonicalCancellationRequest(job.result());
+                    boolean cancelledBeforeDispatch = job.status() == JobStatus.ACCEPTED
+                            && cancellationRequest != null
+                            && "NO_DISPATCH".equals(cancellationRequest.get("providerOutcome"));
                     if (job.status() == JobStatus.ACCEPTED
                             && job.jobType() == JobType.RENDER
                             && RenderSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
                             && preserveAcceptedCanonicalRenderForAuthenticatedReplay(job)) {
                         continue;
                     }
-                    if (job.status() == JobStatus.ACCEPTED
+                    if (job.status() == JobStatus.ACCEPTED && !cancelledBeforeDispatch
                             && preserveAcceptedCanonicalTranscodeForDelegationReplay(job)) {
                         continue;
                     }
@@ -13116,10 +13120,6 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         ProcessingJob readBack = jobStore.find(job.tenantId(), job.jobId()).orElse(job);
                         if (readBack.status() != JobStatus.RUNNING) continue;
                     }
-                    Map<String, Object> cancellationRequest = canonicalCancellationRequest(job.result());
-                    boolean cancelledBeforeDispatch = job.status() == JobStatus.ACCEPTED
-                            && cancellationRequest != null
-                            && "NO_DISPATCH".equals(cancellationRequest.get("providerOutcome"));
                     JobStatus recoveredStatus = cancelledBeforeDispatch ? JobStatus.CANCELLED
                             : job.status() == JobStatus.ACCEPTED ? JobStatus.FAILED : JobStatus.OUTCOME_UNKNOWN;
                     ProcessingJob reconciled = cancelledBeforeDispatch

@@ -97,6 +97,19 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
         throw new UnsupportedOperationException("licensed source registration is not supported");
     }
 
+    /** Binds a derived output to its persisted, recursively current license and exact artifact owner. */
+    default SourceRecord registerDerivedLicensed(RegisterRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal registrar) {
+        throw new UnsupportedOperationException("derived source registration is not supported");
+    }
+
+    static String derivedSourceOwner(String attestationId) {
+        if (attestationId == null || !attestationId.matches("att-derived-license-[a-f0-9]{64}")) {
+            throw new IllegalArgumentException("invalid derived license attestation identity");
+        }
+        return "derived-license:" + attestationId;
+    }
+
     Optional<SourceRecord> record(String tenantId, String artifactId, String sourceVersion);
 
     /**

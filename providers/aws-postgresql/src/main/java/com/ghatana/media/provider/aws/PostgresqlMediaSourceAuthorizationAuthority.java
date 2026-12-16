@@ -14,6 +14,8 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationOrigin;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationRecord;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseProvenance;
+import com.ghatana.media.runtime.MediaRightsConsentAuthority;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.SourceRecord;
@@ -531,6 +533,26 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
         if (record == null) return MediaSourceAuthorizationContracts.Status.DENIED;
         if (record.revocation() != null) return MediaSourceAuthorizationContracts.Status.REVOKED;
         var attestation = record.attestation();
+        if (attestation.origin() == AttestationOrigin.DERIVED_LICENSE) {
+            String purpose = request.purpose().toLowerCase(java.util.Locale.ROOT);
+            if (!attestation.tenantId().equals(source.tenantId())
+                    || !attestation.attestationId().equals(attestationId)
+                    || !attestation.artifactId().equals(source.artifactId())
+                    || !attestation.artifactVersion().equals(source.sourceVersion())
+                    || !attestation.contentSha256().equals(source.sourceSha256())
+                    || !attestation.attestingPrincipalId().equals(source.registeredBy())
+                    || !MediaSourceRightsAdministration.derivedSourceOwner(attestationId).equals(source.sourceOwnerId())
+                    || !source.provenanceRef().equals("derived-license:" + attestationId)
+                    || !derivedArtifactBinding(connection, source.tenantId(), source.principalId(), source.artifactId(),
+                            source.sourceVersion(), source.sourceSha256(), source.sourceWorkspaceId(), now, lockForDecision)) {
+                return MediaSourceAuthorizationContracts.Status.DENIED;
+            }
+            if (!source.expiresAt().isAfter(now) || attestation.expiredAt(now)) {
+                return MediaSourceAuthorizationContracts.Status.STALE;
+            }
+            return derivedLicenseCurrent(connection, record, purpose, now, lockForDecision)
+                    ? MediaSourceAuthorizationContracts.Status.ALLOWED : MediaSourceAuthorizationContracts.Status.DENIED;
+        }
         VerifiedLicenseProvenance license = attestation.verifiedLicenseProvenance();
         if (attestation.origin() != AttestationOrigin.VERIFIED_LICENSE
                 || !attestation.tenantId().equals(source.tenantId())
@@ -553,6 +575,57 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
         return license.allowedProcessingPurposes().contains(request.purpose().toLowerCase(java.util.Locale.ROOT))
                 ? MediaSourceAuthorizationContracts.Status.ALLOWED
                 : MediaSourceAuthorizationContracts.Status.DENIED;
+    }
+
+    static boolean derivedLicenseCurrent(Connection connection, AttestationRecord record, String purpose,
+                                         Instant now, boolean lock) {
+        return MediaRightsConsentAuthority.currentDerivedLicenseAllows(record, purpose, now, (tenant, id) -> {
+            try {
+                if (lock && PostgresqlMediaRightsAttestationStore.lock(connection, tenant, id) == null) return java.util.Optional.empty();
+                var found = PostgresqlMediaRightsAttestationStore.find(connection, tenant, id);
+                if (found.isPresent() && found.orElseThrow().attestation().origin() == AttestationOrigin.VERIFIED_LICENSE
+                        && !currentNonhumanLicenseSource(connection, found.orElseThrow(), now, lock)) {
+                    return java.util.Optional.empty();
+                }
+                return found;
+            } catch (SQLException failure) {
+                throw new IllegalStateException("derived license lineage is unavailable", failure);
+            }
+        });
+    }
+
+    // A publisher license alone does not establish that a human consent requirement is absent.
+    // Only the existing licensed-source registrar can establish that disposition for each leaf.
+    private static boolean currentNonhumanLicenseSource(Connection connection, AttestationRecord record,
+                                                        Instant now, boolean lock) throws SQLException {
+        var attestation = record.attestation();
+        var license = attestation.verifiedLicenseProvenance();
+        if (license == null) return false;
+        String sql = "SELECT 1 FROM media_source_records WHERE tenant_id=? AND artifact_id=? AND source_version=?"
+                + " AND source_sha256=? AND principal_id=? AND source_workspace_id=? AND source_owner_id=?"
+                + " AND license_attestation_id=? AND registered_by=? AND source_kind='LICENSED_NONHUMAN'"
+                + " AND human_consent_disposition='NOT_APPLICABLE_HUMAN_CONSENT' AND revoked_at IS NULL AND expires_at>?"
+                + (lock ? " FOR SHARE" : "");
+        try (PreparedStatement query = connection.prepareStatement(sql)) {
+            query.setString(1, attestation.tenantId()); query.setString(2, attestation.artifactId());
+            query.setString(3, attestation.artifactVersion()); query.setString(4, attestation.contentSha256());
+            query.setString(5, license.artifactOwnerPrincipalId()); query.setString(6, license.workspaceId());
+            query.setString(7, license.sourceOwner()); query.setString(8, attestation.attestationId());
+            query.setString(9, attestation.attestingPrincipalId()); query.setLong(10, now.toEpochMilli());
+            try (ResultSet row = query.executeQuery()) { return row.next() && !row.next(); }
+        }
+    }
+
+    static boolean derivedArtifactBinding(Connection connection, String tenant, String principal, String artifact,
+            String version, String sha256, String workspace, Instant now, boolean lock) throws SQLException {
+        String sql = "SELECT 1 FROM media_artifacts WHERE tenant_id=? AND principal_id=? AND artifact_id=?"
+                + " AND version_id=? AND sha256=? AND workspace_id=? AND expires_at>?" + (lock ? " FOR SHARE" : "");
+        try (PreparedStatement query = connection.prepareStatement(sql)) {
+            query.setString(1, tenant); query.setString(2, principal); query.setString(3, artifact);
+            query.setString(4, version); query.setString(5, sha256); query.setString(6, workspace);
+            query.setLong(7, now.toEpochMilli());
+            try (ResultSet row = query.executeQuery()) { return row.next() && !row.next(); }
+        }
     }
 
     private static boolean containsScope(String csv, String requested) {

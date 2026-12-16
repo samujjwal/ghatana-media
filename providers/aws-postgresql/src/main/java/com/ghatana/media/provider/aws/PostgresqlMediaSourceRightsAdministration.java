@@ -157,6 +157,75 @@ public final class PostgresqlMediaSourceRightsAdministration implements MediaSou
                 request.allowedProviderRetentions(), request.sourceClockEvidenceRef(), request.provenanceRef(),
                 registrar.principalId(), registeredAt, storedExpiresAt, 0L, null,
                 request.sourceWorkspaceId(), licenseAttestationId);
+        return persistLicensed(request, candidate);
+    }
+
+    @Override
+    public SourceRecord registerDerivedLicensed(RegisterRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal registrar) {
+        ensureOpen();
+        java.util.Objects.requireNonNull(request, "request");
+        java.util.Objects.requireNonNull(registrar, "registrar");
+        String id = request.licenseAttestationId();
+        String owner = MediaSourceRightsAdministration.derivedSourceOwner(id);
+        if (!registrar.idpVerified() || !registrar.tenantId().equals(request.tenantId())
+                || request.sourceKind() != SourceKind.LICENSED_NONHUMAN
+                || request.humanConsentDisposition() != HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT
+                || !request.consentDecisionId().isBlank() || !request.sourceOwnerId().equals(owner)
+                || !request.provenanceRef().equals("derived-license:" + id)
+                || !request.allowedRegions().equals(Set.of("local"))) {
+            throw new SecurityException("derived source requires its exact verified registrar and binding");
+        }
+        Instant now = Instant.now();
+        final Set<OperationPurposePair> pairs;
+        final Instant expiry = Instant.ofEpochMilli(request.expiresAt().toEpochMilli());
+        try (Connection connection = state.connection()) {
+            connection.setAutoCommit(false);
+            if (PostgresqlMediaRightsAttestationStore.lock(connection, request.tenantId(), id) == null) {
+                throw new SecurityException("derived license is unavailable");
+            }
+            var record = PostgresqlMediaRightsAttestationStore.find(connection, request.tenantId(), id)
+                    .orElseThrow(() -> new SecurityException("derived license is unavailable"));
+            var attestation = record.attestation();
+            var provenance = attestation.derivedLicenseProvenance();
+            if (attestation.origin() != com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationOrigin.DERIVED_LICENSE
+                    || provenance == null || !attestation.attestingPrincipalId().equals(registrar.principalId())
+                    || !attestation.artifactId().equals(request.artifactId())
+                    || !attestation.artifactVersion().equals(request.sourceVersion())
+                    || !attestation.contentSha256().equals(request.sourceSha256())
+                    || !expiry.isAfter(now) || expiry.isAfter(attestation.expiresAt())
+                    || !PostgresqlMediaSourceAuthorizationAuthority.derivedArtifactBinding(connection, request.tenantId(),
+                        request.principalId(), request.artifactId(), request.sourceVersion(), request.sourceSha256(),
+                        request.sourceWorkspaceId(), now, true)) {
+                throw new SecurityException("derived source does not match the current owned artifact");
+            }
+            pairs = MediaSourceRightsAdministration.licensedSourceUsePairs(provenance.allowedProcessingPurposes());
+            Set<String> purposes = pairs.stream().map(OperationPurposePair::purpose)
+                    .collect(java.util.stream.Collectors.toUnmodifiableSet());
+            Set<String> operations = pairs.stream().map(OperationPurposePair::operation)
+                    .collect(java.util.stream.Collectors.toUnmodifiableSet());
+            if (pairs.isEmpty() || !request.allowedOperationPurposePairs().equals(pairs)
+                    || !request.allowedPurposes().equals(purposes) || !request.allowedOperations().equals(operations)
+                    || !request.allowedProviderRetentions().equals(MediaSourceRightsAdministration.licensedRetentions(pairs))
+                    || purposes.stream().anyMatch(p -> !PostgresqlMediaSourceAuthorizationAuthority
+                            .derivedLicenseCurrent(connection, record, p, now, true))) {
+                throw new SecurityException("derived source purposes or parent lineage are not current");
+            }
+            connection.commit();
+        } catch (SQLException failure) {
+            throw databaseFailure("validate derived Media source record", failure);
+        }
+        SourceRecord candidate = new SourceRecord(request.tenantId(), request.artifactId(), request.sourceVersion(),
+                request.sourceSha256(), request.principalId(), owner, SourceKind.LICENSED_NONHUMAN,
+                HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT, "", request.allowedOperations(),
+                request.allowedPurposes(), request.allowedOperationPurposePairs(), request.allowedRegions(),
+                request.allowedProviderRetentions(), request.sourceClockEvidenceRef(), request.provenanceRef(),
+                registrar.principalId(), now, expiry, 0L, null, request.sourceWorkspaceId(), id);
+        // Authorization revalidates the locked lineage and artifact again at each use.
+        return persistLicensed(request, candidate);
+    }
+
+    private SourceRecord persistLicensed(RegisterRequest request, SourceRecord candidate) {
         String sql = """
                 INSERT INTO media_source_records
                     (tenant_id,artifact_id,source_version,source_sha256,principal_id,source_owner_id,source_workspace_id,

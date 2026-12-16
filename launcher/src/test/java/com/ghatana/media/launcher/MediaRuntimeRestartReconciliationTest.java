@@ -39,6 +39,49 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MediaRuntimeRestartReconciliationTest {
 
     @Test
+    void canonicalTranscodeCancellationTakesPrecedenceOverDelegationReplay() throws Exception {
+        var root = Files.createTempDirectory("media-transcode-cancel-restart-");
+        var jobs = new LocalMediaRuntimeSupport.JobStore(false);
+        var delegation = org.mockito.Mockito.mock(MediaJobWorkloadDelegation.class);
+        var cancelled = canonicalAcceptedTranscode("cancelled-transcode");
+        var pending = canonicalAcceptedTranscode("pending-transcode");
+        try (var initial = transcodeRecoveryRuntime(root, jobs, delegation)) {
+            jobs.create(cancelled, "a".repeat(64));
+            jobs.create(pending, "a".repeat(64));
+            initial.requestJobCancellation("tenant-a", "principal-a", cancelled.jobId(),
+                    "cancel-transcode", 1, "ADMINISTRATIVE_STOP");
+            assertThat(jobs.find("tenant-a", cancelled.jobId()).orElseThrow().status()).isEqualTo(JobStatus.ACCEPTED);
+        }
+        try (var reopened = transcodeRecoveryRuntime(root, jobs, delegation)) {
+            var terminal = jobs.find("tenant-a", cancelled.jobId()).orElseThrow();
+            assertThat(terminal.status()).isEqualTo(JobStatus.CANCELLED);
+            assertThat(((Map<?, ?>) terminal.result().get("cancellationRequest")).get("providerOutcome"))
+                    .isEqualTo("NO_DISPATCH_PROVEN");
+            assertThat(jobs.find("tenant-a", pending.jobId()).orElseThrow().status()).isEqualTo(JobStatus.ACCEPTED);
+        }
+    }
+
+    private static ProcessingJob canonicalAcceptedTranscode(String id) {
+        return new ProcessingJob(id, "submit-" + id, "tenant-a", "principal-a", "artifact-a",
+                JobType.TRANSCODE, "transcode-provider", JobStatus.ACCEPTED, java.time.Instant.now(),
+                null, null, Map.of(), "", 1, "sha256:" + "b".repeat(64),
+                "sha256:" + "a".repeat(64),
+                com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot.OPERATION_VERSION);
+    }
+
+    private static MediaRuntime transcodeRecoveryRuntime(java.nio.file.Path root, MediaJobStore jobs,
+                                                         MediaJobWorkloadDelegation delegation) {
+        return new MediaRuntime(new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                Duration.ofSeconds(5), 1, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root), jobs,
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(5)), MediaLifecyclePublisher.disabled(),
+                List.of(), List.of(), List.of(), null, null, java.time.Clock.systemUTC(), null,
+                MediaNativeLifecycleFeedService.unavailable(), null, null, delegation);
+    }
+
+    @Test
     void durableCancellationRequestBecomesCancelledOnlyAfterRestartConfirmsNoDispatch() throws Exception {
         var root = Files.createTempDirectory("media-canonical-cancel-restart-");
         var jobs = new LocalMediaRuntimeSupport.JobStore(false);

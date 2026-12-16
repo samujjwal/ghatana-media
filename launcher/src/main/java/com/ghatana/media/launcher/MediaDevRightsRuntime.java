@@ -16,6 +16,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaOperationDeadline;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.VerifiedIdentity;
@@ -203,6 +204,19 @@ final class MediaDevRightsRuntime implements AutoCloseable {
 
     MediaRightsConsentAuthority.DerivedLicenseRegistrationResult registerDerivedLicense(
             String tenantId, DerivedLicenseRegistration registration, MediaOperationDeadline deadline) {
+        VerifiedIdentity registrar = verifiedLicenseRegistrar(tenantId, deadline);
+        try {
+            var result = authority.registerDerivedLicense(registrar.toAuthenticatedPrincipal(), registration, deadline);
+            if (deadline != null) deadline.requireRemainingNanos();
+            return result;
+        } catch (MediaOperationDeadline.DeadlineExceededException expired) {
+            throw expired;
+        } catch (MediaRightsConsentAuthority.RightsConsentException refused) {
+            throw new LicenseRegistrationException(LicenseRegistrationCode.DERIVED_REGISTRATION_REJECTED);
+        }
+    }
+
+    private VerifiedIdentity verifiedLicenseRegistrar(String tenantId, MediaOperationDeadline deadline) {
         ensureOpen();
         if (deadline != null) deadline.requireRemainingNanos();
         if (registrarTokenSource == null || registrarIdentityVerifier == null || registrarSubject.isBlank()) {
@@ -241,14 +255,29 @@ final class MediaDevRightsRuntime implements AutoCloseable {
                 || !registrar.tenantId().equals(tenantId)) {
             throw new LicenseRegistrationException(LicenseRegistrationCode.UNAUTHORIZED_REGISTRAR);
         }
+        return registrar;
+    }
+
+    MediaSourceRightsAdministration.SourceRecord registerDerivedSource(
+            MediaSourceRightsAdministration.RegisterRequest request, MediaOperationDeadline deadline) {
+        VerifiedIdentity registrar = verifiedLicenseRegistrar(request.tenantId(), deadline);
+        var authorities = ServiceLoader.load(MediaSourceRightsAdministration.class).stream()
+                .map(ServiceLoader.Provider::get)
+                .filter(candidate -> "postgresql-media-source-rights".equals(candidate.administrationId())).toList();
         try {
-            var result = authority.registerDerivedLicense(registrar.toAuthenticatedPrincipal(), registration, deadline);
-            if (deadline != null) deadline.requireRemainingNanos();
-            return result;
-        } catch (MediaOperationDeadline.DeadlineExceededException expired) {
-            throw expired;
-        } catch (MediaRightsConsentAuthority.RightsConsentException refused) {
-            throw new LicenseRegistrationException(LicenseRegistrationCode.DERIVED_REGISTRATION_REJECTED);
+            if (authorities.size() != 1 || !authorities.getFirst().ready()) {
+                throw new LicenseRegistrationException(LicenseRegistrationCode.SOURCE_RIGHTS_UNAVAILABLE);
+            }
+            deadline.requireRemainingNanos();
+            var authority = authorities.getFirst();
+            var registered = authority.registerDerivedLicensed(request, registrar.toAuthenticatedPrincipal());
+            var readback = authority.record(request.tenantId(), request.artifactId(), request.sourceVersion())
+                    .orElseThrow(() -> new LicenseRegistrationException(LicenseRegistrationCode.SOURCE_RIGHTS_UNAVAILABLE));
+            deadline.requireRemainingNanos();
+            if (!registered.equals(readback)) throw new LicenseRegistrationException(LicenseRegistrationCode.SOURCE_RIGHTS_UNAVAILABLE);
+            return readback;
+        } finally {
+            authorities.forEach(MediaSourceRightsAdministration::close);
         }
     }
 
