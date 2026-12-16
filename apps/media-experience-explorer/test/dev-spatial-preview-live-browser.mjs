@@ -44,8 +44,17 @@ try {
     await page.getByRole("button", { name: "Open verified 360 export" }).click();
   };
   const canvas = page.locator("#spatial-canvas[data-preview-ready]");
+  const exportResponse = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === `/dev/v1/spatial/exports/${config.exportId}`);
   await open(config.exportId);
+  const exportMetadata = await (await exportResponse).json();
   await canvas.waitFor();
+  const source = exportMetadata.lineage.source;
+  const timeline = exportMetadata.lineage.verification.timeline;
+  assert.equal(await page.locator("#spatial-source").textContent(), `${source.artifactId}@${source.artifactVersionId}`);
+  assert.equal(await page.locator("#spatial-source-digest").textContent(), source.sha256);
+  assert.equal(await page.locator("#spatial-frame-count").textContent(), String(timeline.frameCount));
+  assert.equal(await page.locator("#spatial-time-bases").textContent(), `${timeline.sourceTimeBase} / ${timeline.outputTimeBase}`);
   assert.equal(await page.getByLabel("Yaw", { exact: true }).inputValue(), String(config.expectedYaw));
   assert.equal(await page.getByLabel("Pitch", { exact: true }).inputValue(), "-15.25");
 
@@ -87,6 +96,7 @@ try {
   await open(config.exportId);
   await page.getByText(/did not contain a verified supported 360 projection/u).waitFor();
   assert.equal(await canvas.count(), 0);
+  assert.equal(await page.locator("#spatial-source").textContent(), "");
   assert.equal(requests.filter((request) => new URL(request.url()).pathname.endsWith("/content")).length, 1);
   await page.unroute(route);
   // A late response for a discarded page must not restore the video, even if a fetch

@@ -2,6 +2,19 @@ import type { RegisteredArtifact } from "@audio-video/ui/screens";
 
 export interface SpatialExport {
   readonly artifact: RegisteredArtifact;
+  readonly source: {
+    readonly artifactId: string;
+    readonly artifactVersionId: string;
+    readonly sha256: string;
+    readonly contentType: string;
+  };
+  readonly timing: {
+    readonly frameCount: number;
+    readonly firstPtsMicros: number;
+    readonly lastPtsMicros: number;
+    readonly sourceTimeBase: string;
+    readonly outputTimeBase: string;
+  };
   readonly width: number;
   readonly height: number;
   readonly yaw: number;
@@ -13,7 +26,7 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const SHA = /^[0-9a-f]{64}$/u;
 const TIME_BASE = /^[1-9][0-9]*\/[1-9][0-9]*$/u;
 const integer = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value);
-const timeBase = (value: unknown): boolean => typeof value === "string" && TIME_BASE.test(value);
+const timeBase = (value: unknown): value is string => typeof value === "string" && TIME_BASE.test(value);
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
@@ -22,6 +35,8 @@ export function readSpatialExport(value: unknown, expectedId: string): SpatialEx
   const response = record(value);
   const lineage = record(response?.lineage);
   const artifact = record(response?.artifact);
+  const source = record(lineage?.source);
+  const parent = record(lineage?.parent);
   const declaration = record(lineage?.declaration);
   const pose = record(declaration?.initialView);
   const geometry = record(lineage?.geometry);
@@ -37,6 +52,13 @@ export function readSpatialExport(value: unknown, expectedId: string): SpatialEx
     || artifact.contentType !== "video/mp4" || typeof artifact.sizeBytes !== "number"
     || !Number.isSafeInteger(artifact.sizeBytes) || artifact.sizeBytes <= 0
     || !lineage || lineage.videoSchema !== SCHEMA || lineage.scope !== "DEV_ONLY" || lineage.kind !== "SPATIAL_VIDEO_EXPORT"
+    || !source || !parent || typeof source.artifactId !== "string" || !ID.test(source.artifactId)
+    || typeof source.artifactVersionId !== "string" || !ID.test(source.artifactVersionId)
+    || /^(?:sha256:)?[0-9a-f]{64}$/iu.test(source.artifactVersionId)
+    || typeof source.sha256 !== "string" || !SHA.test(source.sha256)
+    || typeof source.contentType !== "string" || !source.contentType.startsWith("video/")
+    || parent.artifactId !== source.artifactId || parent.artifactVersionId !== source.artifactVersionId
+    || parent.sha256 !== source.sha256 || parent.contentType !== source.contentType
     || lineage.resultSha256 !== artifact.sha256 || declaration?.projection !== "EQUIRECTANGULAR"
     || declaration.stereoMode !== "MONO" || sideData?.projection !== "equirectangular"
     || sideData.stereoMode !== "MONO" || sideData.projectionBounds !== "FULL_SPHERE"
@@ -63,6 +85,11 @@ export function readSpatialExport(value: unknown, expectedId: string): SpatialEx
     || Math.round(pose.pitchDegrees * 65536) !== sideData.pitchFixed1616) return undefined;
 
   return { width: geometry.width, height: geometry.height, yaw, pitch,
+    source: { artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
+      sha256: source.sha256, contentType: source.contentType },
+    timing: { frameCount: timeline.frameCount, firstPtsMicros: timeline.firstPtsMicros,
+      lastPtsMicros: timeline.lastPtsMicros, sourceTimeBase: timeline.sourceTimeBase,
+      outputTimeBase: timeline.outputTimeBase },
     artifact: { artifactId: expectedId, artifactVersionId: artifact.artifactVersionId,
       contentType: artifact.contentType, sizeBytes: artifact.sizeBytes, sha256: artifact.sha256 } };
 }

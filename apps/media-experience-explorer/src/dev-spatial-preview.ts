@@ -38,6 +38,9 @@ function close(): void {
   if (url) URL.revokeObjectURL(url);
   url = undefined;
   output = undefined;
+  for (const id of ["spatial-source", "spatial-source-digest", "spatial-frame-count", "spatial-pts", "spatial-time-bases"]) {
+    field(id).textContent = "";
+  }
   preview.hidden = true;
   canvas.removeAttribute("data-preview-ready");
   play.textContent = "Play";
@@ -168,6 +171,11 @@ form.addEventListener("submit", async (event) => {
     pitch.value = String(registered.pitch);
     url = URL.createObjectURL(new Blob([content.bytes as BlobPart], { type: content.contentType }));
     output = registered;
+    field("spatial-source").textContent = `${registered.source.artifactId}@${registered.source.artifactVersionId}`;
+    field("spatial-source-digest").textContent = registered.source.sha256;
+    field("spatial-frame-count").textContent = String(registered.timing.frameCount);
+    field("spatial-pts").textContent = `${registered.timing.firstPtsMicros} to ${registered.timing.lastPtsMicros} µs`;
+    field("spatial-time-bases").textContent = `${registered.timing.sourceTimeBase} / ${registered.timing.outputTimeBase}`;
     preview.hidden = false;
     video.src = url;
     status.textContent = "Registered video and projection verified.";

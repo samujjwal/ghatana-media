@@ -12,9 +12,11 @@ const sha256 = "a".repeat(64);
 const artifact = { artifactId: "export", artifactVersionId: "av1_export", contentType: "video/mp4", sizeBytes: 1024, sha256 };
 const pose = { yawDegrees: 30.5, pitchDegrees: -15.25, rollDegrees: 0 };
 const geometry = { width: 1024, height: 512, aspect: "2:1" };
+const source = { artifactId: "source", artifactVersionId: "av1_source", sha256: "b".repeat(64), contentType: "video/mp4" };
 const fixture = () => ({
   schema, scope: "DEV_ONLY", exportId: "export", artifact: { ...artifact },
   lineage: { videoSchema: schema, scope: "DEV_ONLY", kind: "SPATIAL_VIDEO_EXPORT", resultSha256: sha256,
+    source: { ...source }, parent: { ...source },
     declaration: { projection: "EQUIRECTANGULAR", stereoMode: "MONO", initialView: { ...pose } }, geometry: { ...geometry },
     verification: {
       timeline: { ptsEqualInstants: true, width: 1024, height: 512, frameCount: 30,
@@ -43,9 +45,14 @@ test("360 preview sign-in uses configured PKCE and contains no bearer-token fiel
 });
 
 test("preview accepts only exact mono, full-sphere, zero-roll metadata and verified timing tied to the export digest", () => {
-  assert.deepEqual(readSpatialExport(fixture(), "export"), { artifact, width: 1024, height: 512, yaw: 30.5, pitch: -15.25 });
+  assert.deepEqual(readSpatialExport(fixture(), "export"), { artifact, source, width: 1024, height: 512, yaw: 30.5, pitch: -15.25,
+    timing: { frameCount: 30, firstPtsMicros: 0, lastPtsMicros: 966667, sourceTimeBase: "1/1000", outputTimeBase: "1/15360" } });
   for (const damage of [
     (value) => { value.lineage.resultSha256 = "b".repeat(64); },
+    (value) => { delete value.lineage.source; },
+    (value) => { value.lineage.parent.artifactVersionId = "av1_other"; },
+    (value) => { value.lineage.source.sha256 = "not-a-digest"; },
+    (value) => { value.lineage.source.contentType = "application/octet-stream"; },
     (value) => { value.lineage.verification.sideData.projection = "cubemap"; },
     (value) => { value.lineage.verification.sideData.projectionBounds = "CROPPED"; },
     (value) => { value.lineage.verification.sideData.rollFixed1616 = 1; },

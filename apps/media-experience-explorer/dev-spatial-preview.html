@@ -23,6 +23,13 @@
       <button type="submit" disabled>Open verified 360 export</button>
     </form>
     <section id="spatial-preview" aria-label="Verified 360 video" hidden>
+      <dl>
+        <dt>Source version</dt><dd id="spatial-source"></dd>
+        <dt>Source SHA-256</dt><dd id="spatial-source-digest"></dd>
+        <dt>Verified frames</dt><dd id="spatial-frame-count"></dd>
+        <dt>Presentation timestamps</dt><dd id="spatial-pts"></dd>
+        <dt>Source and output time bases</dt><dd id="spatial-time-bases"></dd>
+      </dl>
       <canvas id="spatial-canvas" width="480" height="270" role="img" aria-label="360 video viewport"></canvas>
       <video id="spatial-video" preload="auto" muted playsinline hidden></video>
       <label for="spatial-yaw">Yaw</label>
