@@ -101,15 +101,53 @@ def verify(state, shared):
     print(result.stdout.decode().strip())
 
 
+
+def verify_delivery(state, shared, username, binding_path):
+    """Verify receiver bytes for a previously confirmed canonical owner result."""
+    stack._check_execution_target(state, shared, pin=True)
+    config = stack._private_ack_configuration(state)
+    if config is None:
+        raise stack.StackError("provision and start the target receiver first")
+    target = stack._load_json(state / "target.json")
+    owner = stack._owner_workspace_request(state, username)
+    binding = json.loads(stack._read_private(binding_path, max_bytes=4096))
+    if (binding.get("targetId") != target["id"] or binding.get("tenantId") != target["tenant"]
+            or binding.get("principalId") != owner["principalId"]):
+        raise stack.StackError("delivery binding does not match the selected target and owner")
+    import verify_private_delivery
+    verify_private_delivery.validate(binding)
+    env = stack._env_values(state)
+    policy = stack._require_lifecycle_subscriber_policy_configuration(env)
+    allowlist = stack._source_rights_allowlist_configuration(env, target)
+    compose = stack._compose_args(state, shared, owner_policy_snapshot=policy is not None,
+                                  source_rights_allowlist=allowlist is not None)
+    container = stack._run(compose + ["ps", "-q", "private-ack-receiver"], cwd=stack.MEDIA_ROOT,
+                           env=stack._compose_process_environment()).stdout.decode().strip()
+    if not container or not all(c in "0123456789abcdef" for c in container):
+        raise stack.StackError("the bound private receiver container is unavailable")
+    script = Path(__file__).with_name("verify_private_delivery.py").read_bytes()
+    result = stack._run(["docker", "exec", "-i", container, "python", "-", config["identity"],
+                        json.dumps(binding, separators=(",", ":"))], input_bytes=script, timeout=45)
+    print(result.stdout.decode().strip())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--shared-root", type=Path, default=stack.MEDIA_ROOT.parent / "ghatana-shared")
-    parser.add_argument("action", choices=("provision", "start", "verify"))
+    parser.add_argument("--owner-username")
+    parser.add_argument("--delivery-binding", type=Path,
+                        help="private exact binding from the canonical owner-scoped confirmed result")
+    parser.add_argument("action", choices=("provision", "start", "verify", "verify-delivery"))
     args = parser.parse_args()
     state, shared = args.state_dir.expanduser().resolve(), args.shared_root.expanduser().resolve()
     try:
-        {"provision": provision, "start": start, "verify": verify}[args.action](state, shared)
+        if args.action == "verify-delivery":
+            if not args.owner_username or not args.delivery_binding:
+                parser.error("verify-delivery requires --owner-username and --delivery-binding")
+            verify_delivery(state, shared, args.owner_username, args.delivery_binding)
+        else:
+            {"provision": provision, "start": start, "verify": verify}[args.action](state, shared)
         if args.action == "provision":
             print("Private signed-ACK receiver provisioned for the bound target.")
     except (stack.StackError, OSError, ValueError) as failure:
