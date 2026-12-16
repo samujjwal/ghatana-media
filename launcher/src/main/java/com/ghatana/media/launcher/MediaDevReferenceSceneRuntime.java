@@ -186,7 +186,7 @@ final class MediaDevReferenceSceneRuntime {
             throw MediaDevReferenceSceneSpec.invalid("$.output", "output must match the bounded reference video profile");
         }
         String fingerprint = MediaDevRequestLedger.fingerprint(VIDEO_SCHEMA, run.manifest().artifactId(),
-                run.manifest().versionId(), MediaDevDubSupport.json(output));
+                run.manifest().versionId(), MediaDevReferenceSceneImaging.sha256(MediaDevDubSupport.json(output)));
         return ledger.run(tenant, principal, "reference-scene.video", requestId, fingerprint,
                 refs -> reopenVideo(tenant, principal, refs, VIDEO_SCHEMA, requestId, "CANDIDATE_VIDEO"), () -> {
                     List<byte[]> scenes = videoScenes(tenant, principal, run);
@@ -194,7 +194,9 @@ final class MediaDevReferenceSceneRuntime {
                     // Check the actual encoded output before creating any durable artifact.
                     Map<String, Object> measured = videoCodec.measure(bytes, scenes);
                     if (!Boolean.TRUE.equals(measured.get("passed"))) throw new RefSceneRefusedException(422,
-                            "CONTINUITY_THRESHOLD_FAILED", "The encoded candidate failed continuity thresholds", Map.of("artifactsCreated", 0));
+                            "CONTINUITY_THRESHOLD_FAILED", "The encoded candidate failed continuity thresholds",
+                            Map.of("artifactsCreated", 0, "minSsim", measured.get("minSsim"),
+                                    "maxMeanAbsoluteError", measured.get("maxMeanAbsoluteError")));
                     Run current = currentVideoRun(tenant, principal, runId);
                     Map<String, Object> doc = new LinkedHashMap<>();
                     doc.put("schema", VIDEO_SCHEMA); doc.put("kind", "CANDIDATE_VIDEO"); doc.put("scope", "DEV_ONLY");

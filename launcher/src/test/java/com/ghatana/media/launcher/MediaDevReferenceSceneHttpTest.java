@@ -200,6 +200,56 @@ class MediaDevReferenceSceneHttpTest {
     }
 
     @Test
+    void candidateVideoAndContinuityBindExactStoredArtifactsAndRecheckRights() throws Exception {
+        MediaRuntime runtime = runtime();
+        var codec = new MediaDevReferenceVideoCodec(
+                Path.of(System.getenv().getOrDefault("MEDIA_DEV_RENDER_FFMPEG", "/usr/bin/ffmpeg")),
+                Path.of(System.getenv().getOrDefault("MEDIA_DEV_RENDER_FFPROBE", "/usr/bin/ffprobe")));
+        var scenes = new MediaDevReferenceSceneRuntime(runtime, resolver,
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), MediaDevRequestLedger.inMemory(), null, codec);
+        HttpServer server = server(runtime, scenes);
+        try {
+            String base = base(server);
+            MediaArtifact source = upload(runtime, "video-reference.png", "image/png", png(48, 64, 0xFFFFD000, 0xFF2060FF));
+            admit(source);
+            String setId = (String) createSet(base, "video-set", source, "hero").get("referenceSetId");
+            var runResponse = send(base, "POST", RUNS, JSON.writeValueAsString(spotlightRequest("video-run", setId)), OWNER, PERMISSIONS);
+            assertThat(runResponse.statusCode()).as(runResponse.body()).isEqualTo(201);
+            String runId = (String) read(runResponse.body()).get("runId");
+            String path = RUNS + "/" + runId + "/candidate-videos";
+            var output = MediaDevReferenceSceneRuntime.videoProfile(2);
+            String body = JSON.writeValueAsString(Map.of("requestId", "video-candidate", "output", output));
+            var invalid = send(base, "POST", path, JSON.writeValueAsString(Map.of("requestId", "bad-video",
+                    "output", Map.of("width", 1))), OWNER, PERMISSIONS);
+            assertThat(invalid.statusCode()).as(invalid.body()).isEqualTo(422);
+            var response = send(base, "POST", path, body, OWNER, PERMISSIONS);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+            var candidate = object(read(response.body()).get("artifact"));
+            String candidateId = (String) candidate.get("artifactId");
+            assertThat(candidate).containsEntry("contentType", "video/mp4");
+            var replay = send(base, "POST", path, body, OWNER, PERMISSIONS);
+            assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
+            String continuity = "/dev/v1/reference-scenes/candidate-videos/" + candidateId + "/continuity";
+            String request = "{\"requestId\":\"video-observation\"}";
+            var observed = send(base, "POST", continuity, request, OWNER, PERMISSIONS);
+            assertThat(observed.statusCode()).as(observed.body()).isEqualTo(201);
+            var document = object(read(observed.body()).get("document"));
+            assertThat(document).containsEntry("outcome", "CONTINUITY_PASSED");
+            assertThat(object(document.get("candidate"))).containsEntry("artifactId", candidateId)
+                    .containsEntry("artifactVersionId", candidate.get("artifactVersionId"))
+                    .containsEntry("sha256", candidate.get("sha256"));
+            assertThat(object(document.get("metrics"))).containsEntry("frameCount", 24).containsEntry("passed", true);
+            assertThat(send(base, "POST", continuity, request, OWNER, PERMISSIONS).statusCode()).isEqualTo(200);
+            revokedIds.add(source.artifactId());
+            assertThat(send(base, "POST", path, body, OWNER, PERMISSIONS).statusCode()).isEqualTo(403);
+            assertThat(send(base, "POST", continuity, request, OWNER, PERMISSIONS).statusCode()).isEqualTo(403);
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void referenceSetsNeedProcessingRightsAreOwnerScopedAndIdempotent() throws Exception {
         MediaRuntime runtime = runtime();
         HttpServer server = server(runtime);

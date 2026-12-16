@@ -146,6 +146,9 @@ final class MediaDevOnlyRoutePermissions {
         if ("GET".equals(method) && "/dev/v1/reference-scenes/status".equals(path)) return PROJECT_READ;
         if ("POST".equals(method) && path.matches("^/dev/v1/reference-scenes/(reference-sets|runs)$")) return PROJECT_WRITE;
         if ("POST".equals(method) && path.matches("^/dev/v1/reference-scenes/runs/[^/]+/regenerations$")) return PROJECT_WRITE;
+        if ("POST".equals(method) && (path.matches("^/dev/v1/reference-scenes/runs/[^/]+/candidate-videos$")
+                || path.matches("^/dev/v1/reference-scenes/candidate-videos/[^/]+/continuity$"))) return PROJECT_WRITE;
+        if ("POST".equals(method) && "/dev/v1/spatial/exports/cancellations".equals(path)) return PROJECT_WRITE;
         if ("GET".equals(method) && path.matches("^/dev/v1/reference-scenes/(reference-sets|runs)/[^/]+$")) return PROJECT_READ;
         // Deterministic 3D rig render (J-13); the routes additionally require media:artifact:{read,create}.
         if ("GET".equals(method) && "/dev/v1/rigs/status".equals(path)) return PROJECT_READ;
