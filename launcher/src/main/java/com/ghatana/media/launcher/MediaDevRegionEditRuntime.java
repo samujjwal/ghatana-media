@@ -18,6 +18,7 @@ import com.ghatana.media.runtime.MediaRegionEditLedgerContracts.Version;
 import com.ghatana.media.runtime.InMemoryMediaRegionEditLedger;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
@@ -191,12 +192,19 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
     private final MediaDevDubSupport support;
     private final MediaDevProjectRenderRuntime.OutputRegistrar registrar;
     private final RightsConsentResolver rights;
+    private final MediaDevRightsRuntime derivedRightsRegistrar;
     private final AtomicBoolean closed = new AtomicBoolean();
     private volatile String ffmpegVersion;
 
     MediaDevRegionEditRuntime(MediaRuntime runtime, Path ffmpeg, Path ffprobe, RegionEditLedger regionLedger,
                               MediaDevRequestLedger requestLedger, RightsConsentResolver rights,
                               MediaDevProjectRenderRuntime.OutputRegistrar registrar) {
+        this(runtime, ffmpeg, ffprobe, regionLedger, requestLedger, rights, registrar, null);
+    }
+
+    MediaDevRegionEditRuntime(MediaRuntime runtime, Path ffmpeg, Path ffprobe, RegionEditLedger regionLedger,
+            MediaDevRequestLedger requestLedger, RightsConsentResolver rights,
+            MediaDevProjectRenderRuntime.OutputRegistrar registrar, MediaDevRightsRuntime derivedRightsRegistrar) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         if (ffmpeg == null || ffprobe == null || !ffmpeg.isAbsolute() || !ffprobe.isAbsolute()) {
             throw new IllegalArgumentException("ffmpeg and ffprobe must be absolute paths");
@@ -206,6 +214,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         this.regionLedger = Objects.requireNonNull(regionLedger, "regionLedger");
         this.requestLedger = Objects.requireNonNull(requestLedger, "requestLedger");
         this.rights = rights == null ? RightsConsentResolver.unavailable() : rights;
+        this.derivedRightsRegistrar = derivedRightsRegistrar;
         this.registrar = Objects.requireNonNull(registrar, "registrar");
         this.support = new MediaDevDubSupport(runtime, registrar, this.rights);
     }
@@ -217,6 +226,11 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
      */
     static MediaDevRegionEditRuntime compose(MediaRuntime runtime, Map<String, String> environment,
                                              RightsConsentResolver rights, MediaDevRequestLedger requestLedger) {
+        return compose(runtime, environment, rights, requestLedger, null);
+    }
+
+    static MediaDevRegionEditRuntime compose(MediaRuntime runtime, Map<String, String> environment,
+            RightsConsentResolver rights, MediaDevRequestLedger requestLedger, MediaDevRightsRuntime derivedRightsRegistrar) {
         String flag = environment.getOrDefault(ENABLED, "false");
         if (!"true".equalsIgnoreCase(flag) && !"false".equalsIgnoreCase(flag)) {
             throw new IllegalArgumentException(ENABLED + " must be true or false");
@@ -250,7 +264,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
             ledger = new InMemoryMediaRegionEditLedger();
         }
         return new MediaDevRegionEditRuntime(runtime, Path.of(ffmpeg), Path.of(ffprobe), ledger, requestLedger, rights,
-                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime));
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), derivedRightsRegistrar);
     }
 
     Map<String, Object> status() {
@@ -611,6 +625,13 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         } catch (MediaDevSpeechRuntime.SpeechRefusedException refused) {
             throw new RegionEditRefusedException(refused.status(), refused.code(), refused.getMessage(), refused.details());
         }
+    }
+
+    private Resolution exactResolution(String tenantId, MediaArtifact artifact) {
+        Resolution resolution = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(),
+                artifact.versionId(), artifact.sha256(), Scope.PROCESSING, PURPOSE_EDIT));
+        if (!resolution.admitted()) throw new IllegalStateException("region edit source rights are no longer current");
+        return resolution;
     }
 
     private void requireTrackProcessing(String tenantId, String principalId, TrackRef ref) {
@@ -1155,6 +1176,27 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         };
         MediaArtifact video = registerOne(context, tenantId, principalId, "video", request.requestId(), mp4, "video/mp4", "mp4",
                 "region-edit-" + MediaDevDubSupport.safeName(request.requestId()), videoLineage, reauthorize);
+
+        // Undo and subsequent edits resolve rights on the actual video version. Preserve the
+        // exact contributing licenses before publishing that version as the lineage head.
+        try {
+            Map<String, Object> transformation = new LinkedHashMap<>();
+            transformation.put("requestId", request.requestId());
+            transformation.put("track", trackRef);
+            transformation.put("effect", effect);
+            transformation.put("maskSha256", maskSha);
+            transformation.put("encoder", encoder);
+            MediaDevDerivedLicenseSupport.register(context, runtime, rights,
+                    derivedRightsRegistrar == null ? null : derivedRightsRegistrar.authority(), derivedRightsRegistrar, video,
+                    List.of(new MediaDevDerivedLicenseSupport.Input(headArtifact, exactResolution(tenantId, headArtifact)),
+                            new MediaDevDerivedLicenseSupport.Input(track.artifact(), exactResolution(tenantId, track.artifact()))),
+                    PURPOSE_EDIT, "TRACKED_REGION_EDIT", "ffmpeg/libx264",
+                    MediaDevDerivedLicenseSupport.engineVersion(ffmpegVersion()), transformation,
+                    MediaDevDerivedLicenseSupport.deadline(Duration.ofSeconds(30)));
+        } catch (RuntimeException uncertain) {
+            throw new MediaDevRequestLedger.OutcomeUnknownException(
+                    "the edited video is durable but its exact derived-license record could not be confirmed");
+        }
 
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("schema", MANIFEST_SCHEMA);

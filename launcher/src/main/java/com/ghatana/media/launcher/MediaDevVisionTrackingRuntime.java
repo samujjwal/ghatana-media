@@ -140,6 +140,7 @@ public final class MediaDevVisionTrackingRuntime {
     private final Path ffmpeg;
     private final Path ffprobe;
     private final MediaDevRequestLedger ledger;
+    private final MediaDevRightsRuntime derivedRightsRegistrar;
     static final String LANE_TRACK = "vision.track";
     static final String LANE_ROI = "vision.roi";
 
@@ -150,7 +151,13 @@ public final class MediaDevVisionTrackingRuntime {
 
     MediaDevVisionTrackingRuntime(MediaRuntime runtime, MediaDevVisionRuntime vision, Path ffmpeg, Path ffprobe,
                                   MediaDevRequestLedger ledger) {
+        this(runtime, vision, ffmpeg, ffprobe, ledger, null);
+    }
+
+    MediaDevVisionTrackingRuntime(MediaRuntime runtime, MediaDevVisionRuntime vision, Path ffmpeg, Path ffprobe,
+                                  MediaDevRequestLedger ledger, MediaDevRightsRuntime derivedRightsRegistrar) {
         this.ledger = Objects.requireNonNull(ledger, "ledger");
+        this.derivedRightsRegistrar = derivedRightsRegistrar;
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.vision = Objects.requireNonNull(vision, "vision");
         if ((ffmpeg != null && !ffmpeg.isAbsolute()) || (ffprobe != null && !ffprobe.isAbsolute())) {
@@ -168,11 +175,16 @@ public final class MediaDevVisionTrackingRuntime {
 
     static MediaDevVisionTrackingRuntime compose(MediaRuntime runtime, MediaDevVisionRuntime vision,
                                                  Map<String, String> environment, MediaDevRequestLedger ledger) {
+        return compose(runtime, vision, environment, ledger, null);
+    }
+
+    static MediaDevVisionTrackingRuntime compose(MediaRuntime runtime, MediaDevVisionRuntime vision,
+            Map<String, String> environment, MediaDevRequestLedger ledger, MediaDevRightsRuntime derivedRightsRegistrar) {
         String ffmpeg = environment.get(MediaDevProjectRenderRuntime.FFMPEG_ENV);
         String ffprobe = environment.get(MediaDevProjectRenderRuntime.FFPROBE_ENV);
         return new MediaDevVisionTrackingRuntime(runtime, vision,
                 ffmpeg == null || ffmpeg.isBlank() ? null : Path.of(ffmpeg),
-                ffprobe == null || ffprobe.isBlank() ? null : Path.of(ffprobe), ledger);
+                ffprobe == null || ffprobe.isBlank() ? null : Path.of(ffprobe), ledger, derivedRightsRegistrar);
     }
 
     boolean videoAvailable() { return ffmpeg != null && ffprobe != null; }
@@ -396,8 +408,27 @@ public final class MediaDevVisionTrackingRuntime {
         lineage.put("video", video);
         lineage.put("tracking", tracking);
         lineage.put("tasks", List.of("detect"));
-        return register(context, tenantId, principalId, "vision-tracks", KIND_TRACKS, request.requestId(), bytes, lineage,
-                resolution);
+        MediaDevVisionRuntime.VisionResult result = register(context, tenantId, principalId, "vision-tracks", KIND_TRACKS,
+                request.requestId(), bytes, lineage, resolution);
+        // A track consumed by region editing needs an exact derived-license record. The existing
+        // rights authority retains the source's permitted purposes and attribution.
+        try {
+            Map<String, Object> transformation = new LinkedHashMap<>();
+            transformation.put("requestId", request.requestId());
+            transformation.put("source", sourceRef);
+            transformation.put("tracking", tracking);
+            transformation.put("model", model);
+            MediaDevDerivedLicenseSupport.register(context, runtime, vision.rights(),
+                    derivedRightsRegistrar == null ? null : derivedRightsRegistrar.authority(), derivedRightsRegistrar,
+                    result.artifact(), List.of(new MediaDevDerivedLicenseSupport.Input(source, resolution)), LANE_TRACK,
+                    "FLORENCE_DETECTION_GREEDY_IOU", "florence-2/greedy-iou",
+                    MediaDevDerivedLicenseSupport.engineVersion(Objects.toString(model.get("revision"), "")),
+                    transformation, MediaDevDerivedLicenseSupport.deadline(Duration.ofSeconds(30)));
+        } catch (RuntimeException uncertain) {
+            throw new MediaDevRequestLedger.OutcomeUnknownException(
+                    "the track artifact is durable but its exact derived-license record could not be confirmed");
+        }
+        return result;
     }
 
     // ------------------------------------------------------------------ ROI analysis

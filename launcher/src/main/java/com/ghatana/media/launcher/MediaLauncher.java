@@ -82,7 +82,7 @@ public final class MediaLauncher {
             MediaDevQualityOptimizationSupervisor finalQualitySupervisor = qualitySupervisor;
             MediaDevQualityOptimizationRuntime finalDevQuality = devQuality;
             devRegionEdit = devLedger == null ? null : MediaDevRegionEditRuntime.compose(runtime, environment,
-                    devRights == null ? null : devRights.resolver(), devLedger);
+                    devRights == null ? null : devRights.resolver(), devLedger, devRights);
             MediaDevRegionEditRuntime finalDevRegionEdit = devRegionEdit;
             if (devReview != null && devIntake != null) devReview.attachLineages(devIntake);
             if (devDelivery != null && devReview != null) {
@@ -276,7 +276,7 @@ public final class MediaLauncher {
                                                         .withLedger(finalDevLedger);
                                                 return devVision.withTracking(
                                                         MediaDevVisionTrackingRuntime.compose(runtime, devVision, environment,
-                                                                finalDevLedger));
+                                                                finalDevLedger, finalDevRights));
                                             }).orElse(null))
                                     .withDevProviderCatalog(environment);
             requireStartupReadiness(runtime);
