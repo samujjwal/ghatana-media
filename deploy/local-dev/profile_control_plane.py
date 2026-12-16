@@ -31,6 +31,14 @@ RATE, WARMUP, MEASURED, REPETITIONS = 50, 30, 1000, 3
 MAX_SUBMISSIONS = sum(PROFILES) + len(PROFILES) * REPETITIONS * (WARMUP + MEASURED)
 MAX_JOURNAL_BYTES = 512 * 1024 * 1024
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+# Only classify fixed messages emitted by the canonical transcode owner. Never
+# retain arbitrary response text, which may contain sensitive diagnostics.
+RECEIPT_UNKNOWN_REASONS = {
+    "current Shared workload authority could not be verified before dispatch": "SHARED_WORKLOAD_AUTHORITY",
+    "canonical transcode admission could not be durably verified": "DURABLE_ADMISSION_VERIFICATION",
+    "the original durable transcode snapshot could not be verified": "ORIGINAL_SNAPSHOT_VERIFICATION",
+    "the original durable transcode reservation could not be verified": "ORIGINAL_RESERVATION_VERIFICATION",
+}
 
 
 class Rejected(RuntimeError):
@@ -186,7 +194,8 @@ class Backend:
                     or not ID.fullmatch(receipt.get("jobId", ""))
                     or not re.fullmatch(r"sha256:[0-9a-f]{64}", receipt.get("requestFingerprint", ""))):
                 outcome = response.get("outcome", "")
-                code = (response.get("error") or {}).get("code", "")
+                error = response.get("error") or {}
+                code = error.get("code", "")
                 self.halted.set()
                 with self.lock:
                     failure = {"stage": stage, "type": "INVALID_OR_UNKNOWN_RECEIPT"}
@@ -194,6 +203,11 @@ class Backend:
                         failure["outcome"] = outcome
                     if isinstance(code, str) and re.fullmatch(r"[A-Z_]{1,64}", code):
                         failure["code"] = code
+                    message = error.get("message")
+                    if outcome == "UNKNOWN_OUTCOME" and code == "UNKNOWN_OUTCOME" and isinstance(message, str):
+                        reason = RECEIPT_UNKNOWN_REASONS.get(message)
+                        if reason is not None:
+                            failure["reason"] = reason
                     if self.failure is None:
                         self.failure = failure
                     self.journal.write({"state": "SUBMISSION_UNKNOWN", "requestId": request_id,

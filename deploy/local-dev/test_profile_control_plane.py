@@ -143,6 +143,24 @@ class CapacityProfileTest(unittest.TestCase):
         self.assertEqual(self.journal.events[-1]["state"], "SUBMISSION_UNKNOWN")
         self.assertEqual(self.journal.events[-1]["requestDigest"], self.journal.events[0]["requestDigest"])
 
+    def test_unknown_receipt_retains_only_known_canonical_reason(self):
+        for message, reason in (
+            ("current Shared workload authority could not be verified before dispatch", "SHARED_WORKLOAD_AUTHORITY"),
+            ("canonical transcode admission could not be durably verified", "DURABLE_ADMISSION_VERIFICATION"),
+            ("untrusted response text with private details", None),
+        ):
+            with self.subTest(reason=reason):
+                journal = Journal()
+                def unknown(*args):
+                    return {"outcome": "UNKNOWN_OUTCOME", "error": {"code": "UNKNOWN_OUTCOME", "message": message}}
+                backend = profile.Backend(self.facts, lambda: "token", self.gate, journal, unknown)
+                with self.assertRaisesRegex(RuntimeError, "receipt unavailable"):
+                    backend.submit()
+                self.assertEqual(backend.failure.get("reason"), reason)
+                self.assertNotIn(message, json.dumps(journal.events))
+                self.assertEqual(len(backend.unknown), 1)
+                self.assertTrue(backend.halted.is_set())
+
     def test_token_failure_is_durably_not_sent_and_never_dispatched(self):
         calls = []
         def unavailable():
