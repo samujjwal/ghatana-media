@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { client, issuer, signIn } from './installed-owner-pkce.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -63,7 +63,27 @@ async function run() {
   const actual = await call('/dev/v1/artifacts/' + encodeURIComponent(artifactId) + '/content?' + query,
     'GET', undefined, 206, { Range: 'bytes=0-' + (bytes.length - 1) });
   assert.equal(sha(actual), digest);
-  if (process.argv[2] === '--verify') {
+  if (process.argv[2] === '--register') {
+    // The existing scoped registrar owns registration. Never send its credential to Media.
+    const path = process.env.MEDIA_J11_REGISTRAR_SECRET_FILE;
+    const stat = lstatSync(path);
+    assert.ok(stat.isFile() && (stat.mode & 0o077) === 0, 'private registrar credential required');
+    const auth = await fetch(issuer + '/protocol/openid-connect/token', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+      body: new URLSearchParams({ grant_type: 'client_credentials', client_id: 'media-license-source-registrar',
+        client_secret: readFileSync(path, 'utf8').trim() }),
+    });
+    assert.equal(auth.status, 200, 'scoped registrar authentication');
+    const registrar = (await auth.json()).access_token;
+    assert.ok(typeof registrar === 'string' && registrar.length > 16);
+    const registered = await call('/dev/v1/rights/license-registrations', 'POST', {
+      catalogEntryId: catalogId, artifactId, artifactVersionId,
+    }, [200, 201], { Authorization: 'Bearer ' + registrar });
+    assert.equal(registered.artifactId, artifactId);
+    assert.equal(registered.artifactVersionId, artifactVersionId);
+    assert.equal(registered.contentSha256, digest);
+  }
+  if (['--verify', '--register'].includes(process.argv[2])) {
     const rights = await call('/dev/v1/rights/artifacts/' + encodeURIComponent(artifactId) + '/versions/'
       + encodeURIComponent(artifactVersionId) + '/attestations');
     for (const purpose of ['vision.track', 'vision.roi', 'region.edit', 'region.undo', 'region.project']) {
