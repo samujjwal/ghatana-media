@@ -67,6 +67,40 @@ class SttStreamingLatencyEnhancerTest {
     }
 
     @Test
+    void preservesEverySourceTimestampAcrossBatchingWithoutInventingLegacyClockFacts() {
+        enhancer.ingest(new byte[]{1, 2}, 1, 1_000);
+        enhancer.ingest(new byte[]{3, 4}, 2, 1_250);
+        enhancer.flush();
+
+        var batch = emitted.getFirst();
+        assertThat(batch.firstTimestampMs()).isEqualTo(1_000);
+        assertThat(batch.chunkTimestampsMs()).containsExactly(1_000L, 1_250L);
+        assertThatThrownBy(() -> batch.chunkTimestampsMs().set(1, 1_010L))
+                .isInstanceOf(UnsupportedOperationException.class);
+        var legacy = new SttStreamingLatencyEnhancer.AudioChunkBatch(
+                List.of(new byte[]{1, 2}, new byte[]{3, 4}), 1, 1_000, 2, 0);
+        assertThat(legacy.chunkTimestampsMs()).isEmpty();
+    }
+
+    @Test
+    void rejectsInconsistentOrMutableBatchClockMetadata() {
+        var chunks = List.of(new byte[]{1, 2}, new byte[]{3, 4});
+        var timestamps = new ArrayList<>(List.of(100L, 130L));
+        var batch = new SttStreamingLatencyEnhancer.AudioChunkBatch(chunks, 1, 100, 2, 0, timestamps);
+        timestamps.set(1, 110L);
+        assertThat(batch.chunkTimestampsMs()).containsExactly(100L, 130L);
+        assertThatThrownBy(() -> new SttStreamingLatencyEnhancer.AudioChunkBatch(
+                chunks, 1, 100, 2, 0, List.of(100L)))
+                .hasMessageContaining("STT_STREAM_BATCH_INVALID");
+        assertThatThrownBy(() -> new SttStreamingLatencyEnhancer.AudioChunkBatch(
+                chunks, 1, 100, 2, 0, List.of(100L, 90L)))
+                .hasMessageContaining("STT_STREAM_BATCH_INVALID");
+        assertThatThrownBy(() -> new SttStreamingLatencyEnhancer.AudioChunkBatch(
+                chunks, 1, 100, 2, 0, List.of(101L, 130L)))
+                .hasMessageContaining("STT_STREAM_BATCH_INVALID");
+    }
+
+    @Test
     @DisplayName("Emitter failure reports unknown delivery outcome and releases retained bytes")
     void emitterFailureIsNotReportedAsSuccessfulFlush() {
         SttStreamingLatencyEnhancer failing = SttStreamingLatencyEnhancer.builder()

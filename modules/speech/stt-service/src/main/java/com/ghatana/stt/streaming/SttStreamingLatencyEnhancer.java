@@ -236,7 +236,8 @@ public final class SttStreamingLatencyEnhancer {
                     chunks.stream().mapToInt(TimestampedChunk::sequenceNumber).min().orElse(0),
                     chunks.stream().mapToLong(TimestampedChunk::timestampMs).min().orElse(0),
                     chunks.size(),
-                    avgLatencyMs
+                    avgLatencyMs,
+                    chunks.stream().map(TimestampedChunk::timestampMs).toList()
             );
 
             emitter.accept(batch);
@@ -305,14 +306,22 @@ public final class SttStreamingLatencyEnhancer {
      * @param firstTimestampMs   stream timestamp of the first chunk in milliseconds
      * @param chunkCount         number of chunks in this batch
      * @param avgLatencyMs       average ingest-to-emit latency in milliseconds
+     * @param chunkTimestampsMs  source timestamps in chunk order, or empty if not supplied
      */
     public record AudioChunkBatch(
             java.util.List<byte[]> audioChunks,
             int firstSequenceNumber,
             long firstTimestampMs,
             int chunkCount,
-            long avgLatencyMs
+            long avgLatencyMs,
+            java.util.List<Long> chunkTimestampsMs
     ) {
+        /** Compatibility constructor for batches without per-chunk clock provenance. */
+        public AudioChunkBatch(java.util.List<byte[]> audioChunks, int firstSequenceNumber,
+                               long firstTimestampMs, int chunkCount, long avgLatencyMs) {
+            this(audioChunks, firstSequenceNumber, firstTimestampMs, chunkCount, avgLatencyMs, java.util.List.of());
+        }
+
         public AudioChunkBatch {
             Objects.requireNonNull(audioChunks, "audioChunks must not be null");
             if (audioChunks.size() > MAX_ALLOWED_BUFFER_CHUNKS) {
@@ -338,6 +347,29 @@ public final class SttStreamingLatencyEnhancer {
             if (chunkCount != snapshot.size()) {
                 throw new IllegalArgumentException(
                         "STT_STREAM_BATCH_INVALID: chunk count must match the retained audio chunk count");
+            }
+            Objects.requireNonNull(chunkTimestampsMs, "chunkTimestampsMs must not be null");
+            if (!chunkTimestampsMs.isEmpty()) {
+                if (chunkTimestampsMs.size() != chunkCount) {
+                    throw new IllegalArgumentException("STT_STREAM_BATCH_INVALID: timestamp count must match chunks");
+                }
+                // Bound iteration independently of a possibly inconsistent List.size().
+                var timestamps = new java.util.ArrayList<Long>(chunkCount);
+                long previous = -1;
+                for (Long timestamp : chunkTimestampsMs) {
+                    if (timestamps.size() >= chunkCount || timestamp == null || timestamp < 0
+                            || timestamp < previous || (timestamps.isEmpty() && timestamp != firstTimestampMs)) {
+                        throw new IllegalArgumentException("STT_STREAM_BATCH_INVALID: invalid chunk timestamps");
+                    }
+                    timestamps.add(timestamp);
+                    previous = timestamp;
+                }
+                if (timestamps.size() != chunkCount) {
+                    throw new IllegalArgumentException("STT_STREAM_BATCH_INVALID: timestamp count must match chunks");
+                }
+                chunkTimestampsMs = java.util.List.copyOf(timestamps);
+            } else {
+                chunkTimestampsMs = java.util.List.of();
             }
             audioChunks = java.util.List.copyOf(snapshot);
         }
