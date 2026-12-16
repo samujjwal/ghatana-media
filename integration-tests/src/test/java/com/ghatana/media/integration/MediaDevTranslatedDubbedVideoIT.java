@@ -219,7 +219,6 @@ class MediaDevTranslatedDubbedVideoIT {
                     overflowRevision.path("translation").path("artifact").path("artifactVersionId").asString(), null, null));
             assertThat(overflow.statusCode()).as(overflow.body()).isEqualTo(422);
             JsonNode overflowDetails = JSON.readTree(overflow.body()).path("error").path("details");
-            System.out.println("J16_OVERFLOW " + overflow.body());
             assertThat(JSON.readTree(overflow.body()).path("error").path("code").asString()).isEqualTo("DUB_TIMING_OVERFLOW");
             assertThat(overflowDetails.path("overflowSegments").get(0).path("segmentId").asString()).isEqualTo("seg-0001");
             assertThat(overflowDetails.path("overflowSegments").get(0).path("requiredTempoFactor").asDouble()).isGreaterThan(1.25);
@@ -227,9 +226,20 @@ class MediaDevTranslatedDubbedVideoIT {
             HttpResponse<String> spill = live.owner("POST", "/dev/v1/dubs", dubBody("dub-spill-" + live.run,
                     overflowRevision.path("translationId").asString(),
                     overflowRevision.path("translation").path("artifact").path("artifactVersionId").asString(), null, "ALLOW_SPILL"));
-            assertThat(spill.statusCode()).as(spill.body()).isEqualTo(422);
-            assertThat(spill.body()).contains("DUB_TIMING_OVERFLOW");
-            assertThat(live.rows("dubSchema")).as("a refused dub registers nothing, truncated or not").isEqualTo(dubRows);
+            assertThat(live.rows("dubSchema")).as("a refused dub registers nothing").isEqualTo(dubRows);
+            // This fixture has one segment, so the explicit spill policy can keep the full audio.
+            assertThat(spill.statusCode()).as(spill.body()).isEqualTo(201);
+            JsonNode spilledTiming = JSON.readTree(spill.body()).path("timing");
+            JsonNode spilledSegment = spilledTiming.path("segments").get(0);
+            assertThat(spilledTiming.path("overflowPolicy").asString()).isEqualTo("ALLOW_SPILL");
+            assertThat(spilledSegment.path("fit").asString()).isEqualTo("OVERFLOW");
+            assertThat(spilledSegment.path("overflowMillis").asLong()).isPositive();
+            assertThat(spilledSegment.path("placedEndMillis").asLong())
+                    .isEqualTo(spilledSegment.path("placedStartMillis").asLong()
+                            + spilledSegment.path("dubDurationMillis").asLong());
+            dubRows += 3;
+            assertThat(live.rows("dubSchema")).as("the untruncated spill registers audio, captions and timing")
+                    .isEqualTo(dubRows);
 
             // ---- voice clone reference: refused, nothing registered ----
             HttpResponse<String> clone = live.owner("POST", "/dev/v1/dubs", Map.of("requestId", "dub-clone-" + live.run,
