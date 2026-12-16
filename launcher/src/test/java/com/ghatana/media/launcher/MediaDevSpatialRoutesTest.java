@@ -5,6 +5,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Reason;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
@@ -221,11 +222,13 @@ class MediaDevSpatialRoutesTest {
         var admitted = new Resolution(Verdict.ADMITTED, Set.of(), List.of("test-attestation"), "test-resolver");
         var revoked = new MediaDevVideoRuntime.VideoRightsNotAdmittedException(
                 "RIGHTS_DENIED", new Resolution(Verdict.DENIED, Set.of(), List.of(), "test-resolver"), source.artifactId());
-        when(video.admit(TENANT, source)).thenReturn(admitted).thenThrow(revoked);
+        when(video.admit(TENANT, source, MediaSourceAuthorizationContracts.SPATIAL_EXPORT_PURPOSE))
+                .thenReturn(admitted).thenThrow(revoked);
 
         assertThat(spatial.currentSource(context, source)).isEqualTo(admitted);
         assertThatThrownBy(() -> spatial.currentSource(context, source)).isSameAs(revoked);
-        org.mockito.Mockito.verify(video, org.mockito.Mockito.times(2)).admit(TENANT, source);
+        org.mockito.Mockito.verify(video, org.mockito.Mockito.times(2))
+                .admit(TENANT, source, MediaSourceAuthorizationContracts.SPATIAL_EXPORT_PURPOSE);
 
         var changed = new MediaArtifact(source.tenantId(), source.principalId(), source.artifactId(), source.versionId(),
                 source.fileName(), source.contentType(), source.sizeBytes(), "b".repeat(64), source.objectReference(),
@@ -233,7 +236,8 @@ class MediaDevSpatialRoutesTest {
         when(video.source(TENANT, PRINCIPAL, source.artifactId(), source.versionId())).thenReturn(changed);
         assertThatThrownBy(() -> spatial.currentSource(context, source))
                 .isInstanceOf(MediaDevProjectRenderRuntime.SourceVersionUnavailableException.class);
-        org.mockito.Mockito.verify(video, org.mockito.Mockito.times(2)).admit(TENANT, source);
+        org.mockito.Mockito.verify(video, org.mockito.Mockito.times(2))
+                .admit(TENANT, source, MediaSourceAuthorizationContracts.SPATIAL_EXPORT_PURPOSE);
     }
 
 }

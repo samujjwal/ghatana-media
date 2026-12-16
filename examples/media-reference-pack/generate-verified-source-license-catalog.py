@@ -13,9 +13,11 @@ REPO = ROOT.parent.parent
 J06 = REPO / "test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1"
 J06_GENERATED = ROOT / "j06-generated-grounded-v1"
 J11_GENERATED = ROOT / "j11-generated-tracked-v1"
+J28_GENERATED = ROOT / "j28-generated-sphere-v1"
 J07 = ROOT / "j07-licensed-kenney-v1"
 J17 = ROOT / "j17-licensed-kenney-v1"
 J18 = ROOT / "j18-licensed-v1"
+J18_GENERATED = ROOT / "j18-generated-creative-v1"
 J19 = REPO / "test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448"
 J08 = REPO / "test-fixtures/journeys/J-08/big-buck-bunny-360p-02401-02448-restoration"
 OUTPUT = REPO / "config/development/verified-source-license-catalog.json"
@@ -427,6 +429,51 @@ def j06_entries() -> list[dict[str, object]]:
     return [record]
 
 
+def j18_generated_entries() -> list[dict[str, object]]:
+    manifest_path = J18_GENERATED / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if (manifest["schemaVersion"] != "ghatana.media.j18-generated-creative.v1"
+            or manifest["scope"] != "DEV_ONLY_MACHINE_AUTHORED_ALTERNATIVE"
+            or manifest["ownerAuthored"] is not False or manifest["satisfiesPxd299OwnerOverlay"] is not False
+            or manifest["voice"]["modelId"] != "hexgrad/Kokoro-82M"
+            or manifest["voice"]["spdxLicense"] != "Apache-2.0" or manifest["voice"]["cloning"] is not False
+            or manifest["generator"]["path"] != "prepare-j18-generated-credit.py"
+            or manifest["sourcePack"]["path"] != "examples/media-reference-pack/j18-licensed-v1/prepared/manifest.json"):
+        raise ValueError("unexpected J-18 generated creative provenance")
+    generator = ROOT / manifest["generator"]["path"]
+    source_manifest = J18 / "prepared/manifest.json"
+    verify_digest(generator, manifest["generator"]["sha256"])
+    verify_digest(source_manifest, manifest["sourcePack"]["sha256"])
+    files = {item["path"]: item for item in manifest["files"]}
+    if len(manifest["files"]) != 2 or set(files) != {"generated-credit.png", "stock-narration.wav"}:
+        raise ValueError("unexpected J-18 generated creative files")
+    for name, item in files.items():
+        path = J18_GENERATED / name
+        verify_digest(path, item["sha256"])
+        if path.stat().st_size != item["sizeBytes"]:
+            raise ValueError("unexpected J-18 generated creative size")
+    license_path = J18_GENERATED / "LICENSE.txt"
+    result = []
+    for name, role, attribution in (
+        ("generated-credit.png", "credit", "Machine-authored attribution for Big Buck Bunny, Blender Foundation, "
+         "CC BY 3.0. The source excerpts were retimed and edited. This is not owner-authored ov-1 artwork."),
+        ("stock-narration.wav", "narration", "Synthetic narration uses hexgrad/Kokoro-82M stock voice af_heart, "
+         "Apache-2.0. No human performance or voice cloning is claimed."),
+    ):
+        result.append(entry(
+            preparation_manifest=manifest_path, entry_id=f"media-verified-generated-j18-{role}-v1",
+            source_owner="Ghatana Media development generator", publisher="Ghatana Media",
+            license_id="CC0-1.0", license_version="1.0",
+            source_url="https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j18-generated-creative-v1/manifest.json",
+            source_asset_sha=sha256(manifest_path),
+            source_file_shas=[sha256(generator), sha256(source_manifest)], archive_sha="",
+            prepared_sha=files[name]["sha256"], evidence_ref="repo:" + license_path.relative_to(REPO).as_posix(),
+            evidence_sha=sha256(license_path), purposes=J18_PURPOSES, requires_human_consent=False,
+            required_attribution=attribution,
+        ))
+    return result
+
+
 def j06_generated_entries() -> list[dict[str, object]]:
     manifest_path = J06_GENERATED / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -494,9 +541,39 @@ def j11_generated_entries() -> list[dict[str, object]]:
     )]
 
 
+
+def j28_generated_entries() -> list[dict[str, object]]:
+    manifest_path = J28_GENERATED / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if (manifest["schemaVersion"] != "ghatana.media.j28-generated-sphere.v1"
+            or manifest["origin"] != "ORIGINAL_PROGRAMMATIC_SPHERE" or manifest["license"] != "CC0-1.0"
+            or manifest["thirdPartyVisualContent"] != "NONE" or manifest["visualHumanLikeness"] != "NONE"
+            or manifest["output"]["projection"] != "EQUIRECTANGULAR" or manifest["output"]["audio"] is not False):
+        raise ValueError("unexpected J-28 generated source provenance")
+    output = J28_GENERATED / manifest["output"]["path"]
+    generator = J28_GENERATED / "prepare.py"
+    license_path = J28_GENERATED / "LICENSE.txt"
+    verify_digest(output, manifest["output"]["sha256"])
+    verify_digest(generator, manifest["generatorSha256"])
+    if output.stat().st_size != manifest["output"]["sizeBytes"]:
+        raise ValueError("unexpected J-28 video size")
+    return [entry(
+        preparation_manifest=manifest_path, entry_id="media-verified-generated-j28-sphere-v1",
+        source_owner="Ghatana Media development generator", publisher="Ghatana Media",
+        license_id="CC0-1.0", license_version="1.0",
+        source_url="https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j28-generated-sphere-v1/manifest.json",
+        source_asset_sha=sha256(manifest_path), source_file_shas=[sha256(generator)],
+        archive_sha="", prepared_sha=manifest["output"]["sha256"],
+        evidence_ref="repo:" + license_path.relative_to(REPO).as_posix(), evidence_sha=sha256(license_path),
+        purposes=["media.spatial.export"], requires_human_consent=False,
+        required_attribution="Original programmatic nonhuman equirectangular panorama generated for Ghatana Media development.",
+    )]
+
+
 def main() -> None:
     entries = [*j07_entries(), *j17_entries(), *j18_entries(), *j19_entries(), *j08_entries(),
-               *frame_entries(), *j06_entries(), *j06_generated_entries(), *j11_generated_entries()]
+               *frame_entries(), *j06_entries(), *j06_generated_entries(), *j11_generated_entries(), *j28_generated_entries(),
+               *j18_generated_entries()]
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(json.dumps({"entries": entries, "schemaVersion": 2}, indent=2, ensure_ascii=False) + "\n",
                       encoding="utf-8")

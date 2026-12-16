@@ -815,6 +815,85 @@
       "verificationEvidenceSha256": "8a610e723b20f68241e181d77f0c5ec626d9fe0af6246dc1e1d9a27cca30b09d",
       "preparationManifestRef": "repo:examples/media-reference-pack/j11-generated-tracked-v1/manifest.json",
       "preparationManifestSha256": "e5fff16fbd2e66e6bdce87d261537f2fa4a602be9bbb9a6264515e7c5d35cae6"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "media.spatial.export"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "media-verified-generated-j28-sphere-v1",
+      "requiresHumanConsent": false,
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "7dccafdfc201094f785f58109762cac571be4bf26d8e5d72dc77fc75b5f5ab1e",
+      "publisher": "Ghatana Media",
+      "requiredAttribution": "Original programmatic nonhuman equirectangular panorama generated for Ghatana Media development.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Ghatana Media development generator",
+      "sourceUrl": "https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j28-generated-sphere-v1/manifest.json",
+      "upstreamAssetSha256": "df5d88dae8d19b8133e1ee9e19d2d0e3392043f975ca9ff3b11bb5eb656d2836",
+      "upstreamFileSha256s": [
+        "7b5e80b229cd70458789c269235882e01d1f80ae7f28f7a8f82f05ad6453bb77"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j28-generated-sphere-v1/LICENSE.txt",
+      "verificationEvidenceSha256": "f99d72b0d069834ab61ba297177d620badfbb940caeea02c605c459abfb6f18b",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j28-generated-sphere-v1/manifest.json",
+      "preparationManifestSha256": "df5d88dae8d19b8133e1ee9e19d2d0e3392043f975ca9ff3b11bb5eb656d2836"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "media.project.source-asset.attach",
+        "media.recording.render"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "media-verified-generated-j18-credit-v1",
+      "requiresHumanConsent": false,
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "02eab0c6eaae16f2abbbcdc25be66d862838afe49b9bc8209ab4b07f6266d9da",
+      "publisher": "Ghatana Media",
+      "requiredAttribution": "Machine-authored attribution for Big Buck Bunny, Blender Foundation, CC BY 3.0. The source excerpts were retimed and edited. This is not owner-authored ov-1 artwork.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Ghatana Media development generator",
+      "sourceUrl": "https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j18-generated-creative-v1/manifest.json",
+      "upstreamAssetSha256": "8cb8797744ca2e1b925643faa4adfe3716ae732ffbb2478babecb6b0e99e9c7c",
+      "upstreamFileSha256s": [
+        "b28dffd33aba358345b1fdbb932bb1b283470f7e37224a79194ef23ae5fa5ff0",
+        "a7b588e9b58f0237b98b1f856642f2ec5f844ade63f9d6bd59a63d3db62dba0d"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j18-generated-creative-v1/LICENSE.txt",
+      "verificationEvidenceSha256": "0643dec2ca523ec17043cdde584aebec4a90d3b842959dfb61a4e2b9adb26510",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j18-generated-creative-v1/manifest.json",
+      "preparationManifestSha256": "8cb8797744ca2e1b925643faa4adfe3716ae732ffbb2478babecb6b0e99e9c7c"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "media.project.source-asset.attach",
+        "media.recording.render"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "media-verified-generated-j18-narration-v1",
+      "requiresHumanConsent": false,
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "8a498be225f2e634f800f15fabcbb62773099a31617d5cd2f17dfa6dab0f1662",
+      "publisher": "Ghatana Media",
+      "requiredAttribution": "Synthetic narration uses hexgrad/Kokoro-82M stock voice af_heart, Apache-2.0. No human performance or voice cloning is claimed.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Ghatana Media development generator",
+      "sourceUrl": "https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j18-generated-creative-v1/manifest.json",
+      "upstreamAssetSha256": "8cb8797744ca2e1b925643faa4adfe3716ae732ffbb2478babecb6b0e99e9c7c",
+      "upstreamFileSha256s": [
+        "b28dffd33aba358345b1fdbb932bb1b283470f7e37224a79194ef23ae5fa5ff0",
+        "a7b588e9b58f0237b98b1f856642f2ec5f844ade63f9d6bd59a63d3db62dba0d"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j18-generated-creative-v1/LICENSE.txt",
+      "verificationEvidenceSha256": "0643dec2ca523ec17043cdde584aebec4a90d3b842959dfb61a4e2b9adb26510",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j18-generated-creative-v1/manifest.json",
+      "preparationManifestSha256": "8cb8797744ca2e1b925643faa4adfe3716ae732ffbb2478babecb6b0e99e9c7c"
     }
   ],
   "schemaVersion": 2

@@ -1,6 +1,6 @@
-The original programmatic credit graphic and original narration text are dedicated
-to the public domain under CC0 1.0 Universal to the extent the project contributors
-hold rights in them.
+The original programmatic credit graphic, original narration text and generated
+narration output are dedicated to the public domain under CC0 1.0 Universal to the
+extent the project contributors hold rights in them.
 
 https://creativecommons.org/publicdomain/zero/1.0/
 

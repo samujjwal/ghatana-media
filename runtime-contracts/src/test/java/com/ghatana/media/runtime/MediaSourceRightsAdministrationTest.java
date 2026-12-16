@@ -10,6 +10,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MediaSourceRightsAdministrationTest {
+    @Test
+    void spatialLicenseMapsOnlyTheExactOperationAndPurpose() {
+        assertThat(MediaSourceRightsAdministration.licensedSourceUsePairs(Set.of(
+                MediaSourceAuthorizationContracts.SPATIAL_EXPORT_PURPOSE)))
+                .containsExactly(new MediaSourceRightsAdministration.OperationPurposePair(
+                        MediaSourceAuthorizationContracts.SPATIAL_EXPORT_OPERATION,
+                        MediaSourceAuthorizationContracts.SPATIAL_EXPORT_PURPOSE));
+        assertThat(MediaSourceRightsAdministration.licensedSourceUsePairs(Set.of("unrelated"))).isEmpty();
+    }
+
     private static final String DIGEST = "a".repeat(64);
     private static final String VERSION_ID = "av1_source_rights_test_version";
 

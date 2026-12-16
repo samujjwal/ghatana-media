@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.production.rendering.BoundedProcessRunner;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
@@ -125,7 +126,7 @@ final class MediaDevSpatialRuntime {
                     Map.of("path", "declaration.stereoMode", "supported", List.of("MONO")));
         }
         MediaArtifact source = video.source(tenantId, principalId, request.artifactId(), request.artifactVersionId());
-        Resolution resolution = video.admit(tenantId, source);
+        Resolution resolution = video.admit(tenantId, source, MediaSourceAuthorizationContracts.SPATIAL_EXPORT_PURPOSE);
         MediaDevVideoRuntime.requireVideo(source);
         if (source.sizeBytes() > MediaDevVideoRuntime.MAX_SOURCE_BYTES) {
             throw refused(422, "VIDEO_LIMIT_EXCEEDED", "the source exceeds the byte ceiling", Map.of());
@@ -273,7 +274,7 @@ final class MediaDevSpatialRuntime {
         if (!MediaDevVideoRuntime.sourceRef(source).equals(MediaDevVideoRuntime.sourceRef(current))) {
             throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
         }
-        return video.admit(context.tenantId(), current);
+        return video.admit(context.tenantId(), current, MediaSourceAuthorizationContracts.SPATIAL_EXPORT_PURPOSE);
     }
 
     private static void requireEquirectangularGeometry(Inspected inspected, int width, int height) {
@@ -483,7 +484,7 @@ final class MediaDevSpatialRuntime {
         MediaArtifact source = video.source(tenantId, principalId, id, version);
         requireExactLineage(export, source);
         verifiedDeclaration(export, null);
-        return video.admit(tenantId, source);
+        return video.admit(tenantId, source, MediaSourceAuthorizationContracts.SPATIAL_EXPORT_PURPOSE);
     }
 
     static void requireExactLineage(MediaArtifact export, MediaArtifact source) {

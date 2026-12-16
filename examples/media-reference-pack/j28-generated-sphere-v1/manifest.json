@@ -1,0 +1,71 @@
+{
+  "schemaVersion": "ghatana.media.j28-generated-sphere.v1",
+  "origin": "ORIGINAL_PROGRAMMATIC_SPHERE",
+  "license": "CC0-1.0",
+  "thirdPartyVisualContent": "NONE",
+  "visualHumanLikeness": "NONE",
+  "generatorSha256": "7b5e80b229cd70458789c269235882e01d1f80ae7f28f7a8f82f05ad6453bb77",
+  "ffmpegSha256": "bdf6aabffdba7411edff8d36c389d695257fcdf823d196020176e117612862f6",
+  "output": {
+    "path": "prepared/sphere.mp4",
+    "sha256": "7dccafdfc201094f785f58109762cac571be4bf26d8e5d72dc77fc75b5f5ab1e",
+    "sizeBytes": 25484,
+    "width": 640,
+    "height": 320,
+    "frames": 20,
+    "fps": 10,
+    "projection": "EQUIRECTANGULAR",
+    "stereo": "MONO",
+    "audio": false
+  },
+  "groundTruth": {
+    "coordinateSystem": "longitude and latitude in degrees; center is 0,0; horizontal wrap at ±180",
+    "markers": [
+      {
+        "yaw": -150,
+        "pitch": 0,
+        "rgb": [
+          240,
+          35,
+          35
+        ]
+      },
+      {
+        "yaw": 0,
+        "pitch": 0,
+        "rgb": [
+          35,
+          230,
+          35
+        ]
+      },
+      {
+        "yaw": 150,
+        "pitch": 0,
+        "rgb": [
+          35,
+          35,
+          240
+        ]
+      },
+      {
+        "yaw": 0,
+        "pitch": 60,
+        "rgb": [
+          235,
+          215,
+          35
+        ]
+      },
+      {
+        "yaw": 0,
+        "pitch": -60,
+        "rgb": [
+          220,
+          35,
+          215
+        ]
+      }
+    ]
+  }
+}

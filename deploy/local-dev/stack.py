@@ -4317,7 +4317,7 @@ def _verify_installed_dispatch(state: pathlib.Path, shared: pathlib.Path) -> dic
 
 
 def _installed_owner_environment(state: pathlib.Path, env: dict[str, str], journey: str, *, prepare: bool = False) -> None:
-    if journey not in {"J06", "J10", "J11", "J23", "J26", "A6"}:
+    if journey not in {"J06", "J10", "J11", "J28", "J23", "J26", "A6"}:
         raise StackError("unknown installed journey")
     needs_di = journey in {"J06", "A6"}
     target = _load_json(state / "target.json")
@@ -4737,6 +4737,9 @@ def parser() -> argparse.ArgumentParser:
     worker.add_argument("--image", required=True)
     sub.add_parser("prepare-a6-source", help="prepare the licensed nonhuman OCR source without issuing policy")
     sub.add_parser("prepare-j06-source", help="upload and verify the licensed source without issuing consent")
+    sub.add_parser("prepare-j28-source", help="register the generated spherical source with the scoped registrar")
+    sub.add_parser("verify-j28-source", help="verify the exact spherical source and current rights")
+    sub.add_parser("verify-j28-installed", help="verify the installed spatial export and viewport")
     sub.add_parser("prepare-j11-source", help="upload the generated video-only source without issuing rights")
     sub.add_parser("verify-j11-source", help="read back the exact J-11 source and its current rights")
     j10 = sub.add_parser("verify-j10-installed", help="verify the installed licensed reference-scene journey")
@@ -4795,6 +4798,39 @@ def main(argv: list[str] | None = None) -> int:
                 verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256)
             except verify_j26.stack.StackError as error:
                 raise StackError(str(error)) from error
+        elif args.command in {"prepare-j28-source", "verify-j28-source", "verify-j28-installed"}:
+            env = os.environ.copy()
+            _installed_owner_environment(state, env, "J28", prepare=True)
+            env["MEDIA_J28_REGISTRAR_SECRET_FILE"] = str(state / "secrets/media-license-source-registrar-client-secret")
+            binding_path = state / "j28-source-binding.json"
+            owner_binding = {"principal": env["MEDIA_J28_PRINCIPAL"], "workspace": env["MEDIA_J28_WORKSPACE"],
+                             "target": _load_json(state / "target.json")["targetBindingRef"]}
+            command = ["node", "apps/media-experience-explorer/test/prepare-j28-source.mjs"]
+            if args.command == "prepare-j28-source":
+                uploaded = json.loads(_run(command + ["--upload"], cwd=MEDIA_ROOT, env=env, timeout=300).stdout)
+            else:
+                uploaded = json.loads(_read_private(binding_path, max_bytes=4096))
+                if any(uploaded.get(key) != value for key, value in owner_binding.items()):
+                    raise StackError("J-28 source binding does not match the selected owner and target")
+            for field, name in (("artifactId", "SOURCE_ID"), ("artifactVersionId", "SOURCE_VERSION")):
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", uploaded.get(field, "")):
+                    raise StackError("J-28 source returned an invalid identity")
+                env["MEDIA_J28_" + name] = uploaded[field]
+            if args.command == "prepare-j28-source":
+                _run(command + ["--register"], cwd=MEDIA_ROOT, env=env, timeout=300)
+            _run(command + ["--verify"], cwd=MEDIA_ROOT, env=env, timeout=300)
+            if args.command == "prepare-j28-source":
+                _write_private(binding_path, json.dumps({**uploaded, **owner_binding}) + "\n", 0o400)
+            if args.command == "verify-j28-installed":
+                env["MEDIA_J28_BINDING_FILE"] = str(binding_path)
+                result = _run(["node", "apps/media-experience-explorer/test/dev-installed-spatial.mjs"],
+                              cwd=MEDIA_ROOT, env=env, timeout=900)
+                binding = json.loads(result.stdout)
+                if not all(isinstance(binding.get(key), str) for key in ("exportId", "version", "sha256")):
+                    raise StackError("J-28 returned an invalid export")
+                print("J-28 exact spatial export, independent decode, orientation and replay verified.")
+            else:
+                print("J-28 exact spherical source and current rights verified.")
         elif args.command in {"prepare-j11-source", "verify-j11-source"}:
             env = os.environ.copy()
             _installed_owner_environment(state, env, "J11", prepare=args.command == "prepare-j11-source")
