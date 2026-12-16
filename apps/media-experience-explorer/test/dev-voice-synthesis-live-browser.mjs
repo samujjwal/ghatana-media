@@ -457,9 +457,44 @@ try {
   await sourceVersion.fill(first.artifact.artifactVersionId);
   await sourceVersion.press("Tab");
   assert.equal(await reopenedPage.evaluate(() => document.activeElement?.id), "voice-source-inspect");
+  const rightsPath = `/dev/v1/rights/artifacts/${encodeURIComponent(first.artifact.artifactId)}`
+    + `/versions/${encodeURIComponent(first.artifact.artifactVersionId)}/attestations`;
+  const rightsRead = () => reopenedPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === rightsPath, { timeout: 30_000 });
+  const verifyMissingConsent = async (response) => {
+    assert.equal(response.status(), 200, "the owner can inspect consent on the exact generated version");
+    const listing = await response.json();
+    assert.equal(listing.scope, "DEV_ONLY");
+    assert.equal(listing.establishesApproval, false);
+    assert.equal(listing.artifactId, first.artifact.artifactId);
+    assert.equal(listing.artifactVersionId, first.artifact.artifactVersionId);
+    assert.deepEqual(listing.attestations, [], "stock synthesis does not manufacture a consent statement");
+    const use = listing.admission.VOICE_OR_LIKENESS_USE;
+    assert.equal(use.scope, "VOICE_OR_LIKENESS_USE");
+    assert.equal(use.verdict, "DENIED");
+    assert.deepEqual(use.reasons, ["NO_ATTESTATION"]);
+    assert.deepEqual(use.attestationIds, []);
+    assert.equal(use.requiresSecondPersonConfirmation, true);
+    const denied = reopenedPage.locator('#voice-workflow-root [data-scope="VOICE_OR_LIKENESS_USE"][data-verdict="DENIED"]');
+    await denied.waitFor({ timeout: 15_000 });
+    assert.match(await denied.innerText(), /NO_ATTESTATION/u);
+    const notice = reopenedPage.locator('#voice-workflow-root [role="status"][aria-busy="false"]')
+      .filter({ hasText: "No rights statement exists for this exact version" });
+    await notice.waitFor({ timeout: 15_000 });
+    assert.equal(await notice.getAttribute("aria-live"), "polite");
+    assert.ok(await reopenedPage.getByRole("button", { name: "Record my statement" }).isDisabled());
+    assert.equal(await reopenedPage.getByRole("button", { name: /^(Confirm|Revoke) statement /u }).count(), 0);
+  };
+  const firstRightsRead = rightsRead();
   await reopenedPage.keyboard.press("Enter");
   const rightsHeading = reopenedPage.getByRole("heading", { name: "Source rights and voice consent" });
   await rightsHeading.waitFor({ timeout: 15_000 });
+  await verifyMissingConsent(await firstRightsRead);
+  const reread = reopenedPage.getByRole("button", { name: "Re-read statements" });
+  const refreshedRights = rightsRead();
+  await reread.press("Enter");
+  await verifyMissingConsent(await refreshedRights);
+  assert.deepEqual(reopenedWrites, [], "consent inspection and recheck make no declaration, grant or voice request");
   assert.ok(await reopenedPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
     "the rights panel must fit a 320px viewport");
   await sourceVersion.fill("different-version");
