@@ -17,6 +17,14 @@ import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.RegisterRequest;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Attestation;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationOrigin;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.DerivedLicenseParent;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.DerivedLicenseProvenance;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Revocation;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.StatementKind;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseProvenance;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.output.MigrateResult;
 import org.junit.jupiter.api.Test;
@@ -112,6 +120,88 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
             assertThat(revalidated.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
             assertThat(revalidated.evidence()).isEqualTo(evidence);
         }
+    }
+
+    @Test
+    void derivedSourceRequiresExactOwnedArtifactAndCurrentNonhumanParents() throws Exception {
+        try (Fixture fixture = openFixture(); var rights = new PostgresqlMediaRightsAttestationStore()) {
+            String tenant = "tenant-derived", principal = "owner-derived", workspace = "workspace-derived";
+            String registrarId = "oidc:derived-registrar", parentId = "att-license-" + "b".repeat(64);
+            String derivedId = "att-derived-license-" + "c".repeat(64), outputDigest = "d".repeat(64);
+            String outputVersion = "av1_derived_output_test", outputArtifact = "derived-output";
+            Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS), expiry = now.plusSeconds(3600);
+            Set<String> purposes = Set.of(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE,
+                    MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE);
+            var registrar = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(tenant, registrarId, now,
+                    com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.OIDC_VERIFIED);
+            var license = new VerifiedLicenseProvenance("catalog-derived", "v1", principal, workspace,
+                    "publisher-owner", "publisher", "CC0-1.0", "1.0", "https://example.org/source", "b".repeat(64),
+                    Set.of("c".repeat(64)), "", DIGEST, "test/license", "d".repeat(64), "", "", "", purposes);
+            var pairs = MediaSourceRightsAdministration.licensedSourceUsePairs(purposes);
+            Set<String> operations = pairs.stream().map(OperationPurposePair::operation)
+                    .collect(java.util.stream.Collectors.toUnmodifiableSet());
+            var parentRequest = new RegisterRequest(tenant, principal, "parent-output", versionId(DIGEST), DIGEST,
+                    license.sourceOwner(), MediaSourceAuthorizationContracts.SourceKind.LICENSED_NONHUMAN,
+                    MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT, "",
+                    operations, purposes, pairs, Set.of("local"), Set.of(ProviderDataRetention.NONE),
+                    "source-clock:not-applicable:license:" + parentId, "verified-license:" + parentId, expiry,
+                    "parent-registration", workspace, parentId);
+            fixture.administration().registerLicensed(parentRequest, parentId, license, registrar);
+            rights.append(new Attestation(tenant, parentId, "parent-output", versionId(DIGEST), DIGEST, registrarId,
+                    now, StatementKind.MEDIA_RIGHTS, Set.of(Scope.PROCESSING), "CC0", "", "", expiry,
+                    AttestationOrigin.VERIFIED_LICENSE, license));
+            var parent = new DerivedLicenseParent(parentId, "parent-output", versionId(DIGEST), DIGEST, expiry, license);
+            String parametersSha = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+            var provenance = new DerivedLicenseProvenance(outputDigest, List.of(parent),
+                    MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE, "test-profile", "test-engine", "1",
+                    "{}", "sha256:" + parametersSha, parametersSha, "", purposes);
+            rights.append(new Attestation(tenant, derivedId, outputArtifact, outputVersion, outputDigest, registrarId,
+                    now, StatementKind.MEDIA_RIGHTS, Set.of(Scope.PROCESSING), "derived", "", "", expiry,
+                    AttestationOrigin.DERIVED_LICENSE, null, provenance));
+            try (Connection connection = fixture.state().connection(); PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO media_artifacts (tenant_id,artifact_id,principal_id,file_name,content_type,size_bytes,"
+                            + "version_id,sha256,object_reference,classification,created_at,expires_at,metadata_json,scan_status,workspace_id)"
+                            + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                insert.setString(1, tenant); insert.setString(2, outputArtifact); insert.setString(3, principal);
+                insert.setString(4, "derived.mp4"); insert.setString(5, "video/mp4"); insert.setLong(6, 128);
+                insert.setString(7, outputVersion); insert.setString(8, outputDigest); insert.setString(9, "s3://bucket/derived");
+                insert.setString(10, "INTERNAL"); insert.setLong(11, now.toEpochMilli()); insert.setLong(12, expiry.toEpochMilli());
+                insert.setString(13, "{}"); insert.setString(14, "CLEAN"); insert.setString(15, workspace);
+                insert.executeUpdate();
+            }
+            var outputRequest = derivedSourceRequest(tenant, principal, workspace, outputArtifact, outputVersion,
+                    outputDigest, derivedId, operations, purposes, pairs, expiry);
+            var wrongOwner = derivedSourceRequest(tenant, "another-owner", workspace, outputArtifact, outputVersion,
+                    outputDigest, derivedId, operations, purposes, pairs, expiry);
+            assertThatThrownBy(() -> fixture.administration().registerDerivedLicensed(wrongOwner, registrar))
+                    .isInstanceOf(SecurityException.class);
+            var registered = fixture.administration().registerDerivedLicensed(outputRequest, registrar);
+            assertThat(registered.sourceOwnerId()).isEqualTo(MediaSourceRightsAdministration.derivedSourceOwner(derivedId));
+            assertThat(fixture.administration().registerDerivedLicensed(outputRequest, registrar)).isEqualTo(registered);
+            var context = new MediaSourceAuthorizationContracts.ProjectReferenceBinding(workspace, workspace,
+                    "project-derived", "revision-v1", "revision-v1", "timeline-main", "timeline-v1");
+            var use = new MediaSourceAuthorizationContracts.Request(tenant, principal, outputArtifact,
+                    new ArtifactVersion("sha256:" + outputDigest), outputDigest,
+                    MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION, MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE,
+                    "", "", ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, outputVersion,
+                    MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE, context);
+            var owner = authenticated(tenant, principal);
+            assertThat(fixture.authority().resolve(use, owner).status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            rights.revoke(tenant, parentId, new Revocation(registrarId, Instant.now(), "test parent revoked"));
+            assertThat(fixture.authority().resolve(use, owner).status()).isNotEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            assertThatThrownBy(() -> fixture.administration().registerDerivedLicensed(outputRequest, registrar))
+                    .isInstanceOf(SecurityException.class);
+        }
+    }
+
+    private static RegisterRequest derivedSourceRequest(String tenant, String principal, String workspace,
+            String artifact, String version, String digest, String id, Set<String> operations, Set<String> purposes,
+            Set<OperationPurposePair> pairs, Instant expiry) {
+        return new RegisterRequest(tenant, principal, artifact, version, digest,
+                MediaSourceRightsAdministration.derivedSourceOwner(id), MediaSourceAuthorizationContracts.SourceKind.LICENSED_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT, "", operations,
+                purposes, pairs, Set.of("local"), Set.of(ProviderDataRetention.NONE), "source-clock:not-applicable:license:" + id,
+                "derived-license:" + id, expiry, "derived-registration", workspace, id);
     }
 
     @Test
