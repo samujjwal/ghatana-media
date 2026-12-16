@@ -318,11 +318,12 @@ export class OfflineTimelineDrafts {
     const editId = `draft-${newId()}`;
     await this.guard(() => this.queue.enqueue<TimelineDraftPayload>({
       ...this.editScope, editId, idempotencyKey: requestId, expectedVersion: review.headRevisionId,
-      payload: { requestId, timelineId: draft.timelineId, edits: draft.edits, capturedAt: draft.capturedAt },
+      payload: { requestId, timelineId: draft.timelineId, edits: draft.edits, capturedAt: draft.capturedAt,
+        ...(draft.sources ? { sources: draft.sources } : {}) },
     }));
     await this.store.remove(this.editScope, draft.editId);
     return { editId, requestId, timelineId: draft.timelineId, edits: draft.edits, baseRevisionId: review.headRevisionId,
-      capturedAt: draft.capturedAt, state: "PENDING" };
+      capturedAt: draft.capturedAt, state: "PENDING", ...(draft.sources ? { sources: draft.sources } : {}) };
   }
 
   /** "Take theirs": the user explicitly gives up this draft. */

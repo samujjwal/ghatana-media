@@ -677,4 +677,34 @@ describe("source-bound offline clips", () => {
     expect((await drafts.list())[0]?.sources).toEqual([source]);
     await drafts.close();
   });
+
+  it("preserves exact source metadata when rebasing a stale pending clip", async () => {
+    const f = fixture();
+    let head = "rev-1";
+    let current = source;
+    const port = { ...f.port, getProject: vi.fn(async () => {
+      const result = read(head);
+      return { ...result, project: { ...result.project, ownerPrincipalId: scope.principalId } };
+    }), getProjectSourceArtifact: vi.fn(async () => current) };
+    const db = new IDBFactory();
+    const drafts = await open(db, port, f.newId);
+    const saved = await drafts.capture({ timelineId: "main", edits, baseRevisionId: head, sources: [source] });
+    head = "rev-2";
+    const review = await drafts.review(saved.editId);
+    expect(review.stale).toBe(true);
+    const rebased = await drafts.rebase(review);
+    expect(rebased.sources).toEqual([source]);
+    expect(port.editTimeline).not.toHaveBeenCalled();
+    await drafts.close();
+    const reopened = await open(db, port, f.newId);
+    expect((await reopened.list())[0]).toMatchObject({ requestId: rebased.requestId, sources: [source] });
+    current = { ...source, sha256: "b".repeat(64) };
+    expect((await reopened.replay(await reopened.review(rebased.editId))).kind).toBe("RETRYABLE");
+    expect(port.editTimeline).not.toHaveBeenCalled();
+    current = source;
+    expect((await reopened.replay(await reopened.review(rebased.editId))).kind).toBe("APPLIED");
+    expect(port.editTimeline).toHaveBeenCalledExactlyOnceWith("project-a", "main",
+      { expectedHeadRevisionId: "rev-2", edits, requestId: rebased.requestId });
+    await reopened.close();
+  });
 });
