@@ -13,7 +13,8 @@ export async function signIn(owner) {
     client_id: client, redirect_uri: redirect, response_type: 'code', scope: 'openid', state,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
   });
-  const browser = await chromium.launch({ headless: true });
+  const executablePath = process.env.MEDIA_DEV_CHROMIUM_EXECUTABLE;
+  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   try {
     const page = await browser.newPage({ serviceWorkers: 'block' });
     let callback;

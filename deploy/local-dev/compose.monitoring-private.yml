@@ -1,0 +1,43 @@
+# Overlay for a separate, isolated DEV monitoring project. No public receiver or alert API.
+services:
+  alertmanager:
+    user: "${MEDIA_ALERT_RECEIVER_USER:?private receiver owner required}"
+    ports: !reset []
+    volumes:
+      - ./alertmanager-private.yml:/etc/alertmanager/media.yml:ro
+      - type: bind
+        source: ${MEDIA_ALERT_RECEIPT_DIR:?private receiver directory required}/token
+        target: /run/alerts/token
+        read_only: true
+        bind: {create_host_path: false}
+  private-alert-receiver:
+    image: python@sha256:bab1b7ef4b450c81002278d035eff85ebe394ae94df904f7a3ba14f7e16e487b
+    pull_policy: never
+    user: "${MEDIA_ALERT_RECEIVER_USER:?private receiver owner required}"
+    command: [python, /opt/receiver.py, --directory, /data, --token-file, /run/alerts/token]
+    volumes:
+      - ./private-alert-receiver.py:/opt/receiver.py:ro
+      - type: bind
+        source: ${MEDIA_ALERT_RECEIPT_DIR:?}/data
+        target: /data
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${MEDIA_ALERT_RECEIPT_DIR:?}/token
+        target: /run/alerts/token
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [monitor]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 32
+    healthcheck:
+      test: [CMD, python, -c, "import socket; socket.create_connection(('127.0.0.1',8080),2).close()"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+networks:
+  monitor:
+    internal: true
