@@ -86,6 +86,7 @@ class MediaDevTranslatedDubbedVideoIT {
     void protectedRecorderOciPreflight() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeTrue(MediaDevJ16OciFixture.enabled());
         MediaDevJ16OciFixture.prove();
+        MediaDevJ16OciFixture.proveSpeech(Path.of(System.getenv("MEDIA_DEV_LICENSE_EVIDENCE_ROOT")), modelRoot());
     }
 
     @Test
@@ -460,8 +461,8 @@ class MediaDevTranslatedDubbedVideoIT {
                     "timelineId", "timeline-main", "width", 320, "height", 180,
                     "framesPerSecond", 10, "format", "mp4");
             HttpResponse<String> renderBlocked = live.owner("POST", renderPath, renderRequest);
-            assertThat(renderBlocked.statusCode()).as(renderBlocked.body()).isEqualTo(503);
-            assertThat(renderBlocked.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE", "UNAVAILABLE");
+            assertThat(renderBlocked.statusCode()).as(renderBlocked.body()).isEqualTo(403);
+            assertThat(renderBlocked.body()).contains("SOURCE_USE_NOT_AUTHORIZED", "DENIED");
             assertThat(live.rows("renderSchema")).as("blocked project render registered no output")
                     .isEqualTo(renderRowsBefore);
             List<MediaDevJ16ProjectRenderFixture.Source> renderSources = new ArrayList<>();

@@ -49,8 +49,59 @@ final class MediaDevJ16OciFixture {
 
     public static final class Probe {
         public static void main(String[] args) throws Exception {
+            if (args.length > 0 && args[0].equals("speech")) {
+                var provider = com.ghatana.tts.local.LocalKokoroTtsProvider.fromEnvironment(System.getenv());
+                if (!provider.ready()) {
+                    var install = provider.install();
+                    String python = System.getenv("MEDIA_KOKORO_PYTHON");
+                    String script = System.getenv("MEDIA_KOKORO_SCRIPT");
+                    throw new IllegalStateException("Kokoro unavailable: " + install.state() + " " + install.detail()
+                            + "; pythonExecutable=" + (python != null && Files.isExecutable(Path.of(python)))
+                            + "; scriptRegular=" + (script != null && Files.isRegularFile(Path.of(script))));
+                }
+                Process g2p = new ProcessBuilder(System.getenv("MEDIA_KOKORO_PYTHON"), "-I", "-c",
+                        "from misaki import espeak; espeak.EspeakG2P(language='es')")
+                        .redirectErrorStream(true).start();
+                if (!g2p.waitFor(30, TimeUnit.SECONDS)) {
+                    g2p.destroyForcibly();
+                    throw new IOException("Spanish phonemizer preflight timed out");
+                }
+                if (g2p.exitValue() != 0) throw new IOException("Spanish phonemizer preflight failed: "
+                        + new String(g2p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                return;
+            }
             ProtectedRecorderToolchain.prove(Path.of(ENCODER), Path.of(PROBE),
                     System.getenv("J16_ENCODER_PIN"), System.getenv("J16_PROBE_PIN"));
+        }
+    }
+
+    /** Verifies the installed speech provider in the same read-only mounts before running model inference. */
+    static void proveSpeech(Path repo, Path models) throws Exception {
+        Path services = Files.createTempDirectory(repo.resolve("integration-tests/build"), "j16-speech-probe-");
+        Path log = services.resolve("probe.log");
+        Path unused = services.resolve("unused");
+        Files.writeString(unused, "unused");
+        try {
+            var env = new java.util.HashMap<>(MediaDevVoiceJourneySupport.kokoroEnvironment(models));
+            env.put("MEDIA_KOKORO_WORKER", "true");
+            env.put("MEDIA_DEV_LICENSE_EVIDENCE_ROOT", repo.toString());
+            env.put("MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_SECRET_FILE", unused.toString());
+            env.put("MEDIA_DEV_RENDER_FFMPEG", System.getenv("MEDIA_DEV_RENDER_FFMPEG"));
+            env.put("MEDIA_DEV_RENDER_FFPROBE", System.getenv("MEDIA_DEV_RENDER_FFPROBE"));
+            String tests = Path.of(MediaDevJ16OciFixture.class.getProtectionDomain().getCodeSource()
+                    .getLocation().toURI()).toString();
+            String cp = tests + java.io.File.pathSeparator + System.getProperty("media.child.classpath", "");
+            Process p = start("media-j16-speech-probe-" + java.util.UUID.randomUUID(), cp, env, services, log,
+                    Probe.class.getName(), "speech");
+            if (!p.waitFor(60, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                throw new IOException("J16 OCI speech preflight timed out");
+            }
+            if (p.exitValue() != 0) throw new IOException("J16 OCI speech preflight failed: " + Files.readString(log));
+        } finally {
+            Files.deleteIfExists(log);
+            Files.deleteIfExists(unused);
+            Files.deleteIfExists(services);
         }
     }
 
@@ -63,11 +114,20 @@ final class MediaDevJ16OciFixture {
     }
 
     static Process start(String name, String cp, Map<String, String> env, Path services, Path log) throws Exception {
+        return start(name, cp, env, services, log, "com.ghatana.media.launcher.MediaLauncher");
+    }
+
+    private static Process start(String name, String cp, Map<String, String> env, Path services, Path log,
+                                 String mainClass, String... args) throws Exception {
         validate();
         Path repo = Path.of(env.get("MEDIA_DEV_LICENSE_EVIDENCE_ROOT")).toAbsolutePath().normalize();
         Path models = Path.of(env.get("MEDIA_LOCAL_MODEL_ROOT")).toAbsolutePath().normalize();
-        Path python = Path.of(env.get("MEDIA_KOKORO_PYTHON")).toRealPath().getParent().getParent();
-        // The venv's interpreter may be a symlink into the separately installed Python runtime.
+        Path interpreter = Path.of(env.get("MEDIA_KOKORO_PYTHON")).toAbsolutePath().normalize();
+        // Preserve the symlink target's spelling when mounting. UV may use an unversioned
+        // directory alias, whose absolute path must also exist inside the container.
+        Path target = Files.isSymbolicLink(interpreter)
+                ? interpreter.getParent().resolve(Files.readSymbolicLink(interpreter)).normalize() : interpreter;
+        Path python = target.getParent().getParent();
         var command = base("host");
         command.addAll(List.of("--name", name, "--workdir", repo.toString()));
         var roots = new ArrayList<>(List.of(repo, models.resolve("models"), models.resolve("runtimes/kokoro-venv"),
@@ -77,8 +137,8 @@ final class MediaDevJ16OciFixture {
         mountClasspath(command, cp, roots);
         mount(command, Path.of("/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"), "/lib64/ld-linux-x86-64.so.2");
         for (String key : env.keySet()) command.addAll(List.of("--env", key));
-        command.addAll(List.of("--entrypoint", "/opt/java/openjdk/bin/java", IMAGE, "-Xmx2g", "-cp", cp,
-                "com.ghatana.media.launcher.MediaLauncher"));
+        command.addAll(List.of("--entrypoint", "/opt/java/openjdk/bin/java", IMAGE, "-Xmx2g", "-cp", cp, mainClass));
+        command.addAll(List.of(args));
         var builder = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
         builder.environment().putAll(env);
         return builder.start();
@@ -88,8 +148,9 @@ final class MediaDevJ16OciFixture {
         long uid = ((Number) Files.getAttribute(Path.of(System.getProperty("user.home")), "unix:uid")).longValue();
         long gid = ((Number) Files.getAttribute(Path.of(System.getProperty("user.home")), "unix:gid")).longValue();
         if (uid == 0) throw new IllegalStateException("J16 OCI proof requires a non-root test user");
+        // The Spanish phonemizer loads a private copy of libespeak-ng from its temporary directory.
         return new ArrayList<>(List.of("docker", "run", "--rm", "--pull=never", "--network", network,
-                "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=2g", "--cap-drop=ALL",
+                "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g", "--cap-drop=ALL",
                 "--security-opt=no-new-privileges", "--user", uid + ":" + gid));
     }
 
