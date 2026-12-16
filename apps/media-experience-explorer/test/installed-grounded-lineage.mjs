@@ -14,8 +14,8 @@ export function groundedRequestId(bbb, source, excerpts = false, reuse = null, c
       source.artifactId, source.artifactVersionId, source.sha256,
       reuse.artifactId, reuse.artifactVersionId, reuse.sha256,
     ])).digest('hex');
-    // Spatial OCR lines change the selected evidence. Preserve the earlier immutable result.
-    return (contract === 'speech-guided-excerpts-v1' ? 'j06-speech-guided-lines-v2-'
+    // Verbatim frame sentences change selection. Preserve the earlier immutable result.
+    return (contract === 'speech-guided-excerpts-v1' ? 'j06-speech-guided-sentences-v3-'
       : contract ? 'j06-reuse-corroborated-v2-' : 'j06-reuse-excerpts-v1-') + digest;
   }
   const digest = createHash('sha256')
