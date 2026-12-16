@@ -4931,6 +4931,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 // uncertain dispatch marker cannot be converted to a no-effect result.
                 return markRenderPreDispatchNoEffect(current, attempt, lease, preDispatchRightsFailure);
             }
+            String preDispatchInputFailure = !renderEncoderDispatched.get()
+                    ? canonicalRenderPreDispatchInputFailure(ambiguous) : null;
+            if (preDispatchInputFailure != null) {
+                return markRenderPreDispatchNoEffect(current, attempt, lease, preDispatchInputFailure);
+            }
             return markRenderOutcomeUnknown(current, attempt, lease, ambiguous);
         } finally {
             jobStore.release(lease);
@@ -4954,6 +4959,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
              current = current.getCause()) {
             if (current instanceof MediaDevSpeechRuntime.SpeechRefusedException refused
                     && Set.of("RIGHTS_DECISION_DENIED", "RIGHTS_AUTHORITY_UNAVAILABLE", "RIGHTS_DECISION_STALE")
+                            .contains(refused.code())) {
+                return refused.code();
+            }
+        }
+        return null;
+    }
+
+    static String canonicalRenderPreDispatchInputFailure(Throwable failure) {
+        for (Throwable current = failure; current != null && current.getCause() != current;
+             current = current.getCause()) {
+            if (current instanceof MediaDevSpeechRuntime.SpeechRefusedException refused
+                    && Set.of("SOURCE_NOT_DECODABLE", "TRIM_OUT_OF_RANGE", "RENDER_LIMIT_EXCEEDED")
                             .contains(refused.code())) {
                 return refused.code();
             }
