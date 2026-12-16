@@ -3230,7 +3230,8 @@ def _frame_worker(state: pathlib.Path, image: str) -> None:
                       "com.ghatana.audio.video.vision.video.DevFrameExtractionHost"], env)
 
 
-def _grounded_model_root(state: pathlib.Path, env: dict[str, str]) -> pathlib.Path | None:
+def _grounded_model_root(state: pathlib.Path, env: dict[str, str], *,
+                         provision: bool = True) -> pathlib.Path | None:
     enabled = env.get("MEDIA_DEV_GROUNDED_MODELS_ENABLED", "false")
     if enabled == "false":
         return None
@@ -3263,11 +3264,14 @@ def _grounded_model_root(state: pathlib.Path, env: dict[str, str]) -> pathlib.Pa
             raise StackError("the installed Whisper ABI needs its Linux x86_64 runtime libraries")
     if not pathlib.Path("/lib64/ld-linux-x86-64.so.2").is_file():
         raise StackError("the installed Whisper ABI needs its glibc loader")
-    _frame_socket(state)
+    if provision:
+        _frame_socket(state)
     secret = state / "secrets/vision-token"
     if secret.parent.is_symlink():
         raise StackError("unsafe vision token directory")
     if not secret.exists():
+        if not provision:
+            raise StackError("existing target vision token required")
         _write_private(secret, secrets.token_hex(32), exclusive=True)
     if secret.stat().st_uid != os.getuid() or not re.fullmatch(rb"[0-9a-f]{64}", _read_private(secret, max_bytes=64)):
         raise StackError("invalid target vision token")
@@ -3280,6 +3284,10 @@ def _start_grounded_sidecar(compose: list[str], env: dict[str, str]) -> None:
          env=env, timeout=30)
     _run(compose + ["up", "--no-deps", "--wait", "--wait-timeout", "100", "vision-sidecar"],
          env=env, timeout=120)
+    _verified_grounded_sidecar(compose, env)
+
+
+def _verified_grounded_sidecar(compose: list[str], env: dict[str, str]) -> str:
     container = _run(compose + ["ps", "--quiet", "vision-sidecar"], env=env, timeout=20).stdout.decode().strip()
     if not re.fullmatch(r"[0-9a-f]{12,64}", container):
         raise StackError("expected exactly one grounded vision container")
@@ -3287,6 +3295,47 @@ def _start_grounded_sidecar(compose: list[str], env: dict[str, str]) -> None:
                    "{{.Image}} {{.State.Health.Status}}", container], timeout=20).stdout.decode().split()
     if actual != [env["GROUNDED_IMAGE"], "healthy"]:
         raise StackError("grounded vision container failed image or health verification")
+    return container
+
+
+# Runs in the verified container. HTTPConnection never follows redirects or environment
+# proxies, and neither the bearer nor model content crosses the docker exec boundary.
+_WARM_QWEN_CLIENT = b"""
+import http.client, json, pathlib
+token = pathlib.Path("/run/secrets/vision-token").read_text().strip()
+connection = http.client.HTTPConnection("127.0.0.1", 18637, timeout=600)
+try:
+    connection.request("POST", "/v1/warmup/qwen", body=b"", headers={"Authorization": "Bearer " + token})
+    response = connection.getresponse()
+    if response.status == 409:
+        raise SystemExit(9)
+    if response.status != 200:
+        raise SystemExit(1)
+    data = response.read(1025)
+    if len(data) > 1024 or json.loads(data).get("qwenLoaded") is not True:
+        raise SystemExit(1)
+finally:
+    connection.close()
+"""
+
+
+def _warm_qwen(state: pathlib.Path, shared_root: pathlib.Path) -> None:
+    root = _grounded_model_root(state, _env_values(state), provision=False)
+    if root is None:
+        raise StackError("warm-qwen requires the enabled grounded model profile")
+    project = _load_json(state / "target.json")["composeProject"]
+    env = _compose_process_environment()
+    env.update(GROUNDED_ROOT=str(root), GROUNDED_IMAGE=_di_image_id(project))
+    compose = _compose_args(state, shared_root)
+    compose.extend(["-f", str(COMPOSE_FILE.with_name("compose.grounded-models.yml"))])
+    container = _verified_grounded_sidecar(compose, env)
+    result = _run(["docker", "exec", "-i", container, "/usr/local/bin/python", "-B", "-"],
+                  input_bytes=_WARM_QWEN_CLIENT, timeout=600, check=False)
+    if result.returncode == 9:
+        raise StackError("vision engine busy; no warm-up was queued")
+    if result.returncode:
+        raise StackError("Qwen warm-up could not be confirmed")
+    print("Qwen loaded in the selected CPU sidecar; no inference requested")
 
 
 def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
@@ -4477,6 +4526,9 @@ def parser() -> argparse.ArgumentParser:
     worker.add_argument("--image", required=True)
     sub.add_parser("prepare-a6-source", help="prepare the licensed nonhuman OCR source without issuing policy")
     sub.add_parser("prepare-j06-source", help="upload and verify the licensed source without issuing consent")
+    warm = sub.add_parser("warm-qwen", help="load Qwen in the running DEV CPU sidecar without inference")
+    warm.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
+    warm.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
     sub.add_parser("restart-j06-media", help="restart only the launcher pinned by the installed J-06 check")
     down = sub.add_parser("down", help="stop local containers without removing persistent volumes")
     down.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
@@ -4492,6 +4544,10 @@ def main(argv: list[str] | None = None) -> int:
     state = args.state_dir.expanduser().absolute()
     shared_root = args.shared_root.expanduser().absolute()
     try:
+        if args.command == "warm-qwen":
+            _check_execution_target(state, shared_root)
+            _warm_qwen(state, shared_root)
+            return 0
         if args.command in {"frame-worker", "monitor", "up", "owner", "lifecycle-subscriber", "down", "restart-j06-media", "status"}:
             _check_execution_target(state, shared_root, pin=args.command != "status")
         elif args.command == "test" and (args.selector in LICENSED_SOURCE_TEST_SELECTORS

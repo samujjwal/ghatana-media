@@ -173,6 +173,55 @@ class VisionSidecarCancellationTest(unittest.TestCase):
         connection.close()
         return result
 
+    def test_warm_qwen_is_explicit_authenticated_cpu_only_and_source_free(self):
+        path = "/v1/warmup/qwen"
+        with patch.object(self.engines, "load_qwen", create=True) as load:
+            self.assertEqual(self.request("GET", "/v1/health").status, 200)
+            self.assertEqual(self.request("GET", path).status, 404)
+            self.assertEqual(self.request("POST", path, token="wrong").status, 401)
+            self.assertEqual(self.request("POST", path, self.analyze_body()).status, 400)
+            self.assertEqual(self.request("POST", path + "?options=1").status, 404)
+            self.engines.device = "cuda:0"
+            self.assertEqual(self.request("POST", path).status, 404)
+            load.assert_not_called()
+
+    def test_warm_qwen_is_single_flight_and_does_not_block_health(self):
+        path = "/v1/warmup/qwen"
+        def load_qwen():
+            self.engines.entered.set()
+            self.engines.allow_return.wait(3)
+            self.engines._qwen = object()
+
+        results = []
+        with patch.object(self.engines, "load_qwen", side_effect=load_qwen, create=True) as load:
+            worker = threading.Thread(target=lambda: results.append(self.request("POST", path)))
+            worker.start()
+            try:
+                self.assertTrue(self.engines.entered.wait(2))
+                self.assertEqual(self.request("POST", path).status, 409)
+                self.assertFalse(json.loads(self.request("GET", "/v1/health").body)["qwenLoaded"])
+            finally:
+                self.engines.allow_return.set()
+                worker.join(timeout=3)
+            self.assertEqual(results[0].status, 200)
+            self.assertEqual(json.loads(results[0].body), {"qwenLoaded": True})
+            self.assertEqual(self.request("POST", path).status, 200)
+            self.assertTrue(json.loads(self.request("GET", "/v1/health").body)["qwenLoaded"])
+            load.assert_called_once_with()
+            self.assertEqual(self.engines.calls, 0)
+
+    def test_warm_qwen_busy_or_failed_never_reports_success_or_leaks_failure_details(self):
+        path = "/v1/warmup/qwen"
+        with patch.object(self.engines, "load_qwen", side_effect=RuntimeError("private"), create=True) as load:
+            with self.engines.lock:
+                self.assertEqual(self.request("POST", path).status, 409)
+            load.assert_not_called()
+            failure = self.request("POST", path)
+            self.assertEqual(failure.status, 503)
+            self.assertEqual(json.loads(failure.body), {"error": "MODEL_LOAD_FAILED"})
+            self.assertFalse(self.engines.lock.locked())
+            self.assertFalse(json.loads(self.request("GET", "/v1/health").body)["qwenLoaded"])
+
     @staticmethod
     def analyze_body():
         return {"imageBase64": "test-image", "tasks": ["caption"], "maxNewTokens": 1}
