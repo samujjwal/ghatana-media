@@ -84,7 +84,7 @@ def check_restore_candidate(current, candidate):
     return "METADATA_COMPATIBLE"
 
 
-def run(state, username, provider_sha256=None, speech_spool=False):
+def run(state, username, provider_sha256=None, speech_spool=False, speech_stream=False):
     env = dict(os.environ, MEDIA_J26_OWNER_USERNAME=username)
     env.setdefault("MEDIA_DEV_CHROMIUM_EXECUTABLE", "/usr/bin/google-chrome")
     stack._installed_owner_environment(state, env, "J26")
@@ -106,7 +106,7 @@ def run(state, username, provider_sha256=None, speech_spool=False):
     with contextlib.ExitStack() as cleanup:
         overlay = provider_mount(installed, provider_sha256, cleanup)
         speech_env = {}
-        if speech_spool:
+        if speech_spool or speech_stream:
             speech_mounts, speech_env = j26_speech.runtime_mounts()
             cleanup.enter_context(j26_speech.temporary_scope(state, username))
             overlay.extend(speech_mounts)
@@ -244,7 +244,8 @@ def run(state, username, provider_sha256=None, speech_spool=False):
 
         wait_for(ready)
         require(sql("SELECT count(*) FROM media_artifacts;") == "0", "nonempty artifact table")
-        script = stack.MEDIA_ROOT / "apps/media-experience-explorer/test/dev-isolated-owner-erasure.mjs"
+        script = stack.MEDIA_ROOT / "apps/media-experience-explorer/test" / (
+            "dev-isolated-speech-stream.mjs" if speech_stream else "dev-isolated-owner-erasure.mjs")
         child = subprocess.Popen(["node", str(script)], env=env, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, text=True)
         cleanup.callback(child.wait, 10)
@@ -253,13 +254,53 @@ def run(state, username, provider_sha256=None, speech_spool=False):
         def step(phase, expect, **fields):
             child.stdin.write(json.dumps(dict(phase=phase, port=port(), container=app, **fields)) + "\n")
             child.stdin.flush()
-            timeout = 240 if phase == "speech-create" else 100
+            timeout = 300 if speech_stream else (240 if phase == "speech-create" else 100)
             require(select.select([child.stdout], [], [], timeout)[0], "owner operation timed out")
             line = child.stdout.readline(2048)
             require(line, "owner operation stopped")
             reply = json.loads(line)
             require(reply["phase"] == expect, "unexpected owner operation")
             return reply
+
+        def inspect_speech(speech, prefix):
+            require(re.fullmatch(r"[0-9a-f-]{36}", speech["artifactId"])
+                    and re.fullmatch(prefix + r"[0-9a-f-]{36}", speech["requestId"])
+                    and re.fullmatch(r"[0-9a-f]{64}", speech["sha256"]), "invalid speech identity")
+            key = hashlib.sha256(("media-local\0" + env["MEDIA_J26_PRINCIPAL"] + "\0" + speech["requestId"]).encode()).hexdigest()
+            path = "/tmp/speech/" + key
+            require(docker("exec", app, "sha256sum", path + ".wav").split()[0] == speech["sha256"],
+                    "speech spool bytes differ from the registered artifact")
+            metadata = json.loads(docker("exec", app, "cat", path + ".json"))
+            require(metadata["wavSha256"] == speech["sha256"] and metadata["lineage"]["requestId"] == speech["requestId"],
+                    "speech spool metadata differs from the registered request")
+            return path
+
+        if speech_stream:
+            speech = step("fresh", "speech-created")
+            path = inspect_speech(speech, "j26-stream-")
+            row = json.loads(sql("SELECT row_to_json(a) FROM media_artifacts a;"))
+            require(row["artifact_id"] == speech["artifactId"] and row["sha256"] == speech["sha256"]
+                    and row["principal_id"] == env["MEDIA_J26_PRINCIPAL"], "speech artifact identity mismatch")
+            def object_inventory():
+                return sorted((o["Key"], o["VersionId"], o["Size"], o["ETag"]) for o in versions())
+            before = object_inventory()
+            require(before, "speech object is absent")
+            docker("restart", app)
+            wait_for(ready)
+            tested = step("speech-restarted", "speech-tested")
+            require([r["clients"] for r in tested["outcomes"]] == [1, 16, 64], "incomplete stream schedule")
+            require(json.loads(sql("SELECT row_to_json(a) FROM media_artifacts a;")) == row,
+                    "stream replay changed the registered artifact")
+            require(object_inventory() == before, "stream replay changed object versions")
+            step("speech-erase", "speech-erased")
+            docker("exec", app, "test", "!", "-e", path + ".wav")
+            docker("exec", app, "test", "!", "-e", path + ".json")
+            require(sql("SELECT count(*) FROM media_artifacts;") == "0" and not versions(),
+                    "speech artifact or object survived erasure")
+            child.stdin.close()
+            require(child.wait(10) == 0, "speech stream verification failed")
+            print("Isolated speech stream replay, restart, denial and erasure passed.", json.dumps(tested["outcomes"]), flush=True)
+            return
 
         plan = step("fresh", "planned")
         row = sql("SELECT row_to_json(a) FROM media_artifacts a;")
@@ -411,16 +452,7 @@ def run(state, username, provider_sha256=None, speech_spool=False):
                 "pre-tree-erasure restore was not blocked")
         if speech_spool:
             speech = step("speech-create", "speech-created")
-            require(re.fullmatch(r"[0-9a-f-]{36}", speech["artifactId"])
-                    and re.fullmatch(r"j26-speech-[0-9a-f-]{36}", speech["requestId"])
-                    and re.fullmatch(r"[0-9a-f]{64}", speech["sha256"]), "invalid speech identity")
-            key = hashlib.sha256(("media-local\0" + env["MEDIA_J26_PRINCIPAL"] + "\0" + speech["requestId"]).encode()).hexdigest()
-            path = "/tmp/speech/" + key
-            require(docker("exec", app, "sha256sum", path + ".wav").split()[0] == speech["sha256"],
-                    "speech spool bytes differ from the registered artifact")
-            metadata = json.loads(docker("exec", app, "cat", path + ".json"))
-            require(metadata["wavSha256"] == speech["sha256"] and metadata["lineage"]["requestId"] == speech["requestId"],
-                    "speech spool metadata differs from the registered request")
+            path = inspect_speech(speech, "j26-speech-")
             step("speech-erase", "speech-erased")
             docker("exec", app, "test", "!", "-e", path + ".wav")
             docker("exec", app, "test", "!", "-e", path + ".json")

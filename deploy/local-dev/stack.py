@@ -4763,6 +4763,8 @@ def parser() -> argparse.ArgumentParser:
     j26.add_argument("--provider-sha256", help="use only this digest of the locally built PostgreSQL provider")
     j26.add_argument("--speech-spool", action="store_true",
                      help="also verify stock Kokoro spool erasure using a temporary target-bound scope")
+    j26.add_argument("--speech-stream", action="store_true",
+                     help="verify isolated stock speech streaming, restart and bounded replay")
     worker = sub.add_parser("frame-worker", help="serve isolated exact-frame extraction for the local DEV launcher")
     worker.add_argument("--image", required=True)
     sub.add_parser("prepare-a6-source", help="prepare the licensed nonhuman OCR source without issuing policy")
@@ -4826,7 +4828,9 @@ def main(argv: list[str] | None = None) -> int:
             _check_execution_target(state, shared_root)
             import verify_j26
             try:
-                if args.speech_spool:
+                if args.speech_stream:
+                    verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256, speech_stream=True)
+                elif args.speech_spool:
                     verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256, speech_spool=True)
                 else:
                     verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256)
