@@ -212,6 +212,18 @@ class Backend:
             list(pool.map(self.verify_hold, lanes))
 
     def cancel(self, job):
+        try:
+            return self._cancel(job)
+        except Exception as error:
+            # Preserve the first failure without retaining HTTP bodies or credentials.
+            # An uncertain cancellation remains fenced by cancel_pending.
+            with self.lock:
+                if self.failure is None:
+                    self.failure = {"stage": "CANCELLATION", "type": type(error).__name__}
+            self.halted.set()
+            raise
+
+    def _cancel(self, job):
         observed = self.get_job(job)
         if observed.get("status") == "CANCELLED":
             pass

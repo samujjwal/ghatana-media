@@ -159,8 +159,11 @@ class CapacityProfileTest(unittest.TestCase):
         backend.call = lost
         with self.assertRaises(OSError):
             backend.cancel(job)
+        self.assertEqual(backend.failure, {"stage": "CANCELLATION", "type": "OSError"})
+        self.assertTrue(backend.halted.is_set())
         with self.assertRaisesRegex(RuntimeError, "do not resend"):
             backend.cancel(job)
+        self.assertEqual(backend.failure, {"stage": "CANCELLATION", "type": "OSError"})
         self.assertEqual(sum(e["state"] == "CANCEL_SUBMITTING" for e in self.journal.events), 1)
 
     def test_limits_are_effective_limits_not_requested_values(self):
