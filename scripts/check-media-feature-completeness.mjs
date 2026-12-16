@@ -9,7 +9,7 @@ export function validateFeatureMap(map, register, delivery, crosswalk, pathExist
  const eq=(a,b,msg)=>{if(a!==b)errors.push(msg+" ("+a+" vs "+b+")")};
  eq(map.surfaces.length,register.surfaces.length,"surface count");
  eq(map.journeys.length,register.journeys.length,"journey count");
- eq(crosswalk.records.length,469,"PDP0 capability leaf count");
+ eq(crosswalk.records.length,470,"PDP0 capability leaf count");
  const ownerTasks=new Set(register.tasks.map(t=>t.id));
  const open=new Set(register.tasks.filter(t=>t.state==="OPEN").map(t=>t.id));
  const refs=new Map();

@@ -29,7 +29,7 @@
     "optional": 1,
     "surfaces": 56,
     "journeys": 30,
-    "capabilityLeaves": 469,
+    "capabilityLeaves": 470,
     "capabilityFamilies": 38
   },
   "areas": [
@@ -1747,7 +1747,7 @@
     },
     {
       "familyId": "media.job",
-      "leafCount": 10,
+      "leafCount": 11,
       "openAreas": [
         "headless-media",
         "recorder-live"

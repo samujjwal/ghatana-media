@@ -15,7 +15,7 @@
     "logical": 21,
     "compositions": 7,
     "otherImplementationUnits": 11,
-    "pdp0CapabilityLeaves": 469,
+    "pdp0CapabilityLeaves": 470,
     "productJourneys": 30,
     "actualHttpRoutes": 41,
     "actualGrpcRpcs": 45,

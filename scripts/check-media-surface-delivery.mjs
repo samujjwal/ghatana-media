@@ -42,7 +42,7 @@ export function validateSurfaceDelivery(plan, register, crosswalk) {
    if(!all.has(id)||!ids.has(id))errors.push("bad surface task "+s.id+" "+id);
  const familyCounts=new Map();
  for(const leaf of crosswalk.records)familyCounts.set(leaf.familyId,(familyCounts.get(leaf.familyId)||0)+1);
- if(crosswalk.records.length!==469)errors.push("PDP0 capability denominator drift");
+ if(crosswalk.records.length!==470)errors.push("PDP0 capability denominator drift");
  const planFamilyIds=new Set(plan.capabilityFamilies.map(family=>family.familyId));
  if(planFamilyIds.size!==plan.capabilityFamilies.length)errors.push("duplicate capability family ID");
  for(const family of plan.capabilityFamilies)

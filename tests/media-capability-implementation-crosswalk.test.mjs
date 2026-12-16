@@ -17,8 +17,9 @@ const taskState = new Map(register.tasks.map((task) => [task.id, task.state]));
 
 test("checked-in crosswalk matches current source and status without changing its conservative classification", () => {
   assert.deepEqual(buildCrosswalk(root), artifact);
-  assert.equal(artifact.summary.leafCount, 469);
-  assert.equal(artifact.summary.byClassification.NOT_IMPLEMENTED, 463);
+  assert.equal(artifact.summary.leafCount, 470);
+  assert.equal(artifact.summary.byClassification.NOT_IMPLEMENTED, 464);
+  assert.equal(artifact.records.filter(row => row.id === "media.job.reconcile-outcome").length, 1);
   assert.equal(artifact.summary.byClassification.OPTIONAL_DEFERRED, 6);
   assert.equal(artifact.summary.byClassification.IMPLEMENTED ?? 0, 0);
 });

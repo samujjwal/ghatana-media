@@ -14,9 +14,9 @@
     "localEvidence": "optional per-leaf test-backed DEV_ONLY evidence; never changes classification; unknown leaves, missing tests or partial entries without gaps fail generation"
   },
   "summary": {
-    "leafCount": 469,
+    "leafCount": 470,
     "byClassification": {
-      "NOT_IMPLEMENTED": 463,
+      "NOT_IMPLEMENTED": 464,
       "OPTIONAL_DEFERRED": 6
     },
     "localEvidence": {
@@ -53,7 +53,11 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.http-operation-parity",
+        "media.dev.project-timeline-engine",
+        "media.dev.versioned-review-and-approval",
+        "media.dev.outcome-first-use-project"
       ],
       "evidenceRefs": [
         "launcher",
@@ -97,7 +101,11 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.http-operation-parity",
+        "media.dev.project-timeline-engine",
+        "media.dev.versioned-review-and-approval",
+        "media.dev.outcome-first-use-project"
       ],
       "evidenceRefs": [
         "launcher",
@@ -139,7 +147,11 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.http-operation-parity",
+        "media.dev.project-timeline-engine",
+        "media.dev.versioned-review-and-approval",
+        "media.dev.outcome-first-use-project"
       ],
       "evidenceRefs": [
         "launcher",
@@ -170,7 +182,11 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.http-operation-parity",
+        "media.dev.project-timeline-engine",
+        "media.dev.versioned-review-and-approval",
+        "media.dev.outcome-first-use-project"
       ],
       "evidenceRefs": [
         "launcher",
@@ -201,7 +217,11 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.http-operation-parity",
+        "media.dev.project-timeline-engine",
+        "media.dev.versioned-review-and-approval",
+        "media.dev.outcome-first-use-project"
       ],
       "evidenceRefs": [
         "launcher",
@@ -232,7 +252,11 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.http-operation-parity",
+        "media.dev.project-timeline-engine",
+        "media.dev.versioned-review-and-approval",
+        "media.dev.outcome-first-use-project"
       ],
       "evidenceRefs": [
         "launcher",
@@ -263,7 +287,11 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.http-operation-parity",
+        "media.dev.project-timeline-engine",
+        "media.dev.versioned-review-and-approval",
+        "media.dev.outcome-first-use-project"
       ],
       "evidenceRefs": [
         "launcher",
@@ -306,7 +334,11 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.http-operation-parity",
+        "media.dev.project-timeline-engine",
+        "media.dev.versioned-review-and-approval",
+        "media.dev.outcome-first-use-project"
       ],
       "evidenceRefs": [
         "launcher",
@@ -337,7 +369,11 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.http-operation-parity",
+        "media.dev.project-timeline-engine",
+        "media.dev.versioned-review-and-approval",
+        "media.dev.outcome-first-use-project"
       ],
       "evidenceRefs": [
         "launcher",
@@ -368,7 +404,11 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.http-operation-parity",
+        "media.dev.project-timeline-engine",
+        "media.dev.versioned-review-and-approval",
+        "media.dev.outcome-first-use-project"
       ],
       "evidenceRefs": [
         "launcher",
@@ -399,7 +439,11 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.http-operation-parity",
+        "media.dev.project-timeline-engine",
+        "media.dev.versioned-review-and-approval",
+        "media.dev.outcome-first-use-project"
       ],
       "evidenceRefs": [
         "launcher",
@@ -450,7 +494,11 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.http-operation-parity",
+        "media.dev.project-timeline-engine",
+        "media.dev.versioned-review-and-approval",
+        "media.dev.outcome-first-use-project"
       ],
       "evidenceRefs": [
         "launcher",
@@ -493,7 +541,11 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.http-operation-parity",
+        "media.dev.project-timeline-engine",
+        "media.dev.versioned-review-and-approval",
+        "media.dev.outcome-first-use-project"
       ],
       "evidenceRefs": [
         "launcher",
@@ -537,7 +589,11 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.http-operation-parity",
+        "media.dev.project-timeline-engine",
+        "media.dev.versioned-review-and-approval",
+        "media.dev.outcome-first-use-project"
       ],
       "evidenceRefs": [
         "launcher",
@@ -568,7 +624,11 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.http-operation-parity",
+        "media.dev.project-timeline-engine",
+        "media.dev.versioned-review-and-approval",
+        "media.dev.outcome-first-use-project"
       ],
       "evidenceRefs": [
         "launcher",
@@ -599,7 +659,11 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.http-operation-parity",
+        "media.dev.project-timeline-engine",
+        "media.dev.versioned-review-and-approval",
+        "media.dev.outcome-first-use-project"
       ],
       "evidenceRefs": [
         "launcher",
@@ -632,6 +696,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.capture-http-and-file-regression",
         "media.dev.browser-source-capture",
         "media.dev.desktop-source-capture",
@@ -669,6 +735,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.capture-http-and-file-regression",
         "media.dev.browser-source-capture",
         "media.dev.desktop-source-capture",
@@ -721,6 +789,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.capture-http-and-file-regression",
         "media.dev.browser-source-capture",
         "media.dev.desktop-source-capture",
@@ -768,6 +838,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.capture-http-and-file-regression",
         "media.dev.browser-source-capture",
         "media.dev.desktop-source-capture",
@@ -805,6 +877,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.capture-http-and-file-regression",
         "media.dev.browser-source-capture",
         "media.dev.desktop-source-capture",
@@ -853,6 +927,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.capture-http-and-file-regression",
         "media.dev.browser-source-capture",
         "media.dev.desktop-source-capture",
@@ -890,6 +966,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.capture-http-and-file-regression",
         "media.dev.browser-source-capture",
         "media.dev.desktop-source-capture",
@@ -927,6 +1005,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.capture-http-and-file-regression",
         "media.dev.browser-source-capture",
         "media.dev.desktop-source-capture",
@@ -978,6 +1058,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.capture-http-and-file-regression",
         "media.dev.browser-source-capture",
         "media.dev.desktop-source-capture",
@@ -1029,6 +1111,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.capture-http-and-file-regression",
         "media.dev.browser-source-capture",
         "media.dev.desktop-source-capture",
@@ -1082,6 +1166,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.capture-http-and-file-regression",
         "media.dev.browser-source-capture",
         "media.dev.desktop-source-capture",
@@ -1119,6 +1205,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.capture-http-and-file-regression",
         "media.dev.browser-source-capture",
         "media.dev.desktop-source-capture",
@@ -1156,6 +1244,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.capture-http-and-file-regression",
         "media.dev.browser-source-capture",
         "media.dev.desktop-source-capture",
@@ -1193,6 +1283,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.capture-http-and-file-regression",
         "media.dev.browser-source-capture",
         "media.dev.desktop-source-capture",
@@ -1230,6 +1322,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.capture-http-and-file-regression",
         "media.dev.browser-source-capture",
         "media.dev.desktop-source-capture",
@@ -1267,6 +1361,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-resumable-artifact-intake",
         "media.dev.capture-http-and-file-regression",
         "media.dev.browser-source-capture",
         "media.dev.desktop-source-capture",
@@ -1301,7 +1397,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-job-reconciliation",
-        "media.dev.projection-single-writer-policy"
+        "media.dev.transactional-event-outbox",
+        "media.dev.projection-single-writer-policy",
+        "media.dev.http-operation-parity"
       ],
       "evidenceRefs": [
         "launcher",
@@ -1331,7 +1429,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-job-reconciliation",
-        "media.dev.projection-single-writer-policy"
+        "media.dev.transactional-event-outbox",
+        "media.dev.projection-single-writer-policy",
+        "media.dev.http-operation-parity"
       ],
       "evidenceRefs": [
         "launcher",
@@ -1361,7 +1461,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-job-reconciliation",
-        "media.dev.projection-single-writer-policy"
+        "media.dev.transactional-event-outbox",
+        "media.dev.projection-single-writer-policy",
+        "media.dev.http-operation-parity"
       ],
       "evidenceRefs": [
         "launcher",
@@ -1391,7 +1493,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-job-reconciliation",
-        "media.dev.projection-single-writer-policy"
+        "media.dev.transactional-event-outbox",
+        "media.dev.projection-single-writer-policy",
+        "media.dev.http-operation-parity"
       ],
       "evidenceRefs": [
         "launcher",
@@ -1421,7 +1525,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-job-reconciliation",
-        "media.dev.projection-single-writer-policy"
+        "media.dev.transactional-event-outbox",
+        "media.dev.projection-single-writer-policy",
+        "media.dev.http-operation-parity"
       ],
       "evidenceRefs": [
         "launcher",
@@ -1451,7 +1557,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-job-reconciliation",
-        "media.dev.projection-single-writer-policy"
+        "media.dev.transactional-event-outbox",
+        "media.dev.projection-single-writer-policy",
+        "media.dev.http-operation-parity"
       ],
       "evidenceRefs": [
         "launcher",
@@ -1481,7 +1589,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-job-reconciliation",
-        "media.dev.projection-single-writer-policy"
+        "media.dev.transactional-event-outbox",
+        "media.dev.projection-single-writer-policy",
+        "media.dev.http-operation-parity"
       ],
       "evidenceRefs": [
         "launcher",
@@ -1511,7 +1621,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-job-reconciliation",
-        "media.dev.projection-single-writer-policy"
+        "media.dev.transactional-event-outbox",
+        "media.dev.projection-single-writer-policy",
+        "media.dev.http-operation-parity"
       ],
       "evidenceRefs": [
         "launcher",
@@ -1541,7 +1653,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-job-reconciliation",
-        "media.dev.projection-single-writer-policy"
+        "media.dev.transactional-event-outbox",
+        "media.dev.projection-single-writer-policy",
+        "media.dev.http-operation-parity"
       ],
       "evidenceRefs": [
         "launcher",
@@ -1566,7 +1680,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1591,7 +1707,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1616,7 +1734,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1641,7 +1761,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1666,7 +1788,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1691,7 +1815,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1716,7 +1842,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1741,7 +1869,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1766,7 +1896,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1791,7 +1923,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1816,7 +1950,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1841,7 +1977,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1866,7 +2004,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1891,7 +2031,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1916,7 +2058,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1941,7 +2085,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1966,7 +2112,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.grpc-operation-parity"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -1988,7 +2136,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity"
       ],
       "evidenceRefs": [
         "contracts",
@@ -2009,7 +2158,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity"
       ],
       "evidenceRefs": [
         "contracts",
@@ -2033,7 +2183,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.sdk-canonical-migration"
+        "media.dev.http-operation-parity",
+        "media.dev.sdk-canonical-migration",
+        "media.dev.structured-cli"
       ],
       "evidenceRefs": [
         "libs/audio-video-client",
@@ -2057,7 +2209,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.sdk-canonical-migration"
+        "media.dev.http-operation-parity",
+        "media.dev.sdk-canonical-migration",
+        "media.dev.structured-cli"
       ],
       "evidenceRefs": [
         "libs/audio-video-client",
@@ -2081,7 +2235,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.sdk-canonical-migration"
+        "media.dev.http-operation-parity",
+        "media.dev.sdk-canonical-migration",
+        "media.dev.structured-cli"
       ],
       "evidenceRefs": [
         "libs/audio-video-client",
@@ -2103,7 +2259,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.http-operation-parity"
       ],
       "evidenceRefs": [
         "launcher",
@@ -2127,7 +2284,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.rights-aware-cache"
       ],
       "evidenceRefs": [
         "modules/infrastructure/security",
@@ -2151,7 +2309,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.rights-aware-cache"
       ],
       "evidenceRefs": [
         "modules/infrastructure/security",
@@ -2175,7 +2334,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.rights-aware-cache"
       ],
       "evidenceRefs": [
         "modules/infrastructure/security",
@@ -2201,7 +2361,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.transactional-event-outbox"
       ],
       "evidenceRefs": [
         "adapters/ledger",
@@ -2227,7 +2388,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.transactional-event-outbox"
       ],
       "evidenceRefs": [
         "adapters/ledger",
@@ -2253,7 +2415,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.transactional-event-outbox"
       ],
       "evidenceRefs": [
         "adapters/ledger",
@@ -2279,7 +2442,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.transactional-event-outbox"
       ],
       "evidenceRefs": [
         "adapters/ledger",
@@ -2305,7 +2469,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.canonical-artifact-storage",
-        "media.dev.canonical-job-reconciliation"
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.transactional-event-outbox"
       ],
       "evidenceRefs": [
         "adapters/ledger",
@@ -3337,7 +3502,8 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.native-media-dsp",
+        "media.dev.audio-repair-and-comparison"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -3361,7 +3527,8 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.native-media-dsp",
+        "media.dev.audio-repair-and-comparison"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -3385,7 +3552,8 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.native-media-dsp",
+        "media.dev.audio-repair-and-comparison"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -3409,7 +3577,8 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.native-media-dsp",
+        "media.dev.audio-repair-and-comparison"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -3433,7 +3602,8 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.native-media-dsp",
+        "media.dev.audio-repair-and-comparison"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -3457,7 +3627,8 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.native-media-dsp",
+        "media.dev.audio-repair-and-comparison"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -3481,7 +3652,8 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.native-media-dsp",
+        "media.dev.audio-repair-and-comparison"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -3505,7 +3677,8 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.native-media-dsp",
+        "media.dev.audio-repair-and-comparison"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -3529,7 +3702,8 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.native-media-dsp",
+        "media.dev.audio-repair-and-comparison"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -3553,7 +3727,8 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.native-media-dsp",
+        "media.dev.audio-repair-and-comparison"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -3577,7 +3752,8 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.native-media-dsp",
+        "media.dev.audio-repair-and-comparison"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -3601,7 +3777,8 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.native-media-dsp",
+        "media.dev.audio-repair-and-comparison"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -3625,7 +3802,8 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.native-media-dsp",
+        "media.dev.audio-repair-and-comparison"
       ],
       "evidenceRefs": [
         "modules/audio-streaming",
@@ -3648,7 +3826,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -3670,7 +3849,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -3692,7 +3872,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -3714,7 +3895,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -3736,7 +3918,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -3758,7 +3941,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -3780,7 +3964,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -3802,7 +3987,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -3824,7 +4010,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -3846,7 +4033,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -3868,7 +4056,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -3890,7 +4079,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -3912,7 +4102,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -3934,7 +4125,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -3956,7 +4148,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -3978,7 +4171,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4000,7 +4194,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4022,7 +4217,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4044,7 +4240,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4066,7 +4263,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4088,7 +4286,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4110,7 +4309,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4132,7 +4332,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4154,7 +4355,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4176,7 +4378,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4198,7 +4401,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4220,7 +4424,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4242,7 +4447,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4264,7 +4470,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4286,7 +4493,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4308,7 +4516,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4330,7 +4539,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4352,7 +4562,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation"
       ],
       "evidenceRefs": [
         "providers"
@@ -4765,7 +4976,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation",
+        "media.dev.spatial-and-interactive-export"
       ],
       "evidenceRefs": [
         "providers"
@@ -4787,7 +5000,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation",
+        "media.dev.spatial-and-interactive-export"
       ],
       "evidenceRefs": [
         "providers"
@@ -4809,7 +5024,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation",
+        "media.dev.spatial-and-interactive-export"
       ],
       "evidenceRefs": [
         "providers"
@@ -4831,7 +5048,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation",
+        "media.dev.spatial-and-interactive-export"
       ],
       "evidenceRefs": [
         "providers"
@@ -4853,7 +5072,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation",
+        "media.dev.spatial-and-interactive-export"
       ],
       "evidenceRefs": [
         "providers"
@@ -4875,7 +5096,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation",
+        "media.dev.spatial-and-interactive-export"
       ],
       "evidenceRefs": [
         "providers"
@@ -4897,7 +5120,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation",
+        "media.dev.spatial-and-interactive-export"
       ],
       "evidenceRefs": [
         "providers"
@@ -4919,7 +5144,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation",
+        "media.dev.spatial-and-interactive-export"
       ],
       "evidenceRefs": [
         "providers"
@@ -4941,7 +5168,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation",
+        "media.dev.spatial-and-interactive-export"
       ],
       "evidenceRefs": [
         "providers"
@@ -4963,7 +5192,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation",
+        "media.dev.spatial-and-interactive-export"
       ],
       "evidenceRefs": [
         "providers"
@@ -4985,7 +5216,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation",
+        "media.dev.spatial-and-interactive-export"
       ],
       "evidenceRefs": [
         "providers"
@@ -5007,7 +5240,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation",
+        "media.dev.spatial-and-interactive-export"
       ],
       "evidenceRefs": [
         "providers"
@@ -5029,7 +5264,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.reference-guided-generation",
+        "media.dev.spatial-and-interactive-export"
       ],
       "evidenceRefs": [
         "providers"
@@ -5055,7 +5292,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5081,7 +5321,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5107,7 +5350,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5133,7 +5379,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5159,7 +5408,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5185,7 +5437,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5211,7 +5466,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5237,7 +5495,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5263,7 +5524,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5289,7 +5553,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5315,7 +5582,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5341,7 +5611,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5367,7 +5640,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5393,7 +5669,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5419,7 +5698,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5445,7 +5727,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5471,7 +5756,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5497,7 +5785,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5523,7 +5814,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5549,7 +5843,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5575,7 +5872,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5601,7 +5901,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5627,7 +5930,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5653,7 +5959,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5679,7 +5988,10 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.animation-2d-renderer",
-        "media.dev.animation-3d-rig-and-spatial"
+        "media.dev.animation-3d-rig-and-spatial",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation",
+        "media.dev.outcome-three-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5703,7 +6015,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5727,7 +6041,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5751,7 +6067,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5775,7 +6093,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5799,7 +6119,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5823,7 +6145,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5847,7 +6171,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5871,7 +6197,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5895,7 +6223,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5919,7 +6249,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5943,7 +6275,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.project-timeline-engine",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -5967,7 +6301,10 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation",
@@ -5992,7 +6329,10 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation",
@@ -6029,7 +6369,10 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation",
@@ -6054,7 +6397,10 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation",
@@ -6079,7 +6425,10 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation",
@@ -6119,7 +6468,10 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.animation-2d-renderer"
+        "media.dev.animation-2d-renderer",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.outcome-two-dimensional-animation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation",
@@ -6144,7 +6496,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6168,7 +6521,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6192,7 +6546,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6216,7 +6571,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6240,7 +6596,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6264,7 +6621,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6288,7 +6646,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6312,7 +6671,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6336,7 +6696,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6360,7 +6721,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6384,7 +6746,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6408,7 +6771,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6432,7 +6796,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6456,7 +6821,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6480,7 +6846,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6504,7 +6871,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6528,7 +6896,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6552,7 +6921,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6576,7 +6946,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6600,7 +6971,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6624,7 +6996,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6648,7 +7021,8 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6673,7 +7047,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation",
+        "media.dev.outcome-validated-simulation-pass"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6698,7 +7074,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation",
+        "media.dev.outcome-validated-simulation-pass"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6723,7 +7101,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation",
+        "media.dev.outcome-validated-simulation-pass"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6748,7 +7128,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation",
+        "media.dev.outcome-validated-simulation-pass"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6773,7 +7155,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation",
+        "media.dev.outcome-validated-simulation-pass"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6798,7 +7182,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation",
+        "media.dev.outcome-validated-simulation-pass"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6823,7 +7209,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation",
+        "media.dev.outcome-validated-simulation-pass"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6848,7 +7236,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation",
+        "media.dev.outcome-validated-simulation-pass"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6873,7 +7263,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation",
+        "media.dev.outcome-validated-simulation-pass"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6898,7 +7290,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation",
+        "media.dev.outcome-validated-simulation-pass"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6923,7 +7317,9 @@
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
         "media.dev.scientific-simulation-engine",
-        "media.dev.simulation-semantic-validation"
+        "media.dev.simulation-semantic-validation",
+        "media.dev.outcome-scientific-simulation",
+        "media.dev.outcome-validated-simulation-pass"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6959,7 +7355,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.storyboard-and-shot-plan"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -6980,7 +7377,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.storyboard-and-shot-plan"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -7001,7 +7399,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.storyboard-and-shot-plan"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -7022,7 +7421,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.storyboard-and-shot-plan"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -7043,7 +7443,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.storyboard-and-shot-plan"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -7064,7 +7465,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.storyboard-and-shot-plan"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -7085,7 +7487,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.storyboard-and-shot-plan"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -7106,7 +7509,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.storyboard-and-shot-plan"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -7127,7 +7531,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.storyboard-and-shot-plan"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -7149,7 +7554,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7172,7 +7580,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7195,7 +7606,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7218,7 +7632,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7241,7 +7658,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7264,7 +7684,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7287,7 +7710,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7310,7 +7736,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7333,7 +7762,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7356,7 +7788,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7379,7 +7814,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7402,7 +7840,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7425,7 +7866,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7448,7 +7892,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7471,7 +7918,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7494,7 +7944,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7517,7 +7970,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7540,7 +7996,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7563,7 +8022,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7586,7 +8048,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7609,7 +8074,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7632,7 +8100,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7655,7 +8126,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7678,7 +8152,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7701,7 +8178,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7724,7 +8204,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7747,7 +8230,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7770,7 +8256,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7793,7 +8282,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7816,7 +8308,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7839,7 +8334,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7862,7 +8360,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7885,7 +8386,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7908,7 +8412,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7931,7 +8438,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7954,7 +8464,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -7977,7 +8490,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -8000,7 +8516,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -8023,7 +8542,10 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.video-restoration-and-comparison",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "modules/vision/vision-service",
@@ -8047,7 +8569,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8070,7 +8594,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8093,7 +8619,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8116,7 +8644,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8139,7 +8669,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8162,7 +8694,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8185,7 +8719,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8208,7 +8744,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8231,7 +8769,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8268,7 +8808,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8291,7 +8833,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8314,7 +8858,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8337,7 +8883,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8360,7 +8908,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8383,7 +8933,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8406,7 +8958,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8429,7 +8983,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8452,7 +9008,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8475,7 +9033,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8498,7 +9058,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8521,7 +9083,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8544,7 +9108,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -8567,7 +9133,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.audio-repair-and-comparison",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-audio-restoration"
       ],
       "evidenceRefs": [
         "src"
@@ -9114,7 +9682,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.project-timeline-engine",
+        "media.dev.multitrack-composition-render"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -9136,7 +9706,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.project-timeline-engine",
+        "media.dev.multitrack-composition-render"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -9170,7 +9742,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.project-timeline-engine",
+        "media.dev.multitrack-composition-render"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -9207,7 +9781,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.project-timeline-engine",
+        "media.dev.multitrack-composition-render"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -9229,7 +9805,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.project-timeline-engine",
+        "media.dev.multitrack-composition-render"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -9251,7 +9829,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.project-timeline-engine",
+        "media.dev.multitrack-composition-render"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -9273,7 +9853,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.project-timeline-engine",
+        "media.dev.multitrack-composition-render"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -9295,7 +9877,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.project-timeline-engine",
+        "media.dev.multitrack-composition-render"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -9317,7 +9901,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.project-timeline-engine",
+        "media.dev.multitrack-composition-render"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -9353,7 +9939,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.multitrack-composition-render",
+        "media.dev.quality-comparison-and-optimization"
       ],
       "evidenceRefs": [
         "src"
@@ -9375,7 +9963,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.multitrack-composition-render",
+        "media.dev.quality-comparison-and-optimization"
       ],
       "evidenceRefs": [
         "src"
@@ -9397,7 +9987,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.multitrack-composition-render",
+        "media.dev.quality-comparison-and-optimization"
       ],
       "evidenceRefs": [
         "src"
@@ -9419,7 +10011,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.multitrack-composition-render",
+        "media.dev.quality-comparison-and-optimization"
       ],
       "evidenceRefs": [
         "src"
@@ -9441,7 +10035,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.multitrack-composition-render",
+        "media.dev.quality-comparison-and-optimization"
       ],
       "evidenceRefs": [
         "src"
@@ -9463,7 +10059,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.multitrack-composition-render",
+        "media.dev.quality-comparison-and-optimization"
       ],
       "evidenceRefs": [
         "src"
@@ -9485,7 +10083,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.multitrack-composition-render",
+        "media.dev.quality-comparison-and-optimization"
       ],
       "evidenceRefs": [
         "src"
@@ -9507,7 +10107,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.multitrack-composition-render",
+        "media.dev.quality-comparison-and-optimization"
       ],
       "evidenceRefs": [
         "src"
@@ -9529,7 +10131,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.multitrack-composition-render",
+        "media.dev.quality-comparison-and-optimization"
       ],
       "evidenceRefs": [
         "src"
@@ -9551,7 +10155,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.multitrack-composition-render",
+        "media.dev.quality-comparison-and-optimization"
       ],
       "evidenceRefs": [
         "src"
@@ -9573,7 +10179,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.multitrack-composition-render",
+        "media.dev.quality-comparison-and-optimization"
       ],
       "evidenceRefs": [
         "src"
@@ -9595,7 +10203,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.multitrack-composition-render",
+        "media.dev.quality-comparison-and-optimization"
       ],
       "evidenceRefs": [
         "src"
@@ -9617,7 +10227,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.multitrack-composition-render",
+        "media.dev.quality-comparison-and-optimization"
       ],
       "evidenceRefs": [
         "src"
@@ -9639,7 +10251,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.multitrack-composition-render",
+        "media.dev.quality-comparison-and-optimization"
       ],
       "evidenceRefs": [
         "src"
@@ -9661,7 +10275,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.multitrack-composition-render",
+        "media.dev.quality-comparison-and-optimization"
       ],
       "evidenceRefs": [
         "src"
@@ -9684,7 +10300,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.foley-stems-mix-master",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "src"
@@ -9707,7 +10325,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.foley-stems-mix-master",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "src"
@@ -9730,7 +10350,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.foley-stems-mix-master",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "src"
@@ -9753,7 +10375,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.foley-stems-mix-master",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "src"
@@ -9776,7 +10400,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.foley-stems-mix-master",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "src"
@@ -9799,7 +10425,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.foley-stems-mix-master",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "src"
@@ -9822,7 +10450,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.foley-stems-mix-master",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "src"
@@ -9845,7 +10475,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.foley-stems-mix-master",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "src"
@@ -9868,7 +10500,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.foley-stems-mix-master",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "src"
@@ -9891,7 +10525,9 @@
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
         "media.dev.rights-and-policy",
-        "media.dev.native-media-dsp"
+        "media.dev.foley-stems-mix-master",
+        "media.dev.native-media-dsp",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "src"
@@ -9913,7 +10549,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "audio-video-observability",
@@ -9936,7 +10574,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "audio-video-observability",
@@ -9959,7 +10599,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "audio-video-observability",
@@ -9982,7 +10624,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "audio-video-observability",
@@ -10005,7 +10649,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "audio-video-observability",
@@ -10028,7 +10674,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "audio-video-observability",
@@ -10051,7 +10699,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "audio-video-observability",
@@ -10074,7 +10724,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10096,7 +10748,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10118,7 +10772,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10140,7 +10796,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10162,7 +10820,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10184,7 +10844,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10206,7 +10868,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10228,7 +10892,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-bounded-quality-improvement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10250,7 +10916,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10272,7 +10940,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10294,7 +10964,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10316,7 +10988,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10338,7 +11012,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10360,7 +11036,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10382,7 +11060,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10404,7 +11084,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10426,7 +11108,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10448,7 +11132,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10470,7 +11156,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10492,7 +11180,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-video-enhancement"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10514,7 +11204,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10536,7 +11228,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10558,7 +11252,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10580,7 +11276,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10602,7 +11300,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10624,7 +11324,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10646,7 +11348,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10668,7 +11372,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10690,7 +11396,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10712,7 +11420,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10734,7 +11444,9 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.quality-comparison-and-optimization",
+        "media.dev.outcome-music-effects-master"
       ],
       "evidenceRefs": [
         "benchmarks"
@@ -10760,7 +11472,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -10787,7 +11503,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -10814,7 +11534,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -10841,7 +11565,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -10868,7 +11596,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -10895,7 +11627,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -10922,7 +11658,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -10966,7 +11706,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -10993,7 +11737,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11020,7 +11768,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11047,7 +11799,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11074,7 +11830,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11101,7 +11861,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11128,7 +11892,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11155,7 +11923,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11182,7 +11954,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11209,7 +11985,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11236,7 +12016,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11263,7 +12047,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11290,7 +12078,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11317,7 +12109,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11344,7 +12140,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11371,7 +12171,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11398,7 +12202,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11425,7 +12233,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11452,7 +12264,11 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.delivery-export-destination-ack",
+        "media.dev.spatial-and-interactive-export",
+        "media.dev.interactive-demo-player",
+        "media.dev.offline-reconnect"
       ],
       "evidenceRefs": [
         "launcher",
@@ -11474,7 +12290,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.storyboard-and-shot-plan"
       ],
       "evidenceRefs": [
         "libs/media-experience-simulation"
@@ -11555,6 +12372,38 @@
       "verifiedTaskRefs": [],
       "evidenceRefs": [
         "src"
+      ],
+      "delegatedDependencies": []
+    },
+    {
+      "id": "media.job.reconcile-outcome",
+      "familyId": "media.job",
+      "scopeStatus": "TARGET",
+      "classification": "NOT_IMPLEMENTED",
+      "blockingTaskRefs": [
+        "media.dev.domain-contract-parity",
+        "media.dev.rights-and-policy",
+        "media.dev.cross-surface-integration-harness",
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.transactional-event-outbox",
+        "media.dev.projection-single-writer-policy",
+        "media.dev.http-operation-parity",
+        "media.dev.outcome-durable-job-recovery",
+        "media.dev.outcome-live-session-recovery",
+        "media.dev.outcome-provider-outage-safe-path"
+      ],
+      "verifiedTaskRefs": [
+        "media.dev.domain-contract-parity",
+        "media.dev.rights-and-policy",
+        "media.dev.canonical-job-reconciliation",
+        "media.dev.transactional-event-outbox",
+        "media.dev.projection-single-writer-policy",
+        "media.dev.http-operation-parity"
+      ],
+      "evidenceRefs": [
+        "launcher",
+        "adapters/ledger",
+        "modules/infrastructure/messaging"
       ],
       "delegatedDependencies": []
     }

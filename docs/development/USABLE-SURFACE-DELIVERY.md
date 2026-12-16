@@ -32,7 +32,7 @@ Each area has two different exits: **usable locally** (real executable output wi
 4. Preserve a local developer test-pass cache keyed by `{checkId, source+transitive-input hashes, toolchain/OS/arch, provider profile/source revision, test command, test fixture digest}`. A missing/failed/partial or untrusted cache entry **never** skips execution; only a recorded PASS from a real invocation may be reused. Volatile host/provider/measurement checks always use current-host-only execution. The current repository helper accepts complete Node TAP results for deterministic local checks; other runner formats continue to execute normally. See [LOCAL-TEST-PASS-CACHE.md](LOCAL-TEST-PASS-CACHE.md) for the helper and policy. This cache is an efficiency mechanism, **not** a lifecycle/evidence/closure receipt.
 5. Do not re-execute a verified source task after unrelated docs/feature changes. If a shared public contract changes, invalidate only affected downstream tests. Run a complete host/business journey once its actual contract is ready; avoid 30 overlapping giant suites in each edit loop.
 6. Every task leaves an owner-intent code path, runnable focused test, bounded adverse matrix (auth/tenant/revoke/cancel/timeout/restart/UNKNOWN/resources), a stable caller-visible API/error, short surface documentation, and an observable usable example. No new wave/batch/session-named docs or duplicate product state.
-7. A journey remains OPEN until its actual required integrated outcome is exercised; **local usable** must be tracked as an intermediate product fact, not falsely promoted to the whole-task VERIFIED state. The current capability crosswalk contains 469 leaves; family-level implementation classifications are not proof that no usable local code exists.
+7. A journey remains OPEN until its actual required integrated outcome is exercised; **local usable** must be tracked as an intermediate product fact, not falsely promoted to the whole-task VERIFIED state. The current capability crosswalk contains 470 leaves; family-level implementation classifications are not proof that no usable local code exists.
 
 ## Shared contract decisions that prevent repeated blockers
 
@@ -424,7 +424,7 @@ Each area has two different exits: **usable locally** (real executable output wi
 
 ## Surface and requirement denominator checks
 
-All 56 source-defined physical/logical/composition identities are retained in the structured map, each with any OPEN task IDs and their primary areas. All 30 journeys are assigned to one area. The 469 PDP0 capability leaves are not copied or edited: they remain under `.product-experience/pdp-0-product-truth/capabilities.yaml` and `docs/development/capability-implementation-crosswalk.v1.json`; the map includes family counts/relevant areas. A development audit must fail on a missing task/surface/journey family mapping rather than silently counting unmapped capability as implemented.
+All 56 source-defined physical/logical/composition identities are retained in the structured map, each with any OPEN task IDs and their primary areas. All 30 journeys are assigned to one area. The 470 PDP0 capability leaves are not copied or edited: they remain under `.product-experience/pdp-0-product-truth/capabilities.yaml` and `docs/development/capability-implementation-crosswalk.v1.json`; the map includes family counts/relevant areas. A development audit must fail on a missing task/surface/journey family mapping rather than silently counting unmapped capability as implemented.
 
 ## Final dev-complete standard (without gtool)
 
