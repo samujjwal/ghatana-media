@@ -2,7 +2,8 @@ import React from "react";
 import { createRoot, type Root } from "react-dom/client";
 // The page links the structural CSS externally. The package barrel would inject it again under strict CSP.
 import { VoiceProductionWorkflow } from "@ghatana/ai-voice-ui-react/voice-production-workflow";
-import { VoiceSynthesisPanel } from "@audio-video/ui/screens";
+import { DevMasterPanel, VoiceSynthesisPanel } from "@audio-video/ui/screens";
+import { createDevMasterClient } from "./dev-master-client";
 import { createDevProjectOutputsClient } from "./dev-project-outputs-client";
 import { createDevVoiceSynthesisClient } from "./dev-voice-synthesis-client";
 import { configureDevOidcConnection } from "./dev-oidc-connection";
@@ -19,6 +20,7 @@ const disconnectButton = byId<HTMLButtonElement>("disconnect");
 const status = byId<HTMLParagraphElement>("connection-status");
 const root: Root = createRoot(byId<HTMLDivElement>("voice-root"));
 const workflowRoot: Root = createRoot(byId<HTMLDivElement>("voice-workflow-root"));
+const mixerRoot: Root = createRoot(byId<HTMLDivElement>("voice-mixer-root"));
 const sourceForm = byId<HTMLFormElement>("voice-source-form");
 const sourceArtifactField = byId<HTMLInputElement>("voice-source-artifact-id");
 const sourceVersionField = byId<HTMLInputElement>("voice-source-version-id");
@@ -39,6 +41,7 @@ const forget = (): void => {
   rightsClient = null;
   root.render(null);
   workflowRoot.render(null);
+  mixerRoot.render(null);
   sourceForm.reset();
   sourceInspectButton.disabled = true;
   loginButton.hidden = !auth.configured;
@@ -53,6 +56,7 @@ async function connectWithSession(session: OidcSession): Promise<void> {
   sourceInspectButton.disabled = true;
   root.render(null);
   workflowRoot.render(null);
+  mixerRoot.render(null);
   const attempt = new AbortController();
   connection = attempt;
   oidcSession = session;
@@ -90,11 +94,17 @@ async function connectWithSession(session: OidcSession): Promise<void> {
     });
     sourceInspectButton.disabled = false;
     status.textContent = "Connected to local DEV_ONLY host. Each lane is subject to the host's owner and artifact permissions.";
-    root.render(<VoiceSynthesisPanel voice={createDevVoiceSynthesisClient({
-      origin,
-      bearerToken: () => connection === attempt && oidcSession === session ? auth.accessTokenFor(session) : "",
-      fetch: scopedFetch,
-    })} />);
+    const bearerToken = () => connection === attempt && oidcSession === session ? auth.accessTokenFor(session) : "";
+    const masters = createDevMasterClient({ origin, bearerToken, fetch: scopedFetch });
+    root.render(<VoiceSynthesisPanel voice={createDevVoiceSynthesisClient({ origin, bearerToken, fetch: scopedFetch })}
+      onOpenInMixer={(artifact) => {
+        if (connection !== attempt || attempt.signal.aborted || oidcSession !== session) return;
+        mixerRoot.render(<>
+          <p><button type="button" onClick={() => mixerRoot.render(null)}>Close mixer</button></p>
+          <DevMasterPanel key={JSON.stringify([artifact.artifactId, artifact.artifactVersionId, artifact.sha256])}
+            masters={masters} initialSource={artifact} />
+        </>);
+      }} />);
     workflowRoot.render(<p role="status">Enter a registered exact source version above to inspect its DEV_ONLY rights statements.</p>);
   } catch (error) {
     if (connection !== attempt) return;

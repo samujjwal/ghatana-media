@@ -980,6 +980,70 @@ class MediaDevMasterHttpTest {
     }
 
     @Test
+    void explicitVoiceRateConversionPreservesDurationLineageAndCurrentRights() throws Exception {
+        MediaRuntime runtime = runtime();
+        HttpServer server = server(runtime);
+        try {
+            String base = base(server);
+            short[] samples = tonePcm(24_000, 440, 24_000);
+            MediaArtifact source = upload(runtime, "voice.wav", "audio/wav",
+                    MediaDevAudioWav.write(new MediaDevAudioWav.Pcm(24_000, 1, samples)));
+            Map<String, Object> plain = placementOf(source, 0, 0, 0, 0, 0);
+            Map<String, Object> converted = new LinkedHashMap<>(plain);
+            converted.put("sampleRateConversion", "PCM_24K_TO_48K");
+            int before = artifactCount(runtime);
+            assertThat(send(base, "POST", MASTERS, masterBody("rate-denied", List.of(converted), null, -16, -1),
+                    OWNER, PERMISSIONS).statusCode()).isEqualTo(403);
+            admitted.add(source.artifactId());
+            HttpResponse<String> noConversion = send(base, "POST", MASTERS,
+                    masterBody("rate-implicit", List.of(plain), null, -16, -1), OWNER, PERMISSIONS);
+            assertThat(noConversion.statusCode()).isEqualTo(422);
+            assertThat(noConversion.body()).contains("STEM_FORMAT_NOT_SUPPORTED");
+            assertThat(artifactCount(runtime)).isEqualTo(before);
+            HttpResponse<String> mixed = send(base, "POST", MASTERS,
+                    masterBody("rate-converted", List.of(converted), null, -16, -1), OWNER, PERMISSIONS);
+            assertThat(mixed.statusCode()).as(mixed.body()).isEqualTo(201);
+            Map<String, Object> report = object(read(mixed.body()).get("report"));
+            assertThat(report).containsEntry("resolvedDurationFrames", 48_000);
+            Map<String, Object> stem = object(((List<?>) report.get("stems")).get(0));
+            assertThat(stem).containsEntry("artifactId", source.artifactId())
+                    .containsEntry("artifactVersionId", source.versionId())
+                    .containsEntry("sampleRateConversion", "PCM_24K_TO_48K")
+                    .containsEntry("sourceSampleRateHz", 24_000).containsEntry("sampleRateHz", 48_000)
+                    .containsEntry("frames", 48_000).containsEntry("sourcePcmSha256", sha256Pcm(samples))
+                    .containsEntry("resampler", "PcmWav/windowed-sinc");
+            short[] expected = com.ghatana.stt.local.PcmWav.resample(
+                    new com.ghatana.stt.local.PcmWav.Pcm(samples, 24_000), 48_000).samples();
+            assertThat(stem).containsEntry("pcmSha256", sha256Pcm(expected));
+            MediaArtifact wrongRate = upload(runtime, "wrong-rate.wav", "audio/wav",
+                    MediaDevAudioWav.write(new MediaDevAudioWav.Pcm(48_000, 1, tonePcm(48_000, 440, 48_000))));
+            admitted.add(wrongRate.artifactId());
+            Map<String, Object> wrong = placementOf(wrongRate, 0, 0, 0, 0, 0);
+            wrong.put("sampleRateConversion", "PCM_24K_TO_48K");
+            HttpResponse<String> wrongResponse = send(base, "POST", MASTERS,
+                    masterBody("rate-wrong", List.of(wrong), null, -16, -1), OWNER, PERMISSIONS);
+            assertThat(wrongResponse.statusCode()).isEqualTo(422);
+            assertThat(wrongResponse.body()).contains("STEM_FORMAT_NOT_SUPPORTED", "sampleRateConversion");
+            MediaArtifact longSource = upload(runtime, "long-voice.wav", "audio/wav",
+                    MediaDevAudioWav.write(new MediaDevAudioWav.Pcm(24_000, 1,
+                            new short[MediaDevMasterSpec.MAX_MASTER_FRAMES / 2 + 1])));
+            admitted.add(longSource.artifactId());
+            Map<String, Object> tooLong = placementOf(longSource, 0, 0, 0, 0, 0);
+            tooLong.put("sampleRateConversion", "PCM_24K_TO_48K");
+            HttpResponse<String> budget = send(base, "POST", MASTERS,
+                    masterBody("rate-budget", List.of(tooLong), null, -16, -1), OWNER, PERMISSIONS);
+            assertThat(budget.statusCode()).isEqualTo(422);
+            assertThat(budget.body()).contains("MASTER_BUDGET_EXCEEDED");
+            revoked.set(true);
+            HttpResponse<String> replay = send(base, "POST", MASTERS,
+                    masterBody("rate-converted", List.of(converted), null, -16, -1), OWNER, PERMISSIONS);
+            assertThat(replay.statusCode()).isEqualTo(403);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void uploadedStemsNeedAdmittedProcessingRightsOnEveryCallAndForgedMetadataBuysNothing() throws Exception {
         MediaRuntime runtime = runtime();
         HttpServer server = server(runtime);

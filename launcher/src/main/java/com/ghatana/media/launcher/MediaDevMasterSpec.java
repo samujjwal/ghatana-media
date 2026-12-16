@@ -68,7 +68,7 @@ final class MediaDevMasterSpec {
     record StemRequest(String requestId, Stem stem) { }
 
     record Placement(String artifactId, String artifactVersionId, double gainDb, double pan, int startFrame,
-                     int fadeInFrames, int fadeOutFrames) { }
+                     int fadeInFrames, int fadeOutFrames, boolean resample24kTo48k) { }
 
     record Master(String requestId, List<Placement> placements, Integer durationFrames, double targetLufs,
                   double truePeakDbtp) {
@@ -84,6 +84,7 @@ final class MediaDevMasterSpec {
                 entry.put("startFrame", p.startFrame());
                 entry.put("fadeInFrames", p.fadeInFrames());
                 entry.put("fadeOutFrames", p.fadeOutFrames());
+                if (p.resample24kTo48k()) entry.put("sampleRateConversion", "PCM_24K_TO_48K");
                 list.add(entry);
             }
             out.put("stems", list);
@@ -212,18 +213,28 @@ final class MediaDevMasterSpec {
             throw budget("$.stems", "stem placements", MAX_PLACEMENTS, list.size());
         }
         List<Placement> placements = new ArrayList<>();
+        Map<String, Boolean> conversions = new LinkedHashMap<>();
         for (int i = 0; i < list.size(); i++) {
             String path = "$.stems[" + i + "]";
             Map<String, Object> entry = object(list.get(i), path);
             keys(entry, path, Set.of("artifactId", "artifactVersionId"),
-                    Set.of("gainDb", "pan", "startFrame", "fadeInFrames", "fadeOutFrames"));
+                    Set.of("gainDb", "pan", "startFrame", "fadeInFrames", "fadeOutFrames", "sampleRateConversion"));
+            boolean resample = entry.containsKey("sampleRateConversion");
+            if (resample && !"PCM_24K_TO_48K".equals(entry.get("sampleRateConversion"))) {
+                throw invalid(path + ".sampleRateConversion", "must be PCM_24K_TO_48K");
+            }
             double gain = entry.containsKey("gainDb") ? range(entry.get("gainDb"), path + ".gainDb", MIN_GAIN_DB, MAX_GAIN_DB) : 0.0;
             double pan = entry.containsKey("pan") ? range(entry.get("pan"), path + ".pan", -1.0, 1.0) : 0.0;
             int start = entry.containsKey("startFrame") ? frameCount(entry.get("startFrame"), path + ".startFrame") : 0;
             int fadeIn = entry.containsKey("fadeInFrames") ? frameCount(entry.get("fadeInFrames"), path + ".fadeInFrames") : 0;
             int fadeOut = entry.containsKey("fadeOutFrames") ? frameCount(entry.get("fadeOutFrames"), path + ".fadeOutFrames") : 0;
-            placements.add(new Placement(id(entry.get("artifactId"), path + ".artifactId"),
-                    versionId(entry.get("artifactVersionId"), path + ".artifactVersionId"), gain, pan, start, fadeIn, fadeOut));
+            String artifactId = id(entry.get("artifactId"), path + ".artifactId");
+            String versionId = versionId(entry.get("artifactVersionId"), path + ".artifactVersionId");
+            Boolean prior = conversions.putIfAbsent(artifactId + "\0" + versionId, resample);
+            if (prior != null && prior != resample) {
+                throw invalid(path + ".sampleRateConversion", "the same source version must use the same conversion");
+            }
+            placements.add(new Placement(artifactId, versionId, gain, pan, start, fadeIn, fadeOut, resample));
         }
         Integer durationFrames = null;
         if (body.get("durationFrames") != null) {

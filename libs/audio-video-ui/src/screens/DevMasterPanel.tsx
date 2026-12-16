@@ -10,6 +10,8 @@ import { describeContentFailure, readVerifiedContent, type RegisteredArtifact } 
 export interface DevMasterPanelProps {
   readonly masters: DevMasterPort;
   readonly locked?: boolean;
+  /** Exact verified source explicitly opened by the caller. Editing never submits a master. */
+  readonly initialSource?: RegisteredArtifact;
   /** Injectable for deterministic tests; must return a fresh opaque id per call. */
   readonly newRequestId?: () => string;
 }
@@ -84,12 +86,16 @@ const fmt = (value: number, digits = 2): string => value.toFixed(digits);
  * after the host registers the WAV, the FLAC and the JSON report; audio plays only after its registered SHA-256 matches. Every number is
  * the host's measurement on the output samples. Uploaded stems need a processing rights statement; this page never states rights.
  */
-export function DevMasterPanel({ masters, locked = false, newRequestId = defaultRequestId }: DevMasterPanelProps): React.ReactElement {
+export function DevMasterPanel({ masters, locked = false, initialSource, newRequestId = defaultRequestId }: DevMasterPanelProps): React.ReactElement {
   const [state, setState] = React.useState<StatusState>({ phase: "loading" });
   const [stem, setStem] = React.useState<AuthoredStem>(blankStem);
   const [built, setBuilt] = React.useState<readonly StemView[]>([]);
   const [previewStemId, setPreviewStemId] = React.useState<string | null>(null);
-  const [master, setMaster] = React.useState<AuthoredMaster>({ placements: [], durationFrames: "", targetLufs: "-16", truePeakDbtp: "-1" });
+  const [master, setMaster] = React.useState<AuthoredMaster>(() => ({
+    placements: initialSource ? [{ ...blankPlacement(initialSource.artifactId, initialSource.artifactVersionId, "Selected voice clip"),
+      resample24kTo48k: true }] : [],
+    durationFrames: "", targetLufs: "-16", truePeakDbtp: "-1",
+  }));
   const [pending, setPending] = React.useState<"stem" | "master" | "read" | null>(null);
   const [failure, setFailure] = React.useState<MasterFailure | null>(null);
   const [problems, setProblems] = React.useState<readonly Problem[]>([]);
@@ -264,6 +270,9 @@ export function DevMasterPanel({ masters, locked = false, newRequestId = default
               "48 samples are 1 millisecond; the stem starts on exactly this sample.")}
             {field(`master-placement-${index}-fade-in`, "Fade in (samples)", placement.fadeInFrames, (value) => patchPlacement(index, { fadeInFrames: value }), `${base}.fadeInFrames`)}
             {field(`master-placement-${index}-fade-out`, "Fade out (samples)", placement.fadeOutFrames, (value) => patchPlacement(index, { fadeOutFrames: value }), `${base}.fadeOutFrames`)}
+            <p><label><input type="checkbox" checked={placement.resample24kTo48k === true}
+              onChange={(event) => patchPlacement(index, { resample24kTo48k: event.currentTarget.checked })} />
+              Convert mono 24 kHz PCM to 48 kHz before mixing</label></p>
             <button type="button" onClick={() => patchMaster({ placements: master.placements.filter((_, i) => i !== index) })}>Remove stem {index + 1} from the mix</button>
           </fieldset>;
         })}
@@ -334,7 +343,7 @@ export function DevMasterPanel({ masters, locked = false, newRequestId = default
           <caption>Where every stem came from and where it sits in the mix</caption>
           <thead><tr><th scope="col">Stem</th><th scope="col">Origin</th><th scope="col">Start (sample)</th><th scope="col">Gain</th><th scope="col">Pan</th><th scope="col">Fades (in, out)</th></tr></thead>
           <tbody>{result.stems.map((line) => <tr key={line.index} data-stem-index={line.index}>
-            <th scope="row"><code>{line.artifactId}</code></th><td>{line.origin === "ORIGINAL_PROCEDURAL_SYNTHESIS" ? "Original, synthesized by Media" : "Uploaded, with a processing rights statement"}</td>
+            <th scope="row"><code>{line.artifactId}</code></th><td>{line.origin === "ORIGINAL_PROCEDURAL_SYNTHESIS" ? "Original, synthesized by Media" : "Source with a processing rights statement"}{line.sampleRateConversion && " · 24 to 48 kHz"}</td>
             <td>{line.startFrame}</td><td>{fmt(line.gainDb, 1)} dB</td><td>{fmt(line.pan, 2)}</td><td>{line.fadeInFrames}, {line.fadeOutFrames}</td>
           </tr>)}</tbody>
         </table></div>

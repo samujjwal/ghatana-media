@@ -11,7 +11,8 @@
   <body>
     <main class="shell">
       <header><a href="/">← Media Experience Explorer</a><p class="eyebrow">Local development only</p><h1>Voice synthesis</h1></header>
-      <aside class="notice"><h2>DEV_ONLY · owner scoped</h2><p>Local Kokoro text-to-speech with the voices and locales the host verifies. No voice cloning; results are engine outputs with no quality, approval, production-rights or delivery claim.</p></aside>
+      <aside class="notice"><h2>DEV_ONLY · owner scoped</h2><p>Local Kokoro text-to-speech with the voices and locales the host verifies. No voice cloning; results are engine outputs with no quality, approval, production-rights or delivery claim.</p>
+        <p>A verified clip can be opened as a single mixer stem. Voice training and source separation are unavailable on this host.</p></aside>
       <section class="panel">
         <h2>Connect to local Media</h2>
         <p>Sign in through the configured identity provider. Access tokens stay in memory only.</p>
@@ -19,6 +20,7 @@
         <p id="connection-status" role="status" aria-live="polite">Not connected.</p>
       </section>
       <div id="voice-root"></div>
+      <div id="voice-mixer-root"></div>
       <section class="panel" aria-labelledby="voice-source-rights-title">
         <h2 id="voice-source-rights-title">Source rights for a registered voice recording</h2>
         <p>This DEV_ONLY rights lane is separate from stock synthesis above. Enter an existing artifact and version to read or manage its source declarations. This does not authorize synthesis, training, or any other operation.</p>

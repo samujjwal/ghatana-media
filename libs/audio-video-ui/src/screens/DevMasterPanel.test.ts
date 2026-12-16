@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DevMasterPanel } from "./DevMasterPanel";
 import {
-  DevMasterHostError, blankStem, describeMasterFailure, parseMasterStatus, parseMasterView, parseStemView, toMasterRequest, toStemRequestSpec,
+  DevMasterHostError, blankPlacement, blankStem, describeMasterFailure, parseMasterStatus, parseMasterView, parseStemView, toMasterRequest, toStemRequestSpec,
   type DevMasterHostResponse, type DevMasterPort,
 } from "./devMaster";
 
@@ -45,6 +45,24 @@ function fakePort(over: Partial<DevMasterPort> = {}, status: unknown = statusBod
 }
 const asPort = (port: FakePort): DevMasterPort => port as unknown as DevMasterPort;
 const ids = (): (() => string) => { let n = 0; return () => `master-req-${++n}`; };
+
+it("edits the exact selected voice version without automatically submitting a mix", async () => {
+  const port = fakePort({ master: vi.fn(async () => { throw new DevMasterHostError("RIGHTS_DENIED", 403, "Processing rights denied."); }) });
+  const source = { artifactId: "voice-1", artifactVersionId: "av1-voice-1", contentType: "audio/wav", sizeBytes: 92, sha256: hex("a") };
+  render(React.createElement(DevMasterPanel, { masters: asPort(port), initialSource: source, newRequestId: ids() }));
+  await waitFor(() => expect(document.querySelector("[data-status-line]")?.textContent).toContain("builds stems"));
+  expect((screen.getByLabelText("Stem artifact id") as HTMLInputElement).value).toBe(source.artifactId);
+  expect((screen.getByLabelText("Opaque artifact version ID") as HTMLInputElement).value).toBe(source.artifactVersionId);
+  expect((screen.getByLabelText("Convert mono 24 kHz PCM to 48 kHz before mixing") as HTMLInputElement).checked).toBe(true);
+  expect(port.master).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("Gain (dB, -60 to 12)"), { target: { value: "-3" } });
+  fireEvent.click(screen.getByRole("button", { name: "Mix and master" }));
+  await waitFor(() => expect(port.master).toHaveBeenCalledWith(expect.objectContaining({
+    stems: [expect.objectContaining({ artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
+      gainDb: -3, sampleRateConversion: "PCM_24K_TO_48K" })],
+  })));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("RIGHTS_DENIED"));
+});
 async function mounted(port: FakePort) {
   render(React.createElement(DevMasterPanel, { masters: asPort(port), newRequestId: ids() }));
   await waitFor(() => expect(document.querySelector("[data-status-line]")!.textContent).toContain("builds stems"));
@@ -86,6 +104,21 @@ it("withholds outputs when the report binds a different WAV version", () => {
   const response = masterBody() as { report: { outputs: { wav: { artifactVersionId: string } } } };
   response.report.outputs.wav.artifactVersionId = "other-version";
   expect(() => parseMasterView({ status: 200, body: response })).toThrow("invalid master");
+});
+
+it("requires the selected conversion and its source provenance in the master report", () => {
+  const body = masterBody() as { report: { stems: Array<Record<string, unknown>> } };
+  const stem = body.report.stems[0]!;
+  const expected = toMasterRequest({
+    placements: [{ ...blankPlacement("stem-1", "av1-stem-1"), startFrame: "4800", resample24kTo48k: true }],
+    durationFrames: "", targetLufs: "-16", truePeakDbtp: "-1",
+  }).request;
+  expect(() => parseMasterView({ status: 201, body }, expected)).toThrow("reported stem");
+  Object.assign(stem, { sampleRateConversion: "PCM_24K_TO_48K", sourceSampleRateHz: 24_000,
+    sourcePcmSha256: hex("a"), resampler: "PcmWav/windowed-sinc" });
+  expect(parseMasterView({ status: 201, body }, expected).stems[0]?.sampleRateConversion).toBe("PCM_24K_TO_48K");
+  stem.sourcePcmSha256 = "bad";
+  expect(() => parseMasterView({ status: 201, body }, expected)).toThrow("invalid master");
 });
 
 it.each([

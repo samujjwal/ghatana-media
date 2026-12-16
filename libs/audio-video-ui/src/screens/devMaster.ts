@@ -121,6 +121,7 @@ export interface MasterStemLine {
   readonly startFrame: number;
   readonly fadeInFrames: number;
   readonly fadeOutFrames: number;
+  readonly sampleRateConversion?: "PCM_24K_TO_48K";
 }
 
 export interface MasterView {
@@ -177,15 +178,20 @@ export function parseMasterView(response: DevMasterHostResponse, expected?: Mast
   const rights = isRecord(report.rightsDecision) ? report.rightsDecision : bad();
   const stems = (Array.isArray(report.stems) ? report.stems : bad()).map((entry): MasterStemLine => {
     const s = isRecord(entry) ? entry : bad();
+    if (s.sampleRateConversion !== undefined && (s.sampleRateConversion !== "PCM_24K_TO_48K"
+      || s.sourceSampleRateHz !== 24_000 || !/^[0-9a-f]{64}$/u.test(str(s.sourcePcmSha256) ?? "")
+      || s.resampler !== "PcmWav/windowed-sinc")) return bad();
     return { index: number(s.index), artifactId: str(s.artifactId) ?? bad(), artifactVersionId: str(s.artifactVersionId) ?? bad(),
       origin: str(s.origin) ?? bad(), channels: number(s.channels), frames: number(s.frames), gainDb: number(s.gainDb),
-      pan: number(s.pan), startFrame: number(s.startFrame), fadeInFrames: number(s.fadeInFrames), fadeOutFrames: number(s.fadeOutFrames) };
+      pan: number(s.pan), startFrame: number(s.startFrame), fadeInFrames: number(s.fadeInFrames), fadeOutFrames: number(s.fadeOutFrames),
+      ...(s.sampleRateConversion === "PCM_24K_TO_48K" ? { sampleRateConversion: s.sampleRateConversion } : {}) };
   });
   if (expected && (stems.length !== expected.stems.length || stems.some((stem, index) => {
     const submitted = expected.stems[index]!;
     return stem.index !== index || stem.artifactId !== submitted.artifactId || stem.artifactVersionId !== submitted.artifactVersionId
       || stem.gainDb !== submitted.gainDb || stem.pan !== submitted.pan || stem.startFrame !== submitted.startFrame
-      || stem.fadeInFrames !== submitted.fadeInFrames || stem.fadeOutFrames !== submitted.fadeOutFrames;
+      || stem.fadeInFrames !== submitted.fadeInFrames || stem.fadeOutFrames !== submitted.fadeOutFrames
+      || stem.sampleRateConversion !== submitted.sampleRateConversion;
   }))) {
     throw new DevMasterHostError("MASTER_OUTCOME_UNKNOWN", response.status, "The reported stem versions or placements differ from the submitted mix.");
   }
@@ -330,6 +336,7 @@ export interface AuthoredPlacement {
   startFrame: string;
   fadeInFrames: string;
   fadeOutFrames: string;
+  resample24kTo48k?: boolean;
 }
 
 export const blankPlacement = (artifactId = "", artifactVersionId = "", label = ""): AuthoredPlacement => ({
@@ -343,7 +350,7 @@ export interface AuthoredMaster {
 }
 
 interface MasterRequest {
-  readonly stems: readonly Pick<MasterStemLine, "artifactId" | "artifactVersionId" | "gainDb" | "pan" | "startFrame" | "fadeInFrames" | "fadeOutFrames">[];
+  readonly stems: readonly Pick<MasterStemLine, "artifactId" | "artifactVersionId" | "gainDb" | "pan" | "startFrame" | "fadeInFrames" | "fadeOutFrames" | "sampleRateConversion">[];
   readonly target: MasterView["target"];
   readonly durationFrames?: number;
 }
@@ -357,6 +364,7 @@ export function toMasterRequest(a: AuthoredMaster): { readonly request: MasterRe
       gainDb: num(p.gainDb, `${base}.gainDb`, problems), pan: num(p.pan, `${base}.pan`, problems),
       startFrame: num(p.startFrame, `${base}.startFrame`, problems, true), fadeInFrames: num(p.fadeInFrames, `${base}.fadeInFrames`, problems, true),
       fadeOutFrames: num(p.fadeOutFrames, `${base}.fadeOutFrames`, problems, true),
+      ...(p.resample24kTo48k ? { sampleRateConversion: "PCM_24K_TO_48K" as const } : {}),
     };
   });
   const request: MasterRequest = {

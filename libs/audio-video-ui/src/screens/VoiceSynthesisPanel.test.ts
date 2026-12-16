@@ -91,6 +91,42 @@ const type = (text: string) => fireEvent.change(screen.getByLabelText("Text to s
 const options = (label: string) => Array.from((screen.getByLabelText(label) as HTMLSelectElement).options).map((o) => o.value);
 
 describe("VoiceSynthesisPanel", () => {
+  it.each(["valid", "corrupt", "edited"] as const)("hands off only the current verified clip to the mixer: %s", async (scenario) => {
+    const bytes = voiceWav();
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    let finish!: (value: { status: number; contentType: string; bytes: Uint8Array }) => void;
+    const read = vi.fn(() => new Promise<{ status: number; contentType: string; bytes: Uint8Array }>((resolve) => { finish = resolve; }));
+    const port = fakePort({
+      synthesize: async (request) => {
+        const body = synthBody({ request, durationMillis: 1 }) as { artifact: Record<string, unknown> };
+        return { status: 201, body: { ...body, artifact: { ...body.artifact, sizeBytes: bytes.length, sha256 } } };
+      },
+      readArtifactContent: read,
+    });
+    const open = vi.fn();
+    render(React.createElement(VoiceSynthesisPanel, { voice: asPort(port), onOpenInMixer: open }));
+    await waitFor(() => expect((screen.getByLabelText("Voice") as HTMLSelectElement).options.length).toBeGreaterThan(0));
+    type("A stock voice.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await screen.findByRole("heading", { name: "Synthesized clip" });
+    fireEvent.click(screen.getByRole("button", { name: "Open verified clip in mixer" }));
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ artifactId: "art-1", artifactVersionId: "av1_test_voice", sha256 }));
+    if (scenario === "edited") type("Changed.");
+    const returned = scenario === "corrupt" ? bytes.slice() : bytes;
+    if (scenario === "corrupt") returned[44] = 1;
+    await act(async () => finish({ status: 200, contentType: "audio/wav", bytes: returned }));
+    if (scenario === "valid") {
+      await waitFor(() => expect(open).toHaveBeenCalledWith(expect.objectContaining({
+        artifactId: "art-1", artifactVersionId: "av1_test_voice", sha256,
+      })));
+      expect(screen.getByText(/No mix was submitted/u)).toBeTruthy();
+    } else {
+      expect(open).not.toHaveBeenCalled();
+      if (scenario === "corrupt") expect((await screen.findByRole("alert")).textContent).toContain("CONTENT_DIGEST_MISMATCH");
+    }
+  });
+
   it.each(["voice", "locale", "text", "rate", "phrase", "output"] as const)(
     "withdraws the previous clip and placement controls when %s changes", async (field) => {
       const port = fakePort({ readOutput: vi.fn() }, capabilitiesBody({ verifiedLanguages: ["en", "es"] }));

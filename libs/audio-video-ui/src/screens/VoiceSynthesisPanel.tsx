@@ -1,5 +1,5 @@
 import React from "react";
-import { DevContentError, sha256Hex } from "./devArtifactContent";
+import { DevContentError, describeContentFailure, readVerifiedContent, sha256Hex, type RegisteredArtifact } from "./devArtifactContent";
 import {
   describeVoiceFailure, DevVoiceHostError, languageLabel, parseVoiceCapabilities, parseVoiceSynthesisView, voicePcmSampleCount,
   verifyVoiceSynthesisResponse, voicesForLocale,
@@ -11,6 +11,8 @@ export interface VoiceSynthesisPanelProps {
   /** Keep one stable port object per host/authorization context; replace it when switching contexts. Retry IDs are scoped to this object. */
   readonly voice: DevVoiceSynthesisPort;
   readonly locked?: boolean;
+  /** Open the real mixer with this exact, verified output. Does not submit a mix. */
+  readonly onOpenInMixer?: (artifact: RegisteredArtifact) => void;
   /** Injectable for deterministic tests; must return a fresh opaque id per call. */
   readonly newRequestId?: () => string;
 }
@@ -64,7 +66,7 @@ function speechPhrases(value: string): string[] {
  * never hard-coded; a stock-voice clip is synthesized from the typed text, verified against its registered SHA-256
  * before it can be played, and may be placed on a project timeline audio track. No voice cloning exists here.
  */
-export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defaultRequestId }: VoiceSynthesisPanelProps): React.ReactElement {
+export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, newRequestId = defaultRequestId }: VoiceSynthesisPanelProps): React.ReactElement {
   const idPrefix = React.useId().replace(/:/gu, "");
   const scopedId = (value: string): string => idPrefix + "-" + value;
   const [state, setState] = React.useState<CapabilitiesState>({ phase: "loading" });
@@ -80,6 +82,8 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
   const [shown, setShown] = React.useState<Synthesis | null>(null);
   const [resultStale, setResultStale] = React.useState(false);
   const [placement, setPlacement] = React.useState<Placement>({ phase: "idle" });
+  const [mixerRead, setMixerRead] = React.useState<{ phase: "idle" | "loading" | "opened" | "failed"; text?: string }>({ phase: "idle" });
+  const mixerGeneration = React.useRef(0);
   const attemptsByVoice = React.useRef(new WeakMap<DevVoiceSynthesisPort, AttemptHistory>());
   const currentAttempt = React.useRef<ActiveAttempt | null>(null);
   const synthesisInFlight = React.useRef<symbol | null>(null);
@@ -143,6 +147,13 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
   const ownsInteraction = (owner: DevVoiceSynthesisPort, generation: number): boolean =>
     alive.current && currentVoice.current === owner && interactionGeneration.current === generation;
 
+  // A pending read cannot hand off an output after the result or authorization context changes.
+  React.useLayoutEffect(() => {
+    mixerGeneration.current += 1;
+    setMixerRead({ phase: "idle" });
+    return () => { mixerGeneration.current += 1; };
+  }, [shown, voice, locked, onOpenInMixer]);
+
   // Revoking a blob URL alone does not stop an already buffered media element.
   React.useLayoutEffect(() => {
     const result = resultSection.current;
@@ -193,6 +204,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
   // for the edited request. The registered output remains available to reopen.
   const invalidateResult = (): void => {
     if (!shown) return;
+    mixerGeneration.current += 1;
     setShown(null);
     setResultStale(true);
     setPlacement({ phase: "idle" });
@@ -208,6 +220,22 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       return response;
     },
   } : undefined;
+  const openInMixer = async (): Promise<void> => {
+    if (locked || !shown || !verifiedVoiceReader || !onOpenInMixer || mixerRead.phase === "loading") return;
+    const generation = ++mixerGeneration.current;
+    const artifact = shown.view.artifact;
+    setMixerRead({ phase: "loading" });
+    try {
+      await readVerifiedContent(verifiedVoiceReader, artifact);
+      if (!alive.current || mixerGeneration.current !== generation) return;
+      onOpenInMixer(artifact);
+      setMixerRead({ phase: "opened" });
+    } catch (error) {
+      if (!alive.current || mixerGeneration.current !== generation) return;
+      const failure = describeContentFailure(error);
+      setMixerRead({ phase: "failed", text: `${failure.code}: ${failure.text}` });
+    }
+  };
   const describedBy = (...ids: (string | undefined)[]): string | undefined => {
     const present = ids.filter((id): id is string => !!id);
     return present.length > 0 ? present.join(" ") : undefined;
@@ -518,6 +546,17 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       {shown.view.note && <p>{shown.view.note}</p>}
       <DevVerifiedContent key={shown.view.artifact.artifactVersionId} reader={verifiedVoiceReader}
         artifact={shown.view.artifact} kind="wav" locked={locked} />
+      {onOpenInMixer && <>
+        <p><button type="button" disabled={locked || !verifiedVoiceReader || mixerRead.phase === "loading"}
+          onClick={() => void openInMixer()} aria-describedby={scopedId("voice-mixer-status")}>Open verified clip in mixer</button></p>
+        <p id={scopedId("voice-mixer-status")} role={mixerRead.phase === "failed" ? "alert" : "status"} aria-live="polite">
+          {!verifiedVoiceReader ? "This host exposes no content route to verify the clip."
+            : mixerRead.phase === "loading" ? "Verifying the exact clip before opening the mixer."
+            : mixerRead.phase === "failed" ? mixerRead.text
+            : mixerRead.phase === "opened" ? "The exact clip was opened in the mixer. No mix was submitted."
+            : "The mixer opens this exact version with mono 24 to 48 kHz conversion selected. The host checks current source-use authority when a mix is submitted."}
+        </p>
+      </>}
       <p>
         <button type="button" onClick={() => void inspectTimeline()} disabled={locked || !voice.addToTimeline || placement.phase === "pending"
           || (placement.phase === "placed" && !placement.placement.observedOnly)}

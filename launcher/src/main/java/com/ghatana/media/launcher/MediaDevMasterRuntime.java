@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.production.rendering.BoundedProcessRunner;
+import com.ghatana.stt.local.PcmWav;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
@@ -46,6 +47,9 @@ import java.util.stream.Stream;
  * mix re-derives the stem from it, bit for bit, to prove it is Media's own output), or (b) a user-uploaded WAV that
  * carries an ADMITTED {@code PROCESSING} rights statement resolved on every call, replays included. A missing or revoked
  * statement is a typed 403 and nothing is read or registered. No rights clearance is claimed that was not made.</p>
+ * <p>Stems must be 48 kHz PCM16 unless the request explicitly selects {@code PCM_24K_TO_48K} for a mono 24 kHz
+ * source. Conversion preserves the source duration, is bounded by the master frame limit, and records both PCM
+ * digests and the resampler in the report.</p>
  *
  * <p><b>Master.</b> The placed stems (gain, pan, sample-exact start, linear fades) are summed in double precision and
  * landed on an integrated-loudness target under a true-peak ceiling by {@link MediaDevMasterDsp#master}; the result is a
@@ -150,9 +154,9 @@ final class MediaDevMasterRuntime {
 
     /** A stem visible to the caller, how it was classified and what admitted it. */
     private record Resolved(MediaArtifact artifact, boolean generated, MediaDevMasterSpec.Stem generator,
-                            Resolution resolution, String firstPath) { }
+                            Resolution resolution, String firstPath, boolean resample24kTo48k) { }
 
-    private record Loaded(Resolved resolved, MediaDevAudioWav.Pcm pcm, String pcmSha256) { }
+    private record Loaded(Resolved resolved, MediaDevAudioWav.Pcm pcm, String pcmSha256, String sourcePcmSha256) { }
 
     private final MediaRuntime runtime;
     private final Path ffmpeg;
@@ -425,9 +429,9 @@ final class MediaDevMasterRuntime {
             }
             MediaDevMasterSpec.Stem generator = generatorOf(tenantId, principalId, artifact);
             if (generator != null) {
-                out.put(key(p), new Resolved(artifact, true, generator, null, path));
+                out.put(key(p), new Resolved(artifact, true, generator, null, path, p.resample24kTo48k()));
             } else {
-                out.put(key(p), new Resolved(artifact, false, null, admit(tenantId, artifact, path + ".artifactId"), path));
+                out.put(key(p), new Resolved(artifact, false, null, admit(tenantId, artifact, path + ".artifactId"), path, p.resample24kTo48k()));
             }
         }
         return out;
@@ -494,7 +498,21 @@ final class MediaDevMasterRuntime {
             throw new MasterRefusedException(422, "STEM_FORMAT_NOT_SUPPORTED", refused.getMessage(),
                     Map.of("path", resolved.firstPath() + ".artifactId", "reason", refused.code()));
         }
-        if (pcm.sampleRate() != MediaDevMasterSpec.RATE) {
+        String sourcePcmSha256 = sha256Pcm16Le(pcm.raw());
+        if (resolved.resample24kTo48k()) {
+            if (pcm.sampleRate() != 24_000 || pcm.channels() != 1) {
+                throw new MasterRefusedException(422, "STEM_FORMAT_NOT_SUPPORTED",
+                        "PCM_24K_TO_48K requires a mono 24000 Hz source",
+                        Map.of("path", resolved.firstPath() + ".sampleRateConversion"));
+            }
+            long frames = (long) pcm.frames() * 2;
+            if (frames > MediaDevMasterSpec.MAX_MASTER_FRAMES) {
+                throw MediaDevMasterSpec.budget(resolved.firstPath() + ".artifactId", "stem frames",
+                        MediaDevMasterSpec.MAX_MASTER_FRAMES, frames);
+            }
+            PcmWav.Pcm converted = PcmWav.resample(new PcmWav.Pcm(pcm.raw(), pcm.sampleRate()), MediaDevMasterSpec.RATE);
+            pcm = new MediaDevAudioWav.Pcm(converted.sampleRate(), 1, converted.samples());
+        } else if (pcm.sampleRate() != MediaDevMasterSpec.RATE) {
             throw new MasterRefusedException(422, "STEM_FORMAT_NOT_SUPPORTED",
                     "stems must be 48000 Hz; no resampling is applied",
                     Map.of("path", resolved.firstPath() + ".artifactId", "sampleRate", pcm.sampleRate()));
@@ -503,7 +521,7 @@ final class MediaDevMasterRuntime {
             throw MediaDevMasterSpec.budget(resolved.firstPath() + ".artifactId", "stem frames",
                     MediaDevMasterSpec.MAX_MASTER_FRAMES, pcm.frames());
         }
-        return new Loaded(resolved, pcm, sha256Pcm16Le(pcm.raw()));
+        return new Loaded(resolved, pcm, sha256Pcm16Le(pcm.raw()), sourcePcmSha256);
     }
 
     private MasterResult produceMaster(MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -543,6 +561,12 @@ final class MediaDevMasterRuntime {
             entry.put("sampleRateHz", pcm.sampleRate());
             entry.put("sampleFormat", "PCM_S16LE");
             entry.put("pcmSha256", stem.pcmSha256());
+            if (stem.resolved().resample24kTo48k()) {
+                entry.put("sampleRateConversion", "PCM_24K_TO_48K");
+                entry.put("sourceSampleRateHz", 24_000);
+                entry.put("sourcePcmSha256", stem.sourcePcmSha256());
+                entry.put("resampler", "PcmWav/windowed-sinc");
+            }
             entry.put("channelHandling", pcm.channels() == 1 ? "MONO_PANNED_TO_STEREO" : "STEREO_BALANCED");
             entry.put("frames", pcm.frames());
             entry.put("gainDb", p.gainDb());
