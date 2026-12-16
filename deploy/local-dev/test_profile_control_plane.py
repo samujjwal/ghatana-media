@@ -134,6 +134,108 @@ class CapacityProfileTest(unittest.TestCase):
         self.assertEqual(backend.failure["outcome"], "OUTCOME_UNKNOWN")
         self.assertEqual(backend.failure["code"], "AUTHORITY_UNAVAILABLE")
         self.assertEqual(len(backend.unknown), 1)
+        self.assertTrue(backend.halted.is_set())
+        self.assertEqual(self.journal.events[-1]["state"], "SUBMISSION_UNKNOWN")
+        self.assertEqual(self.journal.events[-1]["requestDigest"], self.journal.events[0]["requestDigest"])
+
+    def test_token_failure_is_durably_not_sent_and_never_dispatched(self):
+        calls = []
+        def unavailable():
+            raise OSError("token unavailable")
+        backend = profile.Backend(self.facts, unavailable, self.gate, self.journal, lambda *args: calls.append(args))
+        with self.assertRaises(OSError):
+            backend.submit()
+        self.assertFalse(calls)
+        self.assertFalse(backend.unknown)
+        self.assertTrue(backend.halted.is_set())
+        self.assertEqual([e["state"] for e in self.journal.events], ["SUBMITTING", "NOT_SENT"])
+        journal = profile.Journal(self.gate / "capacity-profile-journal.jsonl")
+        for event in self.journal.events:
+            journal.write(event)
+        journal.close()
+        self.assertEqual(profile.inspect_journal(self.gate)["unknownSubmissions"], {})
+        request_id = self.journal.events[0]["requestId"]
+        self.assertIn(request_id, profile.inspect_journal(self.gate)["notSentSubmissions"])
+
+    def test_unsent_archive_requires_restored_exact_bound_request(self):
+        self.facts.update(artifactVersionId="version", targetBindingRef="target")
+        request_id = "pxd296-" + "a" * 32 + "-1"
+        digest = profile.transcode.digest(profile.transcode.canonical(profile.transcode.transcode_request(self.facts, request_id)))
+        journal = profile.Journal(self.gate / "capacity-profile-journal.jsonl")
+        journal.write({"state": "SUBMITTING", "requestId": request_id, "requestDigest": digest})
+        journal.write({"state": "NOT_SENT", "requestId": request_id, "requestDigest": digest})
+        journal.close()
+        report = self.gate / "capacity-profile-result.json"
+        profile.stack._write_private(report, json.dumps({"targetRestored": False}))
+        with self.assertRaisesRegex(profile.stack.StackError, "restored target"):
+            profile.archive_recovered_journal(self.gate, {"targetBindingRef": "target"}, self.facts)
+        profile.stack._write_private(report, json.dumps({"targetRestored": True}))
+        profile.archive_recovered_journal(self.gate, {"targetBindingRef": "target"}, self.facts)
+        self.assertTrue((self.gate / ("capacity-profile-journal.jsonl.recovered-" + request_id)).exists())
+
+    def test_stopped_before_dispatch_never_sends(self):
+        calls = []
+        backend = None
+        def token():
+            backend.halted.set()
+            return "token"
+        backend = profile.Backend(self.facts, token, self.gate, self.journal, lambda *args: calls.append(args))
+        with self.assertRaisesRegex(RuntimeError, "before dispatch"):
+            backend.submit()
+        self.assertFalse(calls)
+        self.assertFalse(backend.unknown)
+        self.assertEqual(self.journal.events[-1]["state"], "NOT_SENT")
+
+    def test_inspect_submission_requires_exact_journal_and_durable_bindings(self):
+        self.facts.update(artifactVersionId="version", targetBindingRef="target", workspaceId="workspace", sha256="a" * 64)
+        request_id = "pxd296-" + "a" * 32 + "-28"
+        request = profile.transcode.transcode_request(self.facts, request_id)
+        digest = profile.transcode.digest(profile.transcode.canonical(request))
+        journal = profile.Journal(self.gate / "capacity-profile-journal.jsonl")
+        journal.write({"state": "SUBMITTING", "requestId": request_id, "requestDigest": digest})
+        journal.write({"state": "SUBMISSION_UNKNOWN", "requestId": request_id, "requestDigest": digest})
+        journal.close()
+        profile.stack._write_private(self.gate / "transcode-source.json", json.dumps(self.facts))
+        profile.stack._write_private(self.gate / "target.json", json.dumps({"targetBindingRef": "target", "mediaDatabase": "db"}))
+        fingerprint = "sha256:" + "c" * 64
+        snapshot = {"schemaVersion": "media.transcode-submission-snapshot.v1", "tenantId": "media-local",
+                    "principalId": "owner", "jobId": "job-1", "originalSubmitRequestId": request_id,
+                    "originalSubmissionFingerprint": fingerprint, "targetOperationRef": request["targetOperationRef"],
+                    "targetOperationVersion": 1, "capabilityRef": request["capabilityRef"],
+                    "profileRef": request["profile"]["profileRef"], "profileVersion": request["profile"]["profileVersion"],
+                    "profileVersionRef": request["profile"]["profileVersionRef"], "acceptedPurpose": request["purpose"],
+                    "acceptedPurposeRef": request["purposeRef"], "inputs": {"sourceKind": "accepted-media-artifact",
+                    "source": {"artifactId": "artifact", "versionId": "version"},
+                    "sourceRef": request["typedInputs"][0]["payload"]["sourceRef"], "profileId": self.facts["profileId"],
+                    "profileVersion": self.facts["profileVersion"], "destinationRef": self.facts["destinationRef"],
+                    "deliveryProfileRef": request["parameters"]["deliveryProfileRef"],
+                    "expectedSourceVersionRefs": request["parameters"]["expectedSourceVersionRefs"]}}
+        job = {"jobId": "job-1", "requestId": request_id, "principalId": "owner", "artifactId": "artifact",
+               "sourceContentVersion": "sha256:" + self.facts["sha256"], "workspaceId": self.facts["workspaceId"],
+               "jobType": "TRANSCODE", "status": "ACCEPTED", "requestFingerprint": fingerprint,
+               "operationRef": request["targetOperationRef"], "operationVersion": 1, "snapshot": snapshot,
+               "attempts": [{"number": 1, "requestId": request_id, "fingerprint": "c" * 64,
+                             "state": "DISPATCH_INTENDED", "effectRecorded": False,
+                             "reservation": {"facts": {"profileConfigurationDigest": self.facts["configurationDigest"],
+                                                        **request["resourceBudget"]}}}], "delegations": 1, "outputs": 0}
+        with patch.object(profile.stack, "_check_execution_target") as check, \
+                patch.object(profile.stack, "_psql", return_value=b"[]") as sql:
+            self.assertEqual(profile.inspect_submission(self.gate, "shared", request_id)["outcome"], "NOT_OBSERVED_UNFENCED")
+            sql.return_value = json.dumps([job]).encode()
+            result = profile.inspect_submission(self.gate, "shared", request_id)
+            self.assertEqual(result["outcome"], "BOUND_JOB_OBSERVED_UNFENCED")
+            self.assertFalse(result["mutationAttempted"])
+            snapshot["inputs"]["source"]["versionId"] = "other"
+            sql.return_value = json.dumps([job]).encode()
+            with self.assertRaisesRegex(profile.stack.StackError, "binding differs"):
+                profile.inspect_submission(self.gate, "shared", request_id)
+            check.assert_called()
+        self.facts["sha256"] = "b" * 64
+        # The content digest is not a request field; changing the bound profile must change the journal digest.
+        self.facts["profileVersion"] = "other"
+        profile.stack._write_private(self.gate / "transcode-source.json", json.dumps(self.facts))
+        with self.assertRaisesRegex(profile.stack.StackError, "original journal"):
+            profile.inspect_submission(self.gate, "shared", request_id)
 
     def test_source_preflight_requires_current_exact_license(self):
         facts = {**self.facts, "artifactVersionId": "version", "licenseCatalogEntryId": "catalog"}

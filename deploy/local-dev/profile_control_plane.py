@@ -147,10 +147,15 @@ class Backend:
             self.journal.write({"state": "SUBMITTING", "requestId": request_id, "requestDigest": digest})
             self.unknown.add(request_id)
         stage = "TOKEN"
+        dispatched = False
         try:
             token = self.token()
+            if self.halted.is_set():
+                stage = "PRE_DISPATCH"
+                raise RuntimeError("capacity run stopped before dispatch")
             stage = "SUBMISSION"
             started = time.monotonic()
+            dispatched = True
             response = self.call(token, "/api/v2/jobs", "POST", request, (202, 422, 503))
             stage = "RECEIPT"
             elapsed = (time.monotonic() - started) * 1000
@@ -165,12 +170,17 @@ class Backend:
                     or not re.fullmatch(r"sha256:[0-9a-f]{64}", receipt.get("requestFingerprint", ""))):
                 outcome = response.get("outcome", "")
                 code = (response.get("error") or {}).get("code", "")
+                self.halted.set()
                 with self.lock:
-                    self.failure = {"stage": stage, "type": "INVALID_OR_UNKNOWN_RECEIPT"}
+                    failure = {"stage": stage, "type": "INVALID_OR_UNKNOWN_RECEIPT"}
                     if isinstance(outcome, str) and re.fullmatch(r"[A-Z_]{1,64}", outcome):
-                        self.failure["outcome"] = outcome
+                        failure["outcome"] = outcome
                     if isinstance(code, str) and re.fullmatch(r"[A-Z_]{1,64}", code):
-                        self.failure["code"] = code
+                        failure["code"] = code
+                    if self.failure is None:
+                        self.failure = failure
+                    self.journal.write({"state": "SUBMISSION_UNKNOWN", "requestId": request_id,
+                                        "requestDigest": digest, "failure": failure})
                 raise RuntimeError("admission receipt unavailable")
             job = {"jobId": receipt["jobId"], "requestId": request_id,
                    "requestFingerprint": receipt["requestFingerprint"]}
@@ -186,10 +196,15 @@ class Backend:
         except Rejected:
             raise
         except Exception as error:
+            self.halted.set()
             with self.lock:
                 if self.failure is None:
                     self.failure = {"stage": stage, "type": type(error).__name__}
-            self.halted.set()
+                # A token or pre-dispatch failure cannot have sent this request. Persist that
+                # fact before releasing the in-memory fence. A journal failure stays unknown.
+                if not dispatched:
+                    self.journal.write({"state": "NOT_SENT", "requestId": request_id, "requestDigest": digest})
+                    self.unknown.discard(request_id)
             raise
 
     def verify_hold(self, job):
@@ -497,7 +512,16 @@ def archive_recovered_journal(state, target, facts, shared=None):
     prior = inspect_journal(state)
     unknown = prior["unknownSubmissions"]
     jobs = prior["unresolvedJobs"]
-    if not unknown and len(jobs) == 1 and shared is not None:
+    if not unknown and not jobs and prior["notSentSubmissions"]:
+        not_sent = prior["notSentSubmissions"]
+        report = stack._load_json(state / "capacity-profile-result.json")
+        if (report.get("targetRestored") is not True or facts.get("targetBindingRef") != target.get("targetBindingRef")
+                or any(not re.fullmatch(r"pxd296-[0-9a-f]{32}-[1-9][0-9]*", r)
+                       or d != transcode.digest(transcode.canonical(transcode.transcode_request(facts, r)))
+                       for r, d in not_sent.items())):
+            raise stack.StackError("previous unsent capacity requests do not bind the restored target")
+        request = sorted(not_sent)[0]
+    elif not unknown and len(jobs) == 1 and shared is not None:
         job, record = next(iter(jobs.items()))
         if not ID.fullmatch(job) or not ID.fullmatch(record.get("requestId", "")):
             raise stack.StackError("previous capacity job identity is invalid")
@@ -782,7 +806,7 @@ def inspect_journal(state):
     """Read original identities only. Never redispatch an uncertain mutation."""
     path = state / "capacity-profile-journal.jsonl"
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    unknown, jobs = {}, {}
+    unknown, jobs, not_sent = {}, {}, {}
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > MAX_JOURNAL_BYTES:
@@ -795,8 +819,10 @@ def inspect_journal(state):
                 state_name, request = event.get("state"), event.get("requestId")
                 if state_name == "SUBMITTING":
                     unknown[request] = event.get("requestDigest")
-                elif state_name in ("REJECTED", "ACKNOWLEDGED"):
+                elif state_name in ("REJECTED", "ACKNOWLEDGED", "NOT_SENT"):
                     unknown.pop(request, None)
+                if state_name == "NOT_SENT":
+                    not_sent[request] = event.get("requestDigest")
                 if state_name == "ACKNOWLEDGED":
                     jobs[event["jobId"]] = {"requestId": request, "requestFingerprint": event["requestFingerprint"]}
                 elif state_name == "CANCEL_SUBMITTING" and event["jobId"] in jobs:
@@ -805,7 +831,83 @@ def inspect_journal(state):
                     jobs.pop(event["jobId"], None)
     finally:
         os.close(fd)
-    return {"unknownSubmissions": unknown, "unresolvedJobs": jobs, "mutationAttempted": False}
+    return {"unknownSubmissions": unknown, "unresolvedJobs": jobs,
+            "notSentSubmissions": not_sent, "mutationAttempted": False}
+
+
+def inspect_submission(state, shared, request_id):
+    """Observe one journaled request without dispatching, cancelling, or asserting a fence."""
+    if not re.fullmatch(r"pxd296-[0-9a-f]{32}-[1-9][0-9]*", request_id):
+        raise stack.StackError("invalid capacity request identity")
+    pending = inspect_journal(state)["unknownSubmissions"]
+    facts = stack._load_json(state / "transcode-source.json")
+    target = stack._load_json(state / "target.json")
+    request = transcode.transcode_request(facts, request_id)
+    if (facts.get("targetBindingRef") != target.get("targetBindingRef")
+            or pending.get(request_id) != transcode.digest(transcode.canonical(request))):
+        raise stack.StackError("capacity request does not bind the original journal and target")
+    stack._check_execution_target(state, shared)
+    query = f"""SELECT coalesce(json_agg(record), '[]'::json) FROM (
+      SELECT j.job_id AS "jobId",j.request_id AS "requestId",j.principal_id AS "principalId",
+        j.artifact_id AS "artifactId",j.expected_artifact_version AS "sourceContentVersion",
+        j.workspace_id AS "workspaceId",j.job_type AS "jobType",j.status,
+        j.request_fingerprint AS "requestFingerprint",j.canonical_target_operation_ref AS "operationRef",
+        j.canonical_target_operation_version AS "operationVersion",
+        j.transcode_submission_snapshot::jsonb AS snapshot,
+        coalesce((SELECT json_agg(json_build_object('number',a.attempt_number,'requestId',a.request_id,
+          'fingerprint',a.request_fingerprint,'state',a.state,'reservation',a.transcode_reservation,
+          'effectRecorded',a.transcode_effect_started IS NOT NULL OR a.provider_operation_id IS NOT NULL
+            OR a.provider_receipt_id IS NOT NULL OR a.outputs_recorded) ORDER BY a.attempt_number)
+          FROM media_processing_attempts a WHERE a.tenant_id=j.tenant_id AND a.job_id=j.job_id), '[]'::json) AS attempts,
+        (SELECT count(*) FROM media_job_workload_delegation_refs d WHERE d.tenant_id=j.tenant_id AND d.job_id=j.job_id) AS delegations,
+        (SELECT count(*) FROM media_processing_attempt_outputs o WHERE o.tenant_id=j.tenant_id AND o.job_id=j.job_id) AS outputs
+      FROM media_processing_jobs j WHERE j.tenant_id={transcode.sql_text(facts['tenantId'])}
+        AND j.principal_id={transcode.sql_text(facts['principalId'])} AND j.request_id={transcode.sql_text(request_id)}
+    ) record;"""
+    rows = json.loads(stack._psql(state, shared, target["mediaDatabase"], query))
+    observation = {"requestId": request_id, "requestDigest": pending[request_id],
+                   "outcome": "NOT_OBSERVED_UNFENCED", "mutationAttempted": False}
+    if rows == []:
+        return observation
+    if not isinstance(rows, list) or len(rows) != 1:
+        raise stack.StackError("capacity request readback is ambiguous")
+    job = rows[0]
+    snapshot = job.get("snapshot") or {}
+    inputs = snapshot.get("inputs") or {}
+    source = inputs.get("source") or {}
+    expected_ref = request["typedInputs"][0]["payload"]["sourceRef"]
+    fingerprint = job.get("requestFingerprint", "")
+    attempts = job.get("attempts") or []
+    expected_facts = {"profileConfigurationDigest": facts["configurationDigest"], **request["resourceBudget"]}
+    if (not ID.fullmatch(job.get("jobId", "")) or not re.fullmatch(r"sha256:[0-9a-f]{64}", fingerprint)
+            or job.get("requestId") != request_id or job.get("principalId") != facts["principalId"]
+            or job.get("artifactId") != facts["artifactId"] or job.get("sourceContentVersion") != "sha256:" + facts["sha256"]
+            or job.get("workspaceId") != facts["workspaceId"] or job.get("jobType") != "TRANSCODE"
+            or job.get("operationRef") != request["targetOperationRef"] or job.get("operationVersion") != 1
+            or snapshot.get("schemaVersion") != "media.transcode-submission-snapshot.v1"
+            or snapshot.get("tenantId") != facts["tenantId"] or snapshot.get("principalId") != facts["principalId"]
+            or snapshot.get("jobId") != job["jobId"] or snapshot.get("originalSubmitRequestId") != request_id
+            or snapshot.get("originalSubmissionFingerprint") != fingerprint
+            or snapshot.get("targetOperationRef") != request["targetOperationRef"]
+            or snapshot.get("targetOperationVersion") != 1 or snapshot.get("capabilityRef") != request["capabilityRef"]
+            or snapshot.get("profileRef") != request["profile"]["profileRef"]
+            or snapshot.get("profileVersion") != request["profile"]["profileVersion"]
+            or snapshot.get("profileVersionRef") != request["profile"]["profileVersionRef"]
+            or snapshot.get("acceptedPurpose") != request["purpose"] or snapshot.get("acceptedPurposeRef") != request["purposeRef"]
+            or inputs.get("sourceKind") != "accepted-media-artifact"
+            or source != {"artifactId": facts["artifactId"], "versionId": facts["artifactVersionId"]}
+            or inputs.get("sourceRef") != expected_ref or inputs.get("profileId") != facts["profileId"]
+            or inputs.get("profileVersion") != facts["profileVersion"] or inputs.get("destinationRef") != facts["destinationRef"]
+            or inputs.get("deliveryProfileRef") != request["parameters"]["deliveryProfileRef"]
+            or inputs.get("expectedSourceVersionRefs") != [expected_ref] or len(attempts) != 1
+            or attempts[0].get("number") != 1 or attempts[0].get("requestId") != request_id
+            or attempts[0].get("fingerprint") != fingerprint.removeprefix("sha256:")
+            or any((attempts[0].get("reservation") or {}).get("facts", {}).get(k) != v for k, v in expected_facts.items())):
+        raise stack.StackError("capacity request durable binding differs; manual reconciliation required")
+    observation.update(outcome="BOUND_JOB_OBSERVED_UNFENCED", jobId=job["jobId"], requestFingerprint=fingerprint,
+                       status=job["status"], attemptState=attempts[0]["state"], effectRecorded=attempts[0]["effectRecorded"],
+                       delegations=job["delegations"], outputs=job["outputs"])
+    return observation
 
 
 def main():
@@ -815,6 +917,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--inspect-journal", action="store_true", help="read unresolved original identities without mutation")
+    mode.add_argument("--inspect-submission", metavar="REQUEST_ID", help="read one original request without mutation")
     mode.add_argument("--execute-full", action="store_true", help="recreate only the bound Media service and run the full load")
     args = parser.parse_args()
     if args.check:
@@ -823,6 +926,9 @@ def main():
         return
     if args.inspect_journal:
         print(json.dumps(inspect_journal(args.state_dir.resolve()), sort_keys=True))
+        return
+    if args.inspect_submission:
+        print(json.dumps(inspect_submission(args.state_dir.resolve(), args.shared_root.resolve(), args.inspect_submission), sort_keys=True))
         return
     report = execute(args.state_dir.resolve(), args.shared_root.resolve())
     print(json.dumps({"qualified": report["qualified"], "submitted": report["submitted"],
