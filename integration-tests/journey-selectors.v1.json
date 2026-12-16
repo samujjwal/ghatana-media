@@ -286,6 +286,16 @@
       "needsNode": true,
       "needsFfmpeg": true
     },
+    "com.ghatana.media.integration.MediaDevInstalledOfflineClipIT": {
+      "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevInstalledOfflineClipIT.java",
+      "tagIntegration": true,
+      "disabled": false,
+      "hasTestMethod": true,
+      "needsLocalModel": false,
+      "needsChromium": true,
+      "needsNode": true,
+      "needsFfmpeg": false
+    },
     "com.ghatana.media.integration.MediaDevInstalledOfflineEditIT": {
       "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevInstalledOfflineEditIT.java",
       "tagIntegration": true,
@@ -1261,10 +1271,11 @@
       "taskId": "media.dev.outcome-offline-conflict-reconnect",
       "taskState": "VERIFIED",
       "runnable": true,
-      "selectorCount": 2,
+      "selectorCount": 3,
       "classes": [
         "com.ghatana.media.integration.MediaDevExplorerOfflineReconnectLiveIT",
-        "com.ghatana.media.integration.MediaDevInstalledOfflineEditIT"
+        "com.ghatana.media.integration.MediaDevInstalledOfflineEditIT",
+        "com.ghatana.media.integration.MediaDevInstalledOfflineClipIT"
       ],
       "testMethods": [
         {
@@ -1274,6 +1285,10 @@
         {
           "class": "com.ghatana.media.integration.MediaDevInstalledOfflineEditIT",
           "method": "ownerReauthorizesOfflineSceneAndResolvesCompetingEdit"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevInstalledOfflineClipIT",
+          "method": "ownerReauthorizesExactSourceClipAcrossOfflineConflictAndLostReceipt"
         }
       ],
       "cpuOnly": true,

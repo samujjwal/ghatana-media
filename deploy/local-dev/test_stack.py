@@ -76,6 +76,17 @@ class LocalStackTest(unittest.TestCase):
                     stack.run_journey_batch([journey, "J-03"], state=pathlib.Path("/tmp/target"))
                 execute.assert_not_called()
 
+    def test_j23_journey_uses_managed_clip_binding(self):
+        env = {}
+        with (mock.patch.object(stack, "_journey_test_selectors", return_value=((("sample", "test"),), False)),
+              mock.patch.object(stack, "_gradle_environment", return_value=env),
+              mock.patch.object(stack, "_j23_clip_environment") as bind,
+              mock.patch.object(stack, "_execute_journey_selection") as execute):
+            stack.run_journey_test("J-23", state=pathlib.Path("/tmp/target"))
+            self.assertEqual(env["MEDIA_J23_MANAGED_POLICY"], "1")
+            bind.assert_called_once_with(pathlib.Path("/tmp/target"), env)
+            execute.assert_called_once()
+
     def test_journey_batch_executes_union_once(self):
         requirements = {"needsLocalModel": False, "needsChromium": False, "needsNode": False,
                         "needsFfmpeg": False, "requiresVerifiedLicenseCatalog": False}

@@ -118,12 +118,13 @@ test('J-11 selects both region edit journeys without unrelated animation or J-19
   ]);
 });
 
-test('J-23 combines disposable replay faults with the installed owner edit', () => {
+test('J-23 combines disposable replay faults with installed scene and source-clip edits', () => {
   const { errors, selectors } = check(manifest);
   assert.deepEqual(errors, []);
   assert.deepEqual(selectors.get('J-23'), [
     'com.ghatana.media.integration.MediaDevExplorerOfflineReconnectLiveIT.explorerKeepsEncryptedOfflineDraftsAcrossReloadAndReconnectsWithFreshRightsAndTypedConflicts',
     'com.ghatana.media.integration.MediaDevInstalledOfflineEditIT.ownerReauthorizesOfflineSceneAndResolvesCompetingEdit',
+    'com.ghatana.media.integration.MediaDevInstalledOfflineClipIT.ownerReauthorizesExactSourceClipAcrossOfflineConflictAndLostReceipt',
   ]);
 });
 
