@@ -82,10 +82,12 @@ class MediaDevRegionEditHttpTest {
     private final Set<String> revokedArtifacts = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean revoked = new AtomicBoolean();
     private final Set<String> purposes = ConcurrentHashMap.newKeySet();
+    private volatile java.util.function.Consumer<ResolutionRequest> beforeResolve = request -> { };
     private final RightsConsentResolver resolver = new RightsConsentResolver() {
         @Override public String resolverId() { return "test-resolver"; }
         @Override public boolean ready() { return true; }
         @Override public Resolution resolve(ResolutionRequest request) {
+            beforeResolve.accept(request);
             purposes.add(request.purpose());
             if (revokedArtifacts.contains(request.artifactId())) {
                 return new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), resolverId());
@@ -465,6 +467,42 @@ class MediaDevRegionEditHttpTest {
             // Reads are not processing: the history stays readable.
             assertThat(send(h.base(), "GET", LINEAGES + "/line-4", null, OWNER, PERMISSIONS).statusCode()).isEqualTo(200);
         } finally {
+            h.server().stop(0);
+        }
+    }
+
+    @Test
+    void undoRechecksHeadRightsAfterResolvingTheRestoredVersion() throws Exception {
+        Harness h = harness();
+        try {
+            createLineage(h, "line-undo-revoke");
+            String path = LINEAGES + "/line-undo-revoke/";
+            var edited = send(h.base(), "POST", path + "edits",
+                    editBody("edit-before-revoke", 1, h, Map.of("type", "FILL"), 4, 0), OWNER, PERMISSIONS);
+            assertThat(edited.statusCode()).as(edited.body()).isEqualTo(201);
+            String headId = (String) object(read(edited.body()).get("headArtifact")).get("artifactId");
+            admitted.add(headId);
+            var sourceChecks = new java.util.concurrent.atomic.AtomicInteger();
+            beforeResolve = request -> {
+                if (request.purpose().equals("region.undo") && request.artifactId().equals(h.video().artifactId())
+                        && sourceChecks.incrementAndGet() == 2) {
+                    revokedArtifacts.add(headId);
+                }
+            };
+            String undo = "{\"requestId\":\"undo-revoked\",\"baseVersion\":2}";
+            var refused = send(h.base(), "POST", path + "undo", undo, OWNER, PERMISSIONS);
+            assertThat(sourceChecks.get()).isGreaterThanOrEqualTo(2);
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+            assertThat(refused.body()).contains("RIGHTS_DECISION_REVOKED");
+            assertThat(read(send(h.base(), "GET", path.substring(0, path.length() - 1), null, OWNER, PERMISSIONS).body()))
+                    .containsEntry("headVersion", 2);
+            beforeResolve = request -> { };
+            revokedArtifacts.clear();
+            var retried = send(h.base(), "POST", path + "undo", undo, OWNER, PERMISSIONS);
+            assertThat(retried.statusCode()).as(retried.body()).isEqualTo(201);
+        } finally {
+            beforeResolve = request -> { };
+            revokedArtifacts.clear();
             h.server().stop(0);
         }
     }

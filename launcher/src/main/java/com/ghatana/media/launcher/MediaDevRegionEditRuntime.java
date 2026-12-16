@@ -546,7 +546,9 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         Version target = rows.get(effective.parentVersionNumber() - 1);
         // The restored version can differ from the current head. Its own current rights must
         // admit the undo before the ledger can make it the head again.
-        requireVersionProcessing(tenantId, principalId, target, PURPOSE_UNDO);
+        MediaArtifact headArtifact = exactVersion(tenantId, principalId, head);
+        MediaArtifact targetArtifact = exactVersion(tenantId, principalId, target);
+        MediaDevDubSupport.Rights targetDecision = requireProcessing(tenantId, principalId, targetArtifact, PURPOSE_UNDO);
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("kind", "UNDO");
         detail.put("undoes", effective.versionNumber());
@@ -556,6 +558,10 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         Proposal proposal = new Proposal(Kind.UNDO, request.requestId(), target.artifactId(), target.artifactVersionId(),
                 target.contentSha256(), target.sizeBytes(), null, null, target.versionNumber(), json(detail));
         context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        // The source or the restored version may have been revoked while resolving the other.
+        // Recheck both exact snapshots before publishing the new lineage head.
+        requireCurrentProcessing(tenantId, principalId, headArtifact, PURPOSE_UNDO, decision);
+        requireCurrentProcessing(tenantId, principalId, targetArtifact, PURPOSE_UNDO, targetDecision);
         Appended appended = append(tenantId, principalId, lineageId, head.versionNumber(), proposal);
         return outcomeOf(tenantId, principalId, appended.version(), appended.deduplicated());
     }
@@ -597,11 +603,15 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
     }
 
     private void requireVersionProcessing(String tenantId, String principalId, Version version, String purpose) {
+        requireProcessing(tenantId, principalId, exactVersion(tenantId, principalId, version), purpose);
+    }
+
+    private MediaArtifact exactVersion(String tenantId, String principalId, Version version) {
         MediaArtifact artifact = exact(tenantId, principalId, version.artifactId(), version.artifactVersionId());
         if (!artifact.sha256().equals(version.contentSha256()) || artifact.sizeBytes() != version.sizeBytes()) {
             throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
         }
-        requireProcessing(tenantId, principalId, artifact, purpose);
+        return artifact;
     }
 
     private Map<String, Object> readManifest(String tenantId, String principalId, MediaArtifact manifest) {
