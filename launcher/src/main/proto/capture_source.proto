@@ -11,6 +11,9 @@ service CaptureSource {
   // Read-only reconciliation of a committed data frame. The source verifies the
   // complete durable prefix before returning the requested frame's identity.
   rpc InspectCommitted(Position) returns (Decision);
+  // Authorize only the existing terminal receipt metadata. Never reads a frame,
+  // changes a cursor, or renews a lease. The peer must recheck current rights.
+  rpc InspectTerminal(Position) returns (Decision);
   // Zero or more frames followed by exactly one completion and successful trailers.
   rpc ReadBatch(BatchRequest) returns (stream BatchItem);
 }

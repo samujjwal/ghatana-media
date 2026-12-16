@@ -117,6 +117,29 @@ final class MediaGrpcCapture implements AutoCloseable {
 
     record CommittedView(String disposition, long sequence, String sourceCursor, long sessionVersion) { }
 
+    /** The source peer authorizes metadata only; it never supplies an ACK or a payload here. */
+    void inspectTerminal(MediaRuntime runtime, StreamSession session, long sequence) {
+        Source source = selected(session.streamKind());
+        String version = version(runtime, source, session.tenantId(), session.principalId(), session.sessionId());
+        String workspace = runtime.streamWorkspaceId(session.tenantId(), session.principalId(), session.sessionId())
+                .orElseThrow(Unavailable::new);
+        Scope scope = Scope.newBuilder().setKind(session.streamKind() == StreamKind.AUDIO ? Scope.Kind.AUDIO : Scope.Kind.VIDEO)
+                .setWorkspace(workspace).setTenant(session.tenantId()).setPrincipal(session.principalId())
+                .setSession(session.sessionId()).setPurpose(String.valueOf(session.metadata().get("governance.purpose")))
+                .setSource(source.ref()).setVersion(version).setSequenceStart(session.sequenceStart())
+                .setClockEpoch(source.clock()).build();
+        final Decision decision;
+        try {
+            decision = client.inspectTerminal(scope, sequence);
+        } catch (RuntimeException unavailable) {
+            throw new Unavailable();
+        }
+        if (decision.getStatus() == Decision.Status.DENIED || decision.getStatus() == Decision.Status.REVOKED) {
+            throw new SecurityException("Terminal receipt is not currently authorized");
+        }
+        if (decision.getStatus() != Decision.Status.AUTHORIZED) throw new Unavailable();
+    }
+
     /**
      * Read-only recovery after a lost capture response. The peer verifies the complete durable
      * prefix against its exact source index. An unknown provider outcome is never replayed here.

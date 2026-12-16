@@ -93,6 +93,19 @@ public final class CaptureGrpcClient implements AutoCloseable {
         return decision;
     }
 
+    /** Checks current source authority for terminal metadata, without requesting a frame. */
+    Decision inspectTerminal(Scope scope, long sequence) {
+        Position requested = position(scope, -1, sequence);
+        Decision decision = stub().withMaxInboundMessageSize(16384).inspectTerminal(requested);
+        require(!decision.hasFrameFingerprint() && !decision.hasEndOfStream());
+        if (decision.getStatus() == Decision.Status.AUTHORIZED) {
+            require(decision.hasAuthorizedPosition() && requested.equals(decision.getAuthorizedPosition()));
+        } else {
+            require(!decision.hasAuthorizedPosition() && decision.getStatus() != Decision.Status.UNRECOGNIZED);
+        }
+        return decision;
+    }
+
     public GrpcAudioSourceCapture.Result captureAudio(MediaRuntime runtime, String tenant, String principal,
             String session, String token, String sourceVersion) {
         String workspace = runtime.streamWorkspaceId(tenant, principal, session).orElseThrow();

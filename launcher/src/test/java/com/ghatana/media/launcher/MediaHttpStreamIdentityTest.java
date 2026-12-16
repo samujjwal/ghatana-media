@@ -90,13 +90,14 @@ class MediaHttpStreamIdentityTest {
                 "tenantId", TENANT, "principalId", PRINCIPAL_A, "correlationId", "http-capture",
                 "streamKind", "AUDIO", "providerHint", provider.providerId(), "maximumBufferedBytes", 128,
                 "leaseDuration", "PT30S", "metadata", Map.of(), "governanceContext", Map.of(
-                        "purpose", purpose, "residency", "local", "allowedRegions", List.of("local"),
+                        "consentId", "capture-consent", "purpose", purpose, "residency", "local", "allowedRegions", List.of("local"),
                         "retentionPolicy", "service-default")));
         try (var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "test", 8093, 1024, 128, 1024,
                         Duration.ofSeconds(2), 1, "", "", true, true, root),
                 new LocalMediaRuntimeSupport.FileArtifactStore(root), new LocalMediaRuntimeSupport.JobStore(),
-                store, null, List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()), List.of(provider));
+                store, new ReceiptConsentAuthority(Clock.systemUTC()),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()), List.of(provider));
              var client = HttpClient.newHttpClient()) {
             var http = streamHttpServer(runtime, membership);
             String base = "http://127.0.0.1:" + http.server().getAddress().getPort();
@@ -250,6 +251,15 @@ class MediaHttpStreamIdentityTest {
                 assertThat(terminalBody.path("attemptId").asString()).isNotBlank();
                 assertThat(send(client, base, "GET", path + "/terminal/0/receipt", null,
                         "subject-A", false, token, new byte[0]).status()).isEqualTo(409);
+                var sealed = source.get();
+                source.set(null);
+                assertThat(send(client, base, "GET", path + "/terminal/1/receipt", null,
+                        "subject-A", false, token, new byte[0]).status()).isEqualTo(403);
+                source.set(sealed);
+                onRecheck.set(() -> source.set(null));
+                recheckCountdown.set(1);
+                assertThat(send(client, base, "GET", path + "/terminal/1/receipt", null,
+                        "subject-A", false, token, new byte[0]).status()).isEqualTo(403);
                 assertThat(provider.calls()).isEqualTo(2);
             } finally {
                 peer.shutdownNow();
@@ -429,13 +439,14 @@ class MediaHttpStreamIdentityTest {
         var now = new AtomicReference<>(Instant.now());
         Clock streamClock = org.mockito.Mockito.mock(Clock.class);
         org.mockito.Mockito.when(streamClock.instant()).thenAnswer(ignored -> now.get());
+        var consent = new ReceiptConsentAuthority(streamClock);
         var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "test", 8093, 1_024, 128, 1_024,
                         Duration.ofSeconds(2), 1, "", "", true, true, root),
                 new LocalMediaRuntimeSupport.FileArtifactStore(root),
                 new LocalMediaRuntimeSupport.JobStore(),
                 new LocalMediaRuntimeSupport.StreamStore(),
-                null, MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)), MediaLifecyclePublisher.disabled(),
+                consent, MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)), MediaLifecyclePublisher.disabled(),
                 List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()),
                 List.of(provider), List.of(), null, null, streamClock);
         var membershipGateway = new StreamMembershipGateway();
@@ -450,7 +461,9 @@ class MediaHttpStreamIdentityTest {
             String openBody = "{\"tenantId\":\"" + TENANT + "\",\"principalId\":\"" + PRINCIPAL_A + "\","
                     + "\"correlationId\":\"stream-unknown-outcome\",\"streamKind\":\"AUDIO\","
                     + "\"providerHint\":\"" + provider.providerId() + "\",\"maximumBufferedBytes\":128,"
-                    + "\"leaseDuration\":\"PT30S\",\"metadata\":{}}";
+                    + "\"leaseDuration\":\"PT30S\",\"metadata\":{},\"governanceContext\":{"
+                    + "\"consentId\":\"stream-consent\",\"purpose\":\"stream-test\",\"residency\":\"local\","
+                    + "\"allowedRegions\":[\"local\"],\"retentionPolicy\":\"service-default\"}}";
             Response opened = send(client, base, "POST", "/api/v1/streams", "application/json",
                     "subject-A", false, null, openBody.getBytes(StandardCharsets.UTF_8));
             assertThat(opened.status()).as(opened.body()).isEqualTo(201);
@@ -489,6 +502,12 @@ class MediaHttpStreamIdentityTest {
             assertThat(expired.status()).as(expired.body()).isEqualTo(200);
             assertThat(JSON.readTree(expired.body()).path("leaseExpired").asBoolean()).isTrue();
             assertThat(JSON.readTree(expired.body()).path("frameOutcome").asString()).isEqualTo("UNKNOWN");
+            consent.active.set(false);
+            assertThat(send(client, base, "GET", receiptPath, null, "subject-A", false, streamToken, new byte[0])
+                    .status()).isEqualTo(403);
+            consent.active.set(true);
+            assertThat(send(client, base, "GET", receiptPath.replace("/0/", "/1/"), null,
+                    "subject-A", false, streamToken, new byte[0]).status()).isEqualTo(409);
             assertSameNotFoundEnvelope(
                     send(client, base, "GET", receiptPath, null, "subject-B", true, streamToken, new byte[0]),
                     send(client, base, "GET", "/api/v1/streams/absent-session/terminal/0/receipt", null,
@@ -821,6 +840,29 @@ class MediaHttpStreamIdentityTest {
 
     private record MembershipLookup(
             String workspaceId, List<String> scopes, String bearerToken, String tenantId) { }
+
+    private static final class ReceiptConsentAuthority
+            implements com.ghatana.media.runtime.MediaRuntimeContracts.MediaConsentAuthority {
+        private final Clock clock;
+        private final AtomicBoolean active = new AtomicBoolean(true);
+
+        ReceiptConsentAuthority(Clock clock) { this.clock = clock; }
+        @Override public String authorityId() { return "stream-test-consent"; }
+        @Override public boolean ready() { return true; }
+        @Override public boolean productionEligible() { return false; }
+        @Override public com.ghatana.media.runtime.MediaRuntimeContracts.ConsentDecision verify(
+                String tenant, String principal,
+                com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext governance, String operation) {
+            if (!active.get() || !TENANT.equals(tenant) || !PRINCIPAL_A.equals(principal)
+                    || !Set.of("stream-consent", "capture-consent").contains(governance.consentId())) {
+                return com.ghatana.media.runtime.MediaRuntimeContracts.ConsentDecision.unverified();
+            }
+            Instant now = clock.instant();
+            return new com.ghatana.media.runtime.MediaRuntimeContracts.ConsentDecision(true, authorityId(),
+                    governance.consentId(), now, now.plusSeconds(120), Set.of(governance.purpose()),
+                    Set.of("local"), false, false);
+        }
+    }
 
     private static final class StreamMembershipGateway implements IdentityContinuationGateway {
         private final AtomicReference<AuthGatewayClient.MembershipDecision> decision =

@@ -233,6 +233,47 @@ public final class CaptureGrpcProvider {
             }
         }
 
+        /** Reauthorize only a durable terminal receipt; a lease is not renewed or used to read media. */
+        @Override public void inspectTerminal(Position p, StreamObserver<Decision> out) {
+            try {
+                out.onNext(terminal(p));
+                out.onCompleted();
+            } catch (RuntimeException failure) {
+                out.onError(Status.UNAVAILABLE.asRuntimeException());
+            }
+        }
+
+        private Decision terminal(Position p) {
+            Scope s = p.getScope();
+            Decision denied = Decision.newBuilder().setStatus(Decision.Status.DENIED).build();
+            if (!p.hasSequence() || p.hasCursor() || p.getSequence() < 0 || !s.hasSequenceStart()
+                    || s.getTenant().isBlank() || s.getPrincipal().isBlank() || s.getSession().isBlank()
+                    || s.getWorkspace().isBlank() || s.getPurpose().isBlank() || s.getSource().isBlank()
+                    || s.getVersion().isBlank() || s.getClockEpoch().isBlank()) return denied;
+            var peer = Objects.requireNonNull(PEER.get());
+            Access access = authority.resolve(peer, s);
+            Source source = access.source();
+            if (source == null || !source.scope().equals(s)) return denied;
+            StreamSession session = runtime.stream(s.getTenant(), s.getPrincipal(), s.getSession()).orElse(null);
+            if (session == null || !MediaGrpcCapture.configuredSession(session)
+                    || !MediaGrpcCapture.matchesVersion(session, s.getVersion())
+                    || !s.getKind().name().equals(session.streamKind().name())
+                    || !s.getSource().equals(session.sourceRef()) || !s.getClockEpoch().equals(session.clockDomainRef())
+                    || session.sourceVersion() != null && !s.getVersion().equals(session.sourceVersion())
+                    || !s.getPurpose().equals(session.metadata().get("governance.purpose"))
+                    || s.getSequenceStart() != session.sequenceStart()
+                    || !runtime.streamWorkspaceId(s.getTenant(), s.getPrincipal(), s.getSession())
+                            .filter(s.getWorkspace()::equals).isPresent()
+                    || !runtime.terminalReceiptMatches(session, p.getSequence())
+                    || !runtime.terminalReceiptDisclosureAllowed(session)) return denied;
+            // A grant or session may change while consent or the durable receipt is read.
+            Access current = authority.resolve(peer, s);
+            if (!source.equals(current.source())
+                    || !runtime.stream(s.getTenant(), s.getPrincipal(), s.getSession()).filter(session::equals).isPresent()
+                    || !runtime.terminalReceiptDisclosureAllowed(session)) return denied;
+            return Decision.newBuilder().setStatus(Decision.Status.AUTHORIZED).setAuthorizedPosition(p).build();
+        }
+
         private Decision committed(Position p) {
             Scope s = p.getScope();
             Decision denied = Decision.newBuilder().setStatus(Decision.Status.DENIED).build();
