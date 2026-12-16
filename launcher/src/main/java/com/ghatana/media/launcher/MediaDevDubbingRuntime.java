@@ -50,7 +50,7 @@ final class MediaDevDubbingRuntime {
     static final String KIND_TIMING = "LOCAL_DUB_TIMING";
     static final String LANE_DUB = "dub.create";
     static final List<String> LINEAGE_KEYS = List.of("dubSchema", "scope", "kind", "requestId", "targetLanguage",
-            "translatedTranscript", "parent", "sourceTranscript", "source", "voice", "voiceCloning", "engine", "model", "runtime",
+            "translatedTranscript", "parent", "sourceTranscript", "source", "sourceClock", "voice", "voiceCloning", "engine", "model", "runtime",
             "rightsDecision", "audio", "segmentCount", "tempoAdjustedCount", "overflowCount", "overflowPolicy",
             "siblings", "note");
     private static final Duration SEGMENT_BUDGET = Duration.ofMinutes(2);
@@ -280,6 +280,7 @@ final class MediaDevDubbingRuntime {
         }
         MediaDevDubSupport.Rights rights = support.requireProcessing(tenantId, principalId, base, DUB_PURPOSE);
         MediaDevTranslationRuntime.Translation translation = translations.readTranslation(tenantId, principalId, base);
+        var sourceClock = translations.requireBoundTimeline(tenantId, principalId, base, translation);
         String target = translation.targetLanguage();
         if (!synthesizer.verifiedLanguages().contains(target) || "en".equals(target)) {
             Set<String> admitted = new TreeSet<>(synthesizer.verifiedLanguages());
@@ -310,7 +311,7 @@ final class MediaDevDubbingRuntime {
                 base.versionId(), base.sha256(), voice, request.overflowPolicy().name());
         return ledger.run(tenantId, principalId, LANE_DUB, request.requestId(), fingerprint,
                 outputs -> replay(context, tenantId, principalId, outputs),
-                () -> produce(context, tenantId, principalId, request, base, translation, voice, rights, gate.evidenceRef()),
+                () -> produce(context, tenantId, principalId, request, base, translation, voice, rights, gate.evidenceRef(), sourceClock),
                 dub -> List.of(
                         new OutputRef("audio", dub.audio().artifact().artifactId(), dub.audio().artifact().versionId()),
                         new OutputRef("captions", dub.captions().artifact().artifactId(),
@@ -324,7 +325,7 @@ final class MediaDevDubbingRuntime {
     private Dub produce(MediaDevProjectRenderRuntime.RegistrationContext context,
                         String tenantId, String principalId, DubRequest request, MediaArtifact base,
                         MediaDevTranslationRuntime.Translation translation, String voice,
-                        MediaDevDubSupport.Rights rights, String ttsEvidence) {
+                        MediaDevDubSupport.Rights rights, String ttsEvidence, MediaDevDubSupport.SourceClock sourceClock) {
         Runnable reauthorize = () -> {
             context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
             MediaDevSpeechRuntime.requireCurrentSynthesis(ttsGate, tenantId, principalId, ttsEvidence);
@@ -332,7 +333,6 @@ final class MediaDevDubbingRuntime {
         };
         List<MediaDevDubTiming.Placed> placed = new ArrayList<>();
         String weights = "";
-        long lastEnd = 0;
         for (MediaDevTranslationRuntime.Segment segment : translation.segments()) {
             reauthorize.run();
             Synthesized synthesized = synthesizer.synthesize(segment.text(), voice);
@@ -344,7 +344,6 @@ final class MediaDevDubbingRuntime {
                 throw new MediaDevSpeechRuntime.SpeechRefusedException(503, "DUB_TEMPO_UNAVAILABLE",
                         "the tempo adjustment step failed; nothing was registered");
             }
-            lastEnd = Math.max(lastEnd, segment.endMillis());
         }
         List<MediaDevDubTiming.Overflow> refused = MediaDevDubTiming.unaccommodated(placed,
                 request.overflowPolicy() == OverflowPolicy.ALLOW_SPILL);
@@ -357,7 +356,7 @@ final class MediaDevDubbingRuntime {
                     Map.of("overflowPolicy", request.overflowPolicy().name(), "maxTempoFactor", MediaDevDubTiming.MAX_TEMPO,
                             "overflowSegments", overflowing, "segments", fit));
         }
-        short[] track = MediaDevDubTiming.assemble(placed, lastEnd);
+        short[] track = MediaDevDubTiming.assembleOnClock(placed, sourceClock);
         // The artifact store refuses a second artifact with identical bytes in a tenant, so the WAV carries a RIFF LIST/INFO
         // provenance comment (requestId and translation digest) after the data chunk; the PCM samples are untouched.
         byte[] wav = MediaDevDubTiming.encodeWav(track, "media.dev.dub request=" + request.requestId()
@@ -372,6 +371,7 @@ final class MediaDevDubbingRuntime {
         shared.put("requestId", request.requestId());
         shared.put("targetLanguage", translation.targetLanguage());
         shared.put("translatedTranscript", MediaDevDubSupport.ref(base));
+        shared.put("sourceClock", sourceClock.view());
         shared.put("parent", MediaDevDubSupport.ref(base)); // erasure follows parent/source references
         for (String key : List.of("sourceTranscript", "source")) {
             if (base.metadata().get(key) instanceof Map<?, ?> inherited) shared.put(key, inherited);
@@ -420,8 +420,8 @@ final class MediaDevDubbingRuntime {
         timingDocument.put("sampleRate", MediaDevDubTiming.SAMPLE_RATE);
         timingDocument.put("tempoBounds", Map.of("min", MediaDevDubTiming.MIN_TEMPO, "max", MediaDevDubTiming.MAX_TEMPO));
         timingDocument.put("overflowPolicy", request.overflowPolicy().name());
-        timingDocument.put("timeBase", "milliseconds from the start of the source transcript clock (unqualified); the "
-                + "track starts at 0 on that clock");
+        timingDocument.put("timeBase", "milliseconds from the start of the decoded source PCM clock");
+        timingDocument.put("sourceClock", sourceClock.view());
         List<Map<String, Object>> segmentViews = new ArrayList<>();
         for (int i = 0; i < placed.size(); i++) {
             Map<String, Object> view = new LinkedHashMap<>(placed.get(i).view());

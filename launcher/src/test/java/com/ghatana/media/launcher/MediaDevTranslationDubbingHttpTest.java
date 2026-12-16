@@ -705,8 +705,9 @@ class MediaDevTranslationDubbingHttpTest {
 
     /** A source audio artifact and the STT transcript artifact the speech lane would have written for it. */
     private Fixture fixture(MediaRuntime runtime, List<Cue> cues, String name) throws Exception {
+        long duration = Math.max(1, cues.stream().mapToLong(Cue::end).max().orElse(1));
         MediaArtifact source = upload(runtime, "source-" + name + ".wav", "audio/wav",
-                MediaDevDubTiming.encodeWav(MediaDevDubTimingTest.tone(500, (short) 100)), Map.of());
+                MediaDevDubTiming.encodeWav(MediaDevDubTimingTest.tone(duration, (short) 100), name), Map.of());
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("speechSchema", MediaDevSpeechRuntime.SCHEMA);
         metadata.put("scope", "DEV_ONLY");
@@ -734,7 +735,11 @@ class MediaDevTranslationDubbingHttpTest {
         var session = runtime.beginUpload(new UploadRequest(TENANT, OWNER, name, contentType, bytes.length, digest,
                 "INTERNAL", Duration.ofMinutes(30), metadata), "fixture-" + name + "-" + digest,
                 principal, "fixture-" + name, WORKSPACE);
-        runtime.appendUploadChunk(principal, session.uploadId(), 0, bytes);
+        for (int offset = 0, index = 0; offset < bytes.length; index++) {
+            int end = Math.min(bytes.length, offset + 64 * 1024);
+            runtime.appendUploadChunk(principal, session.uploadId(), index, java.util.Arrays.copyOfRange(bytes, offset, end));
+            offset = end;
+        }
         return runtime.completeUpload(principal, session.uploadId());
     }
 

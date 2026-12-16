@@ -179,6 +179,27 @@ final class MediaDevDubTiming {
         return track;
     }
 
+    /** Place the dub on the decoded source clock, retaining the exact source duration at the output rate. */
+    static short[] assembleOnClock(List<Placed> placed, MediaDevDubSupport.SourceClock source) {
+        long sourceSamples = (source.sampleFrames() * (long) SAMPLE_RATE + source.sampleRate() - 1) / source.sampleRate();
+        long length = sourceSamples;
+        for (Placed segment : placed) {
+            long offset = segment.placedStartMillis() * SAMPLE_RATE / 1000;
+            length = Math.max(length, offset + segment.samples().length);
+        }
+        if (length <= 0 || length > MAX_TRACK_MILLIS * (long) SAMPLE_RATE / 1000) {
+            throw new IllegalArgumentException("track length is out of range");
+        }
+        int[] mix = new int[(int) length];
+        for (Placed segment : placed) {
+            int offset = samplesFor(segment.placedStartMillis());
+            for (int i = 0; i < segment.samples().length; i++) mix[offset + i] += segment.samples()[i];
+        }
+        short[] track = new short[mix.length];
+        for (int i = 0; i < mix.length; i++) track[i] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, mix[i]));
+        return track;
+    }
+
     // ---- WAV ----
 
     /** Mono 24 kHz signed 16-bit PCM WAV bytes. */

@@ -183,6 +183,47 @@ final class MediaDevDubSupport {
         return new Rights("rights-attestation:" + String.join(",", attestations), List.copyOf(subjects));
     }
 
+    /** A clock derived from the exact registered PCM source, never a caller-supplied duration. */
+    record SourceClock(MediaArtifact source, int sampleRate, int sampleFrames) {
+        long durationMillisCeiling() { return (sampleFrames * 1000L + sampleRate - 1) / sampleRate; }
+        Map<String, Object> view() {
+            return Map.of("kind", "DECODED_PCM_SAMPLE_CLOCK", "source", ref(source), "sampleRate", sampleRate,
+                    "sampleFrames", sampleFrames, "ticksPerSecond", sampleRate, "durationTicks", sampleFrames);
+        }
+    }
+
+    SourceClock sourceClock(String tenantId, String principalId, MediaArtifact transcript) {
+        Object reference = transcript.metadata().get("source");
+        if (!(reference instanceof Map<?, ?> ref) || !(ref.get("artifactId") instanceof String id)
+                || !(ref.get("artifactVersionId") instanceof String version)
+                || !(ref.get("sha256") instanceof String digest)) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
+        MediaArtifact source = exact(tenantId, principalId, id, version);
+        if (!source.sha256().equals(digest)) throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        if (!Set.of("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave")
+                .contains(source.contentType().toLowerCase(java.util.Locale.ROOT))
+                || source.sizeBytes() > MediaDevSpeechRuntime.MAX_SOURCE_BYTES) {
+            throw new MediaDevSpeechRuntime.SpeechRefusedException(422, "SOURCE_CLOCK_UNAVAILABLE",
+                    "the exact source must be a bounded PCM WAV to establish the decoded sample clock");
+        }
+        var bytes = new ByteArrayOutputStream((int) source.sizeBytes());
+        try {
+            runtime.copyArtifactContent(tenantId, principalId, id, source.version(), bytes,
+                    MediaDevSpeechRuntime.MAX_SOURCE_BYTES)
+                    .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+            if (bytes.size() != source.sizeBytes()
+                    || !source.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(bytes.toByteArray()))) {
+                throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+            }
+            var pcm = com.ghatana.stt.local.PcmWav.decode(bytes.toByteArray());
+            return new SourceClock(source, pcm.sampleRate(), pcm.samples().length);
+        } catch (IOException | com.ghatana.stt.local.LocalSpeechException failure) {
+            throw new MediaDevSpeechRuntime.SpeechRefusedException(422, "SOURCE_CLOCK_UNAVAILABLE",
+                    "the exact source PCM could not be decoded");
+        }
+    }
+
     void requireCurrentProcessing(String tenantId, String principalId, MediaArtifact base, String purpose, Rights expected) {
         MediaArtifact current = exact(tenantId, principalId, base.artifactId(), base.versionId());
         if (!base.sha256().equals(current.sha256()) || !base.metadata().equals(current.metadata())

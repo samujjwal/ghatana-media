@@ -43,7 +43,7 @@ final class MediaDevTranslationRuntime {
     static final int MAX_SEGMENT_CHARS = 800;
     static final long MAX_MILLIS = 24L * 3600 * 1000;
     static final List<String> LINEAGE_KEYS = List.of("translationSchema", "scope", "kind", "requestId", "sourceLanguage",
-            "targetLanguage", "sourceTranscript", "source", "parent", "model", "rightsDecision", "segmentCount",
+            "targetLanguage", "sourceTranscript", "source", "sourceClock", "parent", "model", "rightsDecision", "segmentCount",
             "inputTextSha256", "outputTextSha256", "editedByPrincipalId", "edit", "note");
 
     /** The translation engine port: the local Qwen2.5-VL text-only lane in production, a fake in unit tests. */
@@ -245,6 +245,8 @@ final class MediaDevTranslationRuntime {
                             "sourceLanguage", request.sourceLanguage()));
         }
         List<Segment> segments = sourceSegments(document);
+        var clock = support.sourceClock(tenantId, principalId, source);
+        validateTimeline(segments, clock);
         // Rights are decided before model readiness, so a refused source is reported as refused even while the model
         // is still loading (for example just after a restart).
         if (!engine.ready()) {
@@ -255,7 +257,7 @@ final class MediaDevTranslationRuntime {
                 source.versionId(), source.sha256(), request.sourceLanguage(), request.targetLanguage());
         return ledger.run(tenantId, principalId, LANE_TRANSLATE, request.requestId(), fingerprint,
                 outputs -> replay(context, tenantId, principalId, outputs, LANE_TRANSLATE),
-                () -> produceTranslation(context, tenantId, principalId, request, source, segments, rights),
+                () -> produceTranslation(context, tenantId, principalId, request, source, segments, rights, clock),
                 translation -> List.of(new OutputRef("translation", translation.output().artifact().artifactId(),
                         translation.output().artifact().versionId())),
                 () -> new MediaDevSpeechRuntime.SpeechRequestReusedException(
@@ -299,7 +301,7 @@ final class MediaDevTranslationRuntime {
     private Translation produceTranslation(MediaDevProjectRenderRuntime.RegistrationContext context,
                                            String tenantId, String principalId, TranslateRequest request,
                                            MediaArtifact source, List<Segment> segments,
-                                           MediaDevDubSupport.Rights rights) {
+                                           MediaDevDubSupport.Rights rights, MediaDevDubSupport.SourceClock clock) {
         Runnable reauthorize = () -> support.requireCurrentProcessing(tenantId, principalId, source, TRANSLATE_PURPOSE, rights);
         List<Segment> translated = new ArrayList<>();
         for (Segment segment : segments) {
@@ -319,6 +321,7 @@ final class MediaDevTranslationRuntime {
                 request.targetLanguage(), KIND_TRANSLATED, rights, translated);
         Map<String, Object> transcriptRef = MediaDevDubSupport.ref(source);
         lineage.put("sourceTranscript", transcriptRef);
+        lineage.put("sourceClock", clock.view());
         lineage.put("parent", transcriptRef); // erasure and rights follow parent/source references to derived outputs
         Object original = source.metadata().get("source");
         if (original instanceof Map<?, ?> originalMap) lineage.put("source", originalMap);
@@ -362,8 +365,8 @@ final class MediaDevTranslationRuntime {
         document.put("requestId", requestId);
         document.put("sourceLanguage", sourceLanguage);
         document.put("targetLanguage", targetLanguage);
-        document.put("segmentTimeBase", "inherited from the source transcript: milliseconds from the start of the "
-                + "decoded source audio; unqualified");
+        document.put("segmentTimeBase", "milliseconds from the start of the decoded source PCM");
+        if (lineage.get("sourceClock") instanceof Map<?, ?> clock) document.put("sourceClock", clock);
         List<Map<String, Object>> list = new ArrayList<>();
         for (Segment segment : segments) {
             Map<String, Object> entry = new LinkedHashMap<>();
@@ -455,7 +458,7 @@ final class MediaDevTranslationRuntime {
                     Map<String, Object> lineage = baseLineage(request.requestId(), current.sourceLanguage(),
                             current.targetLanguage(), KIND_REVISED, rights, revised);
                     lineage.put("parent", MediaDevDubSupport.ref(base));
-                    for (String key : List.of("sourceTranscript", "source")) {
+                    for (String key : List.of("sourceTranscript", "source", "sourceClock")) {
                         if (base.metadata().get(key) instanceof Map<?, ?> inherited) lineage.put(key, inherited);
                     }
                     lineage.put("model", base.metadata().getOrDefault("model", Map.of()));
@@ -498,6 +501,58 @@ final class MediaDevTranslationRuntime {
             if (artifact.metadata().containsKey(key)) lineage.put(key, artifact.metadata().get(key));
         }
         return lineage;
+    }
+
+    static void validateTimeline(List<Segment> segments, MediaDevDubSupport.SourceClock clock) {
+        long previousEnd = 0;
+        for (Segment segment : segments) {
+            if (segment.startMillis() < previousEnd || segment.endMillis() > clock.durationMillisCeiling()) {
+                throw new MediaDevSpeechRuntime.SpeechRefusedException(422, "TRANSCRIPT_TIMING_INVALID",
+                        "transcript windows overlap or exceed the exact source PCM duration",
+                        Map.of("segmentId", segment.segmentId(), "sourceDurationMillis", clock.durationMillisCeiling()));
+            }
+            previousEnd = segment.endMillis();
+        }
+    }
+
+    /** Rebind even older translations to the original transcript and exact decoded source before dubbing. */
+    MediaDevDubSupport.SourceClock requireBoundTimeline(String tenantId, String principalId, MediaArtifact translation,
+                                                       Translation document) {
+        Object reference = translation.metadata().get("sourceTranscript");
+        if (!(reference instanceof Map<?, ?> ref) || !(ref.get("artifactId") instanceof String id)
+                || !(ref.get("artifactVersionId") instanceof String version)
+                || !(ref.get("sha256") instanceof String digest)) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
+        MediaArtifact transcript = support.exact(tenantId, principalId, id, version);
+        if (!digest.equals(transcript.sha256()) || !MediaDevSpeechRuntime.SCHEMA.equals(transcript.metadata().get("speechSchema"))
+                || !MediaDevSpeechRuntime.KIND_TRANSCRIPT.equals(transcript.metadata().get("kind"))) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
+        var sourceDocument = support.readDocument(tenantId, principalId, transcript);
+        if (!document.sourceLanguage().equals(sourceDocument.path("language").asString(""))) throw timingMismatch();
+        List<Segment> original = sourceSegments(sourceDocument);
+        if (original.size() != document.segments().size()) throw timingMismatch();
+        for (int i = 0; i < original.size(); i++) {
+            Segment a = original.get(i), b = document.segments().get(i);
+            if (!a.segmentId().equals(b.segmentId()) || a.startMillis() != b.startMillis()
+                    || a.endMillis() != b.endMillis() || !a.sourceText().equals(b.sourceText())) throw timingMismatch();
+        }
+        var clock = support.sourceClock(tenantId, principalId, transcript);
+        validateTimeline(original, clock);
+        Object claimedClock = translation.metadata().get("sourceClock");
+        if (claimedClock != null && !clock.view().equals(claimedClock)) throw timingMismatch();
+        Object claimedSource = translation.metadata().get("source");
+        if (!(claimedSource instanceof Map<?, ?> sourceRef)
+                || !clock.source().artifactId().equals(sourceRef.get("artifactId"))
+                || !clock.source().versionId().equals(sourceRef.get("artifactVersionId"))
+                || !clock.source().sha256().equals(sourceRef.get("sha256"))) throw timingMismatch();
+        return clock;
+    }
+
+    private static MediaDevSpeechRuntime.SpeechRefusedException timingMismatch() {
+        return new MediaDevSpeechRuntime.SpeechRefusedException(422, "TRANSLATION_TIMELINE_MISMATCH",
+                "the translation does not match the exact source transcript and PCM clock");
     }
 
     private Translation readTranslation(String tenantId, String principalId, MediaDevDubSupport.Output output) {
