@@ -4442,6 +4442,11 @@ def _installed_owner_environment(state: pathlib.Path, env: dict[str, str], journ
             env[f"MEDIA_{journey}_CONTAINER"] = container
     env.update({"MEDIA_LOCAL_DEV_HOME": str(state), f"MEDIA_{journey}_OWNER_FILE": str(owner_file),
                 f"MEDIA_{journey}_PRINCIPAL": membership["principalId"], f"MEDIA_{journey}_WORKSPACE": membership["workspaceId"]})
+    if journey in {"J06", "A6"}:
+        private = _env_values(state)
+        _validate_qwen_cpu_profile(private)
+        env[f"MEDIA_{journey}_EXPECTED_QWEN_PROFILE"] = (
+            "qwen-cpu-fp32" if private.get("MEDIA_DEV_QWEN_CPU_PROFILE", "nf4") == "fp32" else "qwen-nf4")
 
 
 def _j06_installed_environment(state: pathlib.Path, env: dict[str, str], *, prepare: bool = False) -> None:
