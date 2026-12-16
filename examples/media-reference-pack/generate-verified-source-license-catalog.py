@@ -13,6 +13,7 @@ REPO = ROOT.parent.parent
 J06 = REPO / "test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1"
 J06_GENERATED = ROOT / "j06-generated-grounded-v1"
 J11_GENERATED = ROOT / "j11-generated-tracked-v1"
+J11_PROJECT = ROOT / "j11-generated-project-tracked-v1"
 J28_GENERATED = ROOT / "j28-generated-sphere-v1"
 J07 = ROOT / "j07-licensed-kenney-v1"
 J17 = ROOT / "j17-licensed-kenney-v1"
@@ -568,11 +569,46 @@ def j11_generated_entries() -> list[dict[str, object]]:
         source_file_shas=[manifest["source"]["sha256"], sha256(J11_GENERATED / manifest["derivation"]["script"])],
         archive_sha="", prepared_sha=manifest["output"]["sha256"],
         evidence_ref="repo:" + license_path.relative_to(REPO).as_posix(), evidence_sha=sha256(license_path),
-        purposes=["vision.track", "vision.roi", "region.edit", "region.undo", "region.project",
-                  "media.project.source-asset.attach"],
+        purposes=["vision.track", "vision.roi", "region.edit", "region.undo", "region.project"],
         requires_human_consent=False,
         required_attribution="Original programmatic geometry generated for Ghatana Media development. "
             "The video-only derivative preserves the source frames and timestamps. See its manifest for provenance.",
+    )]
+
+
+def j11_project_entries() -> list[dict[str, object]]:
+    manifest_path = J11_PROJECT / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if (manifest["schemaVersion"] != "ghatana.media.j11-project-tracked.v1"
+            or manifest["origin"] != "ORIGINAL_PROGRAMMATIC_GEOMETRY"
+            or manifest["license"] != "CC0-1.0" or manifest["output"]["audio"] is not False
+            or manifest["derivation"]["operation"] != "Lossless video stream copy with a scenario title."):
+        raise ValueError("unexpected J-11 project source provenance")
+    source = (J11_PROJECT / manifest["source"]["path"]).resolve()
+    original_manifest = (J11_PROJECT / manifest["source"]["manifest"]).resolve()
+    original = json.loads(original_manifest.read_text(encoding="utf-8"))
+    if (original["schemaVersion"] != "ghatana.media.j11-generated-tracked.v1"
+            or original["license"] != "CC0-1.0" or original["output"]["sha256"] != manifest["source"]["sha256"]):
+        raise ValueError("unexpected J-11 project original provenance")
+    verify_digest(source, manifest["source"]["sha256"])
+    output = J11_PROJECT / manifest["output"]["path"]
+    verify_digest(output, manifest["output"]["sha256"])
+    if output.stat().st_size != manifest["output"]["sizeBytes"]:
+        raise ValueError("unexpected J-11 project source size")
+    license_path = J11_PROJECT / "LICENSE.txt"
+    return [entry(
+        preparation_manifest=manifest_path, entry_id="media-verified-generated-j11-project-tracked-v1",
+        source_owner="Ghatana Media development generator", publisher="Ghatana Media",
+        license_id="CC0-1.0", license_version="1.0",
+        source_url="https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j11-generated-project-tracked-v1/manifest.json",
+        source_asset_sha=sha256(original_manifest),
+        source_file_shas=[manifest["source"]["sha256"], sha256(J11_PROJECT / manifest["derivation"]["script"])],
+        archive_sha="", prepared_sha=manifest["output"]["sha256"],
+        evidence_ref="repo:" + license_path.relative_to(REPO).as_posix(), evidence_sha=sha256(license_path),
+        purposes=["vision.track", "vision.roi", "region.edit", "region.undo", "region.project",
+                  "media.project.source-asset.attach"], requires_human_consent=False,
+        required_attribution="Original CC0 programmatic geometry. The project derivative adds a container title "
+            "and preserves decoded frames and timestamps. See the preparation manifest for provenance.",
     )]
 
 
@@ -607,7 +643,7 @@ def j28_generated_entries() -> list[dict[str, object]]:
 
 def main() -> None:
     entries = [*j07_entries(), *j17_entries(), *j18_entries(), *j19_entries(), *j08_entries(),
-               *frame_entries(), *j06_entries(), *j06_generated_entries(), *j11_generated_entries(), *j28_generated_entries(),
+               *frame_entries(), *j06_entries(), *j06_generated_entries(), *j11_generated_entries(), *j11_project_entries(), *j28_generated_entries(),
                *j18_generated_entries(), *j03_generated_entry()]
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(json.dumps({"entries": entries, "schemaVersion": 2}, indent=2, ensure_ascii=False) + "\n",

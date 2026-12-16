@@ -792,8 +792,7 @@
         "vision.roi",
         "region.edit",
         "region.undo",
-        "region.project",
-        "media.project.source-asset.attach"
+        "region.project"
       ],
       "catalogVersion": "1.0",
       "expiresAt": "2099-12-31T23:59:59Z",
@@ -816,6 +815,37 @@
       "verificationEvidenceSha256": "8a610e723b20f68241e181d77f0c5ec626d9fe0af6246dc1e1d9a27cca30b09d",
       "preparationManifestRef": "repo:examples/media-reference-pack/j11-generated-tracked-v1/manifest.json",
       "preparationManifestSha256": "e5fff16fbd2e66e6bdce87d261537f2fa4a602be9bbb9a6264515e7c5d35cae6"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "vision.track",
+        "vision.roi",
+        "region.edit",
+        "region.undo",
+        "region.project",
+        "media.project.source-asset.attach"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "media-verified-generated-j11-project-tracked-v1",
+      "requiresHumanConsent": false,
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "54085bf0aa1ca7bc2c713b855e46191b781c87edecc00616dd5a67e6b7a6f532",
+      "publisher": "Ghatana Media",
+      "requiredAttribution": "Original CC0 programmatic geometry. The project derivative adds a container title and preserves decoded frames and timestamps. See the preparation manifest for provenance.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Ghatana Media development generator",
+      "sourceUrl": "https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j11-generated-project-tracked-v1/manifest.json",
+      "upstreamAssetSha256": "e5fff16fbd2e66e6bdce87d261537f2fa4a602be9bbb9a6264515e7c5d35cae6",
+      "upstreamFileSha256s": [
+        "07188badcd49a1510b4ce9ad03ac94d074617e8ff265cb15813422f4e70df994",
+        "661d783498922d10e1aab8b695cdba83d432a539742d759fac51e84663712ac1"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j11-generated-project-tracked-v1/LICENSE.txt",
+      "verificationEvidenceSha256": "48b77f515d7153cfcae6dadd318c92750d6a1ac18315323aa94ece0445e3001a",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j11-generated-project-tracked-v1/manifest.json",
+      "preparationManifestSha256": "2e09742034320502c26f7be40982a4b9ce0af132a271104e4868cb88ecdfb64f"
     },
     {
       "allowedProcessingPurposes": [

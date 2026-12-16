@@ -1,0 +1,6 @@
+The original programmatic geometry in ../j11-generated-tracked-v1 is
+CC0 1.0 Universal to the extent the project contributors hold rights in it.
+This video-only derivative preserves the exact decoded frames and timestamps.
+The container title identifies the project-tracked development scenario.
+
+https://creativecommons.org/publicdomain/zero/1.0/

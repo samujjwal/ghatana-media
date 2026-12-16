@@ -1,0 +1,33 @@
+{
+  "schemaVersion": "ghatana.media.j11-project-tracked.v1",
+  "origin": "ORIGINAL_PROGRAMMATIC_GEOMETRY",
+  "license": "CC0-1.0",
+  "source": {
+    "path": "../j11-generated-tracked-v1/prepared/j11-tracked-geometry.mp4",
+    "sha256": "07188badcd49a1510b4ce9ad03ac94d074617e8ff265cb15813422f4e70df994",
+    "manifest": "../j11-generated-tracked-v1/manifest.json",
+    "license": "../j11-generated-tracked-v1/LICENSE.txt"
+  },
+  "output": {
+    "path": "prepared/j11-project-tracked.mp4",
+    "sha256": "54085bf0aa1ca7bc2c713b855e46191b781c87edecc00616dd5a67e6b7a6f532",
+    "sizeBytes": 41299,
+    "width": 640,
+    "height": 360,
+    "frames": 360,
+    "timebase": "1/12288",
+    "pixelFormat": "yuv420p",
+    "audio": false
+  },
+  "derivation": {
+    "tool": "ffmpeg",
+    "binarySha256": "bdf6aabffdba7411edff8d36c389d695257fcdf823d196020176e117612862f6",
+    "script": "prepare-j11-project-tracked.py",
+    "operation": "Lossless video stream copy with a scenario title."
+  },
+  "groundTruth": {
+    "manifest": "../j06-generated-grounded-v1/manifest.json",
+    "field": "scenes[].frameBoxesXyxy",
+    "binding": "Same decoded frames and presentation timestamps as the source video stream."
+  }
+}
