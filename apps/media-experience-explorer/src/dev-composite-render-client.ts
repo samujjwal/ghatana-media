@@ -1,5 +1,7 @@
 import { DevCompositeHostError } from "@audio-video/ui/screens";
 import type { DevCompositeHostResponse, DevCompositePort } from "@audio-video/ui/screens";
+import { MediaDevProjectTimelineClient, MediaDevProjectTimelineError } from "@audio-video/client/dev-project-timeline";
+import type { DevTimelineEdit } from "@audio-video/client/dev-project-timeline";
 import { createDevArtifactContentClient } from "./dev-artifact-content-client";
 
 /**
@@ -40,11 +42,38 @@ export function createDevCompositeRenderClient(options: {
     throw new DevCompositeHostError(code, response.status, message, details);
   }
 
+  async function applyEdits(projectId: string, timelineId: string, expectedHeadRevisionId: string,
+                            edits: readonly Record<string, unknown>[], requestId: string): Promise<DevCompositeHostResponse> {
+    let status = 0;
+    try {
+      const client = new MediaDevProjectTimelineClient({
+        baseUrl: options.origin, bearerToken: options.bearerToken,
+        fetch: async (input, init) => {
+          const response = await fetcher.call(globalThis, input, init);
+          status = response.status;
+          return response;
+        },
+      });
+      const body = await client.editTimeline(projectId, timelineId, {
+        expectedHeadRevisionId, edits: edits as readonly DevTimelineEdit[], requestId,
+      });
+      return { status, body };
+    } catch (error) {
+      if (error instanceof MediaDevProjectTimelineError) {
+        if (error.code === "INVALID_RESPONSE") {
+          throw new DevCompositeHostError("OUTCOME_UNKNOWN", error.status,
+            "The host did not confirm the exact placed clips; retry with the original request identity.", { requestId });
+        }
+        throw new DevCompositeHostError(error.code, error.status, error.message, error.details);
+      }
+      throw error;
+    }
+  }
+
   return {
     getCapabilities: () => call("GET", "/dev/v1/composite-renders/capabilities", undefined, false),
     readHead: (projectId) => call("GET", `/dev/v1/projects/${segment(projectId)}`, undefined, false),
-    applyEdits: (projectId, timelineId, expectedHeadRevisionId, edits, requestId) =>
-      call("POST", `/dev/v1/projects/${segment(projectId)}/timelines/${segment(timelineId)}/edits`, { expectedHeadRevisionId, edits, requestId }, true),
+    applyEdits,
     render: (request) => call("POST", "/dev/v1/composite-renders", request, true),
     cancel: (requestId) => call("POST", `/dev/v1/composite-renders/${segment(requestId)}/cancel`, {}, true),
     reopenRender: (renderId) => call("GET", "/dev/v1/composite-renders/" + segment(renderId), undefined, false),
