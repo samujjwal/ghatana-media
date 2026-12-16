@@ -21,6 +21,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -1057,15 +1059,92 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             query.setLong(5, sequence);
             try (ResultSet row = query.executeQuery()) {
                 if (!row.next()) return Optional.empty();
-                return Optional.of(new FrameReceipt(sequence, row.getString("attempt_id"),
-                        FrameOutcome.valueOf(row.getString("outcome")), row.getLong("session_version"),
-                        Instant.ofEpochMilli(row.getLong("lease_expires_at")), row.getLong("acknowledgement_revision"),
-                        enumValue(row.getString("frame_modality")), row.getString("source_version"),
-                        nullable(row, "source_cursor"), readSourcePresentationTime(row)));
+                return Optional.of(readReceipt(row));
             }
         } catch (SQLException failure) {
             throw databaseFailure("read Media stream frame receipt", failure);
         }
+    }
+
+    private static FrameReceipt readReceipt(ResultSet row) throws SQLException {
+        return new FrameReceipt(row.getLong("frame_sequence"), row.getString("attempt_id"),
+                FrameOutcome.valueOf(row.getString("outcome")), row.getLong("session_version"),
+                Instant.ofEpochMilli(row.getLong("lease_expires_at")), row.getLong("acknowledgement_revision"),
+                enumValue(row.getString("frame_modality")), row.getString("source_version"),
+                nullable(row, "source_cursor"), readSourcePresentationTime(row));
+    }
+
+    static final int MAX_FRAME_RECEIPTS = 1024;
+
+    /**
+     * One statement pins the owner, session revision, committed head and every requested sequence to
+     * the same snapshot. Bounds are inclusive. This proves only the local source-bound interval,
+     * never provider coverage or permission to dispatch again. EOS has no source position of its own.
+     */
+    Optional<List<FrameReceipt>> acknowledgedFrameRange(String tenantId, String principalId, String sessionId,
+                                                        long sessionVersion, long first, long last) {
+        ensureOpen();
+        requireScopedIdentity(tenantId, principalId, sessionId);
+        if (first < 0 || last < first || last - first >= MAX_FRAME_RECEIPTS) {
+            throw new IllegalArgumentException("Invalid or oversized stream frame range");
+        }
+        int count = (int) (last - first) + 1;
+        try (Connection connection = state.connection();
+             PreparedStatement query = connection.prepareStatement("""
+                     SELECT f.*, s.stream_kind, s.clock_domain_ref, s.last_sequence,
+                            s.source_cursor AS head_cursor, h.outcome AS head_outcome
+                     FROM media_stream_sessions s
+                     JOIN media_stream_frame_outcomes h ON h.tenant_id=s.tenant_id AND h.session_id=s.session_id
+                          AND h.frame_sequence=s.last_sequence AND h.outcome IN ('ACK','EOS')
+                          AND h.session_version <= s.version
+                     JOIN media_stream_frame_outcomes f ON f.tenant_id=s.tenant_id AND f.session_id=s.session_id
+                     WHERE s.tenant_id=? AND s.principal_id=? AND s.session_id=? AND s.version=?
+                       AND s.source_ref IS NOT NULL AND s.source_cursor IS NOT NULL
+                       AND f.frame_sequence BETWEEN ? AND ?
+                       AND f.frame_sequence BETWEEN s.sequence_start AND s.last_sequence
+                       AND f.session_version <= s.version AND f.acknowledgement_revision <= s.acknowledgement_revision
+                       AND ((f.outcome='ACK' AND f.source_version=s.source_version AND f.source_cursor >= 0)
+                            OR (f.outcome='EOS' AND f.frame_sequence=s.last_sequence))
+                     ORDER BY f.frame_sequence
+                     """)) {
+            query.setString(1, tenantId);
+            query.setString(2, principalId);
+            query.setString(3, sessionId);
+            query.setLong(4, sessionVersion);
+            query.setLong(5, first);
+            query.setLong(6, last);
+            List<FrameReceipt> frames = new ArrayList<>(count);
+            try (ResultSet row = query.executeQuery()) {
+                while (row.next()) {
+                    FrameReceipt frame = readReceipt(row);
+                    if (frame.sequence() != first + frames.size() || frame.attemptId().isBlank()
+                            || frame.sessionVersion() <= 0 || frame.acknowledgementRevision() <= 0
+                            || (!frames.isEmpty() && (frame.sessionVersion() <= frames.getLast().sessionVersion()
+                            || frame.acknowledgementRevision() <= frames.getLast().acknowledgementRevision()))) {
+                        return Optional.empty();
+                    }
+                    if (frame.outcome() == FrameOutcome.ACK && !matchesCheckpoint(row, frame)) return Optional.empty();
+                    frames.add(frame);
+                }
+            }
+            return frames.size() == count ? Optional.of(List.copyOf(frames)) : Optional.empty();
+        } catch (SQLException failure) {
+            throw databaseFailure("read Media stream frame range", failure);
+        }
+    }
+
+    private static boolean matchesCheckpoint(ResultSet row, FrameReceipt frame) throws SQLException {
+        long lastDataSequence = row.getLong("last_sequence") - ("EOS".equals(row.getString("head_outcome")) ? 1 : 0);
+        long distance = lastDataSequence - frame.sequence();
+        if (distance < 0 || row.getLong("head_cursor") - distance != frame.sourceCursor()) return false;
+        StreamKind kind = StreamKind.valueOf(row.getString("stream_kind"));
+        if ((kind == StreamKind.MULTIMODAL) != (frame.modality() != null)) return false;
+        if (kind != StreamKind.VIDEO && frame.modality() != StreamFrameModality.VIDEO) {
+            return frame.presentationTime() == null;
+        }
+        SourcePresentationTime pts = frame.presentationTime();
+        return pts != null && pts.status() == SourcePresentationTimeStatus.KNOWN
+                && pts.clockId().equals(row.getString("clock_domain_ref"));
     }
 
     private StreamRow read(Connection connection, String tenantId, String sessionId, boolean lock)

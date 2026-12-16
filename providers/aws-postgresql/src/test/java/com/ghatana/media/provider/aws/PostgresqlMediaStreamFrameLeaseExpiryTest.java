@@ -392,6 +392,60 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
     }
 
     @Test
+    void readsOnlyCompleteSourceRangesAtTheExactOwnedSessionVersion() throws Exception {
+        String bucket = "media-stream-range-" + UUID.randomUUID();
+        createBucket(bucket);
+        String tenant = "tenant-range";
+        String id = "stream-range-" + UUID.randomUUID();
+        Instant now = Instant.now();
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var store = new PostgresqlMediaStreamSessionStore()) {
+            var opened = store.create(new StreamSession(tenant, id, "owner", StreamKind.AUDIO, "provider",
+                    StreamState.OPEN, 6, 0, 1024, 0, now.plusSeconds(120), now, now, null, Map.of(), 1,
+                    "", 0, StreamFinality.NONE, null, "", null, null, null, "audio.clock",
+                    "capture://microphone-7/source@v4", 7), TOKEN_HASH);
+            var head = store.connect(opened, TOKEN_HASH, now.plusSeconds(120));
+            for (long sequence = 7; sequence <= 9; sequence++) {
+                var attempt = store.beginFrame(head, sequence, "attempt-" + sequence);
+                head = store.recordFrame(attempt, sequence, 16, false, "source-v4", sequence + 200);
+                if (sequence == 7) head = store.connect(head, TOKEN_HASH, now.plusSeconds(120));
+            }
+            var pending = store.beginFrame(head, 10, "end");
+            assertThat(store.acknowledgedFrameRange(tenant, "owner", id, pending.version(), 7, 10)).isEmpty();
+            long version = store.recordFrame(pending, 10, 0, true).version();
+            try (var recovered = new PostgresqlMediaStreamSessionStore()) {
+                var full = recovered.acknowledgedFrameRange(tenant, "owner", id, version, 7, 10).orElseThrow();
+                assertThat(full).extracting(PostgresqlMediaStreamSessionStore.FrameReceipt::sequence)
+                        .containsExactly(7L, 8L, 9L, 10L);
+                assertThat(full.getLast().outcome()).isEqualTo(PostgresqlMediaStreamSessionStore.FrameOutcome.EOS);
+                assertThat(recovered.acknowledgedFrameRange(tenant, "owner", id, version, 8, 9))
+                        .contains(full.subList(1, 3));
+                assertThat(recovered.acknowledgedFrameRange(tenant, "other", id, version, 7, 10)).isEmpty();
+                assertThat(recovered.acknowledgedFrameRange("other", "owner", id, version, 7, 10)).isEmpty();
+                assertThat(recovered.acknowledgedFrameRange(tenant, "owner", id, version - 1, 7, 9)).isEmpty();
+                assertThat(recovered.acknowledgedFrameRange(tenant, "owner", id, version, 6, 9)).isEmpty();
+                assertThat(recovered.acknowledgedFrameRange(tenant, "owner", id, version, 8, 11)).isEmpty();
+                assertThatThrownBy(() -> recovered.acknowledgedFrameRange(tenant, "owner", id, version, 9, 8))
+                        .isInstanceOf(IllegalArgumentException.class);
+                assertThatThrownBy(() -> recovered.acknowledgedFrameRange(tenant, "owner", id, version, 0, Long.MAX_VALUE))
+                        .isInstanceOf(IllegalArgumentException.class);
+                // Emulate a damaged or incomplete restored ledger. No prefix may masquerade as a full range.
+                try (var db = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())) {
+                    for (String mutation : java.util.List.of("UPDATE media_stream_frame_outcomes SET source_cursor=209",
+                            "DELETE FROM media_stream_frame_outcomes")) {
+                        try (var change = db.prepareStatement(mutation + " WHERE tenant_id=? AND session_id=? AND frame_sequence=8")) {
+                            change.setString(1, tenant);
+                            change.setString(2, id);
+                            assertThat(change.executeUpdate()).isEqualTo(1);
+                        }
+                        assertThat(recovered.acknowledgedFrameRange(tenant, "owner", id, version, 7, 10)).isEmpty();
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     void persistsInterleavedMultimodalModalityAndAudioPtsClearAcrossStoreReconstruction() throws Exception {
         String bucket = "media-mm-modality-" + UUID.randomUUID().toString().replace("-", "");
         createBucket(bucket);
@@ -461,6 +515,9 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
                 assertThat(audio.modality()).isEqualTo(StreamFrameModality.AUDIO);
                 assertThat(audio.sourceCursor()).isEqualTo(1L);
                 assertThat(audio.presentationTime()).isNull();
+                assertThat(restarted.acknowledgedFrameRange(tenantId, principal, sessionId, version, 0, 1))
+                        .contains(java.util.List.of(video, audio));
+                assertThat(restarted.acknowledgedFrameRange(tenantId, principal, sessionId, version, 0, 2)).isEmpty();
                 var failed = restarted.frameReceipt(tenantId, principal, sessionId, version, 2).orElseThrow();
                 assertThat(failed.outcome()).isEqualTo(PostgresqlMediaStreamSessionStore.FrameOutcome.UNKNOWN);
                 assertThat(failed.sourceCursor()).isNull();
