@@ -391,6 +391,13 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
                 current.add(snapshotChildResult(readback.orElseThrow()));
             }
             readingChildRequestId = "";
+            // Cancellation may arrive while the durable reads above are in flight.
+            // Never publish a success based on a snapshot taken after that signal.
+            if (context.cancellation().cancelled()) {
+                cancelChildrenQuietly(context, attempt, current, dispatcher, ChildCleanupTrigger.PARENT_STOP_SIGNAL, "");
+                result.complete(OperationOutcome.unknown());
+                return;
+            }
             long remainingNanos = deadline.remainingNanos();
             if (remainingNanos <= 0) {
                 // Readback can itself be delayed past the parent budget. Even if every
@@ -402,9 +409,30 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
                 result.complete(OperationOutcome.unknown());
                 return;
             }
+            // An unknown or cancelled child prevents a complete result even when
+            // an earlier sibling is still running. Stop remaining work promptly.
+            Optional<ProcessingJob> unresolved = current.stream()
+                    .filter(child -> child.status() == JobStatus.OUTCOME_UNKNOWN
+                            || child.status() == JobStatus.CANCELLED).findFirst();
+            if (unresolved.isPresent()) {
+                List<ProcessingJob> pending = current.stream()
+                        .filter(child -> child.status() == JobStatus.ACCEPTED || child.status() == JobStatus.RUNNING)
+                        .toList();
+                cancelChildrenQuietly(context, attempt, pending, dispatcher,
+                        ChildCleanupTrigger.AMBIGUOUS_READBACK, unresolved.orElseThrow().requestId());
+                result.complete(OperationOutcome.unknown());
+                return;
+            }
             OperationOutcome terminal = evaluate(spec, current, context, attempt, deadline);
             if (terminal != null) {
-                result.complete(terminal);
+                if (context.cancellation().cancelled() || deadline.expired()) {
+                    cancelChildrenQuietly(context, attempt, current, dispatcher,
+                            context.cancellation().cancelled() ? ChildCleanupTrigger.PARENT_STOP_SIGNAL
+                                    : ChildCleanupTrigger.TIMEOUT, "");
+                    result.complete(OperationOutcome.unknown());
+                } else {
+                    result.complete(terminal);
+                }
                 return;
             }
             scheduler.schedule(

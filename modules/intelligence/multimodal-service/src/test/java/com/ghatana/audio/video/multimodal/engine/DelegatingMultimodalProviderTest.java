@@ -660,6 +660,51 @@ class DelegatingMultimodalProviderTest {
     }
 
     @Test
+    void unknownChildStopsRunningSiblingWithoutWaitingForDeadline() throws Exception {
+        var scheduler = Executors.newSingleThreadScheduledExecutor();
+        try {
+            var provider = DelegatingMultimodalProvider.forTesting(
+                    scheduler, Duration.ofSeconds(30), Duration.ofMillis(10));
+            var dispatcher = new FixtureDispatcher()
+                    .with(JobType.SPEECH_TO_TEXT, JobStatus.RUNNING, Map.of())
+                    .with(JobType.VISION, JobStatus.OUTCOME_UNKNOWN, Map.of());
+            var submission = provider.processAttempt(context(dispatcher, twoChildRequest()), attempt())
+                    .get(2, TimeUnit.SECONDS);
+            assertThat(submission.finality()).isEqualTo(AttemptFinality.UNKNOWN);
+            assertThat(submission.result()).isEmpty();
+            assertThat(dispatcher.cancelledJobIds()).containsExactly("job-req-1:stt");
+            var cleanup = dispatcher.cleanups.get("job-req-1:stt");
+            assertThat(cleanup.trigger()).isEqualTo(ChildCleanupTrigger.AMBIGUOUS_READBACK);
+            assertThat(cleanup.triggerChildRequestId()).isEqualTo("req-1:vision");
+        } finally {
+            scheduler.shutdownNow();
+        }
+    }
+
+    @Test
+    void cancellationDuringDurableReadbackCannotPublishSuccess() throws Exception {
+        var scheduler = Executors.newSingleThreadScheduledExecutor();
+        try {
+            var provider = DelegatingMultimodalProvider.forTesting(
+                    scheduler, Duration.ofSeconds(5), Duration.ofMillis(10));
+            var cancellation = new Cancellation();
+            var dispatcher = new FixtureDispatcher() {
+                @Override public Optional<ProcessingJob> findJob(String jobId) {
+                    var read = super.findJob(jobId);
+                    if (jobId.endsWith(":vision")) cancellation.cancel();
+                    return read;
+                }
+            };
+            var submission = provider.processAttempt(context(cancellation, dispatcher, twoChildRequest()), attempt())
+                    .get(2, TimeUnit.SECONDS);
+            assertThat(submission.finality()).isEqualTo(AttemptFinality.UNKNOWN);
+            assertThat(submission.result()).isEmpty();
+        } finally {
+            scheduler.shutdownNow();
+        }
+    }
+
+    @Test
     void parentCancellationPropagatesToInflightChildren() throws Exception {
         var scheduler = Executors.newSingleThreadScheduledExecutor();
         try {
