@@ -25,6 +25,80 @@ TOKEN = "test-token-for-local-sidecar-cancellation"
 
 
 class QwenCpuProfileTest(unittest.TestCase):
+    class CharacterTokenizer:
+        eos_token_id = 0
+
+        def encode(self, value, **kwargs):
+            return [ord(c) for c in value]
+
+        def decode(self, values, **kwargs):
+            return ''.join(chr(c) for c in values)
+
+    def test_evidence_constraint_selects_only_exact_ids_or_abstains(self):
+        tokenizer = self.CharacterTokenizer()
+        constraint = sidecar.EvidenceIdConstraint(tokenizer, ["T1", "T10", "F0.O0"], 7)
+        encode = tokenizer.encode
+        self.assertIn(ord('"'), constraint.allowed_tokens([]))
+        self.assertIn(ord(']'), constraint.allowed_tokens([]))
+        self.assertIsNone(constraint.allowed_tokens(encode('"T10"],"text":"')))
+        self.assertIsNone(constraint.allowed_tokens(encode('"F0.O0"],"text":"claim')))
+        self.assertEqual(constraint.allowed_tokens(encode('],"text":""}')), [0])
+        self.assertFalse(sidecar.GroundedClaimComplete.complete('"T0"],"text":"partial'))
+        self.assertTrue(sidecar.GroundedClaimComplete.complete('"T0"],"text":"a fact"}'))
+        with self.assertRaises(ValueError):
+            constraint.allowed_tokens(encode('"T2'))
+        with self.assertRaises(ValueError):
+            sidecar.EvidenceIdConstraint(types.SimpleNamespace(eos_token_id=0,
+                encode=lambda *a, **kw: [1], decode=lambda *a, **kw: "different"), ["T0"], 1)
+        for invalid in ({"speech": ["T0", "T0"]}, {"frame": ["bad id"]}, {"other": ["T0"]},
+                        {"speech": []}, {"speech": ["T0"], "screen": ["T0"]}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                sidecar.grounded_evidence_groups(invalid)
+
+    def test_grounded_generation_uses_model_text_and_selected_ids_and_honors_abstention(self):
+        tokenizer = self.CharacterTokenizer()
+        calls = []
+        class Inputs(dict):
+            def to(self, device):
+                return self
+        class Output:
+            def __init__(self, text):
+                self.text = text
+            def __getitem__(self, key):
+                return self.text
+        class Processor:
+            def __init__(self):
+                self.tokenizer = tokenizer
+            def apply_chat_template(self, messages, **kwargs):
+                calls.append(messages[0]["content"][1]["text"])
+                return "prompt"
+            def __call__(self, **kwargs):
+                return Inputs(input_ids=types.SimpleNamespace(shape=(1, 5)))
+            def batch_decode(self, tokens, **kwargs):
+                return [tokens]
+        class Model:
+            def generate(self, **kwargs):
+                constraint = kwargs["logits_processor"][0]
+                value = {'speech': ('"T0"],"text":"a spoken fact"}', False),
+                         'frame': ('"F0"],"text":"a visible fact"}', False),
+                         'screen': ('],"text":""}', True)}[('speech', 'frame', 'screen')[len(calls) - 1]][0]
+                structure = value[:value.index('"text":"') + len('"text":"')]
+                if value.startswith(']'):
+                    structure = value
+                constraint.allowed_tokens(tokenizer.encode(structure))
+                self.budget = kwargs["max_new_tokens"]
+                return Output(value)
+        model = Model()
+        engine = sidecar.Engines("f", "q", "cpu", 1024, "fp32")
+        engine._qwen = (model, Processor())
+        with patch.dict(sys.modules, {"torch": types.SimpleNamespace(inference_mode=contextlib.nullcontext)}):
+            result = json.loads(engine.ask_grounded(object(), "question", 112,
+                {"speech": ["T0"], "frame": ["F0"], "screen": ["D0"]}))
+        self.assertEqual(result["claims"], [{"evidence": ["T0"], "text": "a spoken fact"},
+                                           {"evidence": ["F0"], "text": "a visible fact"}])
+        self.assertEqual(model.budget, 37)
+        self.assertEqual(len(calls), 3)
+
     def test_grounded_prefill_slices_only_generated_tokens(self):
         seen = {}
         class Inputs(dict):

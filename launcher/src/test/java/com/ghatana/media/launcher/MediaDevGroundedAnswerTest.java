@@ -218,7 +218,10 @@ class MediaDevGroundedAnswerTest {
         items.add(new Item("F0", Kind.FRAME, 0, 0, frame, null, "a blue square", "vision"));
         var prompt = MediaDevGroundedEvidence.prompt("What is visible and spoken?", items);
         assertThat(prompt.offeredIds()).contains("T0", "D0", "F0");
-        assertThat(prompt.text()).contains("up to 3 brief claims", "Cite exact IDs", "empty evidence array");
+        assertThat(prompt.text()).contains("select one supporting evidence ID", "If unsupported");
+        assertThat(prompt.evidenceGroups()).containsKeys("speech", "frame", "screen");
+        assertThat(prompt.evidenceGroups().get("speech")).contains("T0");
+        assertThat(prompt.evidenceGroups().get("screen")).containsExactly("D0");
         assertThat(prompt.text().length()).isLessThanOrEqualTo(MediaDevGroundedEvidence.PROMPT_BUDGET);
         assertThat(prompt.offeredIds().size() + prompt.omitted()).isEqualTo(items.size());
     }
@@ -1032,7 +1035,8 @@ class MediaDevGroundedAnswerTest {
             }
         }
 
-        @Override public MediaDevGroundedAnswerRuntime.Answered answer(byte[] framePng, String prompt) {
+        @Override public MediaDevGroundedAnswerRuntime.Answered answer(byte[] framePng, String prompt,
+                Map<String, List<String>> evidenceGroups) {
             answerCalls.incrementAndGet();
             if (answerFailure != null) throw answerFailure;
             return new MediaDevGroundedAnswerRuntime.Answered(reply, Map.of("id", "fixture-qwen"));

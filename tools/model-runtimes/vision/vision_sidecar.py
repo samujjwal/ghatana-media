@@ -41,6 +41,7 @@ MAX_IMAGE_BYTES = 32 * 1024 * 1024
 MAX_PIXELS = 40_000_000
 MAX_QUESTION_CHARS = 2000
 MAX_NEW_TOKENS = 512
+GROUNDED_MODALITIES = ("speech", "frame", "screen")
 FLORENCE_TASKS = {
     "caption": "<MORE_DETAILED_CAPTION>",
     "detect": "<OD>",
@@ -205,6 +206,93 @@ class ActiveOperations:
                 self._events.pop(operation_id, None)
 
 
+def grounded_evidence_groups(groups):
+    """Validate the exact, bounded evidence IDs offered for each modality."""
+    if not isinstance(groups, dict) or not groups or any(k not in GROUNDED_MODALITIES for k in groups):
+        raise ValueError("invalid grounded evidence groups")
+    import re
+    seen = set()
+    result = {}
+    for kind in GROUNDED_MODALITIES:
+        if kind not in groups:
+            continue
+        ids = groups[kind]
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 32:
+            raise ValueError("invalid grounded evidence IDs")
+        for value in ids:
+            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9._:-]{0,63}", value) \
+                    or value in seen:
+                raise ValueError("invalid grounded evidence ID")
+            seen.add(value)
+        result[kind] = ids
+    if len(seen) > 64:
+        raise ValueError("too many grounded evidence IDs")
+    return result
+
+
+class EvidenceIdConstraint:
+    """Constrain a generated JSON field to a tokenized offered ID or explicit abstention."""
+    def __init__(self, tokenizer, offered_ids, prompt_length):
+        self.prompt_length = prompt_length
+        self.eos = tokenizer.eos_token_id
+        if not isinstance(self.eos, int):
+            raise ValueError("grounded tokenizer has no end token")
+        self.root = {}
+        # Structure is supplied here. The model chooses the ID and generates the claim text.
+        candidates = [(json.dumps(value) + '],"text":"', False) for value in offered_ids]
+        candidates.append(('],"text":""}', True))
+        for literal, abstain in candidates:
+            tokens = tokenizer.encode(literal, add_special_tokens=False)
+            if not tokens or tokenizer.decode(tokens, skip_special_tokens=False,
+                    clean_up_tokenization_spaces=False) != literal or self.eos in tokens:
+                raise ValueError("grounded evidence tokenization cannot be represented exactly")
+            node = self.root
+            for token in tokens:
+                node = node.setdefault(token, {})
+            node[None] = abstain
+
+    def allowed_tokens(self, generated):
+        node = self.root
+        for token in generated:
+            if None in node:
+                return [self.eos] if node[None] else None
+            if token not in node:
+                raise ValueError("invalid grounded evidence token sequence")
+            node = node[token]
+        if None in node:
+            return [self.eos] if node[None] else None
+        return list(node)
+
+    def __call__(self, input_ids, scores):
+        allowed = self.allowed_tokens(input_ids[0, self.prompt_length:].tolist())
+        if allowed is None:
+            return scores
+        masked = scores.new_full(scores.shape, float("-inf"))
+        masked[:, allowed] = scores[:, allowed]
+        return masked
+
+
+class GroundedClaimComplete:
+    """Stop decoding as soon as the single claim is a complete JSON object."""
+    def __init__(self, tokenizer, prompt_length):
+        self.tokenizer = tokenizer
+        self.prompt_length = prompt_length
+
+    @staticmethod
+    def complete(decoded):
+        try:
+            claim, _ = json.JSONDecoder().raw_decode('{"evidence":[' + decoded)
+            return isinstance(claim, dict) and "evidence" in claim and "text" in claim
+        except ValueError:
+            return False
+
+    def __call__(self, input_ids, scores, **kwargs):
+        import torch
+        decoded = self.tokenizer.decode(input_ids[0, self.prompt_length:].tolist(), skip_special_tokens=True,
+                                        clean_up_tokenization_spaces=False)
+        return torch.full((input_ids.shape[0],), self.complete(decoded), dtype=torch.bool, device=input_ids.device)
+
+
 class Engines:
     def __init__(self, florence_dir, qwen_dir, device, qwen_max_pixels, qwen_cpu_profile="nf4"):
         if qwen_cpu_profile not in ("nf4", "fp32") or (qwen_cpu_profile == "fp32" and device != "cpu"):
@@ -345,6 +433,47 @@ class Engines:
         self._check_cancelled(cancel_event)
         trimmed = ids[:, inputs["input_ids"].shape[1]:]
         return prefix + processor.batch_decode(trimmed, skip_special_tokens=True)[0].strip()
+
+    def ask_grounded(self, image, question, max_new_tokens, groups, cancel_event=None):
+        """Generate one cited claim per requested modality, with model-selected IDs and free text."""
+        import torch
+        groups = grounded_evidence_groups(groups)
+        budget = max_new_tokens // len(groups)
+        if budget < 16:
+            raise ValueError("grounded token budget is too small")
+        self._check_cancelled(cancel_event)
+        model, processor = self.load_qwen()
+        claims = []
+        prefix = '{"evidence":['
+        for kind, offered in groups.items():
+            self._check_cancelled(cancel_event)
+            instruction = ("\nRequested modality: " + kind + ". Select one supporting evidence ID, then write "
+                           "one brief factual claim. If unsupported, select no ID and leave text empty.")
+            messages = [{"role": "user", "content": [
+                {"type": "image"}, {"type": "text", "text": question + instruction}]}]
+            text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True) + prefix
+            inputs = processor(text=[text], images=[image], padding=True, return_tensors="pt").to(self.device)
+            prompt_length = inputs["input_ids"].shape[1]
+            constraint = EvidenceIdConstraint(processor.tokenizer, offered, prompt_length)
+            stopping = list(self._stopping_criteria(cancel_event) or [])
+            stopping.append(GroundedClaimComplete(processor.tokenizer, prompt_length))
+            with torch.inference_mode():
+                ids = model.generate(**inputs, max_new_tokens=budget, do_sample=False,
+                        logits_processor=[constraint], stopping_criteria=stopping)
+            self._check_cancelled(cancel_event)
+            decoded = processor.batch_decode(ids[:, prompt_length:], skip_special_tokens=True)[0].strip()
+            try:
+                claim, _ = json.JSONDecoder().raw_decode(prefix + decoded)
+                evidence, text = claim["evidence"], claim["text"]
+                if not isinstance(text, str) or len(text) > 500 or not isinstance(evidence, list) \
+                        or len(evidence) > 1 or (evidence and evidence[0] not in offered) \
+                        or (not evidence and text):
+                    raise ValueError("invalid grounded claim")
+            except (KeyError, TypeError, ValueError) as failure:
+                raise ValueError("invalid grounded generation") from failure
+            if evidence:
+                claims.append({"evidence": evidence, "text": text})
+        return json.dumps({"claims": claims}, separators=(",", ":"), ensure_ascii=False)
 
     def translate(self, text, source, target, max_new_tokens, cancel_event=None):
         """Greedy text-only translation (deterministic); the vision tower is not used."""
@@ -547,16 +676,21 @@ def make_handler(engines, token):
                             or len(question) > MAX_QUESTION_CHARS:
                         raise ValueError("question is outside the allowed range")
                     response_format = request.get("responseFormat")
-                    if response_format not in (None, "grounded-claims-v1", "grounded-claims-v2"):
+                    if response_format not in (None, "grounded-claims-v1", "grounded-claims-v2", "grounded-claims-v3"):
                         raise ValueError("unsupported answer format")
+                    if response_format == "grounded-claims-v3":
+                        groups = grounded_evidence_groups(request.get("evidenceGroups"))
                 self._acquire_engine(cancel_event)
                 try:
                     if self.path == "/v1/analyze":
                         output = {"results": engines.analyze(image, list(dict.fromkeys(tasks)), max_new, cancel_event),
                                   "imageSize": {"width": image.width, "height": image.height}}
                     else:
-                        answer = (engines.ask(image, question, max_new, cancel_event, response_format)
-                                  if response_format else engines.ask(image, question, max_new, cancel_event))
+                        if response_format == "grounded-claims-v3":
+                            answer = engines.ask_grounded(image, question, max_new, groups, cancel_event)
+                        else:
+                            answer = (engines.ask(image, question, max_new, cancel_event, response_format)
+                                      if response_format else engines.ask(image, question, max_new, cancel_event))
                         output = {"answer": answer,
                                   "imageSize": {"width": image.width, "height": image.height},
                                   "executionProfile": engines.qwen_execution_profile()}

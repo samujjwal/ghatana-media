@@ -98,22 +98,31 @@ class LocalVisionEngineTest {
         var request = new java.util.concurrent.atomic.AtomicReference<String>();
         var response = new java.util.concurrent.atomic.AtomicReference<>(
                 "{\"answer\":\"{\\\"claims\\\":[]}\",\"imageSize\":{\"width\":640,\"height\":480},"
-                        + "\"executionProfile\":\"qwen-cpu-fp32\",\"generationContract\":\"grounded-claims-v2\"}");
+                        + "\"executionProfile\":\"qwen-cpu-fp32\",\"generationContract\":\"grounded-claims-v3\"}");
         try (var sidecar = new LocalVisionTestFixtures.FakeSidecar((path, body) -> {
             request.set(body);
             return response.get();
         })) {
             var engine = engine(sidecar, true);
             byte[] png = LocalVisionTestFixtures.testImagePng();
-            var answer = engine.askGrounded(png, LocalVisionTestFixtures.sha256(png), "Question", 112);
-            assertThat(request.get()).contains("\"responseFormat\":\"grounded-claims-v2\"", "\"maxNewTokens\":112");
-            assertThat(((Map<?, ?>) answer.get("model")).get("generationContract")).isEqualTo("grounded-claims-v2");
+            var answer = engine.askGrounded(png, LocalVisionTestFixtures.sha256(png), "Question", 112, Map.of("speech", List.of("T0")));
+            assertThat(request.get()).contains("\"responseFormat\":\"grounded-claims-v3\"", "\"maxNewTokens\":112",
+                    "\"evidenceGroups\":{\"speech\":[\"T0\"]}");
+            assertThat(((Map<?, ?>) answer.get("model")).get("generationContract")).isEqualTo("grounded-claims-v3");
             response.set("{\"answer\":\"plain\",\"imageSize\":{}}");
-            assertThatThrownBy(() -> engine.askGrounded(png, LocalVisionTestFixtures.sha256(png), "Question", 112))
+            assertThatThrownBy(() -> engine.askGrounded(png, LocalVisionTestFixtures.sha256(png), "Question", 112, Map.of("speech", List.of("T0"))))
                     .isInstanceOfSatisfying(LocalVisionSidecarClient.SidecarRejectedException.class,
                             e -> assertThat(e.code()).isEqualTo("MALFORMED_RESPONSE"));
-            response.set("{\"answer\":\"plain\",\"imageSize\":{},\"generationContract\":\"grounded-claims-v2\"}");
-            assertThatThrownBy(() -> engine.askGrounded(png, LocalVisionTestFixtures.sha256(png), "Question", 112))
+            int calls = sidecar.inferenceCalls.get();
+            assertThatThrownBy(() -> engine.askGrounded(png, LocalVisionTestFixtures.sha256(png), "Question", 112,
+                    Map.of("speech", List.of("T0"), "screen", List.of("T0"))))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> engine.askGrounded(png, LocalVisionTestFixtures.sha256(png), "Question", 112,
+                    Map.of("speech", List.of("invalid id"))))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThat(sidecar.inferenceCalls.get()).isEqualTo(calls);
+            response.set("{\"answer\":\"plain\",\"imageSize\":{},\"generationContract\":\"grounded-claims-v3\"}");
+            assertThatThrownBy(() -> engine.askGrounded(png, LocalVisionTestFixtures.sha256(png), "Question", 112, Map.of("speech", List.of("T0"))))
                     .isInstanceOfSatisfying(LocalVisionSidecarClient.SidecarRejectedException.class,
                             e -> assertThat(e.code()).isEqualTo("MALFORMED_RESPONSE"));
         }

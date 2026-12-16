@@ -73,16 +73,16 @@ final class MediaDevGroundedEvidence {
     }
 
     /** Evidence ids the model was shown, in prompt order, and how many known items did not fit the budget. */
-    record Prompt(String text, List<String> offeredIds, int omitted) { }
+    record Prompt(String text, List<String> offeredIds, int omitted, Map<String, List<String>> evidenceGroups) { }
 
     static Prompt prompt(String question, List<Item> items) {
         String head = "Evidence IDs and observations:\n";
         String tail = "\nQuestion: " + oneLine(question, 220) + "\n"
-                + "Write up to 3 brief claims, one per supported modality. Cite exact IDs from the evidence. "
-                + "Each claim has text and evidence, an array of IDs. Use at most 8 words per claim. "
-                + "If nothing supports the question, use empty text and an empty evidence array.";
+                + "For each requested modality, select one supporting evidence ID and write a brief factual claim "
+                + "of at most 8 words. If unsupported, select no ID.";
         StringBuilder out = new StringBuilder(head);
         List<String> offered = new ArrayList<>();
+        Map<String, List<String>> groups = new LinkedHashMap<>();
         int omitted = 0;
         List<Item> ordered = new ArrayList<>(items);
         ordered.sort(java.util.Comparator.comparingInt((Item item) -> priority(item.kind())));
@@ -96,14 +96,22 @@ final class MediaDevGroundedEvidence {
         for (Item item : ordered) if (!first.contains(item)) balanced.add(item);
         for (Item item : balanced) {
             String line = line(item);
-            if (out.length() + line.length() + 1 + tail.length() > PROMPT_BUDGET) {
+            String group = switch (item.kind()) {
+                case TRANSCRIPT_SEGMENT -> "speech";
+                case FRAME, FRAME_OBJECT -> "frame";
+                case FRAME_TEXT -> "screen";
+            };
+            if (out.length() + line.length() + 1 + tail.length() > PROMPT_BUDGET
+                    || offered.size() >= 64 || groups.getOrDefault(group, List.of()).size() >= 32) {
                 omitted++;
                 continue;
             }
             out.append(line).append('\n');
             offered.add(item.id());
+            groups.computeIfAbsent(group, ignored -> new ArrayList<>()).add(item.id());
         }
-        return new Prompt(out.append(tail).toString(), List.copyOf(offered), omitted);
+        groups.replaceAll((key, value) -> List.copyOf(value));
+        return new Prompt(out.append(tail).toString(), List.copyOf(offered), omitted, Map.copyOf(groups));
     }
 
     private static int priority(Kind kind) {

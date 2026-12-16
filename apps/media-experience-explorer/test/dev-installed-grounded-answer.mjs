@@ -20,7 +20,7 @@ function validateDocument(document, source, request, frames) {
   assert.equal(document.answerModel.id, 'Qwen/Qwen2.5-VL-7B-Instruct');
   assert.equal(document.answerModel.executionProfile,
     bbb ? process.env.MEDIA_A6_EXPECTED_QWEN_PROFILE : process.env.MEDIA_J06_EXPECTED_QWEN_PROFILE);
-  assert.equal(document.answerModel.generationContract, 'grounded-claims-v2');
+  assert.equal(document.answerModel.generationContract, 'grounded-claims-v3');
   assert.equal(document.evidenceCompleteness, 'COMPLETE');
   for (const name of ['artifactId', 'artifactVersionId', 'sha256']) assert.equal(document.source[name], source[name]);
   assert.deepEqual(document.children.map(child => child.kind).sort(), ['DOCUMENT_INTELLIGENCE', 'STT', 'VISION']);
@@ -191,7 +191,7 @@ async function run() {
       sha256: digest }));
     return;
   }
-  const request = { requestId: (bbb ? 'a6-structured-v2-' : 'j06-structured-v2-')
+  const request = { requestId: (bbb ? 'a6-cited-v3-' : 'j06-cited-v3-')
       + sha(source.artifactId + ':' + source.artifactVersionId + ':' + digest),
     artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
     question: 'What is said, what is visible and what text is printed? Cite speech, frame and on-screen text separately.',

@@ -163,16 +163,33 @@ public final class LocalVisionEngine {
 
     /** Answer with a caller-selected bounded generation budget. */
     public Map<String, Object> ask(byte[] image, String imageSha256, String question, int maxNewTokens) {
-        return ask(image, imageSha256, question, maxNewTokens, false);
+        return ask(image, imageSha256, question, maxNewTokens, null);
     }
 
     /** Request the versioned grounded-claims syntax from the local sidecar. */
-    public Map<String, Object> askGrounded(byte[] image, String imageSha256, String question, int maxNewTokens) {
-        return ask(image, imageSha256, question, maxNewTokens, true);
+    public Map<String, Object> askGrounded(byte[] image, String imageSha256, String question, int maxNewTokens,
+                                          Map<String, List<String>> evidenceGroups) {
+        if (evidenceGroups == null || evidenceGroups.isEmpty()
+                || !Set.of("speech", "frame", "screen").containsAll(evidenceGroups.keySet())) {
+            throw new IllegalArgumentException("invalid grounded evidence groups");
+        }
+        Set<String> ids = new LinkedHashSet<>();
+        for (List<String> group : evidenceGroups.values()) {
+            if (group == null || group.isEmpty() || group.size() > 32) {
+                throw new IllegalArgumentException("invalid grounded evidence group");
+            }
+            for (String id : group) {
+                if (id == null || !id.matches("[A-Za-z][A-Za-z0-9._:-]{0,63}") || !ids.add(id)) {
+                    throw new IllegalArgumentException("invalid grounded evidence ID");
+                }
+            }
+        }
+        if (ids.size() > 64) throw new IllegalArgumentException("too many grounded evidence IDs");
+        return ask(image, imageSha256, question, maxNewTokens, evidenceGroups);
     }
 
     private Map<String, Object> ask(byte[] image, String imageSha256, String question, int maxNewTokens,
-                                    boolean groundedClaims) {
+                                    Map<String, List<String>> evidenceGroups) {
         requireImage(image);
         if (maxNewTokens < 1 || maxNewTokens > 256) {
             throw new IllegalArgumentException("maxNewTokens must be between 1 and 256");
@@ -183,7 +200,7 @@ public final class LocalVisionEngine {
         }
         LocalModelAdmission.Admission admission = qwen.evaluate();
         if (!admission.qualified()) throw new NotAdmittedException(QWEN_MODEL_ID, admission.reasonCode());
-        LocalVisionSidecarClient.AskResponse response = client.ask(image, question, maxNewTokens, groundedClaims);
+        LocalVisionSidecarClient.AskResponse response = client.ask(image, question, maxNewTokens, evidenceGroups);
         Map<String, Object> out = base("IMAGE_QUESTION", admission, imageSha256, response.width(), response.height());
         if (!response.executionProfile().isEmpty()) {
             @SuppressWarnings("unchecked") Map<String, Object> model = (Map<String, Object>) out.get("model");

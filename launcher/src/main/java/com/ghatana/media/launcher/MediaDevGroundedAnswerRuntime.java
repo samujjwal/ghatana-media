@@ -158,7 +158,7 @@ public final class MediaDevGroundedAnswerRuntime {
         ChildResult documentIntelligence(Source source, MediaDevGroundedClock clock, MediaDevGroundedClock.Pin pin);
         ChildResult speech(Source source, MediaDevGroundedClock clock, MediaDevGroundedClock.Pin pin, String language);
         ChildResult vision(Source source, MediaDevGroundedClock clock, MediaDevGroundedClock.Pin pin);
-        Answered answer(byte[] framePng, String prompt);
+        Answered answer(byte[] framePng, String prompt, Map<String, List<String>> evidenceGroups);
         /** Status for the DEV status route; never discloses paths. */
         Map<String, Object> status();
     }
@@ -560,7 +560,7 @@ public final class MediaDevGroundedAnswerRuntime {
         children.revalidateSource(artifact, source.authenticatedPrincipal());
         final Answered answered;
         try {
-            answered = children.answer(vision.frameForQuestion(), prompt.text());
+            answered = children.answer(vision.frameForQuestion(), prompt.text(), prompt.evidenceGroups());
         } catch (GroundedRefusedException refused) {
             throw refused;
         } catch (RuntimeException failure) {
