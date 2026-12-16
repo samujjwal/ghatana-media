@@ -78,6 +78,9 @@ final class MediaDevDubTiming {
     static Placed fit(Segment segment, TempoAdjuster adjuster) throws java.io.IOException {
         long window = segment.endMillis() - segment.startMillis();
         if (window <= 0) throw new IllegalArgumentException("source window must be positive");
+        if (segment.natural() == null || segment.natural().length == 0) {
+            throw new IllegalArgumentException("a dubbed segment must contain PCM frames");
+        }
         long natural = millis(segment.natural().length);
         if (natural <= window) {
             return new Placed(segment.segmentId(), segment.startMillis(), segment.endMillis(), window, natural, 1.0,
@@ -88,12 +91,12 @@ final class MediaDevDubTiming {
         short[] samples = segment.natural();
         long dub = natural;
         if (adjuster != null && tempo > 1.0) {
-            samples = adjuster.adjust(segment.natural(), tempo);
+            samples = adjustedSamples(adjuster, segment.natural(), tempo);
             dub = millis(samples.length);
             if (dub > window && tempo < maxTempo) {
                 // One refinement from the measured result (the encoder's rounding), still within the bound.
                 tempo = Math.min(maxTempo, roundUp4(tempo * dub * 1.003 / window));
-                samples = adjuster.adjust(segment.natural(), tempo);
+                samples = adjustedSamples(adjuster, segment.natural(), tempo);
                 dub = millis(samples.length);
             }
         } else {
@@ -103,6 +106,15 @@ final class MediaDevDubTiming {
         Fit fit = overflow == 0 ? Fit.TEMPO_ADJUSTED : Fit.OVERFLOW;
         return new Placed(segment.segmentId(), segment.startMillis(), segment.endMillis(), window, natural, tempo, dub,
                 segment.startMillis(), segment.startMillis() + dub, fit, overflow, samples);
+    }
+
+    private static short[] adjustedSamples(TempoAdjuster adjuster, short[] natural, double tempo)
+            throws java.io.IOException {
+        short[] adjusted = adjuster.adjust(natural, tempo);
+        if (adjusted == null || adjusted.length == 0) {
+            throw new java.io.IOException("tempo adjustment returned no PCM frames");
+        }
+        return adjusted;
     }
 
     private static double roundUp4(double value) {
