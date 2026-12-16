@@ -9511,6 +9511,26 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return new StreamSessionRegistration(session, token);
     }
 
+    /** A peer grant cannot substitute for current session consent at a source disclosure boundary. */
+    boolean captureDisclosureAllowed(StreamSession observed) {
+        ensureOpen();
+        String key = streamKey(observed.tenantId(), observed.sessionId());
+        if (closingStreams.contains(key) || config.productionLike()
+                && (consentAuthority == null || !consentAuthority.productionEligible())) return false;
+        try {
+            var provider = provider(observed.providerId(), observed.streamKind());
+            requireStreamSourceAdmission(provider);
+            verifiedStreamConsent(observed.tenantId(), observed.principalId(), governanceFromSession(observed),
+                    "stream:" + observed.streamKind().name(), provider);
+        } catch (MediaCapabilityNotAdmittedException denied) {
+            return false;
+        }
+        // Verification may have blocked while another host reconnected or expired the lease.
+        return !closingStreams.contains(key) && stream(observed.tenantId(), observed.principalId(), observed.sessionId())
+                .filter(current -> current.version() == observed.version() && current.leaseExpiresAt() != null
+                        && current.leaseExpiresAt().isAfter(clock.instant())).isPresent();
+    }
+
     /** Reads only the immutable workspace persisted when this exact owner-scoped stream was opened. */
     Optional<String> streamWorkspaceId(String tenantId, String principalId, String sessionId) {
         if (stream(tenantId, principalId, sessionId).isEmpty()) return Optional.empty();

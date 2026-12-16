@@ -144,6 +144,52 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
     }
 
     @Test
+    void peerGrantCannotReadBytesAfterCanonicalConsentWithdrawal(@TempDir Path dir) throws Exception {
+        issueTestIdentities(dir);
+        var active = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var authority = new MediaRuntimeContracts.MediaConsentAuthority() {
+            public String authorityId() { return "test-consent"; }
+            public boolean ready() { return true; }
+            public boolean productionEligible() { return false; }
+            public MediaRuntimeContracts.ConsentDecision verify(String tenant, String principal,
+                    MediaGovernanceContext governance, String operation) {
+                if (!active.get()) return MediaRuntimeContracts.ConsentDecision.unverified();
+                var now = Instant.now();
+                return new MediaRuntimeContracts.ConsentDecision(true, authorityId(), governance.consentId(),
+                        now, now.plusSeconds(60), Set.of(governance.purpose()), Set.of("local"), false, false);
+            }
+        };
+        var provider = new LocalAudioProvider();
+        try (var runtime = runtime(dir, provider, authority)) {
+            var opened = openCanonical(runtime, provider);
+            String id = opened.session().sessionId();
+            runtime.connectStream("tenant-capture", id, opened.connectionToken());
+            var scope = scope(id, Scope.Kind.AUDIO);
+            byte[] data = {1, 2};
+            var source = new CaptureGrpcProvider.Source(scope, 17, Files.write(dir.resolve("source.pcm"), data),
+                    List.of(segment(0, data, null)), true);
+            var server = CaptureGrpcProvider.start(0, dir.resolve("client.pem"), dir.resolve("server.pem"),
+                    dir.resolve("server.key"), runtime, (peer, request) ->
+                            new CaptureGrpcProvider.Access(Decision.Status.AUTHORIZED, source));
+            try (var client = connect(dir, server.getPort(), "client")) {
+                var reader = client.audio(scope.getWorkspace());
+                var request = new GrpcAudioSourceCapture.Request("tenant-capture", id, "principal-capture",
+                        scope.getPurpose(), "v1", scope.getSource(), 8, scope.getClockEpoch());
+                var position = reader.readback(request, -1, 8);
+                assertThat(position.sourceCursor()).isEqualTo(17);
+                active.set(false);
+                assertThatThrownBy(() -> reader.readBatch(request, position, 1, 2))
+                        .isInstanceOf(StatusRuntimeException.class);
+                assertThat(reader.readback(request, -1, 8).authorization())
+                        .isEqualTo(GrpcAudioSourceCapture.Authorization.DENIED);
+                assertThat(provider.calls()).isZero();
+            } finally {
+                server.shutdownNow();
+            }
+        }
+    }
+
+    @Test
     void mutualTlsSourceReplaysOnlyUncommittedBytesAndResumesAfterBackpressure(@TempDir Path dir) throws Exception {
         issueTestIdentities(dir);
         var provider = new LocalAudioProvider();
@@ -399,12 +445,17 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
     }
 
     private static MediaRuntime runtime(java.nio.file.Path root, LocalAudioProvider provider) {
+        return runtime(root, provider, null);
+    }
+
+    private static MediaRuntime runtime(Path root, LocalAudioProvider provider,
+                                        MediaRuntimeContracts.MediaConsentAuthority authority) {
         return new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_024, 1_024, 1_024,
                         Duration.ofSeconds(2), 1, "", "", true, false, root),
                 new LocalMediaRuntimeSupport.FileArtifactStore(root),
                 new LocalMediaRuntimeSupport.JobStore(),
-                new LocalMediaRuntimeSupport.StreamStore(), null,
+                new LocalMediaRuntimeSupport.StreamStore(), authority,
                 List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()), List.of(provider));
     }
 

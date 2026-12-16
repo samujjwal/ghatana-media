@@ -161,6 +161,7 @@ public final class CaptureGrpcProvider {
                     : !s.getVersion().equals(session.sourceVersion()) || !Objects.equals(session.sourceCursor(), cursor - 1)
                             || !p.hasCursor()) return refused(Decision.Status.DENIED);
             if (p.hasCursor() && p.getCursor() != cursor) return refused(Decision.Status.DENIED);
+            if (!runtime.captureDisclosureAllowed(session)) return refused(Decision.Status.DENIED);
             return new Lookup(Decision.newBuilder().setStatus(Decision.Status.AUTHORIZED)
                     .setAuthorizedPosition(p.toBuilder().setCursor(cursor)).build(), source);
         }
