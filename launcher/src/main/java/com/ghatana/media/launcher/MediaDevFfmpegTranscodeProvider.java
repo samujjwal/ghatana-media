@@ -766,6 +766,15 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
         if (Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) return digest;
         if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) throw new IllegalStateException("unsafe attempt directory");
         try {
+            // Preserve the ownership markers if any copy cannot be attributed to this attempt.
+            List<String> members = List.of("source.bin", "out.part", "out.bin", "receipt.json.tmp",
+                    "begin.json.tmp", "receipt.json", "begin.json");
+            try (Stream<Path> entries = Files.list(dir)) {
+                if (entries.anyMatch(entry -> !members.contains(entry.getFileName().toString())
+                        || !Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS))) {
+                    throw new IllegalStateException("unexpected transcode spool member");
+                }
+            }
             boolean identified = false;
             for (String marker : List.of("begin.json", "receipt.json")) {
                 Path file = dir.resolve(marker);
@@ -779,7 +788,7 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
             }
             // Remove bytes before markers. A crash at any boundary can resume from the remaining marker.
             if (identified) {
-                for (String name : List.of("source.bin", "out.part", "out.bin", "receipt.json", "begin.json")) {
+                for (String name : members) {
                     Files.deleteIfExists(dir.resolve(name));
                 }
             }
@@ -813,8 +822,7 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
 
     private static void writeAtomically(Path target, byte[] bytes) throws IOException {
         Path temporary = target.resolveSibling(target.getFileName() + ".tmp");
-        Files.write(temporary, bytes, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
-                StandardOpenOption.WRITE);
+        Files.write(temporary, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
         move(temporary, target);
     }
 

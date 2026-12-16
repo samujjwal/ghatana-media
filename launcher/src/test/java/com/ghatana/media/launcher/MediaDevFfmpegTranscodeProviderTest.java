@@ -461,6 +461,23 @@ class MediaDevFfmpegTranscodeProviderTest {
         assertThat(dir(other).resolve("out.bin")).exists();
     }
 
+    @Test
+    void interruptedReceiptErasurePreservesIdentityUntilAllCopiesAreKnown() throws Exception {
+        var attempt = markedAttempt("partial-receipt", false);
+        Path directory = dir(attempt);
+        Files.writeString(directory.resolve("receipt.json.tmp"), "{");
+        Files.writeString(directory.resolve("out.bin"), "interrupted");
+        Path unknown = Files.writeString(directory.resolve("unresolved"), "unknown");
+        String operation = attempt.providerOperationId();
+        assertThatThrownBy(() -> MediaDevFfmpegTranscodeProvider.eraseTerminalCopy(spool, "tenant-a", operation))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(directory.resolve("begin.json")).exists();
+        assertThat(directory.resolve("out.bin")).exists();
+        Files.delete(unknown);
+        MediaDevFfmpegTranscodeProvider.eraseTerminalCopy(spool, "tenant-a", operation);
+        assertThat(directory).doesNotExist();
+    }
+
     private static void age(Path directory, Duration by) throws Exception {
         Files.setLastModifiedTime(directory, FileTime.from(Instant.now().minus(by)));
     }
