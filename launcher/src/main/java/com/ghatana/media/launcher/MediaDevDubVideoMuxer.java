@@ -2,9 +2,11 @@ package com.ghatana.media.launcher;
 
 import com.ghatana.media.production.rendering.BoundedProcessRunner;
 import com.ghatana.media.production.rendering.ProtectedRecorderToolchain;
+import com.ghatana.audio.video.vision.tracking.VideoTimeline;
 import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
+import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -56,6 +58,7 @@ final class MediaDevDubVideoMuxer {
         if (videoDuration > 180 || sourceDuration > videoDuration || Math.abs(dubDuration - sourceDuration) > 1.0 / 24000) {
             throw invalid("the source and dubbed clocks must fit the bounded source video");
         }
+        VideoTimeline sourceTimeline = timeline(ffprobe, video, work, authorize);
         Path videoPcm = work.resolve("video.pcm");
         Path sourcePcm = work.resolve("source.pcm");
         Path dubPcm = work.resolve("dub.pcm");
@@ -87,6 +90,8 @@ final class MediaDevDubVideoMuxer {
         String sourceHash = videoHash(ffmpeg, video, work, authorize);
         String outputHash = videoHash(ffmpeg, output, work, authorize);
         if (!sourceHash.equals(outputHash)) throw invalid("decoded video changed during mux");
+        VideoTimeline outputTimeline = timeline(ffprobe, output, work, authorize);
+        requireSameTimeline(sourceTimeline, outputTimeline);
         Path extracted = work.resolve("extracted.vtt");
         run(List.of(ffmpeg.toString(), "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-f", "mov", "-i",
                 output.toString(), "-map", "0:s:0", "-c:s", "webvtt", "-f", "webvtt", "-y", extracted.toString()),
@@ -96,7 +101,35 @@ final class MediaDevDubVideoMuxer {
         }
         return Map.of("videoDecodedHash", sourceHash, "sourcePcmBytes", Files.size(sourcePcm),
                 "sampleRate", 24000, "videoDurationSeconds", videoDuration, "audioDurationSeconds", dubDuration,
-                "captionReadback", "MATCHED", "audioReadback", "MATCHED", "videoReadback", "MATCHED");
+                "captionReadback", "MATCHED", "audioReadback", "MATCHED", "videoReadback", "MATCHED",
+                "videoTimelineReadback", "MATCHED", "videoFrameCount", sourceTimeline.frames().size());
+    }
+
+    private static VideoTimeline timeline(Path ffprobe, Path input, Path work, Runnable authorize) throws IOException {
+        byte[] bytes = run(List.of(ffprobe.toString(), "-v", "error", "-protocol_whitelist", "file,pipe", "-f", "mov",
+                "-select_streams", "v:0", "-show_entries",
+                "frame=pts,best_effort_timestamp:stream=width,height,time_base:stream_side_data=rotation",
+                "-of", "json", input.toString()), work, authorize, null, 0, 24 * 1024 * 1024);
+        try {
+            return VideoTimeline.parse(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+        } catch (VideoTimeline.TimelineException malformed) {
+            throw invalid("the decoded video timeline could not be verified");
+        }
+    }
+
+    /** Compare every presentation instant using exact rational arithmetic, including variable-rate video. */
+    static void requireSameTimeline(VideoTimeline source, VideoTimeline output) throws IOException {
+        if (source.width() != output.width() || source.height() != output.height()
+                || source.frames().size() != output.frames().size()) {
+            throw invalid("the decoded video geometry or frame count changed during mux");
+        }
+        BigInteger leftScale = BigInteger.valueOf(source.timeBaseNum()).multiply(BigInteger.valueOf(output.timeBaseDen()));
+        BigInteger rightScale = BigInteger.valueOf(output.timeBaseNum()).multiply(BigInteger.valueOf(source.timeBaseDen()));
+        for (int i = 0; i < source.frames().size(); i++) {
+            BigInteger left = BigInteger.valueOf(source.frames().get(i).pts()).multiply(leftScale);
+            BigInteger right = BigInteger.valueOf(output.frames().get(i).pts()).multiply(rightScale);
+            if (!left.equals(right)) throw invalid("a decoded video presentation timestamp changed during mux");
+        }
     }
 
     private static Map<String, Object> probe(Path ffprobe, Path input, String format, Path work, Runnable authorize) throws IOException {

@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.production.rendering.BoundedProcessRunner;
+import com.ghatana.audio.video.vision.tracking.VideoTimeline;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -41,12 +42,28 @@ class MediaDevDubVideoMuxerTest {
         assertEquals("MATCHED", measured.get("audioReadback"));
         assertEquals("MATCHED", measured.get("videoReadback"));
         assertEquals("MATCHED", measured.get("captionReadback"));
+        assertEquals("MATCHED", measured.get("videoTimelineReadback"));
+        assertEquals(25, measured.get("videoFrameCount"));
         MediaDevDubVideoMuxer.muxVerified(ffmpeg, ffprobe, video, source, dub, captions,
                 work.resolve("other.mp4"), "1".repeat(64), () -> { });
         assertNotEquals(-1L, Files.mismatch(work.resolve("result.mp4"), work.resolve("other.mp4")));
         Files.write(source, MediaDevDubTiming.encodeWav(translated));
         assertThrows(IOException.class, () -> MediaDevDubVideoMuxer.muxVerified(ffmpeg, ffprobe, video, source, dub,
                 captions, work.resolve("rejected.mp4"), "0".repeat(64), () -> { }));
+    }
+
+    @Test void comparesEveryPresentationInstantAcrossRationalTimeBases() throws Exception {
+        var source = new VideoTimeline(32, 32, 1, 1000, List.of(
+                new VideoTimeline.FrameTime(0, 0), new VideoTimeline.FrameTime(1, 40),
+                new VideoTimeline.FrameTime(2, 95)), true);
+        var equivalent = new VideoTimeline(32, 32, 1, 90000, List.of(
+                new VideoTimeline.FrameTime(0, 0), new VideoTimeline.FrameTime(1, 3600),
+                new VideoTimeline.FrameTime(2, 8550)), true);
+        var shifted = new VideoTimeline(32, 32, 1, 90000, List.of(
+                new VideoTimeline.FrameTime(0, 0), new VideoTimeline.FrameTime(1, 3601),
+                new VideoTimeline.FrameTime(2, 8550)), true);
+        MediaDevDubVideoMuxer.requireSameTimeline(source, equivalent);
+        assertThrows(IOException.class, () -> MediaDevDubVideoMuxer.requireSameTimeline(source, shifted));
     }
 
     @Test void productionMuxRejectsUnpinnedTools() {
