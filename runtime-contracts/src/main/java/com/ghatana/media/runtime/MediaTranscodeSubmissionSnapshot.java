@@ -87,12 +87,21 @@ public record MediaTranscodeSubmissionSnapshot(
      * profile decision first, source-rights decision second, policy decision third.
      */
     public record ReservationFacts(String profileConfigurationDigest, long maximumInputBytes, long maximumOutputBytes,
-                                   int maximumAttempts, long maximumCostUnits, List<String> acceptanceAuthorityDecisionRefs) {
+                                   int maximumAttempts, long maximumCostUnits, List<String> acceptanceAuthorityDecisionRefs,
+                                   long maximumDurationMs) {
+        /** Older reservations did not retain the requested duration. Zero cannot authorize dispatch. */
+        public ReservationFacts(String profileConfigurationDigest, long maximumInputBytes, long maximumOutputBytes,
+                                int maximumAttempts, long maximumCostUnits, List<String> acceptanceAuthorityDecisionRefs) {
+            this(profileConfigurationDigest, maximumInputBytes, maximumOutputBytes, maximumAttempts,
+                    maximumCostUnits, acceptanceAuthorityDecisionRefs, 0);
+        }
+
         public ReservationFacts {
             if (profileConfigurationDigest == null || !profileConfigurationDigest.matches("sha256:[a-f0-9]{64}")) {
                 throw new IllegalArgumentException("Transcode reservation requires an exact profile configuration digest");
             }
-            if (maximumInputBytes < 1 || maximumOutputBytes < 1 || maximumAttempts < 1 || maximumCostUnits < 0) {
+            if (maximumInputBytes < 1 || maximumOutputBytes < 1 || maximumAttempts < 1 || maximumCostUnits < 0
+                    || maximumDurationMs < 0) {
                 throw new IllegalArgumentException("Transcode reservation requires a validated resource budget");
             }
             acceptanceAuthorityDecisionRefs = List.copyOf(acceptanceAuthorityDecisionRefs);

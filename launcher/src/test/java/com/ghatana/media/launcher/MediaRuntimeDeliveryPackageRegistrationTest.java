@@ -413,6 +413,48 @@ final class MediaRuntimeDeliveryPackageRegistrationTest {
     }
 
     @Test
+    void outputRegistrationRejectsMissingOrExcessivePersistedDuration(@TempDir Path root) throws Exception {
+        var provider = new FixtureProvider(Instant.now().plus(Duration.ofDays(2)), sha(OUTPUT), false);
+        var jobStore = spy(new LocalMediaRuntimeSupport.JobStore());
+        var artifactStore = spy(new LocalMediaRuntimeSupport.FileArtifactStore(root.resolve("artifacts")));
+        var profileDecision = profileDecision();
+        try (MediaRuntime runtime = runtime(root, provider, jobStore, artifactStore,
+                sourceAuthority(new AtomicBoolean(), new AtomicInteger()),
+                profileAuthority(new AtomicBoolean(), new AtomicInteger()))) {
+            MediaArtifact source = uploadSource(runtime);
+            ProcessingJobRequest request = typedRequest(source, provider);
+            Instant createdAt = Instant.now().minusSeconds(60).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+            ProcessingJob job = typedJob(source, request, provider, createdAt);
+            ProcessingAttempt attempt = attempt(job, provider);
+            stubAttempt(jobStore, job, attempt, createdAt);
+            var snapshot = snapshot(source, request, job, profileDecision);
+            var rights = evidence(source, request, provider);
+            doReturn(Optional.of(snapshot)).when(jobStore)
+                    .findTranscodeSubmissionSnapshot(job.tenantId(), job.jobId());
+            for (long duration : new long[] {0, profileDecision.maximumDurationMs() + 1}) {
+                var facts = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                        profileDecision.configurationDigest(), profileDecision.maximumInputBytes(),
+                        profileDecision.maximumOutputBytes(), profileDecision.maximumAttempts(),
+                        profileDecision.maximumCostUnits(),
+                        List.of(profileDecision.decisionRef(), rights.rightsDecisionId(), rights.policyDecisionId()),
+                        duration);
+                doReturn(Optional.of(facts)).when(jobStore)
+                        .findTranscodeReservationFacts(job.tenantId(), job.jobId());
+                var execution = new MediaRuntime.CanonicalTranscodeExecution(
+                        snapshot, facts, profileDecision, rights, Duration.ofMillis(duration));
+                assertThatThrownBy(() -> runtime.registerDeliveryPackage(request, source, job, attempt, provider,
+                        Map.of(), rights, new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                                TENANT, PRINCIPAL, Instant.now()), execution))
+                        .isInstanceOf(MediaRuntime.DeliveryPackageRegistrationException.class)
+                        .hasRootCauseInstanceOf(IllegalStateException.class);
+            }
+            assertThat(provider.copyCalls).isZero();
+            verify(artifactStore, never()).beginDeliveryPackage(
+                    any(UploadRequest.class), anyString(), anyString(), anyString(), isNull());
+        }
+    }
+
+    @Test
     void typedProfileRevocationDuringProviderCopyPreventsCanonicalUploadRegistration(@TempDir Path root)
             throws Exception {
         AtomicBoolean sourceRevoked = new AtomicBoolean();
@@ -722,7 +764,8 @@ final class MediaRuntimeDeliveryPackageRegistrationTest {
         return new MediaTranscodeSubmissionSnapshot.ReservationFacts(
                 decision.configurationDigest(), decision.maximumInputBytes(), decision.maximumOutputBytes(),
                 decision.maximumAttempts(), decision.maximumCostUnits(),
-                List.of(decision.decisionRef(), "rights-transcode-1", "policy-transcode-1"));
+                List.of(decision.decisionRef(), "rights-transcode-1", "policy-transcode-1"),
+                decision.maximumDurationMs());
     }
 
     private static ProcessingJobRequest typedRequest(MediaArtifact source, FixtureProvider provider) {

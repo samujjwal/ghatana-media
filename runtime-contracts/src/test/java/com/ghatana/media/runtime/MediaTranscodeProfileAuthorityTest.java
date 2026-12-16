@@ -1,13 +1,35 @@
 package com.ghatana.media.runtime;
 
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MediaTranscodeProfileAuthorityTest {
+    @Test
+    void reservationRetainsRequestedDurationAndLegacyJsonHasNoDuration() throws Exception {
+        var json = JsonMapper.builder().build();
+        String digest = "sha256:" + "a".repeat(64);
+        var facts = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                digest, 1024, 2048, 1, 10, List.of("profile:42", "rights:1", "policy:1"), 3000);
+        assertThat(json.readValue(json.writeValueAsString(facts),
+                MediaTranscodeSubmissionSnapshot.ReservationFacts.class)).isEqualTo(facts);
+        String legacy = """
+                {"profileConfigurationDigest":"%s","maximumInputBytes":1024,"maximumOutputBytes":2048,
+                 "maximumAttempts":1,"maximumCostUnits":10,
+                 "acceptanceAuthorityDecisionRefs":["profile:42","rights:1","policy:1"]}
+                """.formatted(digest);
+        assertThat(json.readValue(legacy, MediaTranscodeSubmissionSnapshot.ReservationFacts.class)
+                .maximumDurationMs()).isZero();
+        assertThatThrownBy(() -> new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                digest, 1024, 2048, 1, 10, List.of("profile:42"), -1))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test
     void approvalMustMatchExactProfileDestinationAndBoundedBudget() {
         Instant now = Instant.parse("2026-12-04T00:00:00Z");
