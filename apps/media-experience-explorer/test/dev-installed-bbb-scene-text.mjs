@@ -101,8 +101,11 @@ async function verify() {
     assert.ok([x, y, width, height].every(Number.isFinite));
     assert.ok(x >= 0 && y >= 0 && width >= 1 && height >= 1 && x + width <= frame.width && y + height <= frame.height);
   }
+  // JSON object member order, including Java Map.of box coordinates, varies across JVMs.
+  const ordered = (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value;
   console.log(JSON.stringify({ requestId, frames: frames.length, observations: observations.length,
-    observationSha256: createHash('sha256').update(JSON.stringify(observations)).digest('hex') }));
+    observationSha256: createHash('sha256').update(JSON.stringify(observations, ordered)).digest('hex') }));
 }
 
 verify().catch(() => {
