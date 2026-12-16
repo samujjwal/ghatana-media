@@ -30,6 +30,13 @@ def run(state, username, readback=False, project_stage=None):
         if saved.get("bindingRevision") != 2 or project_stage not in {
                 "prepare-project-binding", "prepare-project-graphs", "bind-project"}:
             raise stack.StackError("J-10 requires a current candidate-bound result")
+        binding_file = state / "j10-project-candidate.json"
+        if not binding_file.exists():
+            raise stack.StackError("prepare the separately licensed J-10 project candidate first")
+        saved = json.loads(stack._read_private(binding_file, max_bytes=4096))
+        if saved.get("bindingRevision") != 2 or any(saved.get(key) != value for key, value in owner.items()):
+            raise stack.StackError("J-10 project candidate does not match the selected owner and target")
+        env["MEDIA_J10_BINDING_FILE"] = str(binding_file)
         command.append("--" + project_stage)
     result = stack._run(command, cwd=stack.MEDIA_ROOT, env=env, timeout=600, check=False)
     if result.returncode:

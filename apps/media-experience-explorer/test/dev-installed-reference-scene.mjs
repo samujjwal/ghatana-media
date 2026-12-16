@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { client, issuer, signIn } from './installed-owner-pkce.mjs';
 
 const env = process.env;
@@ -122,6 +122,52 @@ print(minimum)`;
     assert.equal((await call(path, 'POST', { requestId: key, output })).artifact.artifactId, video.artifact.artifactId);
     assert.equal((await call(continuityPath, 'POST', { requestId: key + '-continuity' })).artifact.artifactId, observation.artifact.artifactId);
     return { candidate: video.artifact, observation: observation.artifact };
+  }
+  if (['--register-project-license', '--prepare-project-candidate'].includes(process.argv[2])) {
+    const binding = JSON.parse(readFileSync(env.MEDIA_J10_BINDING_FILE, 'utf8'));
+    assert.equal(binding.bindingRevision, 2);
+    const bytes = readFileSync(file);
+    assert.equal(sha(bytes), digest);
+    if (process.argv[2] === '--register-project-license') {
+      const secretPath = env.MEDIA_J10_REGISTRAR_SECRET_FILE;
+      const stat = lstatSync(secretPath);
+      assert.ok(stat.isFile() && (stat.mode & 0o077) === 0, 'private scoped registrar credential required');
+      const auth = await fetch(issuer + '/protocol/openid-connect/token', { method: 'POST', redirect: 'error',
+        signal: AbortSignal.timeout(15000), body: new URLSearchParams({ grant_type: 'client_credentials',
+          client_id: 'media-license-source-registrar', client_secret: readFileSync(secretPath, 'utf8').trim() }) });
+      assert.equal(auth.status, 200, 'scoped registrar authentication');
+      const registrar = (await auth.json()).access_token;
+      assert.ok(typeof registrar === 'string' && registrar.length > 16);
+      const registered = await call('/dev/v1/rights/license-registrations', 'POST', {
+        catalogEntryId: 'blender-big-buck-bunny-j10-reference-frame-02401', artifactId: binding.sourceId,
+        artifactVersionId: binding.sourceVersion,
+      }, [200, 201], { Authorization: 'Bearer ' + registrar });
+      assert.equal(registered.contentSha256, digest);
+      assert.equal(registered.licenseProvenance.catalogVersion, '1.4');
+    }
+    const rights = await call('/dev/v1/rights/artifacts/' + encodeURIComponent(binding.sourceId)
+      + '/versions/' + encodeURIComponent(binding.sourceVersion) + '/attestations');
+    for (const purpose of ['reference-scene.run', 'media.project.source-asset.attach']) {
+      assert.equal(rights.processingAdmissionByPurpose[purpose].verdict, 'ADMITTED');
+    }
+    assert.ok(rights.attestations.some(a => a.origin === 'VERIFIED_LICENSE' && a.contentSha256 === digest
+      && a.licenseProvenance.catalogEntryId === 'blender-big-buck-bunny-j10-reference-frame-02401'
+      && a.licenseProvenance.catalogVersion === '1.4'));
+    if (process.argv[2] === '--register-project-license') {
+      console.log(JSON.stringify({ sourceId: binding.sourceId, sourceVersion: binding.sourceVersion, sha256: digest }));
+      return;
+    }
+    const requestId = 'j10-project-run-' + sha(binding.runId + ':license-1.4').slice(0, 32);
+    const request = { requestId, mode: 'TEMPLATE', referenceSetId: binding.referenceSetId,
+      template: { id: 'product-spotlight', version: 1 }, seed: 12, sceneCount: 3,
+      parameters: { palette: ['#101828', '#334155', '#FACC15'], subject: { referenceId: 'hero', height: 0.5 }, sparkles: 12 } };
+    const result = await call(base + '/runs', 'POST', request, [200, 201]);
+    const scenes = await verify(result);
+    const video = await createVideo(result);
+    await verifyVideo(result, scenes, video.candidate, video.observation);
+    console.log(JSON.stringify({ bindingRevision: 2, runId: result.runId, referenceSetId: binding.referenceSetId,
+      sourceId: binding.sourceId, sourceVersion: binding.sourceVersion, ...video }));
+    return;
   }
   if (['--prepare-project-binding', '--prepare-project-graphs', '--bind-project'].includes(process.argv[2])) {
     const binding = JSON.parse(readFileSync(env.MEDIA_J10_BINDING_FILE, 'utf8'));

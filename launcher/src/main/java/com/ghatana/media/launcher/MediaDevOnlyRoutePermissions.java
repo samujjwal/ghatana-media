@@ -39,6 +39,7 @@ final class MediaDevOnlyRoutePermissions {
         if ("POST".equals(method) && path.matches("^/dev/v1/projects/[^/]+/timelines$")) return PROJECT_WRITE;
         if ("POST".equals(method) && path.matches("^/dev/v1/projects/[^/]+/timelines/receipt$")) return PROJECT_READ;
         if ("POST".equals(method) && path.matches("^/dev/v1/projects/[^/]+/timelines/[^/]+/edits$")) return PROJECT_WRITE;
+        if ("POST".equals(method) && path.matches("^/dev/v1/projects/[^/]+/scene-graphs/bindings$")) return PROJECT_WRITE;
         if ("POST".equals(method) && path.matches("^/dev/v1/projects/[^/]+/timelines/[^/]+/edits/receipt$")) return PROJECT_READ;
         if ("POST".equals(method)
                 && path.matches("^/dev/v1/projects/[^/]+/storyboard-scene-graphs/resolve$")) return PROJECT_READ;

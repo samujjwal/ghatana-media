@@ -686,10 +686,11 @@
     },
     {
       "allowedProcessingPurposes": [
+        "media.project.source-asset.attach",
         "reference-scene.set",
         "reference-scene.run"
       ],
-      "catalogVersion": "1.3",
+      "catalogVersion": "1.4",
       "expiresAt": "2099-12-31T23:59:59Z",
       "id": "blender-big-buck-bunny-j10-reference-frame-02401",
       "licenseId": "CC-BY-3.0",

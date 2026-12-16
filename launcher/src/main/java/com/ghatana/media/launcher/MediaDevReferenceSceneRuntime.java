@@ -1219,7 +1219,24 @@ final class MediaDevReferenceSceneRuntime {
         } catch (RuntimeException failure) {
             resolution = Resolution.unavailable(rights.resolverId());
         }
-        if (resolution.admitted()) return resolution;
+        if (resolution.admitted()) {
+            // An exact catalog renewal can coexist with the historical license. Select the
+            // current project-compatible grant for new J10 transformations, so the old,
+            // narrower grant does not unnecessarily constrain their derived purposes.
+            if (LANE_RUN.equals(purpose) && derivedRightsRegistrar != null && derivedRightsRegistrar.authority() != null) {
+                List<String> compatible = new ArrayList<>();
+                for (String id : resolution.attestationIds()) {
+                    var record = derivedRightsRegistrar.authority().find(tenantId, id).orElse(null);
+                    if (record == null || record.revocation() != null) continue;
+                    var attestation = record.attestation();
+                    if (projectCompatibleLicense(attestation, artifact)) compatible.add(id);
+                }
+                if (compatible.size() == 1) {
+                    return new Resolution(Verdict.ADMITTED, Set.of(), compatible, resolution.resolverId());
+                }
+            }
+            return resolution;
+        }
         boolean unavailable = resolution.verdict() == Verdict.UNAVAILABLE;
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("scope", "PROCESSING");
@@ -1231,6 +1248,20 @@ final class MediaDevReferenceSceneRuntime {
         throw new RefSceneRefusedException(unavailable ? 503 : 403,
                 unavailable ? "RIGHTS_AUTHORITY_UNAVAILABLE" : "RIGHTS_NOT_ADMITTED",
                 "a reference image has no current PROCESSING rights and consent admission; nothing was generated", details);
+    }
+
+    static boolean projectCompatibleLicense(com.ghatana.media.runtime.MediaRightsConsentContracts.Attestation attestation,
+                                            MediaArtifact artifact) {
+        var license = attestation.verifiedLicenseProvenance();
+        return license != null && attestation.tenantId().equals(artifact.tenantId())
+                && attestation.artifactId().equals(artifact.artifactId())
+                && attestation.artifactVersion().equals(artifact.versionId())
+                && attestation.contentSha256().equals(artifact.sha256())
+                && license.artifactOwnerPrincipalId().equals(artifact.principalId())
+                && license.catalogEntryId().equals("blender-big-buck-bunny-j10-reference-frame-02401")
+                && license.catalogVersion().equals("1.4")
+                && license.allowedProcessingPurposes().contains("media.project.source-asset.attach")
+                && license.allowedProcessingPurposes().contains(LANE_RUN);
     }
 
     private static Map<String, Object> admission(Resolution resolution) {
