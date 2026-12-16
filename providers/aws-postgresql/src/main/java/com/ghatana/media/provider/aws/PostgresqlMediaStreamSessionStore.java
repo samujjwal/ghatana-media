@@ -547,6 +547,16 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             StreamSession expected, long sequence, long bufferedBytes, boolean endOfStream,
             String sourceVersion, Long sourceCursor, SourcePresentationTime sourcePresentationTime,
             StreamFrameModality modality) {
+        return recordFrame(expected, sequence, bufferedBytes, endOfStream,
+                sourceVersion, sourceCursor, sourcePresentationTime, modality, () -> { });
+    }
+
+    @Override
+    public StreamSession recordFrame(
+            StreamSession expected, long sequence, long bufferedBytes, boolean endOfStream,
+            String sourceVersion, Long sourceCursor, SourcePresentationTime sourcePresentationTime,
+            StreamFrameModality modality, Runnable revalidateAuthority) {
+        java.util.Objects.requireNonNull(revalidateAuthority, "revalidateAuthority");
         ensureOpen();
         java.util.Objects.requireNonNull(expected, "expected");
         StreamFrameModality reservedModality = expected.inFlightFrameModality();
@@ -650,15 +660,20 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
         String nextSourceVersion = committedSourceVersion;
         Long nextSourceCursor = committedSourceCursor;
         SourcePresentationTime nextPresentationTime = committedPresentationTime;
-        return updateLockedSession(expected, true, now -> new StreamSession(
-                expected.tenantId(), expected.sessionId(), expected.principalId(), expected.streamKind(),
-                expected.providerId(), target, sequence, bufferedBytes, expected.maximumBufferedBytes(),
-                expected.reconnectCount(), expected.leaseExpiresAt(), expected.createdAt(), now,
-                expected.closedAt(), expected.metadata(), expected.version() + 1,
-                expected.sequenceTokenHash(), expected.acknowledgementRevision() + 1, expected.finality(),
-                null, "", nextSourceVersion, nextSourceCursor, nextPresentationTime,
-                expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart(), null,
-                expected.streamKind() == StreamKind.MULTIMODAL ? modality : null));
+        return state.withStreamCommitPermit(() -> updateLockedSession(expected, true, now -> {
+            // This callback runs only after SELECT FOR UPDATE has matched the full reservation.
+            // A refusal leaves the attempt pending so the caller can record UNKNOWN, never an ACK.
+            revalidateAuthority.run();
+            return new StreamSession(
+                    expected.tenantId(), expected.sessionId(), expected.principalId(), expected.streamKind(),
+                    expected.providerId(), target, sequence, bufferedBytes, expected.maximumBufferedBytes(),
+                    expected.reconnectCount(), expected.leaseExpiresAt(), expected.createdAt(), now,
+                    expected.closedAt(), expected.metadata(), expected.version() + 1,
+                    expected.sequenceTokenHash(), expected.acknowledgementRevision() + 1, expected.finality(),
+                    null, "", nextSourceVersion, nextSourceCursor, nextPresentationTime,
+                    expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart(), null,
+                    expected.streamKind() == StreamKind.MULTIMODAL ? modality : null);
+        }));
     }
 
     @Override
@@ -903,7 +918,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                         null, requireLiveLease, now);
                 connection.commit();
                 return updated;
-            } catch (SQLException | RuntimeException failure) {
+            } catch (SQLException | RuntimeException | Error failure) {
                 try {
                     connection.rollback();
                 } catch (SQLException rollbackFailure) {

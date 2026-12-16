@@ -123,6 +123,7 @@ public final class MediaHttpHandler implements HttpHandler {
     private static final Pattern STREAM_STATE_OBSERVATION_PATH = Pattern.compile("^/api/v2/streams/([^/]+)$");
     private static final Pattern STREAM_PATH = Pattern.compile("^/api/v1/streams/([^/]+)$");
     private static final Pattern STREAM_SESSION_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
+    private static final Pattern STREAM_CAPTURE_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/capture/([0-9]+)$");
     private static final Pattern STREAM_CONNECT_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/connect$");
     private static final Pattern STREAM_FRAME_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/frames/(-?\\d+)$");
     private static final Pattern STREAM_CLOSE_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/close$");
@@ -1087,9 +1088,16 @@ public final class MediaHttpHandler implements HttpHandler {
                         decodePathSegment(streamStateObservation.group(1)));
                 return;
             }
-            if ("/api/v1/streams".equals(path)) {
+            if ("/api/v1/streams".equals(path) || "/api/v1/streams/capture".equals(path) && "POST".equals(method)) {
                 if (!"POST".equals(method)) { methodNotAllowed(exchange, "POST"); return; }
-                openStream(exchange, tenantId, principalId); return;
+                openStream(exchange, tenantId, principalId, path.endsWith("/capture")); return;
+            }
+            Matcher capture = STREAM_CAPTURE_PATH.matcher(path);
+            if (capture.matches()) {
+                if (!"POST".equals(method)) { methodNotAllowed(exchange, "POST"); return; }
+                pullCapture(exchange, tenantId, principalId, decodePathSegment(capture.group(1)),
+                        Long.parseLong(capture.group(2)));
+                return;
             }
             Matcher connect = STREAM_CONNECT_PATH.matcher(path);
             if (connect.matches()) {
@@ -1213,6 +1221,8 @@ public final class MediaHttpHandler implements HttpHandler {
         } catch (MediaCanonicalRecorderRenderPlanResolver.ResolutionFailure failure) {
             error(exchange, 422, failure.errorCode(),
                     "Exact J18 render plan is unavailable for this project revision");
+        } catch (MediaGrpcCapture.Unavailable unavailable) {
+            error(exchange, 503, "CAPTURE_UNAVAILABLE", "Capture provider unavailable");
         } catch (SecurityException failure) {
             runtime.recordDeniedRequest();
             error(exchange, 403, "TENANT_FORBIDDEN", "Request tenant is not permitted");
@@ -3302,7 +3312,7 @@ public final class MediaHttpHandler implements HttpHandler {
                 response);
     }
 
-    private void openStream(HttpExchange exchange, String tenantId, String principalId) throws IOException {
+    private void openStream(HttpExchange exchange, String tenantId, String principalId, boolean capture) throws IOException {
         rejectQuery(exchange);
         requireJsonRequest(exchange);
         StreamSessionRequest request;
@@ -3327,12 +3337,36 @@ public final class MediaHttpHandler implements HttpHandler {
                 request.maximumBufferedBytes(),
                 request.leaseDuration(),
                 MediaMetadataSanitizer.sanitize(request.metadata()),
-                request.governanceContext());
+                request.governanceContext(), capture ? request.clockDomainRef() : null);
         String workspaceId = requireSelectedWorkspaceProducerAuthority(
                 exchange, tenantId, principalId, MediaSharedWorkspaceMembership.OPEN_STREAM_SCOPE);
-        var registration = runtime.openStream(sanitized, authenticatedPrincipal(exchange), workspaceId);
+        var registration = capture
+                ? runtime.openCanonicalStreamSession(runtime.configuredCapture().openRequest(sanitized),
+                        authenticatedPrincipal(exchange), workspaceId)
+                : runtime.openStream(sanitized, authenticatedPrincipal(exchange), workspaceId);
         json(exchange, 201, new StreamSessionRegistrationView(
                 streamSessionView(registration.session()), registration.connectionToken()));
+    }
+
+    private void pullCapture(HttpExchange exchange, String tenantId, String principalId,
+            String sessionId, long expectedSequence) throws IOException {
+        rejectQuery(exchange);
+        privateNoStore(exchange);
+        var session = runtime.stream(tenantId, principalId, sessionId).orElse(null);
+        if (session == null) {
+            error(exchange, 404, "STREAM_NOT_FOUND", "Media stream not found");
+            return;
+        }
+        requireStreamWorkspaceMembership(exchange, tenantId, principalId, sessionId);
+        String token = requiredStreamToken(exchange);
+        if (!runtime.streamConnectionTokenMatches(tenantId, sessionId, token)) {
+            throw new SecurityException("Invalid stream token");
+        }
+        if (exchange.getRequestBody().read() != -1) throw new IllegalArgumentException("No capture payload allowed");
+        requireStreamWorkspaceMembership(exchange, tenantId, principalId, sessionId);
+        var result = runtime.configuredCapture().pull(runtime, session, token, expectedSequence);
+        operationStatusHeaders(exchange, "/api/v1/streams/" + sessionId);
+        json(exchange, 200, result);
     }
 
     private void connectStream(

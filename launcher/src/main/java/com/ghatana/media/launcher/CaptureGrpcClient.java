@@ -88,6 +88,10 @@ public final class CaptureGrpcClient implements AutoCloseable {
     }
 
     GrpcAudioSourceCapture.AuthenticatedGrpcSource audio(String workspace) {
+        return audio(workspace, null);
+    }
+
+    GrpcAudioSourceCapture.AuthenticatedGrpcSource audio(String workspace, Long expectedSequence) {
         return new GrpcAudioSourceCapture.AuthenticatedGrpcSource() {
             private Scope scope(GrpcAudioSourceCapture.Request r) {
                 return Scope.newBuilder().setKind(Scope.Kind.AUDIO).setWorkspace(workspace)
@@ -111,6 +115,8 @@ public final class CaptureGrpcClient implements AutoCloseable {
             @Override public GrpcAudioSourceCapture.Batch readBatch(GrpcAudioSourceCapture.Request r,
                     GrpcAudioSourceCapture.Readback admitted, int maxFrames, long maxBytes) {
                 require(admitted.authorization() == GrpcAudioSourceCapture.Authorization.AUTHORIZED);
+                // The canonical cursor may have advanced since the HTTP precondition was read.
+                require(expectedSequence == null || admitted.mediaSequence() == expectedSequence);
                 var start = position(scope(r), admitted.sourceCursor(), admitted.mediaSequence());
                 var frames = new ArrayList<GrpcAudioSourceCapture.SourceFrame>();
                 boolean eos = read(start, maxFrames, maxBytes, f -> {
@@ -126,6 +132,10 @@ public final class CaptureGrpcClient implements AutoCloseable {
     }
 
     GrpcVideoSourceCapture.AuthenticatedGrpcSource video(String workspace) {
+        return video(workspace, null);
+    }
+
+    GrpcVideoSourceCapture.AuthenticatedGrpcSource video(String workspace, Long expectedSequence) {
         return new GrpcVideoSourceCapture.AuthenticatedGrpcSource() {
             private Scope scope(GrpcVideoSourceCapture.Request r) {
                 return Scope.newBuilder().setKind(Scope.Kind.VIDEO).setWorkspace(workspace)
@@ -147,6 +157,8 @@ public final class CaptureGrpcClient implements AutoCloseable {
             @Override public GrpcVideoSourceCapture.Batch readBatch(GrpcVideoSourceCapture.Request r,
                     GrpcVideoSourceCapture.Readback admitted, int maxFrames, long maxBytes) {
                 require(admitted.authorization() == GrpcVideoSourceCapture.Authorization.AUTHORIZED);
+                // The canonical cursor may have advanced since the HTTP precondition was read.
+                require(expectedSequence == null || admitted.mediaSequence() == expectedSequence);
                 var start = position(scope(r), admitted.sourceCursor(), admitted.mediaSequence());
                 var frames = new ArrayList<GrpcVideoSourceCapture.SourceFrame>();
                 boolean eos = read(start, maxFrames, maxBytes, f -> {

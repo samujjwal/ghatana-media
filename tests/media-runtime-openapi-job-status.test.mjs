@@ -8,6 +8,10 @@ const root = resolve(new URL("..", import.meta.url).pathname);
 const { parse } = createRequire(resolve(root, "../ghatana-tools/package.json"))("yaml");
 
 const runtime = readFileSync(resolve(root, "runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaRuntimeContracts.java"), "utf8");
+const runtimeRoot = resolve(root, "runtime-contracts/src/main/java/com/ghatana/media/runtime");
+const jobView = readFileSync(resolve(runtimeRoot, "MediaJobView.java"), "utf8");
+const projection = readFileSync(resolve(runtimeRoot, "MediaLifecycleProjection.java"), "utf8");
+const handler = readFileSync(resolve(root, "launcher/src/main/java/com/ghatana/media/launcher/MediaHttpHandler.java"), "utf8");
 const openApi = parse(readFileSync(resolve(root, "contracts/openapi/media.yaml"), "utf8"));
 
 function responseSchema(path, method, status) {
@@ -15,7 +19,7 @@ function responseSchema(path, method, status) {
 }
 
 test("ProcessingJob HTTP schema mirrors the serialized runtime record without claiming canonical equivalence", () => {
-  const recordFields = runtime.match(/public record ProcessingJob\(([\s\S]*?)\)\s*\{/u)?.[1]
+  const recordFields = jobView.match(/public record MediaJobView\(([\s\S]*?)\)\s*\{/u)?.[1]
     .split("\n")
     .map((line) => line.trim().replace(/,$/u, ""))
     .filter(Boolean)
@@ -24,7 +28,7 @@ test("ProcessingJob HTTP schema mirrors the serialized runtime record without cl
       assert.ok(match, `unexpected ProcessingJob record field declaration: ${line}`);
       return { type: match[1], name: match[2] };
     });
-  assert.ok(recordFields?.length, "runtime ProcessingJob record is present");
+  assert.ok(recordFields?.length, "serialized MediaJobView record is present");
   const runtimeValues = runtime.match(/public enum JobStatus \{([^}]+)\}/u)?.[1]
     .split(",").map((value) => value.trim());
   const runtimeJobTypes = runtime.match(/public enum JobType \{([^}]+)\}/u)?.[1]
@@ -38,7 +42,7 @@ test("ProcessingJob HTTP schema mirrors the serialized runtime record without cl
     const property = schema.properties[name];
     if (type === "String") {
       assert.deepEqual(property.type, ["providerId", "failureCode"].includes(name) ? ["string", "null"] : "string", name);
-    } else if (type === "JobType" || type === "JobStatus") {
+    } else if (type === "JobType" || type === "JobStatus" || type === "LogicalJobStatus") {
       assert.equal(property.type, "string", name);
     } else if (type === "Instant") {
       assert.deepEqual(property.type, ["startedAt", "completedAt"].includes(name) ? ["string", "null"] : "string", name);
@@ -54,6 +58,9 @@ test("ProcessingJob HTTP schema mirrors the serialized runtime record without cl
       assert.fail(`unreviewed ProcessingJob field type: ${type} ${name}`);
     }
   }
+  assert.match(handler, /json\(exchange, 200, runtime\.projectJobView\(job\)\)/u);
+  assert.deepEqual(schema.properties.logicalStatus.enum,
+    projection.match(/public enum LogicalJobStatus \{([^}]+)\}/u)[1].split(",").map(value => value.trim()));
   assert.deepEqual(schema.properties.jobType.enum, runtimeJobTypes);
   assert.deepEqual(schema.properties.status.enum, runtimeValues);
   assert.match(schema.description, /observed transport contract, not a canonical/u);
@@ -100,6 +107,45 @@ test("stream response schemas match the public projection and expose its one-tim
   assert.deepEqual(registration.required, ["session", "connectionToken"]);
   assert.equal(registration.properties.connectionToken.writeOnly, undefined);
   assert.match(registration.properties.connectionToken.description, /returned to the authenticated owner/u);
+});
+
+test("capture routes retain stream permissions and bounded source result semantics", () => {
+  const manifest = JSON.parse(readFileSync(resolve(root, "config/route-manifest.json"), "utf8"));
+  const base = "/api/v1/streams";
+  const open = base + "/capture";
+  const pull = base + "/{sessionId}/capture/{sequence}";
+  for (const [path, peer] of [[open, base], [pull, base + "/{sessionId}/frames/{sequence}"]]) {
+    const operation = openApi.paths[path].post;
+    const route = manifest.routes.find(row => row.id === "POST " + path);
+    assert.equal(route.visibility, "authenticated");
+    assert.equal(route.operationId, operation.operationId);
+    assert.equal(operation["x-ghatana-routeId"], route.id);
+    assert.deepEqual(operation["x-ghatana-security"], openApi.paths[peer].post["x-ghatana-security"]);
+    assert.ok(operation.responses["503"]);
+  }
+  const body = openApi.paths[open].post.requestBody.content["application/json"].schema;
+  assert.deepEqual(body.allOf[0], openApi.paths[base].post.requestBody.content["application/json"].schema);
+  assert.deepEqual(body.allOf[1].properties.streamKind.enum, ["AUDIO", "VIDEO"]);
+  assert.deepEqual(responseSchema(open, "post", 201), responseSchema(base, "post", 201));
+  const batch = openApi.paths[pull].post;
+  assert.equal(batch.requestBody, undefined);
+  assert.ok(batch.responses["409"]);
+  assert.deepEqual(batch.parameters, openApi.paths[base + "/{sessionId}/frames/{sequence}"].post.parameters.slice(0, 4));
+  assert.equal(responseSchema(pull, "post", 200).$ref, "#/components/schemas/StreamCaptureBatchResult");
+  const result = openApi.components.schemas.StreamCaptureBatchResult;
+  assert.equal(result.additionalProperties, false);
+  assert.deepEqual(result.required, ["disposition", "acknowledgedFrames", "lastSourceCursor"]);
+  const cursor = new RegExp(result.properties.lastSourceCursor.pattern, "u");
+  for (const value of ["-1", "0", "9223372036854775807"]) assert.match(value, cursor);
+  for (const value of ["-2", "01", "1.0", "1e2", "+1"]) assert.doesNotMatch(value, cursor);
+  for (const kind of ["Audio", "Video"]) {
+    const name = kind.toLowerCase();
+    const source = readFileSync(resolve(root,
+      `modules/${name}-streaming/src/main/java/com/ghatana/${name}/streaming/Grpc${kind}SourceCapture.java`), "utf8");
+    const dispositions = source.match(/public enum Disposition\s*\{([^}]+)\}/u)[1].trim().split(/,\s*/u);
+    assert.deepEqual(result.properties.disposition.enum, dispositions);
+    assert.equal(result.properties.acknowledgedFrames.maximum, Number(source.match(/MAX_BATCH_FRAMES = (\d+);/u)[1]));
+  }
 });
 
 test("principal-scoped upload, artifact, and job routes declare the principal header", () => {
@@ -151,10 +197,13 @@ test("UploadRequest mirrors the runtime body identity fields and requires its pr
   const fields = record.split("\n").map((field) => field.trim().replace(/,$/u, "")).filter(Boolean)
     .map((field) => field.match(/^(.+?)\s+(\w+)$/u));
   assert.ok(fields.every(Boolean), "UploadRequest fields have supported record declarations");
-  const names = fields.map((match) => match[2]);
+  const names = handler.match(/requireExactKeys\(body, Set\.of\(([^)]+)\),\s*"upload request"\)/u)[1]
+    .split(",").map(key => JSON.parse(key.trim()));
+  assert.deepEqual(fields.map((match) => match[2]), [...names, "absoluteExpiresAt"],
+    "fixed absolute expiry is internal and cannot be supplied in the HTTP request");
   const schema = openApi.components.schemas.UploadRequest;
   assert.deepEqual(Object.keys(schema.properties), names, "OpenAPI describes the exact UploadRequest record fields");
-  assert.deepEqual(schema.required, names, "all UploadRequest constructor fields are required on the HTTP request");
+  assert.deepEqual(schema.required, names, "all public UploadRequest fields are required on the HTTP request");
   assert.equal(schema.properties.principalId.type, "string");
   assert.deepEqual(schema.properties.classification.enum, ["PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED"]);
   assert.match(runtime, /requestedClassification\.equals\(classification\)/u);

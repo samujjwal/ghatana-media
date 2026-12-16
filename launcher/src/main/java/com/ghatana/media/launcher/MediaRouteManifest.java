@@ -57,9 +57,11 @@ public final class MediaRouteManifest {
             new RouteEntry("GET", "/api/v1/jobs/{jobId}", RouteCategory.APPLICATION, false, "Read processing job"),
             new RouteEntry("POST", "/api/v1/jobs/{jobId}/cancel", RouteCategory.APPLICATION, false, "Cancel processing job"),
             new RouteEntry("POST", "/api/v1/streams", RouteCategory.APPLICATION, false, "Open stream session"),
+            new RouteEntry("POST", "/api/v1/streams/capture", RouteCategory.APPLICATION, false, "Open a server-bound capture session"),
             new RouteEntry("GET", "/api/v1/streams/{sessionId}", RouteCategory.APPLICATION, false, "Read stream session"),
             new RouteEntry("POST", "/api/v1/streams/{sessionId}/connect", RouteCategory.APPLICATION, false, "Connect or reconnect stream"),
             new RouteEntry("POST", "/api/v1/streams/{sessionId}/frames/{sequence}", RouteCategory.APPLICATION, false, "Submit ordered stream frame"),
+            new RouteEntry("POST", "/api/v1/streams/{sessionId}/capture/{sequence}", RouteCategory.APPLICATION, false, "Pull one bounded authenticated source batch"),
             new RouteEntry("POST", "/api/v1/streams/{sessionId}/close", RouteCategory.APPLICATION, false, "Close stream session"),
             new RouteEntry("GET", "/api/v1/providers", RouteCategory.APPLICATION, false, "Read provider readiness"),
             new RouteEntry("POST", "/api/v1/caption-versions", RouteCategory.APPLICATION, false, "Register immutable caption version"),
@@ -96,9 +98,10 @@ public final class MediaRouteManifest {
         if ("GET".equals(method) && path.matches("^/api/v1/jobs(?:/[^/]+)?$")) return "media:job:read";
         if ("GET".equals(method) && path.matches("^/api/v2/jobs/[^/]+$")) return "media:job:read";
         if ("POST".equals(method) && path.matches("^/api/v1/jobs/[^/]+/cancel$")) return "media:job:cancel";
-        if ("POST".equals(method) && "/api/v1/streams".equals(path)) return "media:stream:create";
+        if ("POST".equals(method) && ("/api/v1/streams".equals(path)
+                || "/api/v1/streams/capture".equals(path))) return "media:stream:create";
         if ("GET".equals(method) && path.matches("^/api/v1/streams/[^/]+$")) return "media:stream:read";
-        if ("POST".equals(method) && path.matches("^/api/v1/streams/[^/]+/(?:connect|frames/[^/]+)$")) return "media:stream:write";
+        if ("POST".equals(method) && path.matches("^/api/v1/streams/[^/]+/(?:connect|(?:frames|capture)/[^/]+)$")) return "media:stream:write";
         if ("POST".equals(method) && path.matches("^/api/v1/streams/[^/]+/close$")) return "media:stream:close";
         if ("GET".equals(method) && "/api/v1/providers".equals(path)) return "media:provider:read";
         if ("POST".equals(method) && "/api/v1/caption-versions".equals(path)) return "media:caption-version:write";

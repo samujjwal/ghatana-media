@@ -27,7 +27,17 @@ class MediaRouteManifestTest {
         @Test
         @DisplayName("manifest has expected number of routes")
         void manifestHasExpectedRouteCount() {
-            assertThat(MediaRouteManifest.routeCount()).isEqualTo(39);
+            assertThat(MediaRouteManifest.routeCount()).isEqualTo(41);
+        }
+
+        @Test
+        void captureUsesTheExistingSessionAndFramePermissions() {
+            assertThat(MediaRouteManifest.requiredPermission("POST", "/api/v1/streams/capture"))
+                    .isEqualTo("media:stream:create");
+            assertThat(MediaRouteManifest.requiredPermission("POST", "/api/v1/streams/s/capture/0"))
+                    .isEqualTo("media:stream:write");
+            assertThat(MediaRouteManifest.requiredPermission("GET", "/api/v1/streams/s/capture/0")).isNull();
+            assertThat(MediaRouteManifest.requiredPermission("POST", "/api/v1/streams/s/capture")).isNull();
         }
 
         @Test
@@ -60,7 +70,7 @@ class MediaRouteManifestTest {
             var manifest = MediaRouteManifest.toManifest();
             assertThat(manifest.get("service")).isEqualTo("media");
             assertThat(manifest.get("version")).isEqualTo("1.3.0");
-            assertThat(manifest.get("totalRoutes")).isEqualTo(39);
+            assertThat(manifest.get("totalRoutes")).isEqualTo(41);
             assertThat(manifest.get("routes")).isInstanceOf(java.util.List.class);
         }
 

@@ -1240,6 +1240,61 @@ paths:
       x-ghatana-idempotency:
         required: false
         reason: No idempotency key or durable registration and one-time-token replay receipt is defined; retries can create another session and must not be automatic.
+  /api/v1/streams/capture:
+    post:
+      tags: [Streams]
+      operationId: openMediaCaptureStream
+      description: >-
+        Open an audio or video session in the authenticated actor's selected workspace.
+        The server pins the source and clock for the requested modality. An optional
+        clockDomainRef must match that clock or the request fails with HTTP 400.
+        The first Media sequence is zero.
+        Connect the returned session before requesting a batch.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantHeader"
+        - $ref: "#/components/parameters/PrincipalHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/StreamSessionRequest"
+                - type: object
+                  properties:
+                    streamKind: { type: string, enum: [AUDIO, VIDEO] }
+                    clockDomainRef:
+                      type: [string, "null"]
+                      maxLength: 128
+                      pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      responses:
+        "201":
+          description: Capture session and one-time connection token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StreamSessionRegistration" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "503":
+          description: The requested capture source or required authority is unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+      x-ghatana-routeId: POST /api/v1/streams/capture
+      x-ghatana-operationId: openMediaCaptureStream
+      x-ghatana-security:
+        sensitivity: SENSITIVE
+        requiredAccess: OPERATOR
+        requiresAuth: true
+        requiresTenant: true
+        requiredPermissions: [media:stream:create]
+      x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
+      x-ghatana-idempotency:
+        required: false
+        reason: Opening another session issues a fresh connection token. Never automatically retry an ambiguous open.
   /api/v1/streams/{sessionId}:
     get:
       tags: [Streams]
@@ -1395,6 +1450,66 @@ paths:
         required: true
         payloadHashRequired: true
         scopeTemplate: tenantId|sessionId|sequence
+  /api/v1/streams/{sessionId}/capture/{sequence}:
+    post:
+      tags: [Streams]
+      operationId: captureMediaStreamBatch
+      description: >-
+        Pull one bounded batch from the server-pinned authenticated source. No query
+        parameters or request body are accepted. Supply the exact next Media sequence,
+        which is independent of the source cursor. Inspect disposition even on HTTP 200.
+        After a lost response, reconcile the canonical session before another request.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantHeader"
+        - $ref: "#/components/parameters/SessionId"
+        - $ref: "#/components/parameters/StreamTokenHeader"
+        - name: sequence
+          in: path
+          required: true
+          schema: { type: integer, format: int64, minimum: 0 }
+      responses:
+        "200":
+          description: Typed source batch outcome, including refusal, backpressure and uncertain outcomes.
+          headers:
+            Location:
+              required: true
+              description: Canonical stream status URL.
+              schema: { type: string, format: uri-reference }
+            Retry-After:
+              required: true
+              description: Minimum seconds before polling the status URL again.
+              schema: { type: integer, minimum: 1, maximum: 3600 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StreamCaptureBatchResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: The source version changed or the requested sequence differs from the next Media sequence.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "503":
+          description: The capture peer is unconfigured or unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+      x-ghatana-routeId: POST /api/v1/streams/{sessionId}/capture/{sequence}
+      x-ghatana-operationId: captureMediaStreamBatch
+      x-ghatana-security:
+        sensitivity: SENSITIVE
+        requiredAccess: OPERATOR
+        requiresAuth: true
+        requiresTenant: true
+        requiredPermissions: [media:stream:write]
+      x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
+      x-ghatana-idempotency:
+        required: false
+        reason: Exact next sequence fences dispatch. Reconcile the canonical session after uncertainty before advancing.
   /api/v1/streams/{sessionId}/close:
     post:
       tags: [Streams]
@@ -2347,6 +2462,7 @@ components:
           residency,
           allowedRegions,
           externalProcessingAllowed,
+          retentionPolicy,
           biometricProcessingAllowed,
         ]
       properties:
@@ -2355,7 +2471,13 @@ components:
         residency: { type: string }
         allowedRegions: { type: array, items: { type: string } }
         externalProcessingAllowed: { type: boolean }
+        retentionPolicy: { type: string, minLength: 1 }
+        providerRetentionAllowed: { type: boolean }
         biometricProcessingAllowed: { type: boolean }
+        biometricProcessingBasis: { type: string }
+        classification: { type: string, enum: [PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED] }
+        biometricSensitivity: { type: string, enum: [NONE, DERIVED, TEMPLATE] }
+        automationRisk: { type: string, enum: [ASSISTIVE, DECISION_SUPPORT, CONSEQUENTIAL] }
     ProcessingJobRequest:
       type: object
       required:
@@ -2634,6 +2756,7 @@ components:
           jobType,
           providerId,
           status,
+          logicalStatus,
           createdAt,
           startedAt,
           completedAt,
@@ -2654,15 +2777,19 @@ components:
         requestId: { type: string, minLength: 1 }
         tenantId: { type: string, minLength: 1 }
         principalId: { type: string, minLength: 1 }
-        artifactId: { type: string, minLength: 1 }
+        artifactId: { type: string, description: Empty before render publication. }
         jobType:
           type: string
-          enum: [TRANSCODE, SPEECH_TO_TEXT, TEXT_TO_SPEECH, VISION, MULTIMODAL]
+          enum: [TRANSCODE, SPEECH_TO_TEXT, TEXT_TO_SPEECH, VISION, MULTIMODAL, RENDER]
         providerId: { type: [string, "null"] }
         status:
           type: string
           enum: [ACCEPTED, RUNNING, OUTCOME_UNKNOWN, COMPLETED, FAILED, CANCELLED]
           description: Current runtime response spelling; canonical job-state equivalence remains unresolved.
+        logicalStatus:
+          type: string
+          description: Lifecycle projection distinct from the persisted job status.
+          enum: [QUEUED, RUNNING, RETRY_PENDING, OUTCOME_UNKNOWN, RECONCILING, COMPLETED, PARTIALLY_SUCCEEDED, FAILED, CANCELLED]
         createdAt: { type: string, format: date-time }
         startedAt: { type: [string, "null"], format: date-time }
         completedAt: { type: [string, "null"], format: date-time }
@@ -3269,6 +3396,28 @@ components:
           type: boolean
           const: false
         job: { $ref: "#/components/schemas/ProcessingJob" }
+    StreamCaptureBatchResult:
+      type: object
+      additionalProperties: false
+      required: [disposition, acknowledgedFrames, lastSourceCursor]
+      if:
+        properties:
+          acknowledgedFrames: { const: 0 }
+      then:
+        properties:
+          lastSourceCursor: { const: "-1" }
+      else:
+        properties:
+          lastSourceCursor: { not: { const: "-1" } }
+      properties:
+        disposition:
+          type: string
+          enum: [ACCEPTED, GAP, DENIED, REVOKED, LEASE_EXPIRED, UNKNOWN, NOT_ADMITTED, BACKPRESSURED, OUTCOME_UNKNOWN, EOS]
+        acknowledgedFrames: { type: integer, format: int32, minimum: 0, maximum: 128 }
+        lastSourceCursor:
+          type: string
+          description: Exact signed 64-bit decimal cursor. Minus one indicates no acknowledged source cursor.
+          pattern: "^(-1|0|[1-9][0-9]{0,18})$"
     StreamSessionRequest:
       type: object
       required:

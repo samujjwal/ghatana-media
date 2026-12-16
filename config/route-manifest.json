@@ -215,6 +215,13 @@
       "visibility": "authenticated"
     },
     {
+      "id": "POST /api/v1/streams/capture",
+      "method": "POST",
+      "path": "/api/v1/streams/capture",
+      "operationId": "openMediaCaptureStream",
+      "visibility": "authenticated"
+    },
+    {
       "id": "GET /api/v1/streams/{sessionId}",
       "method": "GET",
       "path": "/api/v1/streams/{sessionId}",
@@ -233,6 +240,13 @@
       "method": "POST",
       "path": "/api/v1/streams/{sessionId}/frames/{sequence}",
       "operationId": "submitMediaStreamFrame",
+      "visibility": "authenticated"
+    },
+    {
+      "id": "POST /api/v1/streams/{sessionId}/capture/{sequence}",
+      "method": "POST",
+      "path": "/api/v1/streams/{sessionId}/capture/{sequence}",
+      "operationId": "captureMediaStreamBatch",
       "visibility": "authenticated"
     },
     {

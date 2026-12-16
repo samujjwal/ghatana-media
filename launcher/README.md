@@ -78,3 +78,17 @@ backpressure or a lost response, resume from the canonical session. Reading
 the file or completing the RPC never acknowledges data. The existing session
 store commits the source cursor and Media sequence together after the
 streaming provider acknowledges and the source and consent checks pass.
+
+For an authenticated HTTP caller, use `POST /api/v1/streams/capture` with
+the ordinary stream-open JSON for AUDIO or VIDEO. The launcher chooses the
+configured peer, source revision and clock. A supplied clock must match.
+After connecting, send an empty `POST /api/v1/streams/{sessionId}/capture/0`
+with the stream token and the same actor and workspace. The response reports
+the disposition, acknowledged frame count and last source cursor as decimal
+text. A zero count has cursor `"-1"`. Never interpret HTTP 200 as an ACK.
+
+Use the session's last committed Media sequence plus one for the next batch.
+After a lost response or conflict, read the session again before continuing.
+Do not advance on an unknown outcome or resend a batch automatically.
+A changed source version requires a new session, including before the first
+ACK. Neither route accepts caller-selected file paths, keys or peer endpoints.

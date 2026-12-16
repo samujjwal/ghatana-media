@@ -9779,11 +9779,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 // The provider may have completed after consent was revoked or expired. Re-read
                 // the configured authority at the finality boundary; if it no longer permits the
                 // stream, leave the durable reservation UNKNOWN rather than committing an ACK.
-                requireCurrentCaptureSource(reserved, sourceCurrent);
-                refreshConsent(reserved, control);
                 recorded = streamStore.recordFrame(
                         reserved, frame.sequence(), ack.bufferedBytes(), frame.endOfStream(),
-                        frame.sourceVersion(), frame.sourceCursor(), frame.sourcePresentationTime(), frame.modality());
+                        frame.sourceVersion(), frame.sourceCursor(), frame.sourcePresentationTime(), frame.modality(),
+                        () -> {
+                            requireCurrentCaptureSource(reserved, sourceCurrent);
+                            refreshConsent(reserved, control);
+                        });
                 requireCommittedStreamFrame(reserved, recorded, frame, ack);
             }
             frameAcknowledgementPersisted = true;
@@ -10123,10 +10125,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
     }
 
-    private MediaGrpcCapture configuredCapture() {
+    MediaGrpcCapture configuredCapture() {
         ensureOpen();
         MediaGrpcCapture capture = grpcCapture;
-        if (capture == null) throw new IllegalStateException("No authenticated capture peer configured");
+        if (capture == null) throw new MediaGrpcCapture.Unavailable();
         return capture;
     }
 

@@ -50,6 +50,7 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
     private final Map<String, String> environment;
     private final ObjectMapper mapper = JsonMapper.builder().addModules(tools.jackson.databind.cfg.MapperBuilder.findModules()).build();
     private final HikariDataSource dataSource;
+    private final Semaphore streamCommitPermits;
     private final S3Client s3;
     private final String bucket;
     private final String prefix;
@@ -78,6 +79,7 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
         String bucketValue = environment.getOrDefault("MEDIA_S3_BUCKET", "").trim();
         if (jdbcUrl.isBlank() || bucketValue.isBlank()) {
             dataSource = null;
+            streamCommitPermits = null;
             s3 = null;
             bucket = "";
             prefix = "";
@@ -116,6 +118,7 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
         pool.addDataSourceProperty("cancelSignalTimeout", "1");
         pool.setAutoCommit(true);
         dataSource = new HikariDataSource(pool);
+        streamCommitPermits = new Semaphore(Math.max(1, pool.getMaximumPoolSize() / 2), true);
 
         bucket = bucketValue;
         prefix = normalizePrefix(environment.getOrDefault("MEDIA_S3_PREFIX", "media-runtime"));
@@ -303,6 +306,25 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
     S3Client s3() { ensureConfigured(); return s3; }
     String bucket() { ensureConfigured(); return bucket; }
     String key(String relative) { ensureConfigured(); return prefix + "/" + relative; }
+
+    // Peer authorization can read the same store via a separate gRPC worker. Bound the
+    // number of transactions holding a connection while waiting for that independent read.
+    <T> T withStreamCommitPermit(java.util.function.Supplier<T> commit) {
+        ensureConfigured();
+        try {
+            if (!streamCommitPermits.tryAcquire(dataSource.getConnectionTimeout(), TimeUnit.MILLISECONDS)) {
+                throw new IllegalStateException("Stream acknowledgement capacity exhausted");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Stream acknowledgement interrupted", interrupted);
+        }
+        try {
+            return commit.get();
+        } finally {
+            streamCommitPermits.release();
+        }
+    }
 
     @Override public Connection connection() {
         return connection(null);

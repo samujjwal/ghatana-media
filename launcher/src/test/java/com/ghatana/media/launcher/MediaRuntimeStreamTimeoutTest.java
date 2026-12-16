@@ -325,6 +325,7 @@ class MediaRuntimeStreamTimeoutTest {
         provider.future().complete(new StreamAck(0, 3, false));
         var streamStore = spy(new LocalMediaRuntimeSupport.StreamStore());
         doAnswer(call -> {
+            call.<Runnable>getArgument(8).run();
             StreamSession reserved = call.getArgument(0);
             if (!wrongLease) return reserved;
             return new StreamSession(reserved.tenantId(), reserved.sessionId(), reserved.principalId(),
@@ -335,7 +336,8 @@ class MediaRuntimeStreamTimeoutTest {
                     null, "", reserved.sourceVersion(), reserved.sourceCursor(), reserved.sourcePresentationTime(),
                     reserved.clockDomainRef(), reserved.sourceRef(), reserved.sequenceStart());
         }).when(streamStore).recordFrame(
-                isA(StreamSession.class), eq(0L), anyLong(), eq(false), isNull(), isNull(), isNull());
+                isA(StreamSession.class), eq(0L), anyLong(), eq(false), isNull(), isNull(), isNull(),
+                org.mockito.ArgumentMatchers.any(), isA(Runnable.class));
         try (var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
                         Duration.ofSeconds(2), 1, "", "", true, false, root),

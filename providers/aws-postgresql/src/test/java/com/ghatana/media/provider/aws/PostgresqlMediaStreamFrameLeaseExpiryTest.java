@@ -32,6 +32,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -191,6 +193,60 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
             assertThat(secondRecovered.find(tenant, failedUnknown.sessionId())).contains(failedUnknown);
             assertThat(failedUnknown.state()).isEqualTo(StreamState.FAILED);
             assertThat(failedUnknown.finality()).isEqualTo(StreamFinality.UNKNOWN);
+        }
+    }
+
+    @Test
+    void authorityRevokedWhileWaitingForAckLockRejectsFrameAndEosWithoutReceipt() throws Exception {
+        String bucket = "media-stream-authority-" + UUID.randomUUID();
+        createBucket(bucket);
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var streams = new PostgresqlMediaStreamSessionStore();
+             var executor = Executors.newSingleThreadExecutor();
+             var blocker = DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                     POSTGRES.getUsername(), POSTGRES.getPassword())) {
+            blocker.setAutoCommit(false);
+            for (boolean eos : new boolean[]{false, true}) {
+                String id = UUID.randomUUID().toString();
+                Instant now = Instant.now();
+                var opened = streams.create(new StreamSession("tenant-guard", id, "owner", StreamKind.AUDIO,
+                        "provider", StreamState.OPEN, -1, 0, 1024, 0, now.plusSeconds(90),
+                        now, now, null, Map.of(), 1), TOKEN_HASH);
+                var connected = streams.connect(opened, TOKEN_HASH, now.plusSeconds(90));
+                var checks = new AtomicInteger();
+                var allowed = new AtomicBoolean(true);
+                Runnable guard = () -> {
+                    checks.incrementAndGet();
+                    if (!allowed.get()) throw new SecurityException("revoked during lock wait");
+                };
+                var first = streams.recordFrame(streams.beginFrame(connected, 0, "accepted"),
+                        0, 16, false, "version-a", 30L, null, null, guard);
+                assertThat(checks.get()).isEqualTo(1);
+                var reserved = streams.beginFrame(first, 1, "in-progress");
+                lockSessionRow(blocker, reserved);
+                var ack = executor.submit(() -> streams.recordFrame(reserved, 1, 0, eos,
+                        eos ? null : "version-a", eos ? null : 31L, null, null, guard));
+                try {
+                    awaitUpdateBlockedOnRowLock();
+                    assertThat(checks.get()).as("a pre-lock check would miss the revocation").isEqualTo(1);
+                    allowed.set(false);
+                } finally {
+                    blocker.commit();
+                }
+                assertThatThrownBy(() -> ack.get(10, TimeUnit.SECONDS))
+                        .isInstanceOf(ExecutionException.class).hasCauseInstanceOf(SecurityException.class);
+                assertThat(checks.get()).isEqualTo(2);
+                assertThat(streams.find("tenant-guard", id)).contains(reserved);
+                assertThat(streams.frameReceipt("tenant-guard", "owner", id, reserved.version(), 1)).isEmpty();
+                var unknown = streams.markFrameOutcomeUnknown(reserved);
+                assertThat(unknown.lastSequence()).isZero();
+                assertThat(unknown.sourceCursor()).isEqualTo(30L);
+                try (var reopened = new PostgresqlMediaStreamSessionStore()) {
+                    assertThat(reopened.find("tenant-guard", id)).contains(unknown);
+                    assertThat(reopened.frameReceipt("tenant-guard", "owner", id, unknown.version(), 1)
+                            .orElseThrow().outcome()).isEqualTo(PostgresqlMediaStreamSessionStore.FrameOutcome.UNKNOWN);
+                }
+            }
         }
     }
 

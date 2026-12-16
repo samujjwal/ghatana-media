@@ -2,6 +2,10 @@ package com.ghatana.media.launcher;
 
 import com.ghatana.audio.streaming.GrpcAudioSourceCapture;
 import com.ghatana.video.streaming.GrpcVideoSourceCapture;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CanonicalStreamSessionOpenRequest;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionRequest;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -67,11 +71,63 @@ final class MediaGrpcCapture implements AutoCloseable {
         return path;
     }
 
+    static final class Unavailable extends IllegalStateException { }
+
+    private static final String VERSION_PIN = "capture.grpc.versionDigest";
+
+    private Source selected(StreamKind kind) {
+        if (kind != StreamKind.AUDIO && kind != StreamKind.VIDEO) {
+            throw new IllegalArgumentException("Capture requires audio or video");
+        }
+        var source = kind == StreamKind.AUDIO ? audio : video;
+        if (source == null) throw new Unavailable();
+        return source;
+    }
+
+    private static String pin(Source source) {
+        return MediaDevProjectRenderRuntime.sha256Hex(source.version().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    CanonicalStreamSessionOpenRequest openRequest(StreamSessionRequest request) {
+        var source = selected(request.streamKind());
+        if (request.clockDomainRef() != null && !source.clock().equals(request.clockDomainRef())) {
+            throw new IllegalArgumentException("Source clock mismatch");
+        }
+        // A checkpoint cannot be invented at open. Retain the configured version separately
+        // so even a restart before the first ACK cannot switch the selected source version.
+        var metadata = new java.util.LinkedHashMap<>(request.metadata());
+        metadata.put(VERSION_PIN, pin(source));
+        var bound = new StreamSessionRequest(request.tenantId(), request.principalId(), request.correlationId(),
+                request.streamKind(), request.providerHint(), request.maximumBufferedBytes(), request.leaseDuration(),
+                metadata, request.governanceContext(), source.clock());
+        return new CanonicalStreamSessionOpenRequest(bound, source.ref(), 0);
+    }
+
+    record BatchView(String disposition, int acknowledgedFrames, String lastSourceCursor) { }
+
+    BatchView pull(MediaRuntime runtime, StreamSession session, String token, long expectedSequence) {
+        var source = selected(session.streamKind());
+        if (!pin(source).equals(session.metadata().get(VERSION_PIN)) || session.lastSequence() + 1 != expectedSequence
+                || session.inFlightSequence() != null) {
+            throw new IllegalStateException("Capture position or version changed");
+        }
+        String tenant = session.tenantId(), owner = session.principalId(), id = session.sessionId();
+        String workspace = runtime.streamWorkspaceId(tenant, owner, id).orElseThrow(Unavailable::new);
+        String version = version(runtime, source, tenant, owner, id);
+        if (session.streamKind() == StreamKind.AUDIO) {
+            var result = runtime.captureAudioSource(tenant, owner, id, token, version, client.audio(workspace, expectedSequence));
+            return new BatchView(result.disposition().name(), result.acknowledgedFrames(), Long.toString(result.lastSourceCursor()));
+        }
+        var result = runtime.captureVideoSource(tenant, owner, id, token, version, client.video(workspace, expectedSequence));
+        return new BatchView(result.disposition().name(), result.acknowledgedFrames(), Long.toString(result.lastSourceCursor()));
+    }
+
     private static String version(MediaRuntime runtime, Source source, String tenant, String principal, String id) {
         if (source == null) throw new IllegalStateException("Capture modality not configured");
         var session = runtime.stream(tenant, principal, id)
                 .orElseThrow(() -> new SecurityException("Capture session unavailable"));
-        if (!source.ref().equals(session.sourceRef()) || !source.clock().equals(session.clockDomainRef())
+        if (session.metadata().containsKey(VERSION_PIN) && !pin(source).equals(session.metadata().get(VERSION_PIN))
+                || !source.ref().equals(session.sourceRef()) || !source.clock().equals(session.clockDomainRef())
                 || session.sourceVersion() != null && !source.version().equals(session.sourceVersion())) {
             throw new SecurityException("Capture source does not match the canonical session");
         }

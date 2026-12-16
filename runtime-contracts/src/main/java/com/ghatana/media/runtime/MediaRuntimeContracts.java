@@ -4394,6 +4394,20 @@ public final class MediaRuntimeContracts {
             return recordFrame(expected, sequence, payloadBytes, endOfStream,
                     sourceVersion, sourceCursor, sourcePresentationTime);
         }
+        /**
+         * Recheck current source and consent immediately before recording an ACK or EOS. The
+         * callback throws if authority has changed or cannot be verified. A durable implementation
+         * must invoke it after locking and matching the reservation, before advancing any cursor or
+         * receipt. The compatibility path supplies a final pre-call check for local stores only.
+         */
+        default StreamSession recordFrame(
+                StreamSession expected, long sequence, long payloadBytes, boolean endOfStream,
+                String sourceVersion, Long sourceCursor, SourcePresentationTime sourcePresentationTime,
+                StreamFrameModality modality, Runnable revalidateAuthority) {
+            Objects.requireNonNull(revalidateAuthority, "revalidateAuthority").run();
+            return recordFrame(expected, sequence, payloadBytes, endOfStream,
+                    sourceVersion, sourceCursor, sourcePresentationTime, modality);
+        }
         /** Records a provider timeout/crash/ambiguous acknowledgement and prevents blind replay. */
         default StreamSession markFrameOutcomeUnknown(StreamSession expected) {
             throw new UnsupportedOperationException("Durable unknown stream outcome is unavailable");

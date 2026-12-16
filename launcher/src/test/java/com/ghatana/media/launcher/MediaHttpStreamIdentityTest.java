@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.ghatana.audio.video.common.platform.AuthGatewayClient;
 import com.ghatana.audio.video.common.platform.IdentityContinuationGateway;
+import com.ghatana.media.capture.v1.Decision;
+import com.ghatana.media.capture.v1.Scope;
 import com.ghatana.media.launcher.oidc.OidcAccessTokenVerifier;
 import com.ghatana.media.launcher.oidc.OidcConfig;
 import com.ghatana.media.launcher.oidc.OidcJwksCache;
@@ -27,6 +29,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -42,6 +45,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -59,6 +63,128 @@ class MediaHttpStreamIdentityTest {
             "media:stream:create", "media:stream:read", "media:stream:write", "media:stream:close");
     private static final JsonMapper JSON = JsonMapper.builder()
             .addModules(tools.jackson.databind.cfg.MapperBuilder.findModules()).build();
+
+    @Test
+    void authenticatedCapturePullsPinnedPeerOnlyAtOwnersNextSequence(@TempDir Path root) throws Exception {
+        for (String peer : List.of("server", "client")) {
+            var issuer = new ProcessBuilder("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                    "-keyout", peer + ".key", "-out", peer + ".pem", "-days", "1", "-subj", "/CN=" + peer,
+                    "-addext", "subjectAltName=IP:127.0.0.1").directory(root.toFile())
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            assertThat(issuer.waitFor()).isZero();
+        }
+        var provider = new LocalAudioProvider();
+        var store = new LocalMediaRuntimeSupport.StreamStore();
+        var membership = new StreamMembershipGateway();
+        var source = new AtomicReference<CaptureGrpcProvider.Source>();
+        var reads = new AtomicInteger();
+        byte[] pcm = {1, 2, 3, 4};
+        Path file = Files.write(root.resolve("capture.pcm"), pcm);
+        long cursor = 9_007_199_254_740_993L; // Round-trips only as a decimal string in browser clients.
+        String sourceRef = "capture://device-7/session@v4";
+        String clock = "device-clock-v2";
+        String purpose = "media.stream.audio.capture";
+        byte[] body = JSON.writeValueAsBytes(Map.of(
+                "tenantId", TENANT, "principalId", PRINCIPAL_A, "correlationId", "http-capture",
+                "streamKind", "AUDIO", "providerHint", provider.providerId(), "maximumBufferedBytes", 128,
+                "leaseDuration", "PT30S", "metadata", Map.of(), "governanceContext", Map.of(
+                        "purpose", purpose, "residency", "local", "allowedRegions", List.of("local"),
+                        "retentionPolicy", "service-default")));
+        try (var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "test", 8093, 1024, 128, 1024,
+                        Duration.ofSeconds(2), 1, "", "", true, true, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root), new LocalMediaRuntimeSupport.JobStore(),
+                store, null, List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()), List.of(provider));
+             var client = HttpClient.newHttpClient()) {
+            var http = streamHttpServer(runtime, membership);
+            String base = "http://127.0.0.1:" + http.server().getAddress().getPort();
+            var peer = CaptureGrpcProvider.start(0, root.resolve("client.pem"), root.resolve("server.pem"),
+                    root.resolve("server.key"), runtime, (certificate, requested) -> {
+                        reads.incrementAndGet();
+                        var current = source.get();
+                        if (!"CN=client".equals(certificate.getSubjectX500Principal().getName())
+                                || current == null || !requested.equals(current.scope())) {
+                            return new CaptureGrpcProvider.Access(Decision.Status.DENIED, null);
+                        }
+                        return new CaptureGrpcProvider.Access(Decision.Status.AUTHORIZED, current);
+                    });
+            try {
+                String open = "/api/v1/streams/capture";
+                Response unavailable = send(client, base, "POST", open, "application/json", "subject-A", false, null, body);
+                assertThat(unavailable.status()).as(unavailable.body()).isEqualTo(503);
+                assertThat(store.sessionCount()).isZero();
+                runtime.configureGrpcCapture(Map.of(
+                        "MEDIA_CAPTURE_GRPC_HOST", "127.0.0.1", "MEDIA_CAPTURE_GRPC_PORT", Integer.toString(peer.getPort()),
+                        "MEDIA_CAPTURE_GRPC_TRUST_ROOTS", root.resolve("server.pem").toString(),
+                        "MEDIA_CAPTURE_GRPC_CLIENT_CERT", root.resolve("client.pem").toString(),
+                        "MEDIA_CAPTURE_GRPC_CLIENT_KEY", root.resolve("client.key").toString(),
+                        "MEDIA_CAPTURE_GRPC_AUDIO_SOURCE_REF", sourceRef, "MEDIA_CAPTURE_GRPC_AUDIO_SOURCE_VERSION", "v1",
+                        "MEDIA_CAPTURE_GRPC_AUDIO_CLOCK_EPOCH", clock));
+                Response opened = send(client, base, "POST", open, "application/json", "subject-A", false, null, body);
+                assertThat(opened.status()).as(opened.body()).isEqualTo(201);
+                var registration = JSON.readTree(opened.body());
+                String id = registration.path("session").path("sessionId").asString();
+                String token = registration.path("connectionToken").asString();
+                String path = "/api/v1/streams/" + id;
+                String pull = path + "/capture/0";
+                var scope = Scope.newBuilder().setTenant(TENANT).setPrincipal(PRINCIPAL_A).setWorkspace(WORKSPACE)
+                        .setKind(Scope.Kind.AUDIO).setSession(id).setSource(sourceRef).setVersion("v1")
+                        .setClockEpoch(clock).setSequenceStart(0).setPurpose(purpose).build();
+                var segment = new CaptureGrpcProvider.Segment(0, pcm.length,
+                        MediaDevProjectRenderRuntime.sha256Hex(pcm), 100, null);
+                source.set(new CaptureGrpcProvider.Source(scope, cursor, file, List.of(segment), false));
+                Response connected = send(client, base, "POST", path + "/connect", "application/json",
+                        "subject-A", false, token, new byte[0]);
+                assertThat(connected.status()).as(connected.body()).isEqualTo(200);
+                Response forged = send(client, base, "POST", pull, null, "subject-B", true, token, new byte[0]);
+                Response absent = send(client, base, "POST", "/api/v1/streams/absent-session/capture/0",
+                        null, "subject-B", true, token, new byte[0]);
+                assertSameNotFoundEnvelope(forged, absent);
+                assertThat(forged.body()).doesNotContain(id);
+                assertThat(send(client, base, "POST", pull, null, "subject-A", false, "bad-token", new byte[0])
+                        .status()).isEqualTo(400);
+                assertThat(send(client, base, "POST", pull, null, "subject-A", false, "x".repeat(43), new byte[0])
+                        .status()).isEqualTo(403);
+                assertThat(send(client, base, "POST", pull, null, "subject-A", false, token, new byte[]{1})
+                        .status()).isEqualTo(400);
+                assertThat(send(client, base, "POST", pull + "?cursor=1", null, "subject-A", false, token, new byte[0])
+                        .status()).isEqualTo(400);
+                Response future = send(client, base, "POST", path + "/capture/1", null, "subject-A", false, token, new byte[0]);
+                assertThat(future.status()).as(future.body()).isEqualTo(409);
+                assertThat(reads).hasValue(0);
+                assertThat(provider.calls()).isZero();
+                Response accepted = send(client, base, "POST", pull, null, "subject-A", false, token, new byte[0]);
+                assertThat(accepted.status()).as(accepted.body()).isEqualTo(200);
+                var receipt = JSON.readTree(accepted.body());
+                assertThat(receipt.path("disposition").asString()).isEqualTo("ACCEPTED");
+                assertThat(receipt.path("acknowledgedFrames").asInt()).isEqualTo(1);
+                assertThat(receipt.path("lastSourceCursor").isString()).isTrue();
+                assertThat(receipt.path("lastSourceCursor").asString()).isEqualTo(Long.toString(cursor));
+                assertThat(provider.payloads).singleElement().satisfies(bytes -> assertThat(bytes).isEqualTo(pcm));
+                var persisted = store.find(TENANT, id).orElseThrow();
+                assertThat(persisted.lastSequence()).isZero();
+                assertThat(persisted.sourceCursor()).isEqualTo(cursor);
+                assertThat(persisted.sourceVersion()).isEqualTo("v1");
+                int priorReads = reads.get();
+                assertThat(priorReads).isPositive();
+                Response stale = send(client, base, "POST", pull, null, "subject-A", false, token, new byte[0]);
+                assertThat(stale.status()).as(stale.body()).isEqualTo(409);
+                assertThat(reads).hasValue(priorReads);
+                assertThat(provider.calls()).isEqualTo(1);
+                assertThat(store.find(TENANT, id)).contains(persisted);
+                source.set(new CaptureGrpcProvider.Source(scope, cursor, file, List.of(segment), true));
+                Response eos = send(client, base, "POST", path + "/capture/1", null, "subject-A", false, token, new byte[0]);
+                assertThat(eos.status()).as(eos.body()).isEqualTo(200);
+                assertThat(JSON.readTree(eos.body()).path("disposition").asString()).isEqualTo("EOS");
+                assertThat(provider.calls()).isEqualTo(2);
+                assertThat(provider.payloads.getLast()).isEmpty();
+            } finally {
+                peer.shutdownNow();
+                http.server().stop(0);
+                http.projectTimeline().close();
+            }
+        }
+    }
 
     @Test
     void jwtIdentityScopesStreamSessionAndForgedPrincipalCannotReadOrAdvanceIt() throws Exception {
@@ -648,6 +774,7 @@ class MediaHttpStreamIdentityTest {
     private static final class LocalAudioProvider implements MediaStreamingProvider {
         private final AtomicInteger calls = new AtomicInteger();
         private final boolean unknownOutcome;
+        private final List<byte[]> payloads = new CopyOnWriteArrayList<>();
 
         private LocalAudioProvider() { this(false); }
 
@@ -667,6 +794,7 @@ class MediaHttpStreamIdentityTest {
         public CompletableFuture<StreamAck> accept(StreamContext context,
                 com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrame frame) {
             calls.incrementAndGet();
+            payloads.add(frame.payload());
             if (unknownOutcome) {
                 return CompletableFuture.failedFuture(new IllegalStateException("provider-private-detail"));
             }
