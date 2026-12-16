@@ -5,6 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ghatana.media.production.rendering.BoundedProcessRunner;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
+import com.ghatana.media.runtime.MediaRuntimeContracts.Cancellation;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext;
 import com.ghatana.media.runtime.localmodel.LocalModelInstall;
 import com.ghatana.media.runtime.localmodel.LocalModelManifest;
 import java.io.ByteArrayInputStream;
@@ -15,7 +21,10 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
 import javax.sound.sampled.AudioFileFormat;
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioInputStream;
@@ -160,6 +169,42 @@ class LocalKokoroTest {
                             e -> assertThat(e.code()).isEqualTo(LocalTtsException.Code.INVALID_INPUT));
         }
         assertThat(dir.resolve("started")).doesNotExist();
+    }
+
+    @Test
+    void jobLaneRejectsMalformedExplicitControlsBeforeStartingTheWorker() throws Exception {
+        Path sidecar = Files.writeString(dir.resolve("kokoro_synth.py"), "# sidecar fixture\n");
+        Path started = dir.resolve("started");
+        Path python = fakePython(Files.write(dir.resolve("clip.wav"), wav24k(2400)), "touch " + started);
+        var provider = new LocalKokoroTtsProvider(install(sidecar, "Apache-2.0"), python, sidecar);
+        try {
+            var artifact = new MediaArtifact("tenant", "principal", "source", "source.txt", "text/plain", 4,
+                    "a".repeat(64), "local://source", "INTERNAL", Instant.now(), Instant.now().plusSeconds(60), Map.of());
+            var attempt = new ProviderAttemptContext("tenant", "job", "request", 1, 1, "a".repeat(64));
+            for (var controls : List.of(Map.<String, Object>of("voice", 42), Map.<String, Object>of("voice", " "),
+                    Map.<String, Object>of("voice", "unlisted"), Map.<String, Object>of("speakingRate", "fast"),
+                    Map.<String, Object>of("speakingRate", 3.0),
+                    java.util.Collections.<String, Object>singletonMap("voice", null),
+                    java.util.Collections.<String, Object>singletonMap("speakingRate", null),
+                    java.util.Collections.<String, Object>singletonMap("audioEncoding", null),
+                    java.util.Collections.<String, Object>singletonMap("pitch", null))) {
+                var parameters = new java.util.HashMap<String, Object>(controls);
+                parameters.put("text", "Hello world.");
+                var request = new ProcessingJobRequest("request", "tenant", "principal", "correlation", "source",
+                        JobType.TEXT_TO_SPEECH, "", parameters);
+                var result = provider.processAttempt(new ProcessingContext(request, artifact, new Cancellation()), attempt).join();
+                assertThat(result.finality()).as(controls.toString()).isEqualTo(AttemptFinality.NO_EFFECT_PROVEN);
+                assertThat(started).doesNotExist();
+            }
+            var request = new ProcessingJobRequest("request", "tenant", "principal", "correlation", "source",
+                    JobType.TEXT_TO_SPEECH, "", Map.of("text", "Hello world.", "voice", "en-US-default", "speakingRate", 1.0));
+            var result = provider.processAttempt(new ProcessingContext(request, artifact, new Cancellation()), attempt).join();
+            assertThat(result.finality()).isEqualTo(AttemptFinality.SUCCEEDED);
+            assertThat(result.result()).containsEntry("voice", "af_heart");
+            assertThat(started).exists();
+        } finally {
+            provider.close();
+        }
     }
 
     @Test

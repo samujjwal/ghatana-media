@@ -277,20 +277,29 @@ public final class LocalKokoroTtsProvider implements MediaProcessingProvider {
             throw new IllegalArgumentException("TTS_JOB_TEXT_INVALID: text must be 1-" + MAX_JOB_TEXT_CHARS
                     + " characters for the job lane");
         }
-        Object voiceValue = context.request().parameters().get("voice");
+        Map<String, Object> parameters = context.request().parameters();
+        Object voiceValue = parameters.get("voice");
+        if (parameters.containsKey("voice") && (!(voiceValue instanceof String v) || v.isBlank())) {
+            throw new IllegalArgumentException("TTS_VOICE_INVALID: an explicit voice must be a nonblank stock voice ID");
+        }
         // The agent tool's literal default is not a voice pack; it means "the profile's default voice".
-        String voice = voiceValue instanceof String v && !v.isBlank() && !"en-US-default".equals(v) ? v : defaultVoice();
-        double speed = context.request().parameters().get("speakingRate") instanceof Number n ? n.doubleValue() : 1.0;
-        Object encodingValue = context.request().parameters().get("audioEncoding");
-        LocalAudioEncoder.Encoding encoding = encodingValue == null ? LocalAudioEncoder.Encoding.LINEAR16
+        String voice = voiceValue instanceof String v && !"en-US-default".equals(v) ? v : defaultVoice();
+        Object rateValue = parameters.get("speakingRate");
+        if (parameters.containsKey("speakingRate") && (!(rateValue instanceof Number n)
+                || !Double.isFinite(n.doubleValue()) || n.doubleValue() < 0.5 || n.doubleValue() > 2.0)) {
+            throw new IllegalArgumentException("TTS_RATE_INVALID: speakingRate must be within [0.5, 2.0]");
+        }
+        double speed = rateValue instanceof Number n ? n.doubleValue() : 1.0;
+        Object encodingValue = parameters.get("audioEncoding");
+        LocalAudioEncoder.Encoding encoding = !parameters.containsKey("audioEncoding") ? LocalAudioEncoder.Encoding.LINEAR16
                 : encodingValue instanceof String e ? LocalAudioEncoder.Encoding.parse(e).orElse(null) : null;
         if (encoding == null || (encoding.transcoded()
                 && (encoder == null || !encoder.verifyCodecs().contains(encoding)))) {
             throw new IllegalArgumentException("TTS_AUDIO_ENCODING_NOT_SUPPORTED: this local profile produces "
                     + supportedEncodings() + " only");
         }
-        Object pitch = context.request().parameters().get("pitch");
-        if (pitch != null && !(pitch instanceof Number n && n.doubleValue() == 0.0)) {
+        Object pitch = parameters.get("pitch");
+        if (parameters.containsKey("pitch") && !(pitch instanceof Number n && n.doubleValue() == 0.0)) {
             throw new IllegalArgumentException("TTS_PITCH_NOT_SUPPORTED: this local profile has no pitch control");
         }
         long remaining = context.deadlineBudget().remainingBudgetMillis();
