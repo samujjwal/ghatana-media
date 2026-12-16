@@ -68,8 +68,8 @@ try {
       const upload = await call('/api/v1/artifacts/uploads', 'POST', { tenantId: owner.tenant,
         principalId: env.MEDIA_J18_PRINCIPAL, fileName: source.filename, contentType: source.contentType,
         expectedSizeBytes: source.bytes.length, expectedSha256: source.digest, classification: 'INTERNAL',
-        retention: 'P30D', metadata: {},
-      }, [201], { 'Idempotency-Key': key + '-' + role });
+        retention: 'P7D', metadata: {},
+      }, [201], { 'Idempotency-Key': key + '-format-v2-' + role });
       const uploadPath = '/api/v1/artifacts/uploads/' + encodeURIComponent(upload.uploadId);
       assert.ok(upload.bytesReceived === 0 || upload.bytesReceived === source.bytes.length);
       if (!upload.bytesReceived) await call(uploadPath + '/chunks/0', 'PUT', source.bytes, [200],

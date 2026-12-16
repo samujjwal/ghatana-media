@@ -139,8 +139,8 @@ final class MediaDevSpatialRuntime {
                 tenantId, principalId, LANE, request.requestId(), fingerprint,
                 outputs -> replay(context, tenantId, principalId, outputs, source, resolution, declaration),
                 () -> produce(context, tenantId, principalId, request, source),
-                result -> List.of(new OutputRef("export", result.artifact().artifactId(),
-                        result.artifact().versionId())),
+                output -> List.of(new OutputRef("export", output.artifact().artifactId(),
+                        output.artifact().versionId())),
                 MediaDevVideoRuntime.VideoRequestReusedException::new);
         // The registered export may be consumed by the interactive packager. Preserve only the
         // source's actual licensed purposes, and retry this exact finalization on ledger replay.
