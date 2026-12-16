@@ -73,7 +73,7 @@ def make_rendered_snapshot(original, source, owner, project, catalog, rendered):
                                                "media-dev-j11-", "J-11", "media-local-j11-")
 
 
-def provision(state, shared, username, artifact, version, *, project_id=None, include_rendered=False):
+def provision(state, shared, username, artifact, version, *, project_id=None, include_rendered=False, for_undo=False):
     stack._check_execution_target(state, shared, pin=True)
     env = stack._env_values(state)
     snapshot = stack._owner_policy_snapshot_configuration(env)
@@ -88,12 +88,22 @@ def provision(state, shared, username, artifact, version, *, project_id=None, in
         client_env["MEDIA_J11_PROJECT_ID"] = project_id
     if include_rendered and not project_id:
         raise stack.StackError("the existing J-11 project is required for rendered policy")
+    if for_undo:
+        if not project_id or include_rendered:
+            raise stack.StackError("undo policy requires the existing project and original source only")
+        run = stack._load_json(state / "j11-project-run.json")
+        if run["project"]["project"] != project_id:
+            raise stack.StackError("undo project differs from the recorded J-11 project")
+        client_env["MEDIA_J11_APPLIED_REVISION"] = run["apply"]["revisionId"]
+        client_env["MEDIA_J11_ATTACHED_REVISION"] = run["attach"]["revisionId"]
     stack._installed_owner_environment(state, client_env, "J11", prepare=True)
     command = ["node", "apps/media-experience-explorer/test/prepare-j11-project.mjs"]
     if project_id:
         command.append("--inspect")
     if include_rendered:
         command.append("--inspect-rendered")
+    if for_undo:
+        command.append("--inspect-undo")
     result = stack._run(command,
                         cwd=stack.MEDIA_ROOT, env=client_env, timeout=120)
     project = json.loads(result.stdout)
@@ -116,12 +126,13 @@ def main():
     parser.add_argument("--owner-username", required=True)
     parser.add_argument("--project-id", help="read the current head of this existing J-11 project")
     parser.add_argument("--include-rendered", action="store_true", help="also bind the verified edited video")
+    parser.add_argument("--for-undo", action="store_true", help="bind the exact previous revision restored by undo")
     parser.add_argument("artifact")
     parser.add_argument("version")
     args = parser.parse_args()
     try:
         provision(args.state_dir.resolve(), args.shared_root.resolve(), args.owner_username, args.artifact, args.version,
-                  project_id=args.project_id, include_rendered=args.include_rendered)
+                  project_id=args.project_id, include_rendered=args.include_rendered, for_undo=args.for_undo)
     except (stack.StackError, OSError, ValueError, KeyError) as error:
         parser.exit(1, "J-11 project policy provisioning failed: " + str(error) + "\n")
 

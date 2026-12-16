@@ -33,6 +33,16 @@ class ClipPolicyTest(unittest.TestCase):
         with self.assertRaises(policy.stack.StackError):
             policy.make_snapshot(self.original, self.source, self.owner, {**self.project, "version": "other"}, self.catalog)
 
+    def test_restore_binds_prior_revision_and_current_head_separately(self):
+        project = {**self.project, "revision": "prior", "head": "applied", "timelineVersion": "prior-semantic"}
+        result = policy.make_snapshot(self.original, self.source, self.owner, project, self.catalog)
+        for rule in result["rules"][1:]:
+            self.assertEqual(rule["conditions"]["expectedHeadRevisionId"], "applied")
+            self.assertEqual(rule["conditions"]["projectRevisionId"], "prior")
+            self.assertEqual(rule["conditions"]["timelineSemanticVersionId"], "prior-semantic")
+        with self.assertRaises(policy.stack.StackError):
+            policy.make_snapshot(self.original, self.source, self.owner, {**project, "revision": ""}, self.catalog)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -40,6 +40,9 @@ def append_project_rules(original, source, project, source_sha, rule_prefix, lab
     for key in ("project", "head", "timeline", "timelineVersion", "track", "source", "version"):
         if not isinstance(project.get(key), str) or not project[key] or len(project[key]) > 128:
             raise stack.StackError("invalid dedicated project binding")
+    if "revision" in project and (not isinstance(project["revision"], str) or not project["revision"]
+                                  or len(project["revision"]) > 128):
+        raise stack.StackError("invalid dedicated project revision")
     if (project["source"] != source["artifact"] or project["version"] != source["version"]
             or project["sha256"] != source_sha or source["sha256"] != source_sha):
         raise stack.StackError("project source binding differs from the licensed source")
@@ -48,7 +51,7 @@ def append_project_rules(original, source, project, source_sha, rule_prefix, lab
               "processingBoundary": "LOCAL", "provenanceRef": source["provenance"], "effectMode": "LOCAL_METADATA_REFERENCE",
               "workspaceId": source["workspace"], "sourceWorkspaceId": source["workspace"],
               "projectWorkspaceId": source["workspace"], "projectId": project["project"],
-              "expectedHeadRevisionId": project["head"], "projectRevisionId": project["head"],
+              "expectedHeadRevisionId": project["head"], "projectRevisionId": project.get("revision", project["head"]),
               "timelineId": project["timeline"], "timelineSemanticVersionId": project["timelineVersion"],
               "consentDisposition": source["consent"], "revocationEpoch": str(source["epoch"])}
     rules = list(original["rules"])

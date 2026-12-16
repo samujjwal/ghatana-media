@@ -77,8 +77,22 @@ try {
     assert.deepEqual(clip.source, { artifactId: edited.artifact.artifactId,
       artifactVersionId: edited.artifact.artifactVersionId });
   }
-  const timelineVersion = revision.timelines.find(t => t.graph.timelineId === 'region').semanticVersionId;
+  let timelineVersion = revision.timelines.find(t => t.graph.timelineId === 'region').semanticVersionId;
   assert.ok(timelineVersion);
+  let restoreRevision;
+  if (process.argv.includes('--inspect-undo')) {
+    assert.equal(revision.revisionId, env.MEDIA_J11_APPLIED_REVISION);
+    assert.equal(revision.parentRevisionId, env.MEDIA_J11_ATTACHED_REVISION);
+    assert.ok(graph.clips.length === 1 && graph.clips[0].clipId === 'tracked');
+    const prior = (await call(base + '/revisions/' + encodeURIComponent(revision.parentRevisionId))).revision;
+    assert.equal(prior.revisionId, revision.parentRevisionId);
+    const timeline = prior.timelines.find(t => t.graph.timelineId === 'region');
+    assert.ok(timeline?.semanticVersionId && timeline.graph.clips.length === 1);
+    assert.equal(timeline.graph.clips[0].clipId, 'tracked');
+    assert.deepEqual(timeline.graph.clips[0].source, { artifactId: source, artifactVersionId: version });
+    restoreRevision = prior.revisionId;
+    timelineVersion = timeline.semanticVersionId;
+  }
   let rendered;
   if (inspect) {
     const sourceKey = createHash('sha256').update(source + ':' + version + ':' + digest).digest('hex');
@@ -92,6 +106,7 @@ try {
   }
   console.log(JSON.stringify({ project: project.projectId, head: revision.revisionId, timeline: 'region', timelineVersion, track: 'video',
     source, version, sha256: digest, principal: env.MEDIA_J11_PRINCIPAL, workspace: env.MEDIA_J11_WORKSPACE,
+    ...(restoreRevision ? { revision: restoreRevision } : {}),
     ...(rendered ? { rendered } : {}) }));
 } catch (error) {
   console.error('J-11 project preparation failed at ' + step + ': ' + error.message);
