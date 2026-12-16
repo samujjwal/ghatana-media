@@ -517,3 +517,10 @@ For the generated J-06 source, `grounded_policy.py --state-dir <target>
 --owner-username <owner> <artifact> <version>` similarly verifies the current
 licensed source and its workspace before adding the exact local PaddleOCR rule.
 It preserves existing rules and requires a managed Media restart to take effect.
+
+For compatible source-free journey checks, `stack.py test-batch J-21 J-22`
+validates the existing selector manifest and runs the union of selected tests
+under one Gradle lock. It rejects installed and model-dependent journeys, and
+fails if selected JUnit cases are missing or skipped. Run installed journeys
+individually with their required target configuration. A passing selector only
+establishes the behavior exercised by its tests.

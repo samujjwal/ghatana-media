@@ -3732,7 +3732,7 @@ def _selector_report_path(selector: str) -> pathlib.Path:
     return module / "build/test-results" / _selector_gradle_task(selector) / f"TEST-{TEST_SELECTORS[selector]}.xml"
 
 
-def _journey_test_selectors(selection: str) -> tuple[tuple[tuple[str, str | None], ...], bool]:
+def _journey_test_plan(selection: str) -> tuple[tuple[tuple[str, str | None], ...], dict[str, bool]]:
     """Resolve filters and runtime needs through the source validator, never caller-supplied metadata."""
     if not JOURNEY_SELECTOR_PATTERN.fullmatch(selection):
         raise StackError("journey selector must be J-01 through J-30")
@@ -3777,7 +3777,12 @@ def _journey_test_selectors(selection: str) -> tuple[tuple[tuple[str, str | None
         selected.append(entry)
     if not selected:
         raise StackError("journey selector manifest returned no test filters")
-    return tuple(selected), requirements["requiresVerifiedLicenseCatalog"]
+    return tuple(selected), requirements
+
+
+def _journey_test_selectors(selection: str) -> tuple[tuple[tuple[str, str | None], ...], bool]:
+    selectors, requirements = _journey_test_plan(selection)
+    return selectors, requirements["requiresVerifiedLicenseCatalog"]
 
 
 def _journey_selector_gradle_command(
@@ -4429,18 +4434,6 @@ def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None 
 def run_journey_test(selection: str, *, offline: bool = True, state: pathlib.Path) -> None:
     """Run one manifest-validated journey under the same managed host lock and JUnit admission as fixed selectors."""
     selectors, requires_verified_license_catalog = _journey_test_selectors(selection)
-    class_methods: dict[str, set[str] | None] = {}
-    for test_class, method in selectors:
-        if method is None:
-            class_methods[test_class] = None
-        elif test_class in class_methods:
-            existing = class_methods[test_class]
-            if existing is not None:
-                existing.add(method)
-        else:
-            class_methods[test_class] = {method}
-
-    gradle = _journey_selector_gradle_command(selectors, offline=offline)
     env = _gradle_environment()
     if selection == "J-23":
         _installed_owner_environment(state, env, "J23")
@@ -4449,6 +4442,54 @@ def run_journey_test(selection: str, *, offline: bool = True, state: pathlib.Pat
     elif requires_verified_license_catalog:
         _licensed_source_test_environment(
             state, env, include_product_license_registrar=selection in {"J-07", "J-17", "J-19"})
+    _execute_journey_selection(selection, selectors, env, offline=offline)
+
+
+def _journey_union(plans: list[tuple[tuple[str, str | None], ...]]) -> tuple[tuple[str, str | None], ...]:
+    """Select each test once. A class selector subsumes its individual methods."""
+    methods: dict[str, set[str] | None] = {}
+    for plan in plans:
+        for test_class, method in plan:
+            if method is None:
+                methods[test_class] = None
+            elif test_class not in methods:
+                methods[test_class] = {method}
+            elif methods[test_class] is not None:
+                methods[test_class].add(method)
+    return tuple((name, method) for name, selected in sorted(methods.items())
+                 for method in ([None] if selected is None else sorted(selected)))
+
+
+def run_journey_batch(selections: list[str], *, offline: bool = True, state: pathlib.Path) -> None:
+    """Run compatible source-free journeys once, sharing overlapping test selectors."""
+    if len(selections) < 2 or len(selections) != len(set(selections)):
+        raise StackError("a journey batch needs at least two distinct journey IDs")
+    plans = []
+    needs_catalog = False
+    for selection in selections:
+        selectors, requirements = _journey_test_plan(selection)
+        if selection in {"J-06", "J-23", "J-26"} or requirements["needsLocalModel"]:
+            raise StackError(f"{selection} requires a separate installed or model run")
+        plans.append(selectors)
+        needs_catalog |= requirements["requiresVerifiedLicenseCatalog"]
+    env = _gradle_environment()
+    if needs_catalog:
+        _licensed_source_test_environment(state, env,
+            include_product_license_registrar=bool(set(selections) & {"J-07", "J-17", "J-19"}))
+    _execute_journey_selection(",".join(selections), _journey_union(plans), env, offline=offline)
+
+
+def _execute_journey_selection(selection: str, selectors: tuple[tuple[str, str | None], ...],
+                               env: dict[str, str], *, offline: bool) -> None:
+    class_methods: dict[str, set[str] | None] = {}
+    for test_class, method in selectors:
+        if method is None:
+            class_methods[test_class] = None
+        elif test_class not in class_methods:
+            class_methods[test_class] = {method}
+        elif class_methods[test_class] is not None:
+            class_methods[test_class].add(method)
+    gradle = _journey_selector_gradle_command(selectors, offline=offline)
     reports = {test_class: _journey_report_path(test_class) for test_class in class_methods}
     with _gradle_lock():
         previous_reports = {test_class: _report_signature(report) for test_class, report in reports.items()}
@@ -4609,6 +4650,11 @@ def parser() -> argparse.ArgumentParser:
     test.add_argument("selector", help="fixed selector name or exact journey ID J-01 through J-30")
     test.add_argument("--online", action="store_true",
                       help="allow Gradle to resolve declared dependencies from configured repositories")
+    batch = sub.add_parser("test-batch", help="run compatible source-free journey selectors once")
+    batch.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
+    batch.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
+    batch.add_argument("selectors", nargs="+", help="distinct J-01 through J-30 IDs")
+    batch.add_argument("--online", action="store_true")
     j26 = sub.add_parser("verify-j26-owner", help="erase one generated file in disposable stores via installed PKCE")
     j26.add_argument("--owner-username", required=True)
     j26.add_argument("--provider-sha256", help="use only this digest of the locally built PostgreSQL provider")
@@ -4638,7 +4684,7 @@ def main(argv: list[str] | None = None) -> int:
             _check_execution_target(state, shared_root)
             _warm_qwen(state, shared_root)
             return 0
-        if args.command in {"frame-worker", "monitor", "up", "owner", "lifecycle-subscriber", "down", "restart-j06-media", "status"}:
+        if args.command in {"frame-worker", "monitor", "up", "owner", "lifecycle-subscriber", "down", "restart-j06-media", "status", "test-batch"}:
             _check_execution_target(state, shared_root, pin=args.command != "status")
         elif args.command == "test" and (args.selector in LICENSED_SOURCE_TEST_SELECTORS
                 or args.selector in {"j23-installed", "j23-clip-installed", "j06-installed", "vision-di-installed-bbb", "J-23", "J-06", "J-07", "J-17", "J-19"}):
@@ -4651,6 +4697,8 @@ def main(argv: list[str] | None = None) -> int:
             monitor_target(state, shared_root, args.action)
         elif args.command == "test":
             run_test(args.selector, offline=not args.online, state=state)
+        elif args.command == "test-batch":
+            run_journey_batch(args.selectors, offline=not args.online, state=state)
         elif args.command == "gradle":
             run_gradle(args.operation, shared_root, offline=not args.online, state=state)
         elif args.command == "up":

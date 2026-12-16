@@ -24,6 +24,34 @@ SPEC.loader.exec_module(stack)
 
 
 class LocalStackTest(unittest.TestCase):
+    def test_journey_union_deduplicates_and_class_subsumes_methods(self):
+        self.assertEqual(stack._journey_union([
+            (("a", "one"), ("b", "two")), (("a", "one"), ("b", None), ("a", "three"))]),
+            (("a", "one"), ("a", "three"), ("b", None)))
+
+    def test_journey_batch_rejects_installed_or_resource_dependent_runs(self):
+        requirements = {"needsLocalModel": False, "needsChromium": False, "needsNode": False,
+                        "needsFfmpeg": False, "requiresVerifiedLicenseCatalog": False}
+        for journey, changes in (("J-06", {}), ("J-23", {}), ("J-02", {"needsLocalModel": True})):
+            with self.subTest(journey=journey, changes=changes), mock.patch.object(
+                    stack, "_journey_test_plan", return_value=((("sample", "test"),), {**requirements, **changes})), \
+                    mock.patch.object(stack, "_execute_journey_selection") as execute:
+                with self.assertRaisesRegex(stack.StackError, "separate"):
+                    stack.run_journey_batch([journey, "J-03"], state=pathlib.Path("/tmp/target"))
+                execute.assert_not_called()
+
+    def test_journey_batch_executes_union_once(self):
+        requirements = {"needsLocalModel": False, "needsChromium": False, "needsNode": False,
+                        "needsFfmpeg": False, "requiresVerifiedLicenseCatalog": False}
+        plans = [((("a", "one"),), requirements), ((("a", "one"), ("b", None)), requirements)]
+        with mock.patch.object(stack, "_journey_test_plan", side_effect=plans), \
+                mock.patch.object(stack, "_gradle_environment", return_value={}), \
+                mock.patch.object(stack, "_execute_journey_selection") as execute:
+            stack.run_journey_batch(["J-01", "J-02"], state=pathlib.Path("/tmp/target"))
+        execute.assert_called_once_with("J-01,J-02", (("a", "one"), ("b", None)), {}, offline=True)
+        with self.assertRaisesRegex(stack.StackError, "distinct"):
+            stack.run_journey_batch(["J-01", "J-01"], state=pathlib.Path("/tmp/target"))
+
     def test_monitor_operator_paging_keeps_secrets_out_of_compose_environment(self):
         with tempfile.TemporaryDirectory() as temp:
             state = pathlib.Path(temp)
