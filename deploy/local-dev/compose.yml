@@ -254,6 +254,7 @@ services:
       MEDIA_S3_SECRET_KEY: ${MEDIA_S3_SECRET_KEY:?S3 secret key is required}
       MEDIA_PROJECT_TIMELINE_DEV_ENABLED: "true"
       MEDIA_DEV_TIMELINE_EDIT_RECEIPT_ENABLED: "true"
+      MEDIA_DEV_REGION_EDIT_ENABLED: "true"
       MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL: ${MEDIA_TIMELINE_DB_URL:?project timeline JDBC URL is required}
       MEDIA_PROJECT_TIMELINE_SCHEMA: media_dev_timeline
       MEDIA_PROJECT_TIMELINE_POSTGRES_USER: ${MEDIA_TIMELINE_DB_USER:?project timeline database user is required}

@@ -24,8 +24,14 @@ async function run() {
       headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant,
         'Content-Type': binary ? 'application/octet-stream' : 'application/json', ...extra },
       body: binary ? body : JSON.stringify(body) });
-    assert.ok([expected].flat().includes(response.status),
-      method + ' ' + path.split('/').slice(0, 4).join('/') + ' HTTP ' + response.status);
+    if (![expected].flat().includes(response.status)) {
+      const code = (await response.json().catch(() => null))?.error?.code;
+      const route = path.startsWith('/api/v1/artifacts/uploads/')
+        ? '/api/v1/artifacts/uploads/:id/' + path.split('/').slice(6).join('/')
+        : path.split('/').slice(0, 5).join('/');
+      throw new Error(method + ' ' + route + ' HTTP ' + response.status
+        + (typeof code === 'string' && /^[A-Z_]+$/u.test(code) ? ' ' + code : ''));
+    }
     if (response.status === 204) return null;
     return path.includes('/content?') ? Buffer.from(await response.arrayBuffer()) : response.json();
   }
@@ -41,7 +47,8 @@ async function run() {
     const path = '/api/v1/artifacts/uploads';
     const session = await call(path, 'POST', { tenantId: owner.tenant, principalId: process.env.MEDIA_J11_PRINCIPAL,
       fileName: 'j11-tracked-geometry.mp4', contentType: 'video/mp4', expectedSizeBytes: bytes.length,
-      expectedSha256: digest, classification: 'INTERNAL', retention: 'P30D', metadata: {},
+      expectedSha256: digest, classification: 'INTERNAL',
+      retention: process.argv[2] === '--requalify' ? 'PT1H' : 'P30D', metadata: {},
     }, 201, { 'Idempotency-Key': process.argv[2] === '--requalify' ? key + '-requalification' : key });
     const upload = path + '/' + encodeURIComponent(session.uploadId);
     assert.equal(session.expectedSha256, digest);

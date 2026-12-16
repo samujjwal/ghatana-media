@@ -89,7 +89,9 @@ async function run() {
   step = 'owner PKCE';
   let token = await signIn(owner);
   async function call(path, method = 'GET', data, status = 200, extra = {}, raw = false) {
-    step = method + ' ' + path.split('/').slice(0, 4).join('/');
+    step = method + ' ' + (path.startsWith('/api/v1/artifacts/uploads/')
+      ? '/api/v1/artifacts/uploads/:id/' + path.split('/').slice(6).join('/')
+      : path.split('/').slice(0, 5).join('/'));
     const binary = Buffer.isBuffer(data);
     const headers = { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant,
         'Content-Type': binary ? 'application/octet-stream' : 'application/json', ...extra };
@@ -118,7 +120,7 @@ async function run() {
   }
   const select = () => call('/api/v1/workspace-context', 'PUT', { workspaceId }, 204);
   await select();
-  const prepare = bbb || process.argv[2] === '--prepare-source';
+  const prepare = bbb || ['--prepare-source', '--requalify-source'].includes(process.argv[2]);
   let source;
   if (prepare) {
     // Reuse a durable upload and project on interruption. Never issue performer consent here.
@@ -129,8 +131,8 @@ async function run() {
     const session = await call(uploads, 'POST', {
       tenantId: owner.tenant, principalId: bbb ? env.MEDIA_A6_PRINCIPAL : env.MEDIA_J06_PRINCIPAL, fileName: sourceFile.split('/').at(-1),
       contentType: 'video/mp4', expectedSizeBytes: bytes.length, expectedSha256: digest,
-      classification: 'INTERNAL', retention: 'P30D', metadata: {},
-    }, 201, { 'Idempotency-Key': key });
+      classification: 'INTERNAL', retention: process.argv[2] === '--requalify-source' ? 'PT1H' : 'P30D', metadata: {},
+    }, 201, { 'Idempotency-Key': process.argv[2] === '--requalify-source' ? key + '-requalification-v2' : key });
     assert.equal(session.expectedSha256, digest);
     const upload = uploads + '/' + encodeURIComponent(session.uploadId);
     const chunkSize = 1024 * 1024;

@@ -818,6 +818,29 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
 
     // ------------------------------------------------------------------ render
 
+    /** Balanced sums keep FFmpeg's expression parser within its recursion limit for long clips. */
+    static String ptsFilter(long timeBaseDen, long[] pts) {
+        if (timeBaseDen < 1 || pts == null || pts.length == 0 || pts.length > MAX_FRAMES) {
+            throw new IllegalArgumentException("a bounded source timestamp table and positive time base are required");
+        }
+        StringBuilder filter = new StringBuilder("settb=1/").append(timeBaseDen).append(",setpts='");
+        appendPtsExpression(filter, pts, 0, pts.length);
+        return filter.append('\'').toString();
+    }
+
+    private static void appendPtsExpression(StringBuilder filter, long[] pts, int first, int end) {
+        if (end - first == 1) {
+            filter.append("eq(N\\,").append(first).append(")*").append(pts[first]);
+            return;
+        }
+        int middle = first + (end - first) / 2;
+        filter.append('(');
+        appendPtsExpression(filter, pts, first, middle);
+        filter.append('+');
+        appendPtsExpression(filter, pts, middle, end);
+        filter.append(')');
+    }
+
     /**
      * Decodes the source to raw yuv420p frames (every frame, PTS order, no rate conversion), applies the effect inside
      * each frame's mask and encodes the result with every frame's source PTS restored exactly through a generated
@@ -830,18 +853,12 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         int width = timeline.width();
         int height = timeline.height();
         int frameBytes = MediaDevRegionPixels.frameBytes(width, height);
-        StringBuilder table = new StringBuilder("settb=1/").append(timeline.timeBaseDen()).append(",setpts='");
         if (timeline.timeBaseNum() != 1) {
             throw new RegionEditRefusedException(422, "VIDEO_TIMELINE_UNTRUSTED",
                     "only a time base of the form 1/N is supported", Map.of());
         }
-        for (int i = 0; i < pts.length; i++) {
-            if (i > 0) table.append('+');
-            table.append("eq(N\\,").append(i).append(")*").append(pts[i]);
-        }
-        table.append('\'');
         Path script = dir.resolve("pts.filter");
-        Files.writeString(script, table.toString(), StandardCharsets.US_ASCII);
+        Files.writeString(script, ptsFilter(timeline.timeBaseDen(), pts), StandardCharsets.US_ASCII);
 
         List<String> decode = List.of(ffmpeg.toString(), "-nostdin", "-v", "error", "-i", input.toString(), "-an", "-sn",
                 "-dn", "-map", "0:v:0", "-fps_mode", "passthrough", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1");
