@@ -422,6 +422,39 @@ class MediaLauncherDelegateTest extends EventloopTestBase {
     }
 
     @Test
+    void revocationDuringCredentialAcquisitionBlocksDispatchReplayAndReconciliation() throws Exception {
+        ToolExecutionEnvelope e = envelope("av.speech-to-text", "inv-credential-race", sttInput("a1"));
+        var principal = new AuthenticatedPrincipal(TENANT, USER, NOW);
+        var call = MediaDelegatedPlans.plan(e, contract(e));
+        var racing = new MediaLauncherDelegate(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), grants,
+                (grant, actor) -> {
+                    grants.revoke(grant.grantId(), NOW);
+                    return "test-token";
+                }, Clock.fixed(NOW, ZoneOffset.UTC), Duration.ofSeconds(10));
+        grant("g-1", "av.speech-to-text", "speech.transcribe", Set.of("a1"));
+        assertThat(runPromise(() -> racing.execute(e, principal, call, NOW)).failure().code())
+                .isEqualTo(MediaLauncherDelegate.GRANT_REVOKED);
+        grant("g-2", "av.speech-to-text", "speech.transcribe", Set.of("a1"));
+        assertThat(racing.revalidate(e, principal, call, NOW)).get().extracting(result -> result.failure().code())
+                .isEqualTo(MediaLauncherDelegate.GRANT_REVOKED);
+        grant("g-3", "av.speech-to-text", "speech.transcribe", Set.of("a1"));
+        assertThat(racing.reconcile(e, principal, call, NOW)).isEmpty();
+        assertThat(seen).isEmpty();
+    }
+
+    @Test
+    void futureIssuedGrantCannotAuthorizeAnyDispatch() {
+        grants.issue(new MediaDelegationGrant("future", TENANT, USER, AGENT, "av.speech-to-text",
+                Set.of("speech.transcribe"), Set.of("a1"), NOW.plusSeconds(1), NOW.plusSeconds(3600), null));
+        ToolExecutionEnvelope e = envelope("av.speech-to-text", "inv-future", sttInput("a1"));
+        var call = MediaDelegatedPlans.plan(e, contract(e));
+        ToolExecutionResult result = runPromise(() -> delegate.execute(e, new AuthenticatedPrincipal(TENANT, USER, NOW),
+                call, NOW));
+        assertThat(result.failure().code()).isEqualTo(MediaLauncherDelegate.GRANT_NOT_YET_VALID);
+        assertThat(seen).isEmpty();
+    }
+
+    @Test
     void operationAndExpiryAreEnforced() {
         grant("g-op", "av.text-to-speech", "speech.transcribe", Set.of());
         ToolExecutionEnvelope tts = envelope("av.text-to-speech", "inv-op", Map.of("text", "hi", "voiceId", "af_heart",

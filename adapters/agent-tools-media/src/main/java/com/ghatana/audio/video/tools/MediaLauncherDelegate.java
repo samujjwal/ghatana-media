@@ -87,6 +87,8 @@ public final class MediaLauncherDelegate {
     public static final String GRANT_REQUIRED = "DELEGATION_GRANT_REQUIRED";
     public static final String GRANT_REVOKED = "DELEGATION_GRANT_REVOKED";
     public static final String GRANT_EXPIRED = "DELEGATION_GRANT_EXPIRED";
+    public static final String GRANT_NOT_YET_VALID = "DELEGATION_GRANT_NOT_YET_VALID";
+    public static final String GRANT_CHANGED = "DELEGATION_GRANT_CHANGED";
     public static final String OPERATION_NOT_GRANTED = "DELEGATION_OPERATION_NOT_GRANTED";
     public static final String SOURCE_NOT_GRANTED = "DELEGATION_SOURCE_NOT_GRANTED";
     public static final String CREDENTIAL_UNAVAILABLE = "DELEGATION_CREDENTIAL_UNAVAILABLE";
@@ -158,7 +160,9 @@ public final class MediaLauncherDelegate {
         ToolExecutionResult refusal = authorize(envelope, principal, call, start);
         if (refusal != null) return Promise.of(refusal);
         MediaDelegationGrant grant = grants.findFor(envelope.tenantId(), principal.principalId(),
-                envelope.callerAgentId(), envelope.toolId()).orElseThrow();
+                envelope.callerAgentId(), envelope.toolId()).orElse(null);
+        refusal = grantFailure(envelope, principal, call, grant);
+        if (refusal != null) return Promise.of(refusal);
         final String token;
         try {
             token = credentials.bearerToken(grant, principal);
@@ -171,7 +175,7 @@ public final class MediaLauncherDelegate {
         // the blocking call is surfaced as a checked exception (an ambiguous dispatch).
         return Promise.ofBlocking(BLOCKING, () -> {
             try {
-                return dispatch(envelope, grant, token, call, start, false);
+                return dispatch(envelope, principal, grant, token, call, start, false);
             } catch (RuntimeException unexpected) {
                 throw new IOException("MEDIA_LAUNCHER_RESPONSE_UNUSABLE", unexpected);
             }
@@ -188,13 +192,15 @@ public final class MediaLauncherDelegate {
                                             Instant start) throws IOException, InterruptedException {
         if (authorize(envelope, principal, call, start) != null) return Optional.empty();
         MediaDelegationGrant grant = grants.findFor(envelope.tenantId(), principal.principalId(),
-                envelope.callerAgentId(), envelope.toolId()).orElseThrow();
+                envelope.callerAgentId(), envelope.toolId()).orElse(null);
+        if (grantFailure(envelope, principal, call, grant) != null) return Optional.empty();
         final String token;
         try {
             token = credentials.bearerToken(grant, principal);
         } catch (IOException | RuntimeException unavailable) {
             return Optional.empty();
         }
+        if (currentGrantFailure(envelope, principal, call, grant) != null) return Optional.empty();
         String requestId = requestId(envelope);
         HttpResponse<String> outcome = send(grant, token, "GET",
                 "/dev/v1/request-outcomes/" + call.operation().lane() + "/" + requestId, null);
@@ -212,7 +218,7 @@ public final class MediaLauncherDelegate {
         switch (state) {
             case "COMPLETED":
                 // The launcher holds exactly one registered output for this request id; fetch it by replay.
-                return Optional.of(dispatch(envelope, grant, token, call, start, true));
+                return Optional.of(dispatch(envelope, principal, grant, token, call, start, true));
             case "RELEASED":
                 return Optional.of(ToolExecutionResult.failed(envelope.invocationId(),
                         new ToolExecutionFailure(ToolExecutionFailure.Kind.UNAVAILABLE,
@@ -239,14 +245,16 @@ public final class MediaLauncherDelegate {
         ToolExecutionResult refusal = authorize(envelope, principal, call, start);
         if (refusal != null) return Optional.of(refusal);
         MediaDelegationGrant grant = grants.findFor(envelope.tenantId(), principal.principalId(),
-                envelope.callerAgentId(), envelope.toolId()).orElseThrow();
+                envelope.callerAgentId(), envelope.toolId()).orElse(null);
+        ToolExecutionResult grantRefusal = grantFailure(envelope, principal, call, grant);
+        if (grantRefusal != null) return Optional.of(grantRefusal);
         final String token;
         try {
             token = credentials.bearerToken(grant, principal);
         } catch (IOException | RuntimeException unavailable) {
             throw new IOException(CREDENTIAL_UNAVAILABLE);
         }
-        ToolExecutionResult replayed = dispatch(envelope, grant, token, call, start, true);
+        ToolExecutionResult replayed = dispatch(envelope, principal, grant, token, call, start, true);
         return replayed.status() == com.ghatana.agent.framework.tools.ToolExecutionStatus.SUCCESS
                 ? Optional.empty() : Optional.of(replayed);
     }
@@ -262,10 +270,16 @@ public final class MediaLauncherDelegate {
         }
         Optional<MediaDelegationGrant> found = grants.findFor(envelope.tenantId(), principal.principalId(),
                 envelope.callerAgentId(), envelope.toolId());
-        if (found.isEmpty()) {
+        return grantFailure(envelope, principal, call, found.orElse(null));
+    }
+
+    private ToolExecutionResult grantFailure(ToolExecutionEnvelope envelope, AuthenticatedPrincipal principal,
+                                             Call call, MediaDelegationGrant grant) {
+        if (grant == null || !grant.tenantId().equals(envelope.tenantId())
+                || !grant.principalId().equals(principal.principalId())
+                || !grant.agentId().equals(envelope.callerAgentId()) || !grant.toolId().equals(envelope.toolId())) {
             return ToolExecutionResult.denied(envelope.invocationId(), GRANT_REQUIRED, Instant.now());
         }
-        MediaDelegationGrant grant = found.get();
         String failure = liveFailure(grant);
         if (failure != null) return ToolExecutionResult.denied(envelope.invocationId(), failure, Instant.now());
         if (!grant.operations().contains(call.operation().lane())) {
@@ -279,12 +293,30 @@ public final class MediaLauncherDelegate {
 
     private String liveFailure(MediaDelegationGrant grant) {
         if (grant.isRevoked()) return GRANT_REVOKED;
-        if (!clock.instant().isBefore(grant.expiresAt())) return GRANT_EXPIRED;
+        Instant now = clock.instant();
+        if (now.isBefore(grant.issuedAt())) return GRANT_NOT_YET_VALID;
+        if (!now.isBefore(grant.expiresAt())) return GRANT_EXPIRED;
         return null;
     }
 
-    private ToolExecutionResult dispatch(ToolExecutionEnvelope envelope, MediaDelegationGrant grant, String token,
+    /** Re-read the exact selected grant after credential acquisition and before every remote effect/read. */
+    private ToolExecutionResult currentGrantFailure(ToolExecutionEnvelope envelope, AuthenticatedPrincipal principal,
+                                                   Call call, MediaDelegationGrant expected) {
+        MediaDelegationGrant current = grants.findFor(envelope.tenantId(), principal.principalId(),
+                envelope.callerAgentId(), envelope.toolId()).orElse(null);
+        ToolExecutionResult refusal = grantFailure(envelope, principal, call, current);
+        if (refusal != null) return refusal;
+        if (!expected.equals(current)) {
+            return ToolExecutionResult.denied(envelope.invocationId(), GRANT_CHANGED, Instant.now());
+        }
+        return null;
+    }
+
+    private ToolExecutionResult dispatch(ToolExecutionEnvelope envelope, AuthenticatedPrincipal principal,
+                                         MediaDelegationGrant grant, String token,
                                          Call call, Instant start, boolean replayOnly) throws IOException, InterruptedException {
+        ToolExecutionResult refusal = currentGrantFailure(envelope, principal, call, grant);
+        if (refusal != null) return refusal;
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("requestId", requestId(envelope));
         body.putAll(call.body());
