@@ -28,7 +28,7 @@ function renderBody(over: { format?: "gif" | "mp4"; replayed?: boolean; renderId
     artifact: { artifactId: over.renderId ?? "art-render-1", artifactVersionId: over.artifactVersionId ?? RENDER_VERSION, contentType: format === "gif" ? "image/gif" : "video/mp4", sizeBytes: 1234, sha256: sha },
     lineage: {
       projectId: "project-1", revisionId: over.revisionId ?? "rev-5", timelineId: over.timelineId ?? "main", timelineSemanticVersionId: "tv-9",
-      engine: format === "gif" ? "gif-engine" : "mp4-engine", format, frameCount: 20,
+      engine: format === "gif" ? "gif-engine" : "mp4-engine", format, frameCount: 20, width: 32, height: 24, framesPerSecond: 10,
       sources: [{ clipId: "clip-1", trackId: "video-1", artifactId: "src-1", artifactVersionId: SRC_VERSION, startFrame: 0, endFrameExclusive: 10 }],
       ...(format === "mp4" ? { encoding: { videoCodec: "h264", audioCodec: "aac", videoPtsExact: true, videoFrameCount: 20, expectedDurationSeconds: 2 } } : {}),
     },
@@ -247,6 +247,21 @@ describe("DevProjectOutputsPanel render", () => {
     expect(screen.queryByRole("article", { name: /Registered render/u })).toBeNull();
     expect(port.getRender).not.toHaveBeenCalled();
   });
+
+  it.each([{ width: 64 }, { height: 48 }, { framesPerSecond: 20 }, { width: undefined }])(
+    "keeps a render with mismatched output geometry unconfirmed and retries the same identity: %j", async (geometry) => {
+      const body = renderBody() as { lineage: Record<string, unknown> };
+      const port = fakePort({ requestRender: vi.fn(() => ok(201, { ...body, lineage: { ...body.lineage, ...geometry } })) });
+      mount(port);
+      click("Render exact revision");
+      await waitFor(() => expect(status("render-status")).toContain("INVALID_RESPONSE"));
+      expect(screen.queryByRole("article", { name: /Registered render/u })).toBeNull();
+      port.requestRender.mockImplementationOnce(() => ok(200, renderBody({ replayed: true })));
+      click("Retry with the same request identity");
+      await waitFor(() => expect(status("render-status")).toContain("Replayed (HTTP 200)"));
+      expect(port.requestRender.mock.calls[1]).toEqual(port.requestRender.mock.calls[0]);
+    },
+  );
 
   it("shows the verified encoding block for MP4 and sends format mp4", async () => {
     const port = fakePort({ requestRender: vi.fn(() => ok(201, renderBody({ format: "mp4" }))) });

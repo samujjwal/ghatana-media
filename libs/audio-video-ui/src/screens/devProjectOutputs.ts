@@ -212,7 +212,8 @@ const num = (value: unknown): number | null => typeof value === "number" && Numb
  * Accept a render body only when it is internally consistent and matches what was asked.
  * Anything else is an invalid host response, never a success.
  */
-export function parseRenderView(raw: unknown, expected: { projectId: string; revisionId?: string; timelineId?: string; format?: DevRenderFormat; storyboardRenderBinding?: DevStoryboardRenderBinding }): RenderView {
+export function parseRenderView(raw: unknown, expected: { projectId: string; revisionId?: string; timelineId?: string; format?: DevRenderFormat; storyboardRenderBinding?: DevStoryboardRenderBinding;
+  geometry?: { readonly width: number; readonly height: number; readonly framesPerSecond: number } }): RenderView {
   if (!isRecord(raw) || raw.scope !== "DEV_ONLY") throw new Error("Render response is not a DEV_ONLY body.");
   const artifact = raw.artifact;
   const lineage = raw.lineage;
@@ -237,6 +238,10 @@ export function parseRenderView(raw: unknown, expected: { projectId: string; rev
     || (expected.timelineId !== undefined && timelineId !== expected.timelineId)
     || (expected.format !== undefined && format !== expected.format)) {
     throw new Error("Render lineage does not match the requested exact project revision.");
+  }
+  if (expected.geometry && (lineage.width !== expected.geometry.width || lineage.height !== expected.geometry.height
+    || lineage.framesPerSecond !== expected.geometry.framesPerSecond)) {
+    throw new Error("Render lineage does not match the requested output geometry and frame rate.");
   }
   if (!Array.isArray(lineage.sources) || lineage.sources.length === 0) throw new Error("Render lineage has no exact sources.");
   const sources = lineage.sources.map((entry): RenderSource => {

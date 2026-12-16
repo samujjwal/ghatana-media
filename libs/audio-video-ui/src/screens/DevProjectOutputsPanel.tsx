@@ -249,6 +249,7 @@ export function DevProjectOutputsPanel({ outputs, project, revision, timelineId,
     const targetFormat: DevRenderFormat = storyboardBinding ? "gif" : format;
     const attempt = attemptFor(renderAttempt, renderFingerprint(storyboardBinding), storyboardBinding);
     const expected = { projectId: project.projectId, revisionId: revision.revisionId, timelineId, format: targetFormat,
+      geometry: { width: widthN, height: heightN, framesPerSecond: fpsN },
       ...(storyboardBinding ? { storyboardRenderBinding: storyboardBinding } : {}) };
     setPending("render"); setRenderOutcome(null);
     setRenderMessage(`Requesting ${targetFormat.toUpperCase()} render of exact revision ${revision.revisionId}…`);
