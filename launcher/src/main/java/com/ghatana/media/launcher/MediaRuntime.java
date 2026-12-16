@@ -409,6 +409,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private final ScheduledExecutorService lifecycleBridgeScheduler;
     private final AtomicInteger lifecycleBridgeThreadSequence = new AtomicInteger();
     private MediaNativeLifecycleSubscriberWorker nativeLifecycleSubscriberWorker;
+    private volatile MediaGrpcCapture grpcCapture;
 
     MediaRuntime(
             MediaRuntimeConfig config,
@@ -856,6 +857,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     nativeLifecycleFeed, sharedPolicyRuntime, transcodeProfileAuthority, workloadDelegation);
             requireCoreExecutionReadiness(runtime);
             runtime.configureNativeLifecycleSubscriber(environment);
+            runtime.configureGrpcCapture(environment);
             return runtime;
         } catch (RuntimeException failure) {
             if (runtime != null) {
@@ -10101,6 +10103,33 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 this, tenantId, principalId, sessionId, connectionToken);
     }
 
+    void configureGrpcCapture(Map<String, String> environment) {
+        synchronized (artifactReadLifecycle) {
+            ensureOpen();
+            if (grpcCapture != null) throw new IllegalStateException("Capture peer already configured");
+            grpcCapture = MediaGrpcCapture.compose(environment).orElse(null);
+        }
+    }
+
+    private MediaGrpcCapture configuredCapture() {
+        ensureOpen();
+        MediaGrpcCapture capture = grpcCapture;
+        if (capture == null) throw new IllegalStateException("No authenticated capture peer configured");
+        return capture;
+    }
+
+    /** Pull one audio batch through the deployment-configured source and canonical writer. */
+    public GrpcAudioSourceCapture.Result captureAudioSource(
+            String tenantId, String principalId, String sessionId, String connectionToken) {
+        return configuredCapture().audio(this, tenantId, principalId, sessionId, connectionToken);
+    }
+
+    /** Pull one video batch with native PTS through the same host-owned mTLS peer. */
+    public com.ghatana.video.streaming.GrpcVideoSourceCapture.Result captureVideoSource(
+            String tenantId, String principalId, String sessionId, String connectionToken) {
+        return configuredCapture().video(this, tenantId, principalId, sessionId, connectionToken);
+    }
+
     /**
      * Captures one bounded batch from a trusted authenticated gRPC source into the current canonical
      * audio session. Session identity, source binding, purpose, sequence start, and clock label are
@@ -10976,6 +11005,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 }
             }
         }
+        if (grpcCapture != null) failure = close(grpcCapture, failure);
         recoveryScheduler.shutdownNow();
         if (lifecycleBridgeScheduler != null) lifecycleBridgeScheduler.shutdownNow();
         recorderRenderExecutor.shutdownNow();

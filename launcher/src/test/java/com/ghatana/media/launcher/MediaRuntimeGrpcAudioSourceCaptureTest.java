@@ -179,7 +179,14 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
                 assertThat(reader.readback(request, 18, 9).authorization())
                         .isEqualTo(GrpcAudioSourceCapture.Authorization.DENIED);
                 provider.backpressure = true;
-                var first = client.captureAudio(runtime, "tenant-capture", "principal-capture", session, token, "v1");
+                var env = captureEnvironment(dir, server.getPort(), scope);
+                runtime.configureGrpcCapture(env);
+                env.clear(); // The live host cannot be redirected by a later configuration mutation.
+                assertThatThrownBy(() -> runtime.captureAudioSource(
+                        "tenant-capture", "principal-capture", session, "wrong-token"))
+                        .isInstanceOf(IllegalStateException.class);
+                assertThat(provider.calls()).isZero();
+                var first = runtime.captureAudioSource("tenant-capture", "principal-capture", session, token);
                 assertThat(first.disposition()).as(first.toString()).isEqualTo(GrpcAudioSourceCapture.Disposition.BACKPRESSURED);
                 assertThat(provider.calls()).isEqualTo(1);
                 assertThat(reader.readback(request, 17, 8).authorization())
@@ -193,7 +200,7 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
                             .isInstanceOf(StatusRuntimeException.class);
                     Files.write(file, new byte[]{1, 2, 3, 4});
                     provider.backpressure = false;
-                    var last = resumed.captureAudio(runtime, "tenant-capture", "principal-capture", session, token, "v1");
+                    var last = runtime.captureAudioSource("tenant-capture", "principal-capture", session, token);
                     assertThat(last.disposition()).as(last.toString()).isEqualTo(GrpcAudioSourceCapture.Disposition.EOS);
                     assertThat(provider.calls()).isEqualTo(3);
                     assertThat(provider.payloads.get(0)).containsExactly(1, 2);
@@ -222,7 +229,9 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
             byte[] payload = Files.readAllBytes(file);
             var timing = VideoTiming.newBuilder().setTicks(3003).setNumerator(1).setDenominator(90000)
                     .setKeyFrame(true).build();
-            var source = new CaptureGrpcProvider.Source(scope, 42, file, List.of(segment(0, payload, timing)), false);
+            Files.write(file, payload, java.nio.file.StandardOpenOption.APPEND);
+            var source = new CaptureGrpcProvider.Source(scope, 42, file, List.of(segment(0, payload, timing),
+                    segment(payload.length, payload, timing.toBuilder().setTicks(6006).build())), false);
             var access = new AtomicReference<>(new CaptureGrpcProvider.Access(Decision.Status.AUTHORIZED, source));
             var server = CaptureGrpcProvider.start(0, dir.resolve("client.pem"), dir.resolve("server.pem"),
                     dir.resolve("server.key"), runtime, (peer, requested) -> access.get());
@@ -236,12 +245,19 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
                 assertThat(frame.presentationPts().timebaseDenominator()).isEqualTo(90000);
                 assertThat(javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(frame.payload())).getWidth())
                         .isEqualTo(16);
-                provider.onAccept = () -> access.set(new CaptureGrpcProvider.Access(Decision.Status.REVOKED, null));
-                var result = client.captureVideo(runtime, "tenant-capture", "principal-capture", session, token, "v1");
+                provider.onAccept = () -> {
+                    if (provider.calls() == 2) access.set(new CaptureGrpcProvider.Access(Decision.Status.REVOKED, null));
+                };
+                runtime.configureGrpcCapture(captureEnvironment(dir, server.getPort(), scope));
+                var result = runtime.captureVideoSource("tenant-capture", "principal-capture", session, token);
                 assertThat(result.disposition()).as(result.toString()).isEqualTo(GrpcVideoSourceCapture.Disposition.OUTCOME_UNKNOWN);
-                assertThat(provider.calls()).isEqualTo(1);
-                assertThat(runtime.stream("tenant-capture", session).orElseThrow().sourceCursor()).isNull();
-                assertThat(reader.readback(request, 42, 8).authorization()).isEqualTo(GrpcVideoSourceCapture.Authorization.REVOKED);
+                assertThat(provider.calls()).isEqualTo(2);
+                var committed = runtime.stream("tenant-capture", session).orElseThrow();
+                assertThat(committed.sourceCursor()).isEqualTo(42L);
+                assertThat(committed.lastSequence()).isEqualTo(8L);
+                assertThat(committed.sourcePresentationTime().ticks()).isEqualTo(3003L);
+                assertThat(committed.sourcePresentationTime().timebaseDenominator()).isEqualTo(90000L);
+                assertThat(reader.readback(request, 43, 9).authorization()).isEqualTo(GrpcVideoSourceCapture.Authorization.REVOKED);
                 assertThatThrownBy(() -> reader.readBatch(request, start, 1, payload.length))
                         .isInstanceOf(StatusRuntimeException.class);
             } finally {
@@ -319,6 +335,52 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
                 .setSession(session).setPurpose("media.stream.audio.capture").setPrincipal("principal-capture")
                 .setSource("capture://device-7/session@v4").setSequenceStart(8).setClockEpoch("device-clock-v2")
                 .setVersion("v1").build();
+    }
+
+    @Test
+    void hostCaptureRefusesPartialConfigurationOrChangedDeviceBeforeContactingPeer(@TempDir Path dir)
+            throws Exception {
+        assertThat(MediaGrpcCapture.compose(java.util.Map.of())).isEmpty();
+        assertThatThrownBy(() -> MediaGrpcCapture.compose(java.util.Map.of("MEDIA_CAPTURE_GRPC_HOST", "localhost")))
+                .isInstanceOf(IllegalArgumentException.class);
+        issueTestIdentities(dir);
+        var provider = new LocalAudioProvider();
+        try (var runtime = runtime(dir, provider)) {
+            var registration = openCanonical(runtime, provider);
+            String session = registration.session().sessionId();
+            String token = registration.connectionToken();
+            runtime.connectStream("tenant-capture", session, token);
+            var env = captureEnvironment(dir, 1, scope(session, Scope.Kind.AUDIO));
+            Path key = dir.resolve("client.key");
+            if (Files.getFileAttributeView(key, java.nio.file.attribute.PosixFileAttributeView.class) != null) {
+                var link = Files.createSymbolicLink(dir.resolve("linked.key"), key);
+                env.put("MEDIA_CAPTURE_GRPC_CLIENT_KEY", link.toString());
+                assertThatThrownBy(() -> runtime.configureGrpcCapture(env)).isInstanceOf(IllegalArgumentException.class);
+                env.put("MEDIA_CAPTURE_GRPC_CLIENT_KEY", key.toString());
+                Files.setPosixFilePermissions(key, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r-----"));
+                assertThatThrownBy(() -> runtime.configureGrpcCapture(env)).isInstanceOf(IllegalArgumentException.class);
+                Files.setPosixFilePermissions(key, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+            }
+            env.put("MEDIA_CAPTURE_GRPC_AUDIO_SOURCE_REF", "capture://other-device");
+            runtime.configureGrpcCapture(env);
+            assertThatThrownBy(() -> runtime.configureGrpcCapture(env)).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> runtime.captureAudioSource("tenant-capture", "principal-capture", session, token))
+                    .isInstanceOf(SecurityException.class);
+            assertThatThrownBy(() -> runtime.captureVideoSource("tenant-capture", "principal-capture", session, token))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThat(provider.calls()).isZero();
+        }
+    }
+
+    private static java.util.Map<String, String> captureEnvironment(Path dir, int port, Scope scope) {
+        String prefix = "MEDIA_CAPTURE_GRPC_" + scope.getKind().name() + "_";
+        return new java.util.HashMap<>(java.util.Map.of(
+                "MEDIA_CAPTURE_GRPC_HOST", "127.0.0.1", "MEDIA_CAPTURE_GRPC_PORT", Integer.toString(port),
+                "MEDIA_CAPTURE_GRPC_TRUST_ROOTS", dir.resolve("server.pem").toString(),
+                "MEDIA_CAPTURE_GRPC_CLIENT_CERT", dir.resolve("client.pem").toString(),
+                "MEDIA_CAPTURE_GRPC_CLIENT_KEY", dir.resolve("client.key").toString(),
+                prefix + "SOURCE_REF", scope.getSource(), prefix + "SOURCE_VERSION", scope.getVersion(),
+                prefix + "CLOCK_EPOCH", scope.getClockEpoch()));
     }
 
     private static CaptureGrpcClient connect(Path dir, int port, String identity) throws Exception {

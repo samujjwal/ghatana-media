@@ -377,3 +377,24 @@ to check the actual scrape, alert delivery and recovery. This deliberately
 disconnects the scraper from the launcher network, restores it and restarts the
 two monitoring containers. The launcher and its database remain in service.
 This check does not measure provider quality or qualify load budgets.
+
+### Optional private capture peer
+
+Leave all `MEDIA_CAPTURE_GRPC_` variables unset to disable remote capture.
+For an authorized peer, provide these settings to the launcher process.
+Use absolute, read-only mounted PEM files and a private client key (0400 or
+0600 on POSIX, no symlink). The peer certificate must match the configured host.
+
+- `MEDIA_CAPTURE_GRPC_HOST`, `MEDIA_CAPTURE_GRPC_PORT` and optional
+  `MEDIA_CAPTURE_GRPC_TIMEOUT_MS` (1–30000, default 5000).
+- `MEDIA_CAPTURE_GRPC_TRUST_ROOTS`, `MEDIA_CAPTURE_GRPC_CLIENT_CERT` and
+  `MEDIA_CAPTURE_GRPC_CLIENT_KEY`.
+- For each enabled modality, set `SOURCE_REF`, `SOURCE_VERSION` and
+  `CLOCK_EPOCH` with the prefix `MEDIA_CAPTURE_GRPC_AUDIO_` or
+  `MEDIA_CAPTURE_GRPC_VIDEO_` from the exact source binding.
+
+After opening and connecting a canonical session, the host calls
+`MediaRuntime.captureAudioSource` or `captureVideoSource` with tenant,
+principal, session ID and connection token for one bounded batch. The peer
+must independently authorize the workload, source, workspace and consent.
+The launcher opens no listener and performs no automatic reads on connect.
