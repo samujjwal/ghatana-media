@@ -200,7 +200,8 @@ export function DevDubbingPanel({ dubbing, locked = false, newRequestId = defaul
     const request = { transcriptArtifactId: transcriptId.trim(), transcriptArtifactVersionId: transcriptVersion.trim(), sourceLanguage: "en", targetLanguage: target };
     const requestId = attemptFor("translate", JSON.stringify(request));
     await run("translate", async () => {
-      const view = parseTranslationView(await dubbing.translate({ requestId, ...request }));
+      const submitted = { requestId, ...request };
+      const view = parseTranslationView(await dubbing.translate(submitted), { kind: "translate", request: submitted });
       if (!alive.current) return;
       setWorking(view); setEdits({}); setDub(null);
     });
@@ -217,7 +218,8 @@ export function DevDubbingPanel({ dubbing, locked = false, newRequestId = defaul
     const base = { baseArtifactId: working.artifact.artifactId, baseArtifactVersionId: working.artifact.artifactVersionId };
     const requestId = attemptFor("revise", JSON.stringify([base, segments]));
     await run("revise", async () => {
-      const view = parseTranslationView(await dubbing.revise({ requestId, ...base, segments }));
+      const submitted = { requestId, ...base, segments };
+      const view = parseTranslationView(await dubbing.revise(submitted), { kind: "revise", request: submitted, base: working });
       if (!alive.current) return;
       setWorking(view); setEdits({}); setDub(null);
     });

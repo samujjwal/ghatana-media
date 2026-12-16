@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DevDubbingPanel } from "./DevDubbingPanel";
 import {
   DevDubbingHostError, describeDubbingFailure, matchesRegisteredDubTiming, parseDubbingCapabilities, parseDubView, parseTranslationView,
-  type DevDubbingDubRequest, type DevDubbingHostResponse, type DevDubbingPort,
+  type DevDubbingDubRequest, type DevDubbingHostResponse, type DevDubbingPort, type DevDubbingReviseRequest, type DevDubbingTranslateRequest,
 } from "./devDubbing";
 
 afterEach(cleanup);
@@ -22,9 +22,16 @@ const capabilitiesBody = (over: { targets?: string[]; voices?: Record<string, st
 });
 const artifact = (id: string, c: string, type: string): Record<string, unknown> => ({
   artifactId: id, artifactVersionId: `av1_fixture_${c}`, contentType: type, sizeBytes: 3, sha256: hex(c) });
-const translationBody = (c: string, texts: string[], kind = "LOCAL_TRANSLATED_TRANSCRIPT", replayed = false): unknown => ({
+const translationBody = (c: string, texts: string[], kind = "LOCAL_TRANSLATED_TRANSCRIPT", replayed = false,
+  request?: DevDubbingTranslateRequest | DevDubbingReviseRequest): unknown => ({
   schema: "media.dev.translation-output.v1", scope: "DEV_ONLY", translationId: `tr-${c}`, replayed,
-  translation: { outputId: `tr-${c}`, artifact: artifact(`tr-${c}`, c, "application/json"), lineage: { kind } },
+  translation: { outputId: `tr-${c}`, artifact: artifact(`tr-${c}`, c, "application/json"), lineage: {
+    kind, requestId: request?.requestId ?? "dub-req-1", sourceLanguage: "en", targetLanguage: "es",
+    sourceTranscript: { artifactId: request && "transcriptArtifactId" in request ? request.transcriptArtifactId : "transcript-1",
+      artifactVersionId: request && "transcriptArtifactVersionId" in request ? request.transcriptArtifactVersionId : TRANSCRIPT },
+    parent: { artifactId: request && "baseArtifactId" in request ? request.baseArtifactId : "tr-1",
+      artifactVersionId: request && "baseArtifactVersionId" in request ? request.baseArtifactVersionId : "av1_fixture_1" },
+  } },
   sourceLanguage: "en", targetLanguage: "es", note: "DEV_ONLY",
   segments: texts.map((text, i) => ({ segmentId: `seg-000${i + 1}`, startMillis: i * 3000, endMillis: i * 3000 + 2000, sourceText: `Source ${i + 1}`, text })),
 });
@@ -48,8 +55,8 @@ type FakePort = { [K in keyof DevDubbingPort]-?: ReturnType<typeof vi.fn> };
 function fakePort(over: Partial<DevDubbingPort> = {}, caps: unknown = capabilitiesBody()): FakePort {
   return {
     getCapabilities: vi.fn(() => ok(200, caps)),
-    translate: vi.fn(() => ok(201, translationBody("1", ["Hola uno", "Hola dos"]))),
-    revise: vi.fn(() => ok(201, translationBody("2", ["Hola 1", "Hola dos"], "LOCAL_TRANSLATED_TRANSCRIPT_USER_REVISED"))),
+    translate: vi.fn((request: DevDubbingTranslateRequest) => ok(201, translationBody("1", ["Hola uno", "Hola dos"], "LOCAL_TRANSLATED_TRANSCRIPT", false, request))),
+    revise: vi.fn((request: DevDubbingReviseRequest) => ok(201, translationBody("2", request.segments.map(s => s.text), "LOCAL_TRANSLATED_TRANSCRIPT_USER_REVISED", false, request))),
     dub: vi.fn((request: DevDubbingDubRequest) => ok(201, dubBody(false, request))),
     readArtifactContent: undefined,
     ...over,
@@ -74,6 +81,38 @@ async function translated(port: FakePort) {
 }
 
 describe("DevDubbingPanel", () => {
+  it("keeps a mismatched translation or revision out of the dub handoff and retries the same request", async () => {
+    const translate = vi.fn().mockImplementationOnce((request: DevDubbingTranslateRequest) =>
+      ok(201, translationBody("1", ["Hola uno", "Hola dos"], "LOCAL_TRANSLATED_TRANSCRIPT", false,
+        { ...request, transcriptArtifactVersionId: "wrong-version" })))
+      .mockImplementation((request: DevDubbingTranslateRequest) =>
+        ok(201, translationBody("1", ["Hola uno", "Hola dos"], "LOCAL_TRANSLATED_TRANSCRIPT", false, request)));
+    const revise = vi.fn().mockImplementationOnce((request: DevDubbingReviseRequest) => {
+      const response = translationBody("2", request.segments.map(s => s.text), "LOCAL_TRANSLATED_TRANSCRIPT_USER_REVISED", false, request) as {
+        segments: { startMillis: number }[];
+      };
+      response.segments[0]!.startMillis = 1;
+      return ok(201, response);
+    }).mockImplementation((request: DevDubbingReviseRequest) =>
+      ok(201, translationBody("2", request.segments.map(s => s.text), "LOCAL_TRANSLATED_TRANSCRIPT_USER_REVISED", false, request)));
+    const port = fakePort({ translate, revise });
+    await mounted(port);
+    fill("transcript-1");
+    fireEvent.click(screen.getByRole("button", { name: "Translate" }));
+    await waitFor(() => expect(document.querySelector("[data-failure-tone=unknown]")).toBeTruthy());
+    expect(document.querySelector("[data-segment-table]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Translate" }));
+    await waitFor(() => expect(document.querySelector("[data-segment-table]")).toBeTruthy());
+    expect(translate.mock.calls[1]![0]).toEqual(translate.mock.calls[0]![0]);
+    fireEvent.change(screen.getByLabelText("Translation of seg-0001"), { target: { value: "Hola 1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save revision" }));
+    await waitFor(() => expect(document.querySelector("[data-failure-tone=unknown]")).toBeTruthy());
+    expect(screen.getByRole("button", { name: "Dub" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Save revision" }));
+    await waitFor(() => expect(document.querySelector('[data-translation-version="av1_fixture_2"]')).toBeTruthy());
+    expect(revise.mock.calls[1]![0]).toEqual(revise.mock.calls[0]![0]);
+  });
+
   it("offers only the targets and Spanish voices the host reports (nothing is hard-coded)", async () => {
     await mounted(fakePort());
     expect(Array.from((screen.getByLabelText("Target language") as HTMLSelectElement).options).map((o) => o.value)).toEqual(["es"]);

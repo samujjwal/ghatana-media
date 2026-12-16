@@ -147,10 +147,14 @@ function parseArtifact(value: unknown): RegisteredArtifact | null {
   return { artifactId, artifactVersionId: version, contentType, sizeBytes, sha256: sha };
 }
 
-export function parseTranslationView(response: DevDubbingHostResponse): TranslationView {
+type TranslationExpectation =
+  | { readonly kind: "translate"; readonly request: DevDubbingTranslateRequest }
+  | { readonly kind: "revise"; readonly request: DevDubbingReviseRequest; readonly base: TranslationView };
+
+export function parseTranslationView(response: DevDubbingHostResponse, expected?: TranslationExpectation): TranslationView {
   const bad = (): never => { throw new DevDubbingHostError("INVALID_RESPONSE", response.status, "The host returned an invalid translation view."); };
   const body = response.body;
-  if (!isRecord(body) || body.scope !== "DEV_ONLY" || !isRecord(body.translation) || !Array.isArray(body.segments)) return bad();
+  if (!isRecord(body) || body.schema !== "media.dev.translation-output.v1" || body.scope !== "DEV_ONLY" || !isRecord(body.translation) || !Array.isArray(body.segments)) return bad();
   const artifact = parseArtifact(body.translation.artifact);
   const lineage = isRecord(body.translation.lineage) ? body.translation.lineage : null;
   const source = str(body.sourceLanguage);
@@ -168,6 +172,33 @@ export function parseTranslationView(response: DevDubbingHostResponse): Translat
     const sourceText = typeof entry.sourceText === "string" ? entry.sourceText : "";
     if (!id || start === null || end === null || end <= start || !text) return bad();
     segments.push({ segmentId: id, startMillis: start, endMillis: end, sourceText, text });
+  }
+  if (expected) {
+    const mismatch = (): never => { throw new DevDubbingHostError("TRANSLATION_OUTCOME_UNKNOWN", response.status,
+      "The returned translation does not match the submitted source, language or revision."); };
+    if ((response.status !== 200 && response.status !== 201) || (response.status === 200) !== (body.replayed === true)
+      || !lineage || lineage.requestId !== expected.request.requestId || lineage.sourceLanguage !== source
+      || lineage.targetLanguage !== target) return mismatch();
+    if (expected.kind === "translate") {
+      const request = expected.request;
+      const transcript = isRecord(lineage.sourceTranscript) ? lineage.sourceTranscript : null;
+      if (lineage.kind !== "LOCAL_TRANSLATED_TRANSCRIPT" || source !== request.sourceLanguage || target !== request.targetLanguage
+        || transcript?.artifactId !== request.transcriptArtifactId || transcript.artifactVersionId !== request.transcriptArtifactVersionId) return mismatch();
+    } else {
+      const { request, base } = expected;
+      const parent = isRecord(lineage.parent) ? lineage.parent : null;
+      if (lineage.kind !== "LOCAL_TRANSLATED_TRANSCRIPT_USER_REVISED" || parent?.artifactId !== request.baseArtifactId
+        || parent.artifactVersionId !== request.baseArtifactVersionId || source !== base.sourceLanguage || target !== base.targetLanguage
+        || segments.length !== base.segments.length || segments.length !== request.segments.length) return mismatch();
+      for (let i = 0; i < segments.length; i++) {
+        const actual = segments[i]!;
+        const original = base.segments[i]!;
+        const edit = request.segments[i]!;
+        if (actual.segmentId !== original.segmentId || actual.segmentId !== edit.segmentId
+          || actual.startMillis !== original.startMillis || actual.endMillis !== original.endMillis
+          || actual.sourceText !== original.sourceText || actual.text !== edit.text.replace(/[ \t\n\x0B\f\r]+/gu, " ").trim()) return mismatch();
+      }
+    }
   }
   return {
     translationId, artifact, kind: lineage ? str(lineage.kind) : null,
