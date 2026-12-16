@@ -206,4 +206,34 @@ class MediaDevSpatialRoutesTest {
                 "video/mp4", 4, digest, "fixture:" + id, "INTERNAL", at, at.plusSeconds(60), metadata);
     }
 
+    @Test
+    void publicationRechecksExactSourceWorkspaceAndCurrentRights() {
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        MediaDevVideoRuntime video = mock(MediaDevVideoRuntime.class);
+        var spatial = new MediaDevSpatialRuntime(runtime, video);
+        var source = artifact("source", "a".repeat(64), Map.of());
+        var context = new MediaDevProjectRenderRuntime.RegistrationContext(
+                new AuthenticatedPrincipal(TENANT, PRINCIPAL, Instant.EPOCH), "workspace-spatial", "request",
+                ignored -> { throw new AssertionError("unexpected authorization"); });
+        when(runtime.artifactWorkspaceId(TENANT, PRINCIPAL, source.artifactId(), source.versionId()))
+                .thenReturn(Optional.of("workspace-spatial"));
+        when(video.source(TENANT, PRINCIPAL, source.artifactId(), source.versionId())).thenReturn(source);
+        var admitted = new Resolution(Verdict.ADMITTED, Set.of(), List.of("test-attestation"), "test-resolver");
+        var revoked = new MediaDevVideoRuntime.VideoRightsNotAdmittedException(
+                "RIGHTS_DENIED", new Resolution(Verdict.DENIED, Set.of(), List.of(), "test-resolver"), source.artifactId());
+        when(video.admit(TENANT, source)).thenReturn(admitted).thenThrow(revoked);
+
+        assertThat(spatial.currentSource(context, source)).isEqualTo(admitted);
+        assertThatThrownBy(() -> spatial.currentSource(context, source)).isSameAs(revoked);
+        org.mockito.Mockito.verify(video, org.mockito.Mockito.times(2)).admit(TENANT, source);
+
+        var changed = new MediaArtifact(source.tenantId(), source.principalId(), source.artifactId(), source.versionId(),
+                source.fileName(), source.contentType(), source.sizeBytes(), "b".repeat(64), source.objectReference(),
+                source.classification(), source.createdAt(), source.expiresAt(), source.metadata());
+        when(video.source(TENANT, PRINCIPAL, source.artifactId(), source.versionId())).thenReturn(changed);
+        assertThatThrownBy(() -> spatial.currentSource(context, source))
+                .isInstanceOf(MediaDevProjectRenderRuntime.SourceVersionUnavailableException.class);
+        org.mockito.Mockito.verify(video, org.mockito.Mockito.times(2)).admit(TENANT, source);
+    }
+
 }

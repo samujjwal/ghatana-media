@@ -136,7 +136,7 @@ final class MediaDevSpatialRuntime {
                 Integer.toString(declaration.pose().rollFixed()));
         return video.requestLedger().run(tenantId, principalId, LANE, request.requestId(), fingerprint,
                 outputs -> replay(context, tenantId, principalId, outputs, source, resolution, declaration),
-                () -> produce(context, tenantId, principalId, request, source, resolution),
+                () -> produce(context, tenantId, principalId, request, source),
                 result -> List.of(new OutputRef("export", result.artifact().artifactId(),
                         result.artifact().versionId())),
                 MediaDevVideoRuntime.VideoRequestReusedException::new);
@@ -212,7 +212,7 @@ final class MediaDevSpatialRuntime {
 
     private MediaDevVideoRuntime.VideoResult produce(MediaDevProjectRenderRuntime.RegistrationContext context,
                                                      String tenantId, String principalId, ExportRequest request,
-                                                     MediaArtifact source, Resolution resolution) {
+                                                     MediaArtifact source) {
         Path dir = MediaDevVideoRuntime.privateTempDirectory();
         try {
             Path in = dir.resolve("in.bin");
@@ -255,13 +255,25 @@ final class MediaDevSpatialRuntime {
             Path out = dir.resolve("out.mp4");
             Files.write(out, spatial);
             Map<String, Object> verification = verify(in, out, dir, before, request.declaration(), spatial);
-            return register(context, tenantId, principalId, request, source, resolution, spatial, before, verification);
+            Resolution current = currentSource(context, source);
+            return register(context, tenantId, principalId, request, source, current, spatial, before, verification);
         } catch (IOException failure) {
             throw new MediaDevVideoRuntime.VideoRefusedException(503, "VIDEO_TOOLS_UNAVAILABLE",
                     "the video tools could not be run; nothing was registered");
         } finally {
             MediaDevVideoRuntime.deleteTree(dir);
         }
+    }
+
+    /** Recheck the exact source and its current rights after processing and again at publication. */
+    Resolution currentSource(MediaDevProjectRenderRuntime.RegistrationContext context, MediaArtifact source) {
+        requireSourceWorkspace(context, source.artifactId(), source.versionId());
+        MediaArtifact current = video.source(context.tenantId(), context.principalId(),
+                source.artifactId(), source.versionId());
+        if (!MediaDevVideoRuntime.sourceRef(source).equals(MediaDevVideoRuntime.sourceRef(current))) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
+        return video.admit(context.tenantId(), current);
     }
 
     private static void requireEquirectangularGeometry(Inspected inspected, int width, int height) {
@@ -432,7 +444,8 @@ final class MediaDevSpatialRuntime {
                         + "or production claim."));
         return video.register(context, tenantId, principalId,
                 "spatial-" + MediaDevVideoRuntime.shortHash(request.requestId()) + ".mp4",
-                "video/mp4", KIND, request.requestId(), bytes, lineage, resolution);
+                "video/mp4", KIND, request.requestId(), bytes, lineage, resolution,
+                () -> currentSource(context, source));
     }
 
     // ------------------------------------------------------------------ readback
