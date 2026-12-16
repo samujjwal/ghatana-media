@@ -42,7 +42,7 @@ class QwenCpuProfileTest(unittest.TestCase):
                 return Inputs(input_ids=types.SimpleNamespace(shape=(1, 7)))
             def batch_decode(self, tokens, **kwargs):
                 seen["tokens"] = tokens
-                return ['{"text":"blue","evidence":["T0"]}]}']
+                return ['blue","evidence":["T0"]}]}']
         class Model:
             def generate(self, **kwargs):
                 seen["budget"] = kwargs["max_new_tokens"]
@@ -50,8 +50,8 @@ class QwenCpuProfileTest(unittest.TestCase):
         engine = sidecar.Engines("f", "q", "cpu", 1024, "fp32")
         engine._qwen = (Model(), Processor())
         with patch.dict(sys.modules, {"torch": types.SimpleNamespace(inference_mode=contextlib.nullcontext)}):
-            result = engine.ask(object(), "question", 112, response_format="grounded-claims-v1")
-        self.assertEqual(seen["text"], ['assistant-prompt\n{"claims":['])
+            result = engine.ask(object(), "question", 112, response_format="grounded-claims-v2")
+        self.assertEqual(seen["text"], ['assistant-prompt\n{"claims":[{"text":"'])
         self.assertEqual(seen["slice"], (slice(None), slice(7, None)))
         self.assertEqual(seen["tokens"], "generated-tokens")
         self.assertEqual(seen["budget"], 112)

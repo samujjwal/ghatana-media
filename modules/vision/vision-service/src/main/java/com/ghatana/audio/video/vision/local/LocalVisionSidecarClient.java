@@ -81,7 +81,7 @@ public final class LocalVisionSidecarClient {
 
     public record AnalyzeResponse(Map<String, Object> results, int width, int height) { }
 
-    public static final String GROUNDED_CLAIMS_V1 = "grounded-claims-v1";
+    public static final String GROUNDED_CLAIMS_V2 = "grounded-claims-v2";
     public record AskResponse(String answer, int width, int height, String executionProfile, String generationContract) { }
 
     public record TranslateResponse(String translation, String executionProfile) { }
@@ -195,21 +195,21 @@ public final class LocalVisionSidecarClient {
         body.put("imageBase64", Base64.getEncoder().encodeToString(image));
         body.put("question", question);
         body.put("maxNewTokens", maxNewTokens);
-        if (groundedClaims) body.put("responseFormat", GROUNDED_CLAIMS_V1);
+        if (groundedClaims) body.put("responseFormat", GROUNDED_CLAIMS_V2);
         JsonNode response = post("/v1/ask", body);
         JsonNode answer = response.get("answer");
         if (answer == null || !answer.isString()) {
             throw new SidecarRejectedException(502, "MALFORMED_RESPONSE");
         }
         JsonNode contract = response.get("generationContract");
-        if (groundedClaims && (contract == null || !contract.isString() || !GROUNDED_CLAIMS_V1.equals(contract.asString()))) {
+        if (groundedClaims && (contract == null || !contract.isString() || !GROUNDED_CLAIMS_V2.equals(contract.asString()))) {
             throw new SidecarRejectedException(502, "MALFORMED_RESPONSE");
         }
         String profile = qwenProfile(response);
         if (groundedClaims && profile.isEmpty()) throw new SidecarRejectedException(502, "MALFORMED_RESPONSE");
         return new AskResponse(answer.asString(), response.path("imageSize").path("width").asInt(),
                 response.path("imageSize").path("height").asInt(), profile,
-                groundedClaims ? GROUNDED_CLAIMS_V1 : "");
+                groundedClaims ? GROUNDED_CLAIMS_V2 : "");
     }
 
     /** Text-only machine translation (no image); the sidecar admits only the pairs it names (en/es). */

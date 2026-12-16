@@ -76,11 +76,11 @@ final class MediaDevGroundedEvidence {
     record Prompt(String text, List<String> offeredIds, int omitted) { }
 
     static Prompt prompt(String question, List<Item> items) {
-        String head = "Use only the evidence. Return JSON only, up to 3 brief claims, one per relevant modality. "
-                + "Cover speech, frame and on-screen text when supported. Use at most 8 words per claim. Cite exact IDs: "
-                + "{\"claims\":[{\"text\":\"...\",\"evidence\":[\"T0\"]}]}. "
-                + "If unsupported return {\"claims\":[]}.\n"
-                + "Question: " + oneLine(question, 220) + "\nEvidence:\n";
+        String head = "Evidence IDs and observations:\n";
+        String tail = "\nQuestion: " + oneLine(question, 220) + "\n"
+                + "Write up to 3 brief claims, one per supported modality. Cite exact IDs from the evidence. "
+                + "Each claim has text and evidence, an array of IDs. Use at most 8 words per claim. "
+                + "If nothing supports the question, use empty text and an empty evidence array.";
         StringBuilder out = new StringBuilder(head);
         List<String> offered = new ArrayList<>();
         int omitted = 0;
@@ -96,14 +96,14 @@ final class MediaDevGroundedEvidence {
         for (Item item : ordered) if (!first.contains(item)) balanced.add(item);
         for (Item item : balanced) {
             String line = line(item);
-            if (out.length() + line.length() + 1 > PROMPT_BUDGET) {
+            if (out.length() + line.length() + 1 + tail.length() > PROMPT_BUDGET) {
                 omitted++;
                 continue;
             }
             out.append(line).append('\n');
             offered.add(item.id());
         }
-        return new Prompt(out.toString(), List.copyOf(offered), omitted);
+        return new Prompt(out.append(tail).toString(), List.copyOf(offered), omitted);
     }
 
     private static int priority(Kind kind) {
@@ -124,7 +124,8 @@ final class MediaDevGroundedEvidence {
             case FRAME_OBJECT -> "object";
             case FRAME_TEXT -> "on-screen text";
         };
-        return item.id() + " [" + time + "] " + label + ": " + oneLine(item.text(), 90);
+        return item.id() + " [" + time + "] " + label + ": "
+                + oneLine(item.text(), item.kind() == Kind.FRAME ? 180 : 90);
     }
 
     private static String seconds(long micros) {

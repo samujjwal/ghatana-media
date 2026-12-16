@@ -218,7 +218,7 @@ class MediaDevGroundedAnswerTest {
         items.add(new Item("F0", Kind.FRAME, 0, 0, frame, null, "a blue square", "vision"));
         var prompt = MediaDevGroundedEvidence.prompt("What is visible and spoken?", items);
         assertThat(prompt.offeredIds()).contains("T0", "D0", "F0");
-        assertThat(prompt.text()).contains("up to 3 brief claims", "Cite exact IDs");
+        assertThat(prompt.text()).contains("up to 3 brief claims", "Cite exact IDs", "empty evidence array");
         assertThat(prompt.text().length()).isLessThanOrEqualTo(MediaDevGroundedEvidence.PROMPT_BUDGET);
         assertThat(prompt.offeredIds().size() + prompt.omitted()).isEqualTo(items.size());
     }
