@@ -6,6 +6,23 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.*;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec.ChildOperationSpec;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.tools.testing.EventloopTestBase;
+import com.ghatana.toolruntime.DefaultToolExecutor;
+import com.ghatana.toolruntime.ToolExecutionMonitor;
+import com.ghatana.toolruntime.ToolPolicyDecision;
+import com.ghatana.toolruntime.ToolPolicyEvaluator;
+import com.ghatana.toolruntime.approval.ApprovalGateway;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.multimodal.engine.SourceGroundedCrossModalResultValidator;
+import io.activej.promise.Promise;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.time.Clock;
+import java.util.HexFormat;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import javax.crypto.KeyGenerator;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -13,6 +30,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -94,5 +112,78 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
         assertThat(call().status()).isEqualTo(ToolExecutionStatus.FAILED);
         assertThat(bridge().current(envelope, actor)).isFalse();
         verify(runtime, never()).submit(any(), any(), anyString(), anyString());
+    }
+
+    @Test void realToolsHostUsesDurableClaimAndRechecksFourthResult(@TempDir Path directory) throws Exception {
+        var sourceRef = MediaArtifactVersionReference.from(source).canonicalRef();
+        byte[] bytes = ("{\"resultDisposition\":\"UNKNOWN\",\"sourceRefs\":[\"" + sourceRef
+                + "\"],\"claims\":[],\"reasonRefs\":[\"reason.unresolved\"]}").getBytes(StandardCharsets.UTF_8);
+        String outputDigest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        String fingerprint = "c".repeat(64);
+        var output = new MediaArtifact("tenant", "owner", "result", "av1_result", "result.json", "application/json",
+                bytes.length, outputDigest, "result-ref", "INTERNAL", now, now.plusSeconds(300),
+                Map.of("parentJobId", "job", "requestFingerprint", fingerprint, "sourceRef", sourceRef,
+                        "requestedDimensions", List.of("speech", "vision"),
+                        "contentSchemaRef", SourceGroundedCrossModalResultValidator.CONTENT_SCHEMA_REF));
+        var pointer = Map.of("artifactType", SourceGroundedCrossModalResultValidator.ARTIFACT_TYPE,
+                "payload", Map.of("artifactId", "result", "versionId", "av1_result",
+                        "contentSchemaRef", SourceGroundedCrossModalResultValidator.CONTENT_SCHEMA_REF,
+                        "sourceRef", sourceRef));
+        var job = new ProcessingJob("job", MediaToolJobBridge.requestIdFor(envelope.invocationId()), "tenant", "owner",
+                "source", JobType.MULTIMODAL, "provider", JobStatus.COMPLETED, now, now, now,
+                Map.of("outputs", List.of(pointer), "outputVersionRefs",
+                        List.of(MediaArtifactVersionReference.from(output).canonicalRef())), "", 1,
+                source.version().value(), fingerprint, "media.operation.capability.media-multimodal-analyze-cross-modal", 1L);
+        when(runtime.artifact("tenant", "owner", "source")).thenReturn(Optional.of(source));
+        when(runtime.artifact("tenant", "owner", "result")).thenReturn(Optional.of(output));
+        when(runtime.job("tenant", "owner", "job")).thenReturn(Optional.of(job));
+        when(runtime.jobByRequestId(job.requestId(), actor)).thenReturn(Optional.of(job));
+        when(runtime.copyArtifactContent(eq("tenant"), eq("owner"), eq("result"), eq(output.version()),
+                any(java.io.OutputStream.class), eq((long) bytes.length))).thenAnswer(call -> {
+                    call.getArgument(4, java.io.OutputStream.class).write(bytes);
+                    return Optional.of(new ArtifactContentReadReceipt(output.version(), outputDigest, bytes.length));
+                });
+        when(authority.resolve(eq(actor), eq(source), any())).thenReturn(Optional.of(children()));
+        var allowed = new AtomicBoolean(true);
+        when(authority.current(eq(actor), eq(source), any(), eq(job))).thenAnswer(call -> allowed.get());
+        when(runtime.submit(any(), eq(actor), eq("workspace"), eq("test-bearer"))).thenReturn(job);
+        var approval = mock(ApprovalGateway.class);
+        var monitor = mock(ToolExecutionMonitor.class);
+        var policy = mock(ToolPolicyEvaluator.class);
+        when(monitor.record(any(), any(), any(), any(), anyLong(), anyBoolean())).thenReturn(Promise.complete());
+        when(policy.evaluateTyped(any(), any())).thenReturn(Promise.of(new ToolPolicyDecision.Allowed("tool.execution")));
+        when(approval.requiresApproval(any(), any(), any())).thenReturn(Promise.of(false));
+        var key = KeyGenerator.getInstance("AES").generateKey();
+        var jobs = new MediaToolJobBridge(new RuntimeMediaJobSubmissionPort(runtime), "dev").withMultimodal(bridge());
+        var context = new MediaJobSubmissionContext("workspace", "test-bearer");
+        // Recompose Tools and the durable ledger between calls so the Media replay fence is exercised
+        // independently of the Tools runtime's own in-process duplicate suppression.
+        for (int invocation = 0; invocation < 3; invocation++) {
+            if (invocation == 2) allowed.set(false);
+            var ledger = new FileInvocationLedger(directory.resolve("claims"), key, Duration.ofMinutes(5), Clock.systemUTC());
+            if (invocation > 0) {
+                assertThat(ledger.find(envelope.invocationId())).as("durable claim before replay").isPresent();
+                assertThat(ledger.find(envelope.invocationId()).orElseThrow().outcome())
+                        .as("durable outcome before replay").isEqualTo(MediaToolExecutionBinder.LogicalOutcome.SUCCESS);
+                assertThat(bridge().current(envelope, actor)).as("current authority before replay").isEqualTo(invocation != 2);
+            }
+            try (var tools = new DefaultToolExecutor(approval, monitor, policy, null, new SimpleMeterRegistry())) {
+                var binder = new MediaToolExecutionBinder(ledger, jobs.readback(), (principal, identity) -> actor.equals(principal),
+                        null, jobs.replayRevalidator());
+                var host = new MediaAgentToolHost(tools, binder, jobs, MediaAgentToolHostTest.contracts());
+                var response = runPromise(() -> host.execute(envelope, actor, context));
+                assertThat(response.status())
+                        .as("host invocation %s", invocation)
+                        .isEqualTo(invocation == 2 ? ToolExecutionStatus.DENIED : ToolExecutionStatus.SUCCESS);
+                if (invocation == 1) {
+                    assertThat(response.sideEffectSummary()).containsKey("mediaReplayObservation");
+                    assertThat(response.sideEffectSummary().get("mediaReplayObservation"))
+                            .isEqualTo(Map.of("originalCompletedAt", ledger.find(envelope.invocationId())
+                                            .orElseThrow().result().completedAt().toString(),
+                                    "observedAt", response.completedAt().toString()));
+                }
+            }
+        }
+        verify(runtime, times(1)).submit(any(), eq(actor), eq("workspace"), eq("test-bearer"));
     }
 }

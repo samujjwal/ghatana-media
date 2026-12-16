@@ -99,7 +99,7 @@ public final class MediaToolMultimodalBridge {
             if (current.status() != JobStatus.COMPLETED) return MediaToolJobBridge.observed(envelope, current, start);
             var sourceRef = MediaArtifactVersionReference.from(source.orElseThrow());
             var dims = Set.copyOf(mapped.binding().getAnalysisRequest().getDimensionsList());
-            var result = results.completed(envelope, actor, current.jobId(), current.requestFingerprint(), sourceRef, dims);
+            var result = results.completed(envelope, actor, current.jobId(), fingerprintRef(current.requestFingerprint()), sourceRef, dims);
             if (result.isEmpty() || !authority.current(actor, source.orElseThrow(), mapped.binding(), current)) {
                 return ToolExecutionResult.outcomeUnknown(envelope.invocationId(), current.jobId(), null,
                         envelope.invocationId(), "MULTIMODAL_RESULT_UNAVAILABLE", Instant.now(),
@@ -121,7 +121,7 @@ public final class MediaToolMultimodalBridge {
             return job.jobType() == JobType.MULTIMODAL && job.status() == JobStatus.COMPLETED
                     && source.artifactId().equals(job.artifactId()) && source.version().value().equals(job.expectedArtifactVersion())
                     && authority.current(actor, source, mapped.binding(), job)
-                    && results.completed(envelope, actor, job.jobId(), job.requestFingerprint(),
+                    && results.completed(envelope, actor, job.jobId(), fingerprintRef(job.requestFingerprint()),
                             MediaArtifactVersionReference.from(source), dimensions).isPresent();
         } catch (RuntimeException unavailable) {
             return false;
@@ -137,6 +137,10 @@ public final class MediaToolMultimodalBridge {
                 && request.jobType() == job.jobType()
                 && Objects.equals(request.canonicalTargetOperationRef(), job.canonicalTargetOperationRef())
                 && Objects.equals(request.canonicalTargetOperationVersion(), job.canonicalTargetOperationVersion());
+    }
+
+    private static String fingerprintRef(String value) {
+        return value.matches("[a-f0-9]{64}") ? "sha256:" + value : value;
     }
 
     private static ToolExecutionResult unavailable(ToolExecutionEnvelope envelope, Instant start) {

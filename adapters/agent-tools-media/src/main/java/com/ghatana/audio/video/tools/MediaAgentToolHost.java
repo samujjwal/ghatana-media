@@ -169,8 +169,22 @@ public final class MediaAgentToolHost {
         if (!context.authenticated.tenantId().equals(envelope.tenantId())) {
             return failure(envelope, MediaToolJobBridge.PRINCIPAL_TENANT_MISMATCH);
         }
+        Instant started = Instant.now();
         return handler.handleWithSubmissionContext(
-                context.envelope, context.contract, context.authenticated, context.submission);
+                context.envelope, context.contract, context.authenticated, context.submission).map(result -> {
+                    // A durable replay retains the original result in the ledger. Tools validates
+                    // completion against this invocation's start, so report the time at which
+                    // this host observed the replay while preserving its exact outcome and output.
+                    if (result == null || !result.completedAt().isBefore(started)) return result;
+                    Instant observed = Instant.now();
+                    var summary = new java.util.LinkedHashMap<>(result.sideEffectSummary());
+                    summary.put("mediaReplayObservation", Map.of(
+                            "originalCompletedAt", result.completedAt().toString(), "observedAt", observed.toString()));
+                    return new ToolExecutionResult(result.invocationId(), result.status(), result.output(),
+                            result.policyDecision(), result.approvalDecision(), summary,
+                            result.errorMessage(), result.correlationId(), observed, Duration.between(started, observed),
+                            result.failure(), result.operationId(), result.attemptId());
+                });
     }
 
     private static Map<String, ToolContract> contracts(Map<String, ToolContract> supplied) {

@@ -267,7 +267,7 @@ final class MediaAgentToolHostTest extends EventloopTestBase {
     }
 
     @Test
-    void duplicateInvocationWithStaleToolsCachedResultStaysUnknownWithoutResubmitting() {
+    void duplicateInvocationReobservesDurableFailureWithoutResubmitting() {
         lenient().when(monitor.record(any(), any(), any(), any(), anyLong(), anyBoolean()))
                 .thenReturn(Promise.complete());
         lenient().when(policyEngine.evaluateTyped(any(), any()))
@@ -298,7 +298,9 @@ final class MediaAgentToolHostTest extends EventloopTestBase {
             var duplicate = runPromise(() -> host.execute(envelope, principal, submission));
 
             assertThat(first.status()).isEqualTo(ToolExecutionStatus.FAILED);
-            assertThat(duplicate.status()).isEqualTo(ToolExecutionStatus.OUTCOME_UNKNOWN);
+            assertThat(duplicate.status()).isEqualTo(ToolExecutionStatus.FAILED);
+            assertThat(duplicate.failure().code()).isEqualTo(first.failure().code());
+            assertThat(duplicate.sideEffectSummary()).containsKey("mediaReplayObservation");
             assertThat(port.requests).hasSize(1);
             assertThat(ledger.find(envelope.invocationId())).hasValueSatisfying(action -> {
                 assertThat(action.outcome()).isEqualTo(MediaToolExecutionBinder.LogicalOutcome.FAILED);
