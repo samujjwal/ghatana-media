@@ -819,6 +819,7 @@ class MediaDevProviderOutageLiveIT {
         try (BufferedReader output = new BufferedReader(new InputStreamReader(browser.getInputStream(), StandardCharsets.UTF_8));
                 BufferedWriter input = new BufferedWriter(new OutputStreamWriter(browser.getOutputStream(), StandardCharsets.UTF_8))) {
             JsonNode connected = readBrowserEvent(browser, output, "connected", 240);
+            Instant browserConnected = Instant.parse(connected.path("checkedAt").asString());
             // The page shows what the host's own catalog says.
             JsonNode catalog = get(port, tenant, token(principal), CATALOG, 200);
             for (JsonNode provider : catalog.path("providers")) {
@@ -836,6 +837,8 @@ class MediaDevProviderOutageLiveIT {
             input.write("outage kokoro\n");
             input.flush();
             JsonNode outage = readBrowserEvent(browser, output, "outage-observed", 150);
+            Instant browserOutage = Instant.parse(outage.path("checkedAt").asString());
+            assertThat(browserOutage).isAfter(browserConnected);
             assertThat(outage.path("state").asString()).isEqualTo("UNAVAILABLE");
             assertThat(outage.path("text").asString()).contains("WORKER_NOT_RUNNING");
             JsonNode unavailableVoice = awaitProvider(principal, "kokoro", "UNAVAILABLE", Duration.ofSeconds(30));
@@ -858,7 +861,8 @@ class MediaDevProviderOutageLiveIT {
             assertThat(synthesis).as("the worker restarts on the next synthesis").isNotNull();
             input.write("recovered\n");
             input.flush();
-            readBrowserEvent(browser, output, "recovery-observed", 150);
+            JsonNode recovery = readBrowserEvent(browser, output, "recovery-observed", 150);
+            assertThat(Instant.parse(recovery.path("checkedAt").asString())).isAfter(browserOutage);
             JsonNode recoveredVoice = awaitProvider(principal, "kokoro", "READY", Duration.ofSeconds(30));
             assertThat(Instant.parse(recoveredVoice.path("lastCheckedAt").asString())).isAfter(outageCheck);
             assertThat(recoveredVoice.path("digests")).isEqualTo(readyVoice.path("digests"));

@@ -8,6 +8,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
+import { assertProviderCatalogPresentation } from "./provider-catalog-presentation.mjs";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
@@ -141,7 +142,9 @@ try {
   assert.notEqual(focusRing, "none", "the refresh button must show a focus indicator");
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.id?.endsWith("-live")), true, "Tab reaches the live refresh checkbox");
-  emit({ event: "connected", states: Object.fromEntries(Object.entries(initial).map(([id, row]) => [id, row.state])) });
+  const initialCatalog = await assertProviderCatalogPresentation(page);
+  emit({ event: "connected", checkedAt: initialCatalog.checkedAt,
+    states: Object.fromEntries(initialCatalog.providers.map(({ providerId, state }) => [providerId, state])) });
 
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const lines = input[Symbol.asyncIterator]();
@@ -183,18 +186,23 @@ try {
   await page.locator(`#provider-table tr[data-provider-id="${target}"][data-state="UNAVAILABLE"]`).waitFor({ timeout: 90_000 });
   const outageRow = (await rowStates())[target];
   const details = page.locator(`details[data-provider-id="${target}"]`);
-  assert.equal(await details.locator("dd").nth(1).textContent(), "No",
+  assert.equal(await details.evaluate((element) => [...element.querySelectorAll("dt")]
+    .find((term) => term.textContent === "Production eligible")?.nextElementSibling?.textContent), "No",
     "a DEV catalog flag cannot assert production eligibility even when the provider is unavailable");
   await page.unroute(catalogPath, misleadingDevFlag);
   assert.ok(apiRequests.length > apiBefore, "the state change arrived through live refresh requests, not a reload");
   assert.equal(await page.getByTestId("provider-announcement").textContent().then((t) => t.includes(`changed from READY to UNAVAILABLE`)), true,
     "the change is announced in the polite live region");
-  emit({ event: "outage-observed", provider: target, state: outageRow.state, text: outageRow.text });
+  const outageCatalog = await assertProviderCatalogPresentation(page);
+  assert.equal(outageCatalog.providers.find(({ providerId }) => providerId === target)?.state, "UNAVAILABLE");
+  emit({ event: "outage-observed", provider: target, state: outageRow.state, text: outageRow.text, checkedAt: outageCatalog.checkedAt });
 
   // ---- recovery is shown too, and never as READY before the host says READY ----
   await nextCommand("recovered");
   await page.locator(`#provider-table tr[data-provider-id="${target}"][data-state="READY"]`).waitFor({ timeout: 90_000 });
-  emit({ event: "recovery-observed", provider: target });
+  const recoveryCatalog = await assertProviderCatalogPresentation(page);
+  assert.equal(recoveryCatalog.providers.find(({ providerId }) => providerId === target)?.state, "READY");
+  emit({ event: "recovery-observed", provider: target, checkedAt: recoveryCatalog.checkedAt });
 
   // ---- live refresh can be turned off: no further requests ----
   await page.getByLabel("Live refresh").uncheck();
