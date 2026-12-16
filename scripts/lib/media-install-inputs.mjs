@@ -13,7 +13,7 @@ const inputs = [
   'providers/security-scanner/src', 'providers/security-scanner/package.json',
   'providers/security-scanner/package-lock.json', 'providers/security-scanner/tsconfig.json',
   'providers/security-scanner/tsconfig.build.json', 'scripts/package-media-install-set.mjs',
-  'scripts/lib/media-install-inputs.mjs', 'scripts/lib/media-install-set.mjs',
+  'scripts/lib/media-install-inputs.mjs', 'scripts/lib/media-install-set.mjs', 'scripts/lib/media-di-artifact-reuse.mjs',
   '../ghatana-shared/build-logic/settings.gradle.kts', '../ghatana-shared/build-logic/settings-gradle.lockfile',
   '../ghatana-shared/build-logic/conventions/src', '../ghatana-shared/build-logic/conventions/build.gradle.kts',
   '../ghatana-shared/build-logic/conventions/gradle.lockfile', '../ghatana-shared/gradle/libs.versions.toml',

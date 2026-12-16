@@ -4,6 +4,7 @@
  * Kernel's install set) and verify it source-free.
  *
  *   node scripts/package-media-install-set.mjs --out <empty dir>
+ *   node scripts/package-media-install-set.mjs --out <empty dir> --reuse-di-from <verified install set>
  *
  * Output: a Maven repository layout (usable as Kernel's GHATANA_MEDIA_STAGING_REPO), including the
  * generated gRPC API and consumer-side runtime contracts; `npm/*.tgz` for the scanner provider,
@@ -15,6 +16,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { installInputs } from './lib/media-install-inputs.mjs';
+import { reuseDocumentIntelligence } from './lib/media-di-artifact-reuse.mjs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,6 +36,10 @@ const args = process.argv.slice(2);
 const out = args[args.indexOf('--out') + 1];
 if (!out || args.indexOf('--out') < 0) { console.error('usage: package-media-install-set.mjs --out <empty dir>'); process.exit(2); }
 const OUT = path.resolve(out);
+const reuseIndex = args.indexOf('--reuse-di-from');
+if (reuseIndex >= 0 && (!args[reuseIndex + 1] || args[reuseIndex + 1].startsWith('--'))) {
+  throw new Error('--reuse-di-from requires an install-set directory');
+}
 if (existsSync(OUT) && readdirSync(OUT).length) { console.error(`--out ${OUT} must be empty`); process.exit(2); }
 mkdirSync(OUT, { recursive: true });
 
@@ -93,16 +99,24 @@ const rcCoord = place('com.ghatana.media', 'runtime-contracts', [
   [path.join(rc, 'publications/mavenJava/module.json'), '.module'],
 ]);
 
-// 2. Document Intelligence Java client (standalone build; focused tests run first).
+// 2. Document Intelligence Java client. Reuse only an intact previously verified
+// artifact set with the exact same source fingerprint. Otherwise run its normal build/tests.
 const di = clientPath;
-run(path.join(ROOT, 'gradlew'), [...SERIAL_GRADLE_ARGS, '-q', 'test', 'jar', 'sourcesJar', 'generatePomFileForClientPublication', 'generateMetadataFileForClientPublication'], di);
 const dib = path.join(di, 'build');
-const diCoord = place('dev.ghatana.documentintelligence', 'document-intelligence-java-client', [
-  [path.join(dib, `libs/document-intelligence-java-client-${VERSION}.jar`), '.jar'],
-  [path.join(dib, `libs/document-intelligence-java-client-${VERSION}-sources.jar`), '-sources.jar'],
-  [path.join(dib, 'publications/client/pom-default.xml'), '.pom'],
-  [path.join(dib, 'publications/client/module.json'), '.module'],
-]);
+const reusedDi = reuseIndex >= 0 && reuseDocumentIntelligence(path.resolve(args[reuseIndex + 1]), OUT, clientSourceFingerprint);
+let diCoord;
+if (reusedDi) {
+  console.log('Reusing verified unchanged Document Intelligence client artifacts');
+  diCoord = { groupId: 'dev.ghatana.documentintelligence', artifactId: 'document-intelligence-java-client', version: VERSION };
+} else {
+  run(path.join(ROOT, 'gradlew'), [...SERIAL_GRADLE_ARGS, '-q', 'test', 'jar', 'sourcesJar', 'generatePomFileForClientPublication', 'generateMetadataFileForClientPublication'], di);
+  diCoord = place('dev.ghatana.documentintelligence', 'document-intelligence-java-client', [
+    [path.join(dib, `libs/document-intelligence-java-client-${VERSION}.jar`), '.jar'],
+    [path.join(dib, `libs/document-intelligence-java-client-${VERSION}-sources.jar`), '-sources.jar'],
+    [path.join(dib, 'publications/client/pom-default.xml'), '.pom'],
+    [path.join(dib, 'publications/client/module.json'), '.module'],
+  ]);
+}
 
 // 3. Canonical generated gRPC client/message API (consumer source is a separate build).
 const grpcApi = path.join(ROOT, 'api/grpc-api/build');
