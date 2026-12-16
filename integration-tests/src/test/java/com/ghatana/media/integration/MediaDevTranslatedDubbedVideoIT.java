@@ -34,7 +34,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.ghatana.media.integration.MediaDevLiveFixtures.*;
 import static com.ghatana.media.integration.MediaDevVoiceJourneySupport.Decoded;
@@ -516,32 +515,27 @@ class MediaDevTranslatedDubbedVideoIT {
             // ---- the Kokoro worker killed mid-dub: UNKNOWN, nothing registered; the retry registers exactly once ----
             int beforeWorker = live.rows("dubSchema");
             Map<String, Object> workerDub = dubBody("dub-worker-" + live.run, revisedId, revisedVersion, null, "ALLOW_SPILL");
-            AtomicBoolean stop = new AtomicBoolean();
-            AtomicBoolean killedAny = new AtomicBoolean();
-            Thread killer = new Thread(() -> {
-                while (!stop.get()) {
-                    for (ProcessHandle worker : live.workers()) {
-                        worker.destroyForcibly();
-                        killedAny.set(true);
-                    }
-                    try { Thread.sleep(150); } catch (InterruptedException interrupted) { return; }
-                }
-            }, "j16-kokoro-killer");
-            killer.setDaemon(true);
+            List<ProcessHandle> workers = live.workers();
+            assertThat(workers).as("the exact previously used Kokoro worker").hasSize(1);
+            ProcessHandle worker = workers.getFirst();
             HttpResponse<String> unknownDub;
-            CompletableFuture<HttpResponse<String>> inFlight = CompletableFuture.supplyAsync(() -> {
-                try { return live.owner("POST", "/dev/v1/dubs", workerDub); }
-                catch (Exception failure) { throw new IllegalStateException(failure); }
-            });
-            Thread.sleep(700);
-            killer.start();
+            boolean killed = false;
+            MediaDevJ16WorkerFault.signal(worker, "STOP");
             try {
+                MediaDevJ16WorkerFault.awaitStopped(worker);
+                CompletableFuture<HttpResponse<String>> inFlight = CompletableFuture.supplyAsync(() -> {
+                    try { return live.owner("POST", "/dev/v1/dubs", workerDub); }
+                    catch (Exception failure) { throw new IllegalStateException(failure); }
+                });
+                MediaDevJ16WorkerFault.awaitQueuedRequest(worker, inFlight, Duration.ofSeconds(30));
+                assertThat(live.requestInProgress("dub-worker-" + live.run)).as("durable dub claim before worker loss")
+                        .isTrue();
+                killed = worker.destroyForcibly();
+                assertThat(killed).as("the held worker was killed after dispatch").isTrue();
                 unknownDub = inFlight.get(150, TimeUnit.SECONDS);
             } finally {
-                stop.set(true);
-                killer.join(5_000);
+                if (!killed && worker.isAlive()) MediaDevJ16WorkerFault.signal(worker, "CONT");
             }
-            assertThat(killedAny.get()).as("a real Kokoro worker process was killed mid-dub").isTrue();
             assertThat(unknownDub.statusCode()).as(unknownDub.body()).isEqualTo(503);
             assertThat(unknownDub.body()).contains("DUB_OUTCOME_UNKNOWN").contains("\"retrySafe\":true").doesNotContain("\"outputs\"");
             assertThat(live.rows("dubSchema")).as("UNKNOWN registered nothing").isEqualTo(beforeWorker);
@@ -927,6 +921,22 @@ class MediaDevTranslatedDubbedVideoIT {
                 try (var row = statement.executeQuery()) {
                     row.next();
                     return row.getInt(1);
+                }
+            }
+        }
+
+        boolean requestInProgress(String requestId) throws Exception {
+            try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var statement = connection.prepareStatement("""
+                         SELECT state, outputs_json FROM media_dev_request_ledger
+                         WHERE tenant_id=? AND principal_id=? AND lane='dub.create' AND request_id=?
+                         """)) {
+                statement.setString(1, tenant);
+                statement.setString(2, owner);
+                statement.setString(3, requestId);
+                try (var row = statement.executeQuery()) {
+                    return row.next() && "IN_PROGRESS".equals(row.getString("state"))
+                            && "[]".equals(row.getString("outputs_json")) && !row.next();
                 }
             }
         }
