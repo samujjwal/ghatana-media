@@ -26,6 +26,27 @@ try {
   assert.equal(owner.clientId, client);
   assert.equal(owner.issuer, issuer);
   assert.equal(owner.tenant, 'media-local');
+  function refreshManagedClipPolicy() {
+    if (!clipMode || env.MEDIA_J23_MANAGED_POLICY !== '1') return;
+    step = 'refresh exact clip policy';
+    try {
+      execFileSync('python3', [fileURLToPath(new URL('../../../deploy/local-dev/prepare_j23_clip.py', import.meta.url)),
+        '--state-dir', env.MEDIA_LOCAL_DEV_HOME, '--owner-username', env.MEDIA_J23_OWNER_USERNAME, '--refresh', '--restart'],
+      { timeout: 420000 });
+    } catch (error) {
+      const detail = String(error.stderr ?? '').match(/J-23 clip preparation failed: [^\r\n]+/u)?.[0];
+      throw new Error(detail ?? 'J-23 policy refresh or managed restart failed');
+    }
+    const binding = JSON.parse(readFileSync(join(env.MEDIA_LOCAL_DEV_HOME, 'j23-clip-binding.json'), 'utf8'));
+    for (const [field, key] of Object.entries({ project: 'PROJECT_ID', timeline: 'TIMELINE_ID', track: 'TRACK_ID',
+      source: 'SOURCE_ID', version: 'SOURCE_VERSION', sha256: 'SOURCE_SHA256' })) {
+      assert.equal(binding[field], env['MEDIA_J23_CLIP_' + key]);
+    }
+    env.MEDIA_J23_CLIP_HEAD_REVISION = binding.head;
+  }
+  // A previous successful run may have advanced the dedicated project past
+  // the last policy-bound head. Resolve its current head before opening it.
+  refreshManagedClipPolicy();
   const workspace = env.MEDIA_J23_WORKSPACE;
   let token = await signIn(owner);
   async function call(path, method = 'GET', body) {
@@ -271,14 +292,7 @@ try {
   if (clipMode) {
     async function refreshClipPolicy() {
       if (env.MEDIA_J23_MANAGED_POLICY !== '1') return;
-      step = 'refresh exact clip policy';
-      try {
-        execFileSync('python3', [fileURLToPath(new URL('../../../deploy/local-dev/prepare_j23_clip.py', import.meta.url)), '--state-dir', env.MEDIA_LOCAL_DEV_HOME,
-          '--owner-username', env.MEDIA_J23_OWNER_USERNAME, '--refresh', '--restart'], { timeout: 420000 });
-      } catch (error) {
-        const detail = String(error.stderr ?? '').match(/J-23 clip preparation failed: [^\r\n]+/u)?.[0];
-        throw new Error(detail ?? 'J-23 policy refresh or managed restart failed');
-      }
+      refreshManagedClipPolicy();
       token = await signIn(owner);
       await call('/api/v1/workspace-context', 'PUT', { workspaceId: workspace });
       await connect();
