@@ -12,7 +12,7 @@ import {
   type CameraHostPermissionPort,
   type CameraTrackSourceMetadata,
 } from "./camera-capture-adapter.js";
-import type { CaptureRequest } from "./capture-adapters.js";
+import type { CaptureAdapterEligibility, CaptureRequest } from "./capture-adapters.js";
 
 /** Host-retained authority for the exact browser media timeline and its origin. */
 export interface BrowserCameraPresentationClock {
@@ -42,6 +42,8 @@ export interface BrowserCameraHostOptions {
 
 /** Options for the supported browser-to-capture-client wiring. */
 export interface BrowserCameraCaptureAdapterOptions extends BrowserCameraHostOptions {
+  /** Recheck host capture eligibility before opening or switching and around each read. */
+  readonly eligibility?: CaptureAdapterEligibility;
   /** Trusted Media consent authority; browser permission does not replace it. */
   readonly consent: CameraConsentPort;
   /** Host epoch clock; browser JPEG frames do not declare a qualified source clock. */
@@ -502,11 +504,12 @@ export function createBrowserCameraCaptureHost(options: BrowserCameraCaptureAdap
     || typeof options.frameClock?.readPtsNanos !== "function") {
     throw new TypeError("trusted camera consent and host frame-clock ports are required");
   }
-  const { consent, frameClock, maxConsentAgeMillis, maxFrames, maxSessionMillis, ...hostOptions } = options;
+  const { consent, eligibility, frameClock, maxConsentAgeMillis, maxFrames, maxSessionMillis, ...hostOptions } = options;
   const mediaDevices = createBrowserCameraMediaDevicePort(hostOptions);
   return {
     adapter: new CameraCaptureAdapter({
       mediaDevices,
+      eligibility,
       consent,
       frameClock,
       maxConsentAgeMillis,

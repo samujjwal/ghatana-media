@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { captureWithAdmission, type CaptureRequest } from "./capture-adapters.js";
+import { captureWithAdmission, type CaptureAdapterEligibility, type CaptureRequest } from "./capture-adapters.js";
 import {
   CameraCaptureAdapter,
   CameraCaptureError,
@@ -86,6 +86,7 @@ function sourceMetadataFor(candidate: CaptureRequest,
 }
 
 function harness(options: {
+  eligibility?: CaptureAdapterEligibility;
   decide?: (candidate: CaptureRequest, at: number) =>
     CameraPermissionDecision | Promise<CameraPermissionDecision>;
   tracks?: FakeTrack[];
@@ -131,7 +132,7 @@ function harness(options: {
       return track;
     },
   };
-  const adapter = new CameraCaptureAdapter({ mediaDevices: options.mediaDevices ?? fakeMediaDevices, consent, frameClock: clock,
+  const adapter = new CameraCaptureAdapter({ eligibility: options.eligibility, mediaDevices: options.mediaDevices ?? fakeMediaDevices, consent, frameClock: clock,
     maxFrameBytes: 64, maxFrames: options.maxFrames ?? 10, maxSessionMillis: 10_000 });
   return {
     adapter,
@@ -212,6 +213,44 @@ async function expectCode(operation: Promise<unknown>, code: string): Promise<vo
 }
 
 describe("CameraCaptureAdapter", () => {
+  it("accepts a decision observed during the asynchronous check and current on receipt", async () => {
+    let time = now;
+    const h = harness({ clockNow: () => time, decide: async candidate => {
+      await Promise.resolve();
+      return permissionFor(candidate, { checkedAtEpochMillis: ++time });
+    } });
+    const frame = await h.adapter.capture(request);
+    expect(frame.capturedAtEpochMillis).toBe(time);
+  });
+
+  it("binds live frames to the post-read decision and refuses a switch to an unadmitted device", async () => {
+    let decision = 0;
+    const h = harness({
+      eligibility: { check: candidate => candidate.sourceIdentity === request.sourceIdentity ? "ADMITTED" : "NOT_ADMITTED" },
+      decide: candidate => permissionFor(candidate, { decisionRef: `consent-read:v${++decision}` }),
+    });
+    const session = await h.adapter.openSession(request);
+    const beforeRead = decision;
+    const frame = await session.nextFrame();
+    expect(decision).toBeGreaterThan(beforeRead);
+    expect(frame.cameraMetadata.permissionDecisionRef).toBe(`consent-read:v${decision}`);
+    await expectCode(session.switchDevice({ ...request, sourceIdentity: "camera:device-2",
+      sourceVersionRef: "camera-device-2@v1" }), "PERMISSION_DENIED");
+    expect(h.opens).toEqual([request]);
+    expect(h.tracks[0].stopCalls).toBe(1);
+    await session.close();
+  });
+
+  it("drops the live frame when host admission disappears during the read", async () => {
+    let eligible = true;
+    const track = frameTrack([]);
+    track.nextFrame = async () => { eligible = false; return new Uint8Array([42]); };
+    const h = harness({ tracks: [track], eligibility: { check: () => eligible ? "ADMITTED" : "UNAVAILABLE" } });
+    const session = await h.adapter.openSession(request);
+    await expectCode(session.nextFrame(), "PERMISSION_UNKNOWN");
+    expect(track.stopCalls).toBe(1);
+  });
+
   it("serializes overlapping session opens and stops the prior camera before exposing the next", async () => {
     const firstTrack = frameTrack([new Uint8Array([1])]);
     const secondTrack = frameTrack([new Uint8Array([2])]);
@@ -387,13 +426,13 @@ describe("CameraCaptureAdapter", () => {
 
   it("closes capture when the trusted epoch clock becomes invalid or moves backward", async () => {
     for (const badTime of [Number.NaN, now - 100]) {
-      let reads = 0;
+      let currentTime = now;
       const h = harness({
-        clockNow: () => reads++ === 9 ? badTime : now,
+        clockNow: () => currentTime,
         decide: (candidate) => permissionFor(candidate, { checkedAtEpochMillis: now - 1_000 }),
       });
       const session = await h.adapter.openSession(request);
-
+      currentTime = badTime;
       await expectCode(session.nextFrame(), "PERMISSION_STALE");
       expect(h.tracks[0]?.stopCalls).toBe(1);
     }

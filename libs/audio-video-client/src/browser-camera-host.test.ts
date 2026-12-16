@@ -168,7 +168,13 @@ describe("concrete browser camera host", () => {
       subscribe: () => () => undefined,
     };
     let epoch = 0;
+    const checks: CaptureRequest[] = [];
+    const eligibility = { check: (candidate: CaptureRequest) => {
+      checks.push(candidate);
+      return "ADMITTED" as const;
+    } };
     const adapter = createBrowserCameraCaptureAdapter({
+      eligibility,
       sourceVersionRef: (deviceId) => deviceId === "device-A" ? "device-A@rev-4" : undefined,
       consent,
       frameClock: { nowEpochMillis: () => now, beginEpoch: () => `host-epoch-${++epoch}`, readPtsNanos: () => BigInt(epoch) },
@@ -184,7 +190,10 @@ describe("concrete browser camera host", () => {
       } as never,
     });
     const routed = routedCaptureAdapter({ CAMERA: adapter });
-    const frame = await captureWithAdmission({ check: () => "ADMITTED" }, routed, request);
+    const frame = await captureWithAdmission(eligibility, routed, request);
+    expect(checks.length).toBeGreaterThanOrEqual(5);
+    expect(checks.every(candidate => candidate.sourceIdentity === request.sourceIdentity
+      && candidate.sourceVersionRef === request.sourceVersionRef)).toBe(true);
 
     expect(frame.bytes).toEqual(new Uint8Array([8, 9, 10]));
     expect(frame.sourceIdentity).toBe(request.sourceIdentity);

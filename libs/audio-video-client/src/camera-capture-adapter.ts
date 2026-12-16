@@ -14,6 +14,7 @@ import {
   type CameraDiscontinuity,
   type CameraSignal,
   type CameraSourcePresentationTime,
+  type CaptureAdapterEligibility,
   type CaptureRequest,
   type CapturedFrame,
   type CaptureSourceAdapter,
@@ -328,6 +329,8 @@ export interface CameraFrameClockPort {
 }
 
 export interface CameraCaptureAdapterOptions {
+  /** Additional host admission gate for live sessions, including switches and each frame. */
+  readonly eligibility?: CaptureAdapterEligibility;
   readonly mediaDevices: CameraMediaDevicePort;
   readonly consent: CameraConsentPort;
   readonly frameClock: CameraFrameClockPort;
@@ -523,7 +526,12 @@ export class CameraCaptureAdapter implements CaptureSourceAdapter {
       || typeof options.frameClock?.readPtsNanos !== "function") {
       throw new TypeError("media-device, consent and frame-clock ports are required");
     }
-    this.options = options;
+    const eligibility = options.eligibility;
+    if (eligibility !== undefined && typeof eligibility?.check !== "function") {
+      throw new TypeError("camera eligibility must expose an admission check");
+    }
+    this.options = Object.freeze({ ...options, eligibility: eligibility === undefined ? undefined
+      : Object.freeze({ check: eligibility.check.bind(eligibility) }) });
     this.maxConsentAgeMillis = options.maxConsentAgeMillis ?? DEFAULT_CONSENT_AGE_MILLIS;
     if (!Number.isSafeInteger(this.maxConsentAgeMillis) || this.maxConsentAgeMillis < 1
       || this.maxConsentAgeMillis > MAX_CONSENT_AGE_MILLIS) {
@@ -764,8 +772,9 @@ export class CameraCaptureSession {
     };
     // Re-read exact permission after the await. A revoked/stale decision still
     // rejects before this detached frame can be returned to the caller.
+    let frameDecision: CameraPermissionDecision;
     try {
-      await this.assertFreshPermission(this.request);
+      frameDecision = await this.assertFreshPermission(this.request);
     } catch (error) {
       if (this.revoked) {
         return this.closePreservingFailure(this.permissionFailure ?? abortError());
@@ -820,6 +829,7 @@ export class CameraCaptureSession {
     this.bytes += detached.byteLength;
     const cameraMetadata = Object.freeze({
       ...this.sourceMetadata!,
+      permissionDecisionRef: frameDecision.decisionRef,
       captureEpochRef: this.epochRef,
       captureClockRef: this.request.frameClockRef,
       hostCapturePtsNanos: ptsNanos.toString(),
@@ -964,7 +974,7 @@ export class CameraCaptureSession {
       try { await this.stopCurrentSource(); } catch { /* retain the primary open/permission failure */ }
       if (this.permissionFailure) throw this.permissionFailure;
       if (this.revoked) throw abortError();
-      if (this.switching) throw fail("DEVICE_SWITCHED", "camera device open was cancelled during device switch");
+      if (this.switching && !switching) throw fail("DEVICE_SWITCHED", "camera device open was cancelled during device switch");
       if (this.closed) throw fail("SESSION_CLOSED", "camera session was closed while opening the device");
       if (error instanceof CameraCaptureError) throw error;
       throw fail("DEVICE_UNAVAILABLE", switching
@@ -979,12 +989,18 @@ export class CameraCaptureSession {
     let decision: CameraPermissionDecision;
     try {
       const pending = this.options.consent.checkFresh(request, now);
-      decision = signal === undefined ? await pending : await awaitOrAbort(pending, signal);
+      const observed = signal === undefined ? await pending : await awaitOrAbort(pending, signal);
+      // Never let the host relabel a checked decision while the frame is being finalized.
+      decision = Object.freeze({ ...observed,
+        ...(observed.allowedSignals && { allowedSignals: Object.freeze([...observed.allowedSignals]) }),
+        ...(observed.selectedSignals && { selectedSignals: Object.freeze([...observed.selectedSignals]) }),
+      });
     } catch (error) {
       if (error instanceof CameraCaptureError) throw error;
       throw fail("PERMISSION_MISSING", "fresh camera permission evidence is unavailable");
     }
-    this.validateDecision(request, decision, now);
+    // The authority may have observed the request after the initiating clock tick.
+    this.validateDecision(request, decision, this.readTrustedEpochMillis());
     return decision;
   }
 
@@ -999,6 +1015,16 @@ export class CameraCaptureSession {
     }
     if (decision.disposition !== "GRANTED") {
       throw fail("PERMISSION_DENIED", "current camera permission does not authorize capture");
+    }
+    const eligibility = this.options.eligibility;
+    if (eligibility !== undefined) {
+      let admission;
+      try { admission = eligibility.check(request); }
+      catch { throw fail("PERMISSION_UNKNOWN", "camera source admission unavailable"); }
+      if (admission !== "ADMITTED") {
+        throw fail(admission === "NOT_ADMITTED" ? "PERMISSION_DENIED" : "PERMISSION_UNKNOWN",
+          "camera source is not admitted");
+      }
     }
     return decision;
   }
