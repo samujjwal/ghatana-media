@@ -362,7 +362,8 @@ export function createBrowserCameraMediaDevicePort(
       } catch (error) { stopWithListenerCleanup(); throw error; }
       const assertSource = () => {
         const current = options.presentationClock?.(request);
-        if (generation !== selectionGeneration || track.getSettings().deviceId !== deviceId
+        if (stopped || signal.aborted || track.readyState !== "live"
+          || generation !== selectionGeneration || track.getSettings().deviceId !== deviceId
           || options.sourceVersionRef(deviceId) !== request.sourceVersionRef
           || current?.sourceClockRef !== presentationClock?.sourceClockRef
           || current?.sourceStreamRef !== presentationClock?.sourceStreamRef
@@ -433,6 +434,7 @@ export function createBrowserCameraMediaDevicePort(
         width: boundWidth,
         height: boundHeight,
         presentationClock,
+        assertCurrentSource: assertSource,
         async readFrame(frameSignal) { return (await read(frameSignal))?.bytes ?? null; },
         ...(presentationClock ? { async readTimedFrame(frameSignal: AbortSignal) {
           const frame = await read(frameSignal);
