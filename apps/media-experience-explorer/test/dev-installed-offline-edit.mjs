@@ -205,11 +205,61 @@ try {
   assert.equal(final.parentRevisionId, competing.revision.revisionId);
   assert.equal(competing.revision.parentRevisionId, applied.revisionId);
   assert.deepEqual(final.timelines[0].graph.scenes.map(s => s.sceneId).sort(), ['owner-first', 'owner-other', 'owner-second']);
+  // The server commits, but the acknowledgement and initial receipt lookup are lost.
+  // Reload before allowing readback so only the durable encrypted draft can identify the request.
+  const lost = await disconnectAndDraft('owner-lost-ack', 3);
+  await review('owner-lost-ack', lost);
+  step = 'drop the committed acknowledgement';
+  const editUrl = '**' + edits;
+  const receiptUrl = editUrl + '/receipt';
+  let committed;
+  const dropReply = async route => {
+    const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
+    if (response.status() === 201) committed = (await response.json()).revision;
+    await route.abort('failed');
+  };
+  const failedLookup = page.waitForEvent('requestfailed', {
+    predicate: request => request.method() === 'POST' && new URL(request.url()).pathname === edits + '/receipt',
+  });
+  const dropLookup = route => route.abort('failed');
+  await page.route(editUrl, dropReply);
+  await page.route(receiptUrl, dropLookup);
+  await button('owner-lost-ack', 'Confirm replay').click();
+  assert.deepEqual((await failedLookup).postDataJSON(), sent[2]);
+  await item('owner-lost-ack').getByText(/OUTCOME_UNKNOWN: The host did not confirm/u).first().waitFor();
+  assert.equal(committed?.parentRevisionId, final.revisionId);
+  assert.equal(sent.length, 3);
+  assert.equal(sent[2].requestId, lost);
+  assert.equal(sent[2].expectedHeadRevisionId, final.revisionId);
+  await page.unroute(editUrl, dropReply);
+  await page.unroute(receiptUrl, dropLookup);
+  step = 'recover unresolved draft after reload';
+  await page.reload();
+  await connect();
+  assert.equal(await id('owner-lost-ack'), lost);
+  assert.equal(await item('owner-lost-ack').getAttribute('data-draft-state'), 'OUTCOME_UNKNOWN');
+  step = 'read the original receipt without replay';
+  const lookup = page.waitForResponse(r => r.request().method() === 'POST'
+    && new URL(r.url()).pathname === edits + '/receipt');
+  await button('owner-lost-ack', 'Review and replay').click();
+  const receipt = await lookup;
+  assert.equal(receipt.status(), 200);
+  assert.deepEqual(receipt.request().postDataJSON(), sent[2]);
+  assert.deepEqual(await receipt.json(), { scope: 'DEV_ONLY', outcome: 'APPLIED',
+    requestId: lost, revisionId: committed.revisionId });
+  await item('owner-lost-ack').getByText(/The host receipt confirms the original request/u).waitFor();
+  assert.equal(await button('owner-lost-ack', 'Confirm replay').count(), 0);
+  await button('owner-lost-ack', 'Confirm receipt and remove local draft').click();
+  await drafts.getByText('No offline drafts.').waitFor();
+  assert.equal(sent.length, 3);
+  assert.deepEqual(committed.timelines[0].graph.scenes.map(s => s.sceneId).sort(),
+    ['owner-first', 'owner-lost-ack', 'owner-other', 'owner-second']);
   step = 'independent owner readback';
   token = await signIn(owner);
-  assert.deepEqual(await current(), final);
+  assert.deepEqual(await current(), committed);
+  assert.deepEqual((await call(base + '/revisions/' + committed.revisionId)).revision, committed);
   assert.deepEqual((await call(base + '/revisions/' + final.revisionId)).revision, final);
-  console.log(JSON.stringify({ projectId: project.projectId, revisionId: final.revisionId, edits: sent.length }));
+  console.log(JSON.stringify({ projectId: project.projectId, revisionId: committed.revisionId, edits: sent.length }));
 } catch (error) {
   console.error(error.name, error.cause?.code, error.stack?.split("\n").filter(l => l.includes("dev-installed-offline-edit.mjs:")).slice(0,2));
   console.error('Installed offline edit failed at ' + step + ' ' + status + ' run=' + run);
