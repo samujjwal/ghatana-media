@@ -74,18 +74,16 @@ class LocalVisionEngineTest {
     @Test
     void qwenExecutionProfileIsBoundToBothResultKindsAndRejectsUnknownProfiles() throws Exception {
         byte[] png = LocalVisionTestFixtures.testImagePng();
-        try (var sidecar = new LocalVisionTestFixtures.FakeSidecar((path, body) ->
+        var response = new java.util.concurrent.atomic.AtomicReference<>(
                 "{\"answer\":\"A square.\",\"translation\":\"hola\",\"imageSize\":{\"width\":640,\"height\":480},"
-                        + "\"executionProfile\":\"qwen-cpu-fp32\"}")) {
+                        + "\"executionProfile\":\"qwen-cpu-fp32\"}");
+        try (var sidecar = new LocalVisionTestFixtures.FakeSidecar((path, body) -> response.get())) {
             var engine = engine(sidecar, true);
             var answer = engine.ask(png, LocalVisionTestFixtures.sha256(png), "What is this?", 32);
             var translation = engine.translate("hello", "en", "es");
             assertThat(((Map<?, ?>) answer.get("model")).get("executionProfile")).isEqualTo("qwen-cpu-fp32");
             assertThat(((Map<?, ?>) translation.get("model")).get("executionProfile")).isEqualTo("qwen-cpu-fp32");
-        }
-        try (var sidecar = new LocalVisionTestFixtures.FakeSidecar((path, body) ->
-                "{\"answer\":\"A square.\",\"translation\":\"hola\",\"imageSize\":{},\"executionProfile\":\"unknown\"}")) {
-            var engine = engine(sidecar, true);
+            response.set("{\"answer\":\"A square.\",\"translation\":\"hola\",\"imageSize\":{},\"executionProfile\":\"unknown\"}");
             assertThatThrownBy(() -> engine.ask(png, LocalVisionTestFixtures.sha256(png), "What is this?"))
                     .isInstanceOfSatisfying(LocalVisionSidecarClient.SidecarRejectedException.class,
                             e -> assertThat(e.code()).isEqualTo("MALFORMED_RESPONSE"));

@@ -568,6 +568,17 @@ def make_handler(engines, token):
     return Handler
 
 
+def limit_qwen_address_space(gib):
+    """Apply an optional Linux process ceiling for isolated CPU qualification workers."""
+    if gib != 48 or not sys.platform.startswith("linux"):
+        raise ValueError("the Qwen address-space ceiling requires Linux and exactly 48 GiB")
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    ceiling = gib * 1024 ** 3
+    bound = lambda value: ceiling if value == resource.RLIM_INFINITY else min(value, ceiling)
+    resource.setrlimit(resource.RLIMIT_AS, (bound(soft), bound(hard)))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
@@ -579,6 +590,7 @@ def main():
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--qwen-max-pixels", type=int, default=1024 * 28 * 28)
     parser.add_argument("--qwen-cpu-profile", choices=("nf4", "fp32"), default="nf4")
+    parser.add_argument("--qwen-address-space-gib", type=int, choices=(48,))
     parser.add_argument("--preload", action="store_true")
     args = parser.parse_args()
     if args.host not in ("127.0.0.1", "::1", "localhost"):
@@ -590,6 +602,13 @@ def main():
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     if args.qwen_cpu_profile == "fp32" and args.device != "cpu":
         sys.exit("the FP32 Qwen profile requires the CPU device")
+    if args.qwen_address_space_gib is not None:
+        if args.qwen_cpu_profile != "fp32" or args.device != "cpu":
+            sys.exit("the Qwen address-space ceiling requires the FP32 CPU profile")
+        try:
+            limit_qwen_address_space(args.qwen_address_space_gib)
+        except (ValueError, OSError) as exc:
+            sys.exit("cannot apply the Qwen address-space ceiling: " + str(exc))
     engines = Engines(os.path.join(args.models_root, args.florence_dir),
                       os.path.join(args.models_root, args.qwen_dir), args.device, args.qwen_max_pixels,
                       args.qwen_cpu_profile)

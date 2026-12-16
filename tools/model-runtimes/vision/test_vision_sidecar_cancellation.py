@@ -24,6 +24,25 @@ TOKEN = "test-token-for-local-sidecar-cancellation"
 
 
 class QwenCpuProfileTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux resource limits")
+    def test_optional_linux_address_space_ceiling_never_raises_existing_limits(self):
+        import resource
+        cap = 48 * 1024 ** 3
+        with patch.object(sidecar.sys, "platform", "linux"), \
+                patch.object(resource, "getrlimit", return_value=(resource.RLIM_INFINITY, resource.RLIM_INFINITY)), \
+                patch.object(resource, "setrlimit") as set_limit:
+            sidecar.limit_qwen_address_space(48)
+            set_limit.assert_called_once_with(resource.RLIMIT_AS, (cap, cap))
+        with patch.object(sidecar.sys, "platform", "linux"), \
+                patch.object(resource, "getrlimit", return_value=(1024, 2048)), \
+                patch.object(resource, "setrlimit") as set_limit:
+            sidecar.limit_qwen_address_space(48)
+            set_limit.assert_called_once_with(resource.RLIMIT_AS, (1024, 2048))
+        with self.assertRaises(ValueError):
+            sidecar.limit_qwen_address_space(49)
+        with patch.object(sidecar.sys, "platform", "darwin"), self.assertRaises(ValueError):
+            sidecar.limit_qwen_address_space(48)
+
     def test_fp32_uses_pinned_local_weights_without_quantization(self):
         calls = []
         model = types.SimpleNamespace(eval=lambda: "model")

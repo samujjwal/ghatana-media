@@ -57,6 +57,8 @@ AVX512BF16 bitsandbytes kernel, an operator may select `MEDIA_DEV_QWEN_CPU_PROFI
 with six OpenMP and MKL threads. FP32 loads the same pinned local weights in native precision and requires sufficient
 host memory. Other profile and memory combinations are refused. The sidecar reports the actual execution profile in
 question and translation results. Measure latency and memory on the selected host before claiming qualification.
+An isolated Linux subprocess can additionally use `--qwen-address-space-gib 48` with the FP32 CPU profile. This
+limits virtual address space, including mappings, and can reject allocations before resident memory reaches 48 GiB.
 
 ## Request cancellation
 
