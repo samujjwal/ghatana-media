@@ -963,7 +963,7 @@ public final class MediaDevGroundedAnswerRuntime {
             // This mode quotes only the requested observed modalities. It does not run an
             // answering model or infer that observations describe the same event.
             var excerpts = MediaDevGroundedEvidence.excerpts(request.excerptModalities(), evidence, clock,
-                    request.excerptContract() != null);
+                    request.excerptContract() != null, "speech-guided-excerpts-v1".equals(request.excerptContract()));
             prompt = new MediaDevGroundedEvidence.Prompt("", excerpts.offeredIds(), 0, Map.of());
             excerptOmitted = excerpts.omitted();
             missingExcerptModalities = excerpts.missingModalities();

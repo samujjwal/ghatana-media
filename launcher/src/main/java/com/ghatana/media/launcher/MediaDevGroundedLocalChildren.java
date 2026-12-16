@@ -429,8 +429,10 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                 String origin = "florence-2-large (local, not Document Intelligence)";
                 String caption = String.valueOf(results.getOrDefault("caption", "")).strip();
                 if (!caption.isEmpty()) {
-                    items.add(new MediaDevGroundedEvidence.Item("F" + f, MediaDevGroundedEvidence.Kind.FRAME, micros,
-                            micros, frame, null, caption, origin));
+                    var original = new MediaDevGroundedEvidence.Item("F" + f, MediaDevGroundedEvidence.Kind.FRAME,
+                            micros, micros, frame, null, caption, origin);
+                    items.add(original);
+                    if (guided != null) items.addAll(MediaDevGroundedFrameSentences.derive(original));
                 }
                 int o = 0;
                 if (results.get("objects") instanceof List<?> objects) {

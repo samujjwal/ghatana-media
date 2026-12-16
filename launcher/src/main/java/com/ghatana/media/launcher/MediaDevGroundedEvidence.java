@@ -196,11 +196,20 @@ final class MediaDevGroundedEvidence {
     /** V2 requires two shared nontrivial words in a different modality at the same source time. */
     static Excerpts excerpts(List<MediaDevGroundedAnswerRuntime.ExcerptModality> modalities,
                              List<Item> items, MediaDevGroundedClock clock, boolean corroborated) {
+        return excerpts(modalities, items, clock, corroborated, false);
+    }
+
+    static Excerpts excerpts(List<MediaDevGroundedAnswerRuntime.ExcerptModality> modalities,
+                             List<Item> items, MediaDevGroundedClock clock, boolean corroborated,
+                             boolean preferFrameSentences) {
         Map<String, Long> idCounts = items.stream().filter(item -> item.id() != null).collect(java.util.stream.Collectors.groupingBy(
                 Item::id, java.util.stream.Collectors.counting()));
         Map<String, List<String>> support = corroborated ? corroboration(items.stream()
                 .filter(item -> item.id() != null && item.kind() != null && idCounts.get(item.id()) == 1)
                 .filter(item -> excerptEligible(item, clock)).toList()) : Map.of();
+        Set<String> sentenceParents = preferFrameSentences ? items.stream()
+                .map(MediaDevGroundedFrameSentences::parentId).filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toSet()) : Set.of();
         List<List<Item>> groups = new ArrayList<>();
         List<MediaDevGroundedAnswerRuntime.ExcerptModality> missing = new ArrayList<>();
         for (var modality : modalities) {
@@ -212,6 +221,7 @@ final class MediaDevGroundedEvidence {
                         case SCREEN -> item.kind() == Kind.FRAME_TEXT;
                     }).filter(item -> excerptEligible(item, clock))
                     .filter(item -> !corroborated || support.containsKey(item.id()))
+                    .filter(item -> item.kind() != Kind.FRAME || !sentenceParents.contains(item.id()))
                     .sorted(java.util.Comparator.comparingLong(Item::startMicros)
                             .thenComparing(Item::kind).thenComparing(Item::id)).toList();
             groups.add(group);
