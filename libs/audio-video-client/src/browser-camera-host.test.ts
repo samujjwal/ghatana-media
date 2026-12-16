@@ -116,6 +116,30 @@ async function expectCode(promise: Promise<unknown>, code: string) {
 }
 
 describe("concrete browser camera host", () => {
+  it("keeps one device owner through startup and capture without orphaning a stream", async () => {
+    const h = setup("granted", { pendingOpen: true });
+    const signal = new AbortController().signal;
+    const opening = h.port.open(request, signal);
+    await h.deviceOpenStarted;
+    await expect(h.port.open(request, signal)).rejects.toThrow("already in use");
+    expect(h.counts().opens).toBe(1);
+    h.resolveOpen();
+    const track = await opening;
+    await expect(h.port.open(request, signal)).rejects.toThrow("already in use");
+    await track.stopTracks();
+    expect(h.counts().stops).toBe(1);
+    expect(h.counts().opens).toBe(1);
+  });
+
+  it("does not reopen a device after its previous track failed to stop", async () => {
+    const h = setup("granted", { trackStopFailure: true });
+    const signal = new AbortController().signal;
+    const track = await h.port.open(request, signal);
+    await expect(track.stopTracks()).rejects.toThrow("cleanup failed");
+    await expect(h.port.open(request, signal)).rejects.toThrow("already in use");
+    expect(h.counts()).toMatchObject({ opens: 1, stops: 1 });
+  });
+
   it("returns camera-only indicator readback without opening a device or inferring microphone state", async () => {
     const h = setup("granted");
 

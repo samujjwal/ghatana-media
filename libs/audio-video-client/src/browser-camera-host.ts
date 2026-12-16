@@ -173,6 +173,7 @@ export function createBrowserCameraMediaDevicePort(
   let selectedTrackStream: MediaStream | null = null;
   let trackObservationKnown = true;
   let selectionGeneration = 0;
+  let selectionOwned = false;
 
   const readSelectedTrackObservation = (): BrowserCameraIndicatorTrackObservation => {
     if (!trackObservationKnown) return { status: "unknown" };
@@ -250,8 +251,7 @@ export function createBrowserCameraMediaDevicePort(
     },
   };
 
-  const devices: BrowserCameraDevicePort = {
-    async openExact(request: CaptureRequest, signal: AbortSignal): Promise<BrowserCameraDevice> {
+  const openSelected = async (request: CaptureRequest, signal: AbortSignal): Promise<BrowserCameraDevice> => {
       const generation = ++selectionGeneration;
       trackObservationKnown = false;
       selectedTrack = null;
@@ -450,6 +450,27 @@ export function createBrowserCameraMediaDevicePort(
         trackObservationKnown = true;
       }
       return browserDevice;
+  };
+  const devices: BrowserCameraDevicePort = {
+    async openExact(request, signal) {
+      // This host owns one selected device and exposes one indicator. Reserve it
+      // throughout startup and capture so a second open cannot orphan a track.
+      if (selectionOwned) throw new Error("browser camera device is already in use");
+      selectionOwned = true;
+      try {
+        const device = await openSelected(request, signal);
+        let stopPromise: Promise<void> | undefined;
+        return {
+          ...device,
+          stop() {
+            stopPromise ??= Promise.resolve().then(() => device.stop()).then(() => { selectionOwned = false; });
+            return stopPromise;
+          },
+        };
+      } catch (error) {
+        selectionOwned = false;
+        throw error;
+      }
     },
   };
 
