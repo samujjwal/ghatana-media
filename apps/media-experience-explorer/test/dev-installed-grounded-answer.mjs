@@ -120,7 +120,8 @@ async function run() {
   }
   const select = () => call('/api/v1/workspace-context', 'PUT', { workspaceId }, 204);
   await select();
-  const prepare = bbb || ['--prepare-source', '--requalify-source'].includes(process.argv[2]);
+  const reverifyFormat = process.argv[2] === '--reverify-format';
+  const prepare = bbb || ['--prepare-source', '--requalify-source', '--reverify-format'].includes(process.argv[2]);
   let source;
   if (prepare) {
     // Reuse a durable upload and project on interruption. Never issue performer consent here.
@@ -131,8 +132,10 @@ async function run() {
     const session = await call(uploads, 'POST', {
       tenantId: owner.tenant, principalId: bbb ? env.MEDIA_A6_PRINCIPAL : env.MEDIA_J06_PRINCIPAL, fileName: sourceFile.split('/').at(-1),
       contentType: 'video/mp4', expectedSizeBytes: bytes.length, expectedSha256: digest,
-      classification: 'INTERNAL', retention: process.argv[2] === '--requalify-source' ? 'PT1H' : 'P30D', metadata: {},
-    }, 201, { 'Idempotency-Key': process.argv[2] === '--requalify-source' ? key + '-requalification-v2' : key });
+      classification: 'INTERNAL', retention: reverifyFormat ? 'P7D'
+        : process.argv[2] === '--requalify-source' ? 'PT1H' : 'P30D', metadata: {},
+    }, 201, { 'Idempotency-Key': reverifyFormat ? key + '-format-verification-v3'
+      : process.argv[2] === '--requalify-source' ? key + '-requalification-v2' : key });
     assert.equal(session.expectedSha256, digest);
     const upload = uploads + '/' + encodeURIComponent(session.uploadId);
     const chunkSize = 1024 * 1024;
