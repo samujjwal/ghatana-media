@@ -705,9 +705,11 @@ describe("VoiceSynthesisPanel", () => {
     expect(synthesize.mock.calls[2]![0].requestId).not.toBe(synthesize.mock.calls[0]![0].requestId);
   });
 
-  it("retains the unknown request identifier when another input is dispatched in between", async () => {
+  it.each([
+    ["OUTCOME_UNKNOWN", 0], ["SPEECH_OUTPUT_REGISTRATION_FAILED", 502], ["REQUEST_IN_PROGRESS", 409],
+  ] as const)("retains the request identifier after %s when another input is dispatched", async (code, status) => {
     const synthesize = vi.fn()
-      .mockRejectedValueOnce(new DevVoiceHostError("OUTCOME_UNKNOWN", 0, "not observed"))
+      .mockRejectedValueOnce(new DevVoiceHostError(code, status, "not observed"))
       .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request })))
       .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request })));
     const port = fakePort({ synthesize });
@@ -716,6 +718,7 @@ describe("VoiceSynthesisPanel", () => {
     type("Original uncertain input.");
     fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
     await waitFor(() => expect(document.querySelector('[data-failure-tone="unknown"]')).toBeTruthy());
+    expect(screen.getByRole("alert").textContent).not.toContain("Nothing was registered");
     const originalRequestId = (synthesize.mock.calls[0]![0] as DevVoiceSynthesisRequest).requestId;
 
     type("A different input dispatched in between.");

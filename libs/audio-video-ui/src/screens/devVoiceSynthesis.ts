@@ -303,6 +303,10 @@ export function describeVoiceFailure(error: unknown): VoiceFailure {
     return { code, tone: "unknown", text: "The host cannot confirm this request. No verified audio was received. "
       + "The request cannot start synthesis again; ask the host operator to reconcile its outcome." };
   }
+  if (code === "SPEECH_OUTPUT_REGISTRATION_FAILED" || code === "REQUEST_IN_PROGRESS") {
+    return { code, tone: "unknown", text: "The host has not confirmed the registered audio for this request. "
+      + "Press Synthesize again to check the same request identifier." };
+  }
   if (host.status === 0 || code === "OUTCOME_UNKNOWN") {
     return { code, tone: "unknown", text: "The outcome is unknown: no verified audio was received and nothing is claimed. "
       + "Press Synthesize again to check the same request identifier without creating a second request." };
