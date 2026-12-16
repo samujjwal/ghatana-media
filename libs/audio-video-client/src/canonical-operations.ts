@@ -2191,22 +2191,25 @@ function parsePreparedJ18FinalRenderJob(
     preparedRenderText(identity.artifactId, `J18 render preparation source[${index}].artifactId`, 128);
     preparedRenderText(identity.versionId, `J18 render preparation source[${index}].versionId`, 128);
   }
-  const snapshotSourceKeys = new Set(source.artifactVersionRefs.map((rawReference) => {
+  const snapshotSourceKeys = source.artifactVersionRefs.map((rawReference) => {
     const reference = asRecord(rawReference, "J18 render preparation source");
     const identity = asRecord(reference.identity, "J18 render preparation source identity");
     return `${identity.tenantId}\u0000${identity.artifactId}\u0000${identity.versionId}`;
-  }));
+  });
   for (const [companionIndex, rawCompanion] of raw.requiredCompanionArtifacts.entries()) {
     const companion = asRecord(rawCompanion, `J18 render preparation companion[${companionIndex}]`);
     const captionReferences = companion.exactOrderedCaptionSourceVersionRefs as unknown[];
     if (captionReferences.length === 0) throw new TypeError("J18 caption companion source list must not be empty.");
+    let sourceIndex = 0;
     for (const rawReference of captionReferences) {
       const reference = asRecord(rawReference, "J18 render preparation caption source");
       const identity = asRecord(reference.identity, "J18 render preparation caption source identity");
       const key = `${identity.tenantId}\u0000${identity.artifactId}\u0000${identity.versionId}`;
-      if (reference.objectType !== "media.domain.artifact-version" || !snapshotSourceKeys.has(key)) {
-        throw new TypeError("J18 caption companion source is not in the exact source snapshot.");
+      while (sourceIndex < snapshotSourceKeys.length && snapshotSourceKeys[sourceIndex] !== key) sourceIndex++;
+      if (reference.objectType !== "media.domain.artifact-version" || sourceIndex === snapshotSourceKeys.length) {
+        throw new TypeError("J18 caption companion sources must preserve the exact source snapshot order and occurrences.");
       }
+      sourceIndex++;
     }
     preparedRenderText(companion.expectedOutputSlotRef, "J18 render preparation companion output slot", 128);
   }

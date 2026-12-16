@@ -1065,6 +1065,7 @@ export function finalRenderSubmissionInputFromPreparation(
     throw new ScenarioError("INVALID_SCENARIO",
       "J18 render preparation caption requirement does not match its exact required companion set");
   }
+  let captionSourceIndex = 0;
   for (const [index, rawCompanion] of companions.entries()) {
     const companion = renderJobRecord(rawCompanion,
       `J18 render preparation.requiredCompanionArtifacts[${index}]`, [
@@ -1087,6 +1088,20 @@ export function finalRenderSubmissionInputFromPreparation(
       }
       renderJobText(identity.artifactId as string, "caption companion source.artifactId", 128, RENDER_JOB_OPAQUE_ID);
       renderJobText(identity.versionId as string, "caption companion source.versionId", 128, RENDER_JOB_VERSION_ID);
+      const sources = preparation.sourceSnapshot?.artifactVersionRefs;
+      if (!Array.isArray(sources)) throw new ScenarioError("INVALID_SCENARIO", "caption companion source snapshot is unavailable");
+      let found = false;
+      while (captionSourceIndex < sources.length) {
+        const candidate = sources[captionSourceIndex++]!;
+        if (candidate.objectType === ARTIFACT_VERSION_OBJECT && candidate.identity.tenantId === identity.tenantId
+          && candidate.identity.artifactId === identity.artifactId && candidate.identity.versionId === identity.versionId) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        throw new ScenarioError("INVALID_SCENARIO", "caption companion sources must preserve exact snapshot order and occurrences");
+      }
     }
     const timingBinding = renderJobRecord(companion.timingBinding,
       `caption companion.timingBinding`, ["schemaId", "planDigest", "comparisonRule"]);

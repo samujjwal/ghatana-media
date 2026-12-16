@@ -304,6 +304,48 @@ describe("MediaCanonicalClient canonical final-render job submit", () => {
     expect(submitted).not.toHaveProperty("immutableInputFingerprint");
   });
 
+  it("requires caption companion references to preserve snapshot order and multiplicity", async () => {
+    const ref = (id: string) => ({ objectType: "media.domain.artifact-version",
+      identity: { tenantId: "tenant-1", artifactId: id, versionId: id + "-v1" } });
+    const first = ref("caption-a");
+    const second = ref("caption-b");
+    const base = preparedJ18Response().renderPreparation;
+    const response = (refs: unknown[]) => preparedJ18Response({
+      sourceSnapshot: { ...base.sourceSnapshot, artifactVersionRefs: [first, second, first] },
+      requiredCompanionArtifacts: [{ kind: "CAPTION_WEBVTT_SIDECAR", expectedOutputSlotRef: "final",
+        exactOrderedCaptionSourceVersionRefs: refs, timingBinding: {
+          schemaId: "media.recorder.caption-timing-binding.v1", planDigest: renderDigest("d"), comparisonRule: "exact",
+        } }],
+      summary: { ...base.summary, sourceCount: 3, captionCompanionRequired: true },
+    });
+    for (const refs of [[first, second, first], [second, first]]) {
+      const { fetchImpl } = recordedFetch(() => jsonResponse(response(refs)));
+      await expect(clientWith(fetchImpl).prepareJ18FinalRenderJob(
+        "project-j18", "revision-j18", "render-intent:j18-client-v1", "purpose:render",
+      )).resolves.toMatchObject({ summary: { captionCompanionRequired: true } });
+    }
+    const { fetchImpl, calls } = recordedFetch(() => jsonResponse(response([first, second])));
+    const client = clientWith(fetchImpl);
+    const preparation = await client.prepareJ18FinalRenderJob(
+      "project-j18", "revision-j18", "render-intent:j18-client-v1", "purpose:render",
+    );
+    const companion = preparation.requiredCompanionArtifacts[0]!;
+    expect(() => client.createPreparedFinalRenderJobSubmission({
+      ...preparation,
+      requiredCompanionArtifacts: [{ ...companion, exactOrderedCaptionSourceVersionRefs: [
+        preparation.sourceSnapshot.artifactVersionRefs[1]!, preparation.sourceSnapshot.artifactVersionRefs[0]!,
+        preparation.sourceSnapshot.artifactVersionRefs[1]!,
+      ] }],
+    }, { confirmed: true, effectDigest: preparation.effectDigest })).toThrow(/caption companion sources/u);
+    expect(calls).toHaveLength(1);
+    for (const refs of [[second, first, second], [first, first, first], [ref("other")]]) {
+      const { fetchImpl } = recordedFetch(() => jsonResponse(response(refs)));
+      await expect(clientWith(fetchImpl).prepareJ18FinalRenderJob(
+        "project-j18", "revision-j18", "render-intent:j18-client-v1", "purpose:render",
+      )).rejects.toThrow(/caption companion sources/u);
+    }
+  });
+
   it("binds caller-selected J18 ceilings to both the preparation query and returned effect", async () => {
     const { fetchImpl, calls } = recordedFetch((url) => {
       if (url.includes("maximumInputBytes=1")) {
