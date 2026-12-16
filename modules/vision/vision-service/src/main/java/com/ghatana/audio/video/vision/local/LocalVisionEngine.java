@@ -158,14 +158,22 @@ public final class LocalVisionEngine {
 
     /** Qwen2.5-VL answer to one question about one image. */
     public Map<String, Object> ask(byte[] image, String imageSha256, String question) {
+        return ask(image, imageSha256, question, 256);
+    }
+
+    /** Answer with a caller-selected bounded generation budget. */
+    public Map<String, Object> ask(byte[] image, String imageSha256, String question, int maxNewTokens) {
         requireImage(image);
+        if (maxNewTokens < 1 || maxNewTokens > 256) {
+            throw new IllegalArgumentException("maxNewTokens must be between 1 and 256");
+        }
         if (question == null || question.isBlank() || question.length() > MAX_QUESTION_CHARS
                 || question.chars().anyMatch(c -> c < 0x20 && c != '\n' && c != '\t')) {
             throw new IllegalArgumentException("question must be 1-" + MAX_QUESTION_CHARS + " printable characters");
         }
         LocalModelAdmission.Admission admission = qwen.evaluate();
         if (!admission.qualified()) throw new NotAdmittedException(QWEN_MODEL_ID, admission.reasonCode());
-        LocalVisionSidecarClient.AskResponse response = client.ask(image, question, 256);
+        LocalVisionSidecarClient.AskResponse response = client.ask(image, question, maxNewTokens);
         Map<String, Object> out = base("IMAGE_QUESTION", admission, imageSha256, response.width(), response.height());
         out.put("question", question);
         out.put("answer", clean(response.answer()));

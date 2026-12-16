@@ -53,6 +53,25 @@ class LocalVisionEngineTest {
     }
 
     @Test
+    void answerGenerationBudgetIsBoundedBeforeDispatch() throws Exception {
+        var body = new java.util.concurrent.atomic.AtomicReference<String>();
+        try (var sidecar = new LocalVisionTestFixtures.FakeSidecar((path, request) -> {
+            body.set(request);
+            return "{\"answer\":\"A square.\",\"imageSize\":{\"width\":640,\"height\":480}}";
+        })) {
+            var engine = engine(sidecar, true);
+            byte[] png = LocalVisionTestFixtures.testImagePng();
+            assertThatThrownBy(() -> engine.ask(png, "0".repeat(64), "What is this?", 0))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> engine.ask(png, "0".repeat(64), "What is this?", 257))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThat(sidecar.inferenceCalls.get()).isZero();
+            engine.ask(png, LocalVisionTestFixtures.sha256(png), "What is this?", 128);
+            assertThat(body.get()).contains("\"maxNewTokens\":128");
+        }
+    }
+
+    @Test
     void genericOcrIsNotAdmittedBeforeTheSidecarIsCalled() throws Exception {
         try (var sidecar = new LocalVisionTestFixtures.FakeSidecar((path, body) -> ANALYZE_RESPONSE)) {
             var engine = engine(sidecar, true);

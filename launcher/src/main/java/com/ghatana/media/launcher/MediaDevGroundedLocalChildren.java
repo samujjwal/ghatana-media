@@ -512,8 +512,10 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
     @Override
     public MediaDevGroundedAnswerRuntime.Answered answer(byte[] framePng, String prompt) {
         try {
+            // Grounded replies use a compact JSON claim format. Bound CPU generation independently of
+            // the general image-question endpoint, which retains its own larger budget.
             Map<String, Object> inference = vision.ask(framePng, MediaDevProjectRenderRuntime.sha256Hex(framePng),
-                    prompt);
+                    prompt, 128);
             @SuppressWarnings("unchecked") Map<String, Object> model = (Map<String, Object>) inference.get("model");
             return new MediaDevGroundedAnswerRuntime.Answered(String.valueOf(inference.get("answer")), model);
         } catch (LocalVisionEngine.NotAdmittedException refusal) {

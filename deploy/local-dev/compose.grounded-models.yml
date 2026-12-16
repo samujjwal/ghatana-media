@@ -43,7 +43,9 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    cpus: 2
+    # Bound the CPU-only model worker while allowing its pinned Qwen checkpoint
+    # to load and generate within the existing ten-minute request deadline.
+    cpus: 6
     mem_limit: 20g
     memswap_limit: 20g
     pids_limit: 128
@@ -51,9 +53,9 @@ services:
     environment:
       HOME: /tmp
       PYTHONPATH: /opt/vision
-      OMP_NUM_THREADS: "2"
+      OMP_NUM_THREADS: "6"
       OPENBLAS_NUM_THREADS: "1"
-      MKL_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "6"
     volumes:
       - *vision-token
       - *florence
