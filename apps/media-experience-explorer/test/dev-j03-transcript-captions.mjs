@@ -14,6 +14,20 @@ const digest = sha(bytes);
 assert.equal(digest, '635b236f3eb05dbe1e5fcf81114df0d3c3388091bcf4ac68ec8183b4485bddef');
 assert.equal(manifest.voice.cloning, false);
 assert.equal(manifest.voice.spdxLicense, 'Apache-2.0');
+// The prepared source is mono PCM16. Derive its duration from the bytes so
+// caption timing is checked independently of the recognizer's timestamps.
+assert.equal(bytes.toString('ascii', 0, 4), 'RIFF');
+assert.equal(bytes.toString('ascii', 8, 12), 'WAVE');
+assert.equal(bytes.readUInt16LE(20), 1);
+assert.equal(bytes.readUInt16LE(22), 1);
+assert.equal(bytes.readUInt16LE(34), 16);
+assert.equal(bytes.toString('ascii', 36, 40), 'data');
+const sourceDurationMillis = Math.floor(bytes.readUInt32LE(40) / 2 / bytes.readUInt32LE(24) * 1000);
+assert.equal(sourceDurationMillis, (manifest.crop.endSampleExclusive - manifest.crop.startSample) * 1000 / manifest.crop.sampleRate);
+function timestamp(ms) {
+  const pad = (value, width = 2) => String(value).padStart(width, '0');
+  return `${pad(Math.floor(ms / 3600000))}:${pad(Math.floor(ms / 60000) % 60)}:${pad(Math.floor(ms / 1000) % 60)}.${pad(ms % 1000, 3)}`;
+}
 const env = process.env;
 const owner = JSON.parse(readFileSync(env.MEDIA_J03_OWNER_FILE, 'utf8'));
 assert.equal(owner.issuer, issuer);
@@ -108,7 +122,8 @@ try {
     artifactId, artifactVersionId, language: 'en' };
   function correctionFor(base) {
     let reference = manifest.referenceText;
-    if (reference === base.cues.map(c => c.text).join(' ')) reference = reference.replace(', ', '; ');
+    // An already exact transcript still needs a genuine caption layout edit.
+    if (reference === base.cues.map(c => c.text).join(' ')) reference = reference.replace('. ', '.\n');
     const cues = [{ startMillis: base.cues[0].startMillis, endMillis: base.cues.at(-1).endMillis, text: reference }];
     assert.notEqual(cues[0].text, base.cues.map(c => c.text).join(' '));
     return { requestId: 'j03-corr-' + sha(base.artifact.artifactId + ':' + base.artifact.artifactVersionId),
@@ -132,6 +147,26 @@ try {
     assert.equal(replay.lineage.parent.artifactVersionId, machine.artifactVersionId);
     assert.equal(replay.lineage.source.artifactVersionId, artifactVersionId);
     assert.equal(replay.review.acceptedByAssignedReviewer, false);
+    assert.deepEqual(replay.cues, correction.cues);
+    let previousEnd = 0;
+    for (const cue of replay.cues) {
+      assert.ok(Number.isSafeInteger(cue.startMillis) && Number.isSafeInteger(cue.endMillis));
+      assert.ok(cue.startMillis >= previousEnd && cue.endMillis > cue.startMillis && cue.endMillis <= sourceDurationMillis,
+        'corrected caption must fit the independently decoded source duration');
+      previousEnd = cue.endMillis;
+    }
+    const caption = replay.artifact;
+    const query = new URLSearchParams({ versionId: caption.artifactVersionId, version: 'sha256:' + caption.sha256 });
+    const response = await fetch('http://127.0.0.1:18090/dev/v1/artifacts/' + encodeURIComponent(caption.artifactId)
+      + '/content?' + query, { redirect: 'error', signal: AbortSignal.timeout(30000),
+        headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant } });
+    assert.equal(response.status, 200);
+    const rendered = Buffer.from(await response.arrayBuffer());
+    assert.equal(rendered.length, caption.sizeBytes);
+    assert.equal(sha(rendered), caption.sha256);
+    const expected = 'WEBVTT\n\n' + replay.cues.map((cue, index) =>
+      `${index + 1}\n${timestamp(cue.startMillis)} --> ${timestamp(cue.endMillis)}\n${cue.text}\n\n`).join('');
+    assert.equal(rendered.toString('utf8'), expected, 'registered WebVTT must match the corrected cues');
     console.log(JSON.stringify({ artifactId, artifactVersionId, sha256: digest, transcriptId: stt.transcript.artifact.artifactId,
       machineCaptionId: machine.artifactId, machineCaptionVersion: machine.artifactVersionId, correctedCaptionId: replay.captionId,
       correctedVersion: replay.artifact.artifactVersionId, replayed: replay.replayed, scope: 'DEV_ONLY_NO_HUMAN_REVIEW' }));
