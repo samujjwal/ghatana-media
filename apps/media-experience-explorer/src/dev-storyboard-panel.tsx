@@ -3,6 +3,7 @@ import { DevVerifiedContent } from "@audio-video/ui/screens";
 import type { DevArtifactContentRequest, DevArtifactContentResponse } from "@audio-video/ui/screens";
 import { StoryboardHostError } from "./dev-storyboard-client";
 import type { StoryboardPort } from "./dev-storyboard-client";
+import { deliverySelectionFragment } from "./dev-delivery-selection";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 type Kind = "ANIMATION" | "ASSET" | "PLACEHOLDER";
@@ -257,6 +258,9 @@ export function StoryboardPanel({ port, readContent }: StoryboardPanelProps): Re
   const move = <T,>(list: T[], index: number, delta: number): void => { const target = index + delta; if (target < 0 || target >= list.length) return; [list[index], list[target]] = [list[target]!, list[index]!]; };
   const needsAttestation = (readiness?.blockers ?? []).some((blocker: Json) => String(blocker.code).startsWith("AUTHORED_RIGHTS_"));
   const renderable = readiness?.renderable === true && isHead;
+  const deliveryFragment = isHead && render && review?.review?.currentness === "CURRENT"
+    && review.review.acceptedByAssignedReviewer === true && review.review.latestDecision === "ACCEPT"
+    ? deliverySelectionFragment(render.artifact) : null;
 
   return <section className="storyboard" aria-labelledby="storyboard-heading">
     <h2 id="storyboard-heading" tabIndex={-1}>Brief to reviewed media</h2>
@@ -403,6 +407,7 @@ export function StoryboardPanel({ port, readContent }: StoryboardPanelProps): Re
         </dl>}
         {review?.review?.currentness === "STALE" && <p role="alert" data-review-stale>This review is STALE: the storyboard has a later version. Render and review the head version.</p>}
         {review?.reviewPath && <p><a href="/dev-review.html" data-review-link>Open the review page</a> and enter case <code>{review.review.reviewCaseId}</code> as the assigned reviewer.</p>}
+        {deliveryFragment && <p><a href={`/dev-delivery.html${deliveryFragment}`}>Open delivery for this exact render</a>. The delivery service checks approval and rights again before sending.</p>}
       </section>
     </>}
   </section>;

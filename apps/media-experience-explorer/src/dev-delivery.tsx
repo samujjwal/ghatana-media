@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { createDevDeliveryClient, DevDeliveryHostError, type DevDeliveryClient, type DevExportView } from "./dev-delivery-client";
 import { configureDevOidcConnection } from "./dev-oidc-connection";
 import type { OidcSession } from "./oidc-login";
+import { parseDeliverySelection } from "./dev-delivery-selection";
 
 const origin = window.location.origin;
 const byId = <T extends HTMLElement>(id: string): T => {
@@ -37,9 +38,10 @@ const ERROR_TEXT: Readonly<Record<string, string>> = {
 };
 
 function DeliveryPanel({ client }: { client: DevDeliveryClient }): React.ReactElement {
+  const [selection] = useState(() => parseDeliverySelection(window.location.hash));
   const [requestId, setRequestId] = useState("");
-  const [artifactId, setArtifactId] = useState("");
-  const [versionId, setVersionId] = useState("");
+  const [artifactId, setArtifactId] = useState(selection?.artifactId ?? "");
+  const [versionId, setVersionId] = useState(selection?.artifactVersionId ?? "");
   const [destination, setDestination] = useState("dev-http-receiver");
   const [view, setView] = useState<DevExportView | null>(null);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
