@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { postGrounded } from './installed-grounded-http.mjs';
 import { execFileSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { checkGroundedLineage } from './installed-grounded-lineage.mjs';
 import { client, issuer, signIn } from './installed-owner-pkce.mjs';
@@ -100,6 +100,9 @@ async function run() {
       body: binary ? data : JSON.stringify(data) });
     if (![status].flat().includes(response.status)) {
       step += ' HTTP ' + response.status;
+      const failure = await response.json().catch(() => null);
+      const code = failure?.error?.code ?? failure?.code;
+      if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/u.test(code)) step += ' ' + code;
       throw new Error('unexpected response');
     }
     if (raw) return Buffer.from(await response.arrayBuffer());
@@ -160,12 +163,13 @@ async function run() {
     && a.artifactId === source.artifactId && a.artifactVersionId === source.artifactVersionId
     && a.licenseProvenance.catalogEntryId === (bbb ? 'blender-big-buck-bunny-j19-degraded-source'
       : 'media-verified-generated-j06-grounded-v1')));
-  if (prepare) {
+  if (prepare || process.argv[2] === '--check-source') {
     console.log(JSON.stringify({ artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
       sha256: digest }));
     return;
   }
-  const request = { requestId: randomUUID(), artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
+  const request = { requestId: 'j06-' + sha(source.artifactId + ':' + source.artifactVersionId + ':' + digest),
+    artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
     question: 'What is said, what is visible and what text is printed? Cite speech, frame and on-screen text separately.',
     allowPartial: false, language: 'en' };
   const answer = await call(answers, 'POST', request, 201);
