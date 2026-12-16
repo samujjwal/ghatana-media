@@ -1,5 +1,6 @@
 import tempfile
 import threading
+import time
 import unittest
 import json
 import hashlib
@@ -105,11 +106,15 @@ class CapacityProfileTest(unittest.TestCase):
     def test_exact_receipt_hold_and_cancel(self):
         backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, self.call)
         job, _ = backend.submit()
+        backend.read(job, 0)
         backend.cancel(job)
         self.assertFalse(backend.owned)
         self.assertFalse(backend.unknown)
         self.assertEqual([e["state"] for e in self.journal.events],
                          ["SUBMITTING", "ACKNOWLEDGED", "CANCEL_SUBMITTING", "CANCELLED"])
+        self.assertEqual(backend.request_counts(), {
+            "status": 1, "admission": 1, "holdReadback": 1, "cleanupReadback": 2, "cleanupCancel": 1,
+        })
 
     def test_unknown_submit_halts_without_replay(self):
         calls = []
@@ -364,8 +369,9 @@ class CapacityProfileTest(unittest.TestCase):
                 self.halted = threading.Event()
                 self.cancelled = []
 
-            def read(self, job, index):
+            def read(self, job, index, on_dispatch=None):
                 self.assert_job(job)
+                on_dispatch()
                 return 1.0
 
             def assert_job(self, job):
@@ -375,7 +381,8 @@ class CapacityProfileTest(unittest.TestCase):
             def cancel(self, job):
                 self.cancelled.append(job)
 
-            def submit(self, arrival):
+            def submit(self, arrival, on_dispatch=None):
+                on_dispatch()
                 return "new", 1.0
 
         driver = Driver()
@@ -387,6 +394,71 @@ class CapacityProfileTest(unittest.TestCase):
         self.assertEqual(lanes, ["new", "new"])
         self.assertEqual(result["admission"]["latencyScope"], "ENDPOINT_RESPONSE")
         self.assertIsNotNone(result["admission"]["workflowLatency"]["p95Ms"])
+        self.assertTrue(profile.window_complete(result, 4))
+
+    def test_cleanup_is_scheduled_before_arrival_and_never_exceeds_lane_bound(self):
+        class Driver:
+            def __init__(self):
+                self.halted = threading.Event()
+                self.lock = threading.Lock()
+                self.active = {"first", "second"}
+                self.peak = 2
+                self.events = []
+                self.sequence = 0
+
+            def cancel(self, job):
+                time.sleep(.02)
+                with self.lock:
+                    self.active.remove(job)
+                    self.events.append("cancelled")
+
+            def read(self, job, index, on_dispatch=None):
+                on_dispatch()
+                with self.lock:
+                    self.events.append("read")
+                return 1
+
+            def submit(self, arrival, on_dispatch=None):
+                on_dispatch()
+                with self.lock:
+                    self.sequence += 1
+                    job = str(self.sequence)
+                    self.active.add(job)
+                    self.peak = max(self.peak, len(self.active))
+                    self.events.append("submitted")
+                return job, 2
+
+        driver = Driver()
+        result = profile.run_window(driver, ["first", "second"], 4, 10)
+        self.assertTrue(profile.window_complete(result, 4))
+        self.assertLess(driver.events.index("cancelled"), driver.events.index("read"))
+        self.assertLessEqual(driver.peak, 2)
+        self.assertEqual(len(driver.active), 2)
+        self.assertEqual(result["admission"]["cleanup"]["succeeded"], 4)
+
+    def test_late_dispatch_is_never_sent_or_counted_as_endpoint_latency(self):
+        class Driver:
+            halted = threading.Event()
+
+            def cancel(self, job):
+                pass
+
+            def read(self, job, index, on_dispatch=None):
+                on_dispatch()
+                return 1
+
+            def submit(self, arrival, on_dispatch=None):
+                time.sleep(.3)
+                on_dispatch()
+                raise AssertionError("late request was dispatched")
+
+        result = profile.run_window(Driver(), ["job"], 1, 5)
+        admission = result["admission"]
+        self.assertEqual(admission["lateBeforeDispatch"], 1)
+        self.assertEqual(admission["endpointInitiated"], 0)
+        self.assertEqual(admission["failed"], 1)
+        self.assertIsNone(admission["p95Ms"])
+        self.assertFalse(profile.window_complete(result, 1))
 
     def test_resource_qualification_checks_reservations_and_sampled_headroom(self):
         self.assertTrue(all(profile.reservation_within_limits(tier) for tier in profile.PROFILES))
@@ -409,7 +481,8 @@ class CapacityProfileTest(unittest.TestCase):
         class Driver:
             halted = threading.Event()
 
-            def read(self, job, index):
+            def read(self, job, index, on_dispatch=None):
+                on_dispatch()
                 return 1.0
 
             def cancel(self, job):

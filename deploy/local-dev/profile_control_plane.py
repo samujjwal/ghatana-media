@@ -128,16 +128,29 @@ class Backend:
         self.halted = threading.Event()
         self.sequence = 0
         self.failure = None
+        self.requests = dict.fromkeys(("status", "admission", "holdReadback", "cleanupReadback", "cleanupCancel"), 0)
 
-    def get_job(self, job):
-        result = self.call(self.token(), "/api/v1/jobs/" + job["jobId"])
+    def request_counts(self):
+        with self.lock:
+            return dict(self.requests)
+
+    def record_request(self, purpose):
+        with self.lock:
+            self.requests[purpose] += 1
+
+    def get_job(self, job, on_dispatch=None, purpose="holdReadback"):
+        token = self.token()
+        if on_dispatch is not None:
+            on_dispatch()
+        self.record_request(purpose)
+        result = self.call(token, "/api/v1/jobs/" + job["jobId"])
         if any(result.get(k) != job[k] for k in ("jobId", "requestId", "requestFingerprint")) or (
                 result.get("tenantId") != self.facts["tenantId"] or result.get("principalId") != self.facts["principalId"]
                 or result.get("artifactId") != self.facts["artifactId"] or result.get("jobType") != "TRANSCODE"):
             raise RuntimeError("job readback differs from the acknowledged submission")
         return result
 
-    def submit(self, arrival=None):
+    def submit(self, arrival=None, on_dispatch=None):
         with self.lock:
             if self.halted.is_set() or self.sequence >= MAX_SUBMISSIONS:
                 raise RuntimeError("capacity run stopped")
@@ -155,6 +168,9 @@ class Backend:
                 stage = "PRE_DISPATCH"
                 raise RuntimeError("capacity run stopped before dispatch")
             stage = "SUBMISSION"
+            if on_dispatch is not None:
+                on_dispatch()
+            self.record_request("admission")
             started = time.monotonic()
             dispatched = True
             response = self.call(token, "/api/v2/jobs", "POST", request, (202, 422, 503))
@@ -240,7 +256,7 @@ class Backend:
             raise
 
     def _cancel(self, job):
-        observed = self.get_job(job)
+        observed = self.get_job(job, purpose="cleanupReadback")
         if observed.get("status") == "CANCELLED":
             pass
         elif observed.get("status") == "RUNNING":
@@ -251,7 +267,9 @@ class Backend:
             request_id = "pxd296-cancel-" + job["jobId"]
             command = {"requestId": request_id, "expectedJobVersion": observed["version"]}
             self.journal.write({"state": "CANCEL_SUBMITTING", **job, "cancellation": command})
-            result = self.call(self.token(), "/api/v1/jobs/" + job["jobId"] + "/cancel", "POST", command,
+            token = self.token()
+            self.record_request("cleanupCancel")
+            result = self.call(token, "/api/v1/jobs/" + job["jobId"] + "/cancel", "POST", command,
                                (200, 202), headers={"Idempotency-Key": request_id})
             if (result.get("state") not in ("CANCEL_REQUESTED", "ALREADY_TERMINAL")
                     or result.get("requestId") != request_id or result.get("cancellationRequestId") != request_id
@@ -261,7 +279,7 @@ class Backend:
             raise RuntimeError("held job has unexpected finality")
         deadline = time.monotonic() + 10
         while True:
-            observed = self.get_job(job)
+            observed = self.get_job(job, purpose="cleanupReadback")
             if observed.get("status") == "CANCELLED":
                 break
             if observed.get("status") != "RUNNING" or time.monotonic() >= deadline:
@@ -272,102 +290,219 @@ class Backend:
             self.owned.pop(job["jobId"], None)
             self.cancel_pending.discard(job["jobId"])
 
-    def read(self, job, index):
-        started = time.monotonic()
+    def read(self, job, index, on_dispatch=None):
+        started = None
+        def dispatch():
+            nonlocal started
+            if on_dispatch is not None:
+                on_dispatch()
+            started = time.monotonic()
         if index % 2:
-            result = self.call(self.token(), "/api/v1/artifacts/" + self.facts["artifactId"])
+            token = self.token()
+            dispatch()
+            self.record_request("status")
+            result = self.call(token, "/api/v1/artifacts/" + self.facts["artifactId"])
             if (result.get("artifactId") != self.facts["artifactId"] or result.get("sha256") != self.facts["sha256"]
                     or result.get("principalId") != self.facts["principalId"]):
                 raise RuntimeError("source metadata readback differs")
         else:
-            self.get_job(job)
+            self.get_job(job, dispatch, "status")
         return (time.monotonic() - started) * 1000
 
 
 def run_window(backend, lanes, count, rate):
-    """Offer both surfaces at fixed rate with bounded workers and no queued requests."""
+    """Schedule endpoint arrivals independently of bounded, pre-scheduled lane cleanup.
+
+    A lane is reusable only after its original job has a terminal cancellation
+    readback. If cleanup misses an arrival, that arrival is client-shed and
+    cannot qualify the tier. No mutation is queued or replayed.
+    """
+    if not lanes or count < 1 or rate <= 0 or any(job is None for job in lanes):
+        raise ValueError("a positive rate, count and fully held lanes are required")
+    counts_before = backend.request_counts() if hasattr(backend, "request_counts") else None
     results = {name: {"scheduled": count, "offered": 0, "notOffered": 0,
-                      "startedWorkflows": 0, "clientShed": 0,
+                      "endpointInitiated": 0, "startedWorkflows": 0, "clientShed": 0, "lateBeforeDispatch": 0,
                       "succeeded": 0, "failed": 0, "rejected": 0, "unknown": 0,
                       "peakInFlight": 0}
                for name in ("status", "admission")}
-    samples = {"status": [], "admission": []}
-    workflows = {"status": [], "admission": []}
+    samples = {name: [] for name in results}
+    workflows = {name: [] for name in results}
+    dispatch_lag = {name: [] for name in results}
+    cleanup = {"started": 0, "succeeded": 0, "failed": 0, "peakInFlight": 0}
+    cleanup_times = []
     lock = threading.Lock()
-    active_lanes = set()
+    busy = [False] * len(lanes)
+    wanted = [None] * len(lanes)
+    status_jobs = list(lanes)
     in_flight = {"status": 0, "admission": 0}
-    slots = {"status": threading.BoundedSemaphore(64), "admission": threading.BoundedSemaphore(len(lanes))}
+    cleaning = 0
+    status_slots = threading.BoundedSemaphore(64)
     pending = []
 
-    def work(kind, index, arrival):
+    def dispatch(kind, arrival):
+        with lock:
+            lag = max(0, time.monotonic() - arrival)
+            # Never turn a delayed scheduler into a catch-up burst. An arrival
+            # that misses its entire interval is unserviced and cannot qualify.
+            if lag >= 1 / rate:
+                results[kind]["lateBeforeDispatch"] += 1
+                raise RuntimeError("capacity arrival missed its dispatch interval")
+            results[kind]["endpointInitiated"] += 1
+            dispatch_lag[kind].append(lag * 1000)
+
+    def clean(lane, job):
+        nonlocal cleaning
+        started = time.monotonic()
+        with lock:
+            cleanup["started"] += 1
+            cleaning += 1
+            cleanup["peakInFlight"] = max(cleanup["peakInFlight"], cleaning)
         try:
-            lane = index % len(lanes)
-            if kind == "status":
-                latency = backend.read(lanes[lane], index)
-            else:
-                backend.cancel(lanes[lane])
-                lanes[lane], latency = backend.submit(arrival)
+            backend.cancel(job)
             with lock:
-                results[kind]["succeeded"] += 1
-                samples[kind].append(latency)
-                workflows[kind].append((time.monotonic() - arrival) * 1000)
+                lanes[lane] = None
+                cleanup["succeeded"] += 1
+        except Exception:
+            backend.halted.set()
+            with lock:
+                cleanup["failed"] += 1
+        finally:
+            with lock:
+                cleanup_times.append((time.monotonic() - started) * 1000)
+                cleaning -= 1
+                busy[lane] = False
+
+    def status_work(job, index, arrival):
+        try:
+            latency = backend.read(job, index,
+                                   on_dispatch=lambda: dispatch("status", arrival))
+            with lock:
+                results["status"]["succeeded"] += 1
+                samples["status"].append(latency)
+                workflows["status"].append((time.monotonic() - arrival) * 1000)
+        except Exception:
+            with lock:
+                results["status"]["failed"] += 1
+        finally:
+            with lock:
+                in_flight["status"] -= 1
+            status_slots.release()
+
+    def admission_work(lane, arrival):
+        sent = False
+        def on_dispatch():
+            nonlocal sent
+            dispatch("admission", arrival)
+            sent = True
+        try:
+            job, latency = backend.submit(arrival, on_dispatch=on_dispatch)
+            with lock:
+                lanes[lane] = job
+                status_jobs[lane] = job
+                results["admission"]["succeeded"] += 1
+                samples["admission"].append(latency)
+                workflows["admission"].append((time.monotonic() - arrival) * 1000)
         except Rejected:
             with lock:
-                results[kind]["rejected"] += 1
+                results["admission"]["rejected"] += 1
         except Exception:
-            if kind == "admission":
-                backend.halted.set()
+            backend.halted.set()
             with lock:
-                results[kind]["unknown" if kind == "admission" else "failed"] += 1
+                # A failure before the endpoint is initiated is not a server outcome.
+                results["admission"]["unknown" if sent else "failed"] += 1
         finally:
-            slots[kind].release()
+            with lock:
+                in_flight["admission"] -= 1
+                next_job = lanes[lane] if wanted[lane] is not None else None
+                if next_job is None:
+                    busy[lane] = False
+            # A cleanup deadline may have arrived while this admission was
+            # completing. Start its cancellation immediately, outside the lock.
+            if next_job is not None:
+                clean(lane, next_job)
 
-    start = time.monotonic()
+    # Begin cancellation ahead of each arrival, retaining other held lanes.
+    # At tier 1 the maximum lead is one inter-arrival interval. The lead is
+    # bounded at 100 ms for larger tiers to limit time spent below the target.
+    lead = min(.1, len(lanes) / rate)
+    start = time.monotonic() + lead
+    events = sorted([(start + i / rate - lead, 0, i) for i in range(count)]
+                    + [(start + i / rate, 1, i) for i in range(count)])
     with futures.ThreadPoolExecutor(max_workers=64 + len(lanes)) as pool:
-        for index in range(count):
+        for deadline, event, index in events:
             if backend.halted.is_set():
-                with lock:
-                    for kind in results:
-                        results[kind]["notOffered"] += count - index
                 break
-            arrival = start + index / rate
-            delay = arrival - time.monotonic()
+            delay = deadline - time.monotonic()
             if delay > 0:
                 time.sleep(delay)
-            for kind in ("status", "admission"):
-                # A lane cannot be replaced twice concurrently. Reject its offered arrival
-                # if the prior replacement is still active.
-                key = (kind, index if kind == "status" else index % len(lanes))
+            if backend.halted.is_set():
+                break
+            lane = index % len(lanes)
+            if event == 0:
                 with lock:
-                    if backend.halted.is_set():
-                        results[kind]["notOffered"] += 1
+                    wanted[lane] = index
+                    job = lanes[lane]
+                    if busy[lane] or job is None:
                         continue
+                    busy[lane] = True
+                pending.append(pool.submit(clean, lane, job))
+                continue
+            arrival = start + index / rate
+            with lock:
+                if wanted[lane] == index:
+                    wanted[lane] = None
+                for kind in results:
                     results[kind]["offered"] += 1
-                    lane_busy = key in active_lanes
-                    if lane_busy or not slots[kind].acquire(blocking=False):
-                        # No request reached the server for this arrival.
-                        results[kind]["clientShed"] += 1
-                        continue
-                    results[kind]["startedWorkflows"] += 1
-                    active_lanes.add(key)
-                    in_flight[kind] += 1
-                    results[kind]["peakInFlight"] = max(results[kind]["peakInFlight"], in_flight[kind])
-                def task(k=kind, i=index, a=arrival, lane_key=key):
-                    try:
-                        work(k, i, a)
-                    finally:
-                        with lock:
-                            active_lanes.discard(lane_key)
-                            in_flight[k] -= 1
-                pending.append(pool.submit(task))
+                if status_slots.acquire(blocking=False):
+                    results["status"]["startedWorkflows"] += 1
+                    in_flight["status"] += 1
+                    results["status"]["peakInFlight"] = max(results["status"]["peakInFlight"], in_flight["status"])
+                    start_status = True
+                    status_job = lanes[lane] if lanes[lane] is not None else status_jobs[lane]
+                else:
+                    results["status"]["clientShed"] += 1
+                    start_status = False
+                if busy[lane] or lanes[lane] is not None:
+                    results["admission"]["clientShed"] += 1
+                    start_admission = False
+                else:
+                    busy[lane] = True
+                    results["admission"]["startedWorkflows"] += 1
+                    in_flight["admission"] += 1
+                    results["admission"]["peakInFlight"] = max(results["admission"]["peakInFlight"], in_flight["admission"])
+                    start_admission = True
+            if start_status:
+                pending.append(pool.submit(status_work, status_job, index, arrival))
+            if start_admission:
+                pending.append(pool.submit(admission_work, lane, arrival))
         for task in pending:
             task.result()
+    unfilled = sum(job is None for job in lanes)
+    if unfilled:
+        backend.halted.set()
     for kind in results:
+        results[kind]["notOffered"] = count - results[kind]["offered"]
         results[kind].update(summary(samples[kind]))
         results[kind]["workflowLatency"] = summary(workflows[kind])
+        results[kind]["dispatchLag"] = summary(dispatch_lag[kind])
         results[kind]["latencyScope"] = "ENDPOINT_RESPONSE"
+        results[kind]["scheduledIntervalMs"] = 1000 / rate
+        results[kind]["drainMs"] = max(0, time.monotonic() - (start + (count - 1) / rate)) * 1000
         results[kind]["elapsedMs"] = (time.monotonic() - start) * 1000
+    results["admission"]["cleanup"] = {**cleanup, "latency": summary(cleanup_times), "unfilledLanes": unfilled}
+    if counts_before is not None:
+        counts_after = backend.request_counts()
+        results["admission"]["requestCounts"] = {
+            key: counts_after[key] - value for key, value in counts_before.items()
+        }
     return results
+
+
+def window_complete(window, count):
+    """Only actual endpoint successes at the declared schedule can qualify."""
+    return all(row["succeeded"] == count and row["endpointInitiated"] == count
+               and not any(row[k] for k in ("notOffered", "clientShed", "lateBeforeDispatch", "failed", "rejected", "unknown"))
+               for row in window.values()) and window["admission"]["cleanup"]["unfilledLanes"] == 0
 
 
 def verify_limits(container, tier):
@@ -771,7 +906,7 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, i
                 if backend.halted.is_set():
                     targets_passed = False
                     break
-                if any(r["succeeded"] != WARMUP for r in warm.values()):
+                if not window_complete(warm, WARMUP):
                     targets_passed = False
                 backend.verify_lanes(lanes)
                 client.close()
@@ -782,7 +917,7 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, i
                     backend.verify_lanes(lanes)
                     client.close()
                     row["heldJobsReadback"] = len(lanes)
-                if (any(r["succeeded"] != MEASURED for r in measured.values())
+                if (not window_complete(measured, MEASURED)
                         or (measured["status"]["p95Ms"] or 0) > 300 or (measured["admission"]["p95Ms"] or 0) > 500):
                     targets_passed = False
                 if backend.halted.is_set():

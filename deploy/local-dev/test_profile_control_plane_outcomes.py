@@ -12,13 +12,15 @@ class ProfileOutcomeTest(unittest.TestCase):
         class Driver:
             halted = threading.Event()
 
-            def read(self, job, index):
+            def read(self, job, index, on_dispatch=None):
+                on_dispatch()
                 return 1
 
             def cancel(self, job):
                 release.wait(0.1)
 
-            def submit(self, arrival):
+            def submit(self, arrival, on_dispatch=None):
+                on_dispatch()
                 return "replacement", 1
 
         result = profile.run_window(Driver(), ["job"], 12, 1000)["admission"]
@@ -31,10 +33,15 @@ class ProfileOutcomeTest(unittest.TestCase):
         class Driver:
             halted = threading.Event()
 
-            def read(self, job, index):
+            def read(self, job, index, on_dispatch=None):
+                on_dispatch()
                 return 1
 
             def cancel(self, job):
+                pass
+
+            def submit(self, arrival, on_dispatch=None):
+                on_dispatch()
                 raise profile.Rejected("canonical rejection")
 
         result = profile.run_window(Driver(), ["job"], 1, 50)["admission"]
