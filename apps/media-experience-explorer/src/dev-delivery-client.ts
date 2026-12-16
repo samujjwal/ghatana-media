@@ -28,6 +28,11 @@ export class DevDeliveryHostError extends Error {
   }
 }
 
+/** A mutation may have reached the host, but its response was not observed. */
+class LostDeliveryResponse extends DevDeliveryHostError {
+  constructor(status: number, message: string) { super("OUTCOME_UNKNOWN", status, message); }
+}
+
 type ExportIdentity = Pick<DevExportView, "requestId" | "artifactId" | "artifactVersionId" | "destinationId">;
 type SelectedExport = Partial<Omit<ExportIdentity, "requestId">>;
 type ExpectedExport = Pick<ExportIdentity, "requestId"> & SelectedExport & Partial<Pick<DevExportView, "artifactDigest">>;
@@ -88,12 +93,15 @@ export function createDevDeliveryClient(options: { readonly origin: string; read
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     } catch {
-      throw new DevDeliveryHostError(mutating ? "OUTCOME_UNKNOWN" : "TRANSPORT_ERROR", 0, "The local Media host did not return a response.");
+      if (mutating) throw new LostDeliveryResponse(0, "The local Media host did not return a response.");
+      throw new DevDeliveryHostError("TRANSPORT_ERROR", 0, "The local Media host did not return a response.");
     }
     let parsed: unknown;
     try { parsed = await response.json(); } catch {
-      throw new DevDeliveryHostError(mutating ? "OUTCOME_UNKNOWN" : "INVALID_RESPONSE", response.status, "The host returned an unreadable response.");
+      if (mutating) throw new LostDeliveryResponse(response.status, "The host returned an unreadable response.");
+      throw new DevDeliveryHostError("INVALID_RESPONSE", response.status, "The host returned an unreadable response.");
     }
+    if (mutating && response.status >= 500) throw new LostDeliveryResponse(response.status, "The host could not confirm the operation.");
     if (response.ok) {
       if (!matchesDeliveryResponse(parsed, expected)
         || response.status !== (path !== "/dev/v1/exports" ? 200
@@ -108,8 +116,22 @@ export function createDevDeliveryClient(options: { readonly origin: string; read
       typeof error?.code === "string" && error.code ? error.code : "HTTP_ERROR", response.status,
       typeof error?.message === "string" && error.message ? error.message : "The local Media request failed.");
   }
+  async function observeAfterLostResponse(action: () => Promise<{ status: number; view: DevExportView }>, expected: ExpectedExport) {
+    try {
+      return await action();
+    } catch (error) {
+      if (!(error instanceof LostDeliveryResponse) || options.signal?.aborted) throw error;
+      // The ledger read cannot dispatch delivery. Never repeat the mutation after losing its response.
+      try {
+        return await call("GET", `/dev/v1/exports/${encodeURIComponent(expected.requestId)}`, undefined, false, expected);
+      } catch {
+        throw error;
+      }
+    }
+  }
   return {
-    exportArtifact: (request) => call("POST", "/dev/v1/exports", request, true, request),
+    exportArtifact: (request) => observeAfterLostResponse(
+      () => call("POST", "/dev/v1/exports", request, true, request), request),
     read: (requestId, selected) => call("GET", `/dev/v1/exports/${encodeURIComponent(requestId)}`, undefined, false, { ...selected, requestId }),
     async reconcile(requestId, resume, selected) {
       const path = `/dev/v1/exports/${encodeURIComponent(requestId)}`;
@@ -119,7 +141,7 @@ export function createDevDeliveryClient(options: { readonly origin: string; read
         expected = { requestId, artifactId: view.artifactId, artifactVersionId: view.artifactVersionId,
           artifactDigest: view.artifactDigest, destinationId: view.destinationId };
       }
-      return call("POST", `${path}/reconcile`, { resume }, true, expected);
+      return observeAfterLostResponse(() => call("POST", `${path}/reconcile`, { resume }, true, expected), expected);
     },
   };
 }
