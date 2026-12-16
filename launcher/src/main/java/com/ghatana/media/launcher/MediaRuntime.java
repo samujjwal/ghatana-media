@@ -4920,6 +4920,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (preDispatchBudgetFailure != null) {
                 return markRenderPreDispatchNoEffect(current, attempt, lease, preDispatchBudgetFailure);
             }
+            String preDispatchRightsFailure = !renderEncoderDispatched.get()
+                    ? canonicalRenderPreDispatchRightsFailure(ambiguous) : null;
+            if (preDispatchRightsFailure != null) {
+                // The store also requires the durable DISPATCH_INTENDED state. A raced or
+                // uncertain dispatch marker cannot be converted to a no-effect result.
+                return markRenderPreDispatchNoEffect(current, attempt, lease, preDispatchRightsFailure);
+            }
             return markRenderOutcomeUnknown(current, attempt, lease, ambiguous);
         } finally {
             jobStore.release(lease);
@@ -4932,6 +4939,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (current instanceof MediaDevSpeechRuntime.SpeechRefusedException refused
                     && ("RENDER_SPACE_BUDGET".equals(refused.code())
                     || "STAGING_BUDGET_EXCEEDED".equals(refused.code()))) {
+                return refused.code();
+            }
+        }
+        return null;
+    }
+
+    static String canonicalRenderPreDispatchRightsFailure(Throwable failure) {
+        for (Throwable current = failure; current != null && current.getCause() != current;
+             current = current.getCause()) {
+            if (current instanceof MediaDevSpeechRuntime.SpeechRefusedException refused
+                    && Set.of("RIGHTS_DECISION_DENIED", "RIGHTS_AUTHORITY_UNAVAILABLE", "RIGHTS_DECISION_STALE")
+                            .contains(refused.code())) {
                 return refused.code();
             }
         }

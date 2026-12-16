@@ -959,7 +959,8 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         requireCurrentRenderRights(claim, snapshot, currentRightsReadback);
         io.micrometer.core.instrument.Timer.Sample renderSample = runtime.startWorkflowStage();
         try {
-            PreparedRender prepared = prepare(running.tenantId(), running.principalId(), request, ownerRequest);
+            PreparedRender prepared = prepare(running.tenantId(), running.principalId(), request, ownerRequest,
+                    RenderPurposeBinding.fromSnapshot(snapshot).purpose());
             if (ownerRequest != null) {
                 requireRecorderCaptionBindings(authenticated, running.tenantId(), running.principalId(), prepared.sources(),
                         ownerRequest, snapshot);
@@ -1756,7 +1757,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
     }
 
     private PreparedRender prepare(String tenantId, String principalId, Request request,
-            MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest) {
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest, String purpose) {
         if (ownerRequest == null) return prepare(tenantId, principalId, request, false);
         String profileRef = ownerRequest.profile().version().profileRef();
         Planned planned = preparePlan(request, ownerRequest.exactTimelineSnapshot(), true, profileRef);
@@ -1768,7 +1769,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         if (!timeline.equals(ownerRequest.exactTimelineSnapshot())) {
             throw new IllegalArgumentException("owner-derived renderer timeline no longer matches the exact project revision");
         }
-        return prepareResolved(tenantId, principalId, request, revision, timeline, planned);
+        return prepareResolved(tenantId, principalId, request, revision, timeline, planned, purpose);
     }
 
     private PreparedRender prepare(String tenantId, String principalId, Request request,
@@ -1784,7 +1785,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         }
         Planned planned = preparePlan(request, timeline, canonicalFinalPlayableProfile,
                 canonicalFinalPlayableProfile ? MediaCanonicalRecorderRenderPlanResolver.PROFILE_ID : null);
-        return prepareResolved(tenantId, principalId, request, revision, timeline, planned);
+        return prepareResolved(tenantId, principalId, request, revision, timeline, planned, "");
     }
 
     private Planned preparePlan(Request request, TimelineSnapshot timeline,
@@ -1798,7 +1799,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
     }
 
     private PreparedRender prepareResolved(String tenantId, String principalId, Request request,
-            Revision revision, TimelineSnapshot timeline, Planned planned) {
+            Revision revision, TimelineSnapshot timeline, Planned planned, String purpose) {
         if (request.maxOutputBytes() < 1 || request.maxOutputBytes() > config.maxOutputBytes()) {
             throw MediaDevCompositePlan.bad("limits.maxOutputBytes", "RENDER_OUTPUT_BUDGET_EXCEEDED",
                     "maxOutputBytes must be within [1, " + config.maxOutputBytes() + "]");
@@ -1806,7 +1807,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         Map<String, Track> tracks = new LinkedHashMap<>();
         for (Track track : timeline.graph().tracks()) tracks.put(track.trackId(), track);
         List<Resolved> sources = resolve(tenantId, principalId, timeline, tracks);
-        currentSourceUseEvidence(tenantId, principalId, sources, false);
+        currentSourceUseEvidence(tenantId, principalId, sources, false, purpose);
         List<Object> fingerprintParts = new ArrayList<>(List.of(request.projectId(), request.revisionId(),
                 request.timelineId(), timeline.semanticVersionId(), request.spec().width(), request.spec().height(),
                 request.spec().fps(), request.spec().gap(), request.spec().captions(), request.spec().color(),
@@ -1822,7 +1823,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
     }
 
     private List<String> currentSourceUseEvidence(
-            String tenantId, String principalId, List<Resolved> sources, boolean rereadExactVersion) {
+            String tenantId, String principalId, List<Resolved> sources, boolean rereadExactVersion, String purpose) {
         List<String> evidence = new ArrayList<>();
         Set<String> checked = new LinkedHashSet<>();
         for (Resolved source : sources) {
@@ -1834,7 +1835,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 if (!original.sha256().equals(current.sha256())) {
                     throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
                 }
-                evidence.add(support.requireProcessing(tenantId, principalId, current).evidenceRef());
+                evidence.add(support.requireProcessing(tenantId, principalId, current, purpose).evidenceRef());
             }
         }
         if (captionUseGate != null) {
@@ -1896,7 +1897,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         context.authorize(MediaSharedWorkspaceMembership.PROJECT_RENDER_SCOPE);
         try (VerifiedRenderOutput output = produceVerifiedOutput(tenantId, principalId, request, prepared)) {
             byte[] bytes = Files.readAllBytes(output.file());
-            List<String> currentEvidence = currentSourceUseEvidence(tenantId, principalId, prepared.sources(), true);
+            List<String> currentEvidence = currentSourceUseEvidence(tenantId, principalId, prepared.sources(), true, "");
             context.authorize(MediaSharedWorkspaceMembership.PROJECT_RENDER_SCOPE);
             return register(context, tenantId, principalId, request, prepared.revision(), prepared.timeline(), prepared.planned(),
                     prepared.sources(), currentEvidence, output.built, output.verification, bytes, output.cueCount);

@@ -46,8 +46,18 @@ try {
   step = 'timeline readback';
   const timeline = assertTimelineStructure(checked.revision, binding.timeline, creativeClips(binding.sources));
   assert.equal(timeline.semanticVersionId, binding.timelineVersion);
-  const statePath = join(env.MEDIA_LOCAL_DEV_HOME, 'j18-creative-render.json');
-  const requestId = 'j18-render-' + digest(binding.project + ':' + binding.head);
+  const replacement = env.MEDIA_J18_RENDER_GENERATION === '2';
+  const proof = replacement ? JSON.parse(env.MEDIA_J18_PRIOR_NO_EFFECT) : null;
+  if (replacement) {
+    const prior = await readJson(join(env.MEDIA_LOCAL_DEV_HOME, 'j18-creative-render.json'));
+    assert.equal(prior.admission?.outcome, 'OUTCOME_UNKNOWN');
+    assert.equal(proof.requestId, prior.requestId);
+    assert.equal(proof.effectDigest, prior.preparation.effectDigest);
+    assert.equal(proof.sourceDigest, prior.preparation.sourceSnapshot.snapshotDigest);
+    assert.ok(proof.jobId);
+  }
+  const statePath = join(env.MEDIA_LOCAL_DEV_HOME, replacement ? 'j18-creative-render-r2.json' : 'j18-creative-render.json');
+  const requestId = 'j18-render-' + digest(binding.project + ':' + binding.head + (replacement ? ':r2' : ''));
   const request = { ...identity, projectId: binding.project, expectedHeadRevisionId: binding.head,
     timelineId: binding.timeline, requestId, purposeRef: 'purpose-render' };
   let state;
@@ -56,7 +66,9 @@ try {
     state = { schemaVersion: 1, tenantId: identity.tenantId, principalId: identity.principalId,
       workspaceId: identity.expectedWorkspaceId, projectId: binding.project, revisionId: binding.head,
       timelineVersion: binding.timelineVersion, requestId, ownerAuthored: false, satisfiesPxd299OwnerOverlay: false };
+    if (replacement) state.priorNoEffect = proof;
   }
+  if (replacement) assert.deepEqual(state.priorNoEffect, proof);
   for (const [key, value] of Object.entries({ tenantId: identity.tenantId, principalId: identity.principalId,
     workspaceId: identity.expectedWorkspaceId, projectId: binding.project, revisionId: binding.head,
     timelineVersion: binding.timelineVersion, requestId })) assert.equal(state[key], value);
