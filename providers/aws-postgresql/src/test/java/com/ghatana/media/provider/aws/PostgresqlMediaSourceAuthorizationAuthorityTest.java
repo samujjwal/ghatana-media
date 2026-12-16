@@ -175,6 +175,10 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                     outputDigest, derivedId, operations, purposes, pairs, expiry);
             assertThatThrownBy(() -> fixture.administration().registerDerivedLicensed(wrongOwner, registrar))
                     .isInstanceOf(SecurityException.class);
+            var wrongWorkspace = derivedSourceRequest(tenant, principal, "workspace-other", outputArtifact, outputVersion,
+                    outputDigest, derivedId, operations, purposes, pairs, expiry);
+            assertThatThrownBy(() -> fixture.administration().registerDerivedLicensed(wrongWorkspace, registrar))
+                    .isInstanceOf(SecurityException.class);
             var registered = fixture.administration().registerDerivedLicensed(outputRequest, registrar);
             assertThat(registered.sourceOwnerId()).isEqualTo(MediaSourceRightsAdministration.derivedSourceOwner(derivedId));
             assertThat(fixture.administration().registerDerivedLicensed(outputRequest, registrar)).isEqualTo(registered);
@@ -186,7 +190,30 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                     "", "", ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, outputVersion,
                     MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE, context);
             var owner = authenticated(tenant, principal);
-            assertThat(fixture.authority().resolve(use, owner).status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            var admitted = fixture.authority().resolve(use, owner);
+            assertThat(admitted.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            var otherSource = new MediaSourceAuthorizationContracts.ProjectReferenceBinding("workspace-other", workspace,
+                    "project-derived", "revision-v1", "revision-v1", "timeline-main", "timeline-v1");
+            var crossWorkspace = new MediaSourceAuthorizationContracts.Request(tenant, principal, outputArtifact,
+                    new ArtifactVersion("sha256:" + outputDigest), outputDigest,
+                    MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                    MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE, "", "", ProcessingBoundary.LOCAL,
+                    "local", ProviderDataRetention.NONE, outputVersion,
+                    MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE, otherSource);
+            assertThat(fixture.authority().resolve(crossWorkspace, owner).status())
+                    .as("derived source remains bound to the artifact's actual workspace")
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+            var otherProject = new MediaSourceAuthorizationContracts.ProjectReferenceBinding(workspace, workspace,
+                    "project-other", "revision-v1", "revision-v1", "timeline-main", "timeline-v1");
+            var crossProject = new MediaSourceAuthorizationContracts.Request(tenant, principal, outputArtifact,
+                    new ArtifactVersion("sha256:" + outputDigest), outputDigest,
+                    MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
+                    MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE, "", "", ProcessingBoundary.LOCAL,
+                    "local", ProviderDataRetention.NONE, outputVersion,
+                    MediaSourceAuthorizationContracts.UseMode.LOCAL_METADATA_REFERENCE, otherProject);
+            assertThat(fixture.authority().revalidate(crossProject, admitted.evidence(), owner).status())
+                    .as("a project-bound decision cannot be replayed for another project")
+                    .isNotEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
             rights.revoke(tenant, parentId, new Revocation(registrarId, Instant.now(), "test parent revoked"));
             assertThat(fixture.authority().resolve(use, owner).status()).isNotEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
             assertThatThrownBy(() -> fixture.administration().registerDerivedLicensed(outputRequest, registrar))
