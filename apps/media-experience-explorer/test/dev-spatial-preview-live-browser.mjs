@@ -28,7 +28,9 @@ try {
     await delay(250);
   }
   assert.equal(ready, true, "the actual Explorer page is served");
-  browser = await chromium.launch({ headless: true, args: ["--enable-unsafe-swiftshader"] });
+  const chromiumBinary = process.env.MEDIA_DEV_CHROMIUM_BINARY;
+  browser = await chromium.launch({ headless: true, args: ["--enable-unsafe-swiftshader"],
+    ...(chromiumBinary ? { executablePath: chromiumBinary } : {}) });
   const page = await browser.newPage();
   const errors = [];
   const requests = [];
@@ -119,7 +121,8 @@ try {
   assert.equal(requests.filter((request) => new URL(request.url()).pathname.endsWith("/content")).length, 1);
 
   assert.deepEqual(errors, []);
-  process.stdout.write(`${JSON.stringify({ ok: true, orientationMarkers: config.markers.length, exactVersion: config.version })}\n`);
+  process.stdout.write(`${JSON.stringify({ ok: true, orientationMarkers: config.markers.length, exactVersion: config.version,
+    browserVersion: browser.version() })}\n`);
 } finally {
   await browser?.close();
   vite.kill();
