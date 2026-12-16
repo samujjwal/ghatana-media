@@ -210,6 +210,20 @@ class MediaDevGroundedAnswerTest {
     }
 
     @Test
+    void compactPromptPreservesEachModalityWhenSpeechIsLong() {
+        List<Item> items = new ArrayList<>();
+        for (int i = 0; i < 40; i++) items.add(transcript("T" + i, i * 100_000L, "word ".repeat(20)));
+        Frame frame = new Frame(0, "1/90000", 640, 360, 0);
+        items.add(new Item("D0", Kind.FRAME_TEXT, 0, 0, frame, new Box(1, 1, 30, 10), "TITLE", "ocr"));
+        items.add(new Item("F0", Kind.FRAME, 0, 0, frame, null, "a blue square", "vision"));
+        var prompt = MediaDevGroundedEvidence.prompt("What is visible and spoken?", items);
+        assertThat(prompt.offeredIds()).contains("T0", "D0", "F0");
+        assertThat(prompt.text()).contains("up to 3 brief claims", "Cite exact IDs");
+        assertThat(prompt.text().length()).isLessThanOrEqualTo(MediaDevGroundedEvidence.PROMPT_BUDGET);
+        assertThat(prompt.offeredIds().size() + prompt.omitted()).isEqualTo(items.size());
+    }
+
+    @Test
     void validatorGroundsOnlyClaimsWhoseCitationsExistWereOfferedAndAreInRange() {
         MediaDevGroundedClock clock = fixtureClock();
         List<Item> all = List.of(transcript("T0", 1_000_000L, "hello"),

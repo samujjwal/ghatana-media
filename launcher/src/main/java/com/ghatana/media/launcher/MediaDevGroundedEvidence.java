@@ -30,6 +30,7 @@ final class MediaDevGroundedEvidence {
     /** Florence boxes are in rounded pixel space; one pixel of slack. */
     static final double BOX_TOLERANCE_PX = 1.0;
     static final int PROMPT_BUDGET = 1000;
+    static final int MAX_ANSWER_TOKENS = 80;
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
     private MediaDevGroundedEvidence() { }
@@ -75,16 +76,25 @@ final class MediaDevGroundedEvidence {
     record Prompt(String text, List<String> offeredIds, int omitted) { }
 
     static Prompt prompt(String question, List<Item> items) {
-        String head = "Answer using ONLY the evidence below. Reply with JSON only: "
-                + "{\"claims\":[{\"text\":\"...\",\"evidence\":[\"T0\"]}]}. Cite evidence ids exactly as listed; "
-                + "every claim needs at least one. If the evidence does not answer, reply {\"claims\":[]}.\n"
+        String head = "Use only the evidence. Return JSON only, up to 3 brief claims, one per relevant modality. "
+                + "Use at most 8 words per claim. Cite exact IDs: "
+                + "{\"claims\":[{\"text\":\"...\",\"evidence\":[\"T0\"]}]}. "
+                + "If unsupported return {\"claims\":[]}.\n"
                 + "Question: " + oneLine(question, 220) + "\nEvidence:\n";
         StringBuilder out = new StringBuilder(head);
         List<String> offered = new ArrayList<>();
         int omitted = 0;
         List<Item> ordered = new ArrayList<>(items);
         ordered.sort(java.util.Comparator.comparingInt((Item item) -> priority(item.kind())));
-        for (Item item : ordered) {
+        // Reserve space for the first item from each modality before filling with additional
+        // evidence. A long transcript must not crowd all visual or on-screen text evidence out.
+        List<Item> balanced = new ArrayList<>();
+        for (Kind kind : List.of(Kind.TRANSCRIPT_SEGMENT, Kind.FRAME_TEXT, Kind.FRAME, Kind.FRAME_OBJECT)) {
+            ordered.stream().filter(item -> item.kind() == kind).findFirst().ifPresent(balanced::add);
+        }
+        Set<Item> first = new LinkedHashSet<>(balanced);
+        for (Item item : ordered) if (!first.contains(item)) balanced.add(item);
+        for (Item item : balanced) {
             String line = line(item);
             if (out.length() + line.length() + 1 > PROMPT_BUDGET) {
                 omitted++;
