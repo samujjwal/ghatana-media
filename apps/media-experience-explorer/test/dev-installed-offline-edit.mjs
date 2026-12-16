@@ -1,7 +1,9 @@
 // Two independently authenticated sessions. Only an empty, dedicated project is eligible.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -9,7 +11,7 @@ import { client, issuer, signIn } from './installed-owner-pkce.mjs';
 
 let step = 'selected owner';
 let status = '';
-let server, browser;
+let server, context, profile;
 const env = process.env;
 const run = env.MEDIA_J23_RUN_ID ?? randomUUID();
 const entry = 'http://127.0.0.1:4178/dev-project-timeline.html';
@@ -46,17 +48,34 @@ try {
     MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: '18090', MEDIA_DEV_VITE_DISABLE_WATCH: '1' });
   server = await createServer({ logLevel: 'silent', server: { host: '127.0.0.1', port: 4178, strictPort: true } });
   await server.listen();
-  browser = await chromium.launch({ headless: true });
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  page.setDefaultTimeout(15000);
+  profile = mkdtempSync(join(tmpdir(), 'media-j23-'));
   const sent = [];
-  page.on('request', request => {
-    if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/edits')) sent.push(request.postDataJSON());
-  });
-  page.on('response', r => {
-    if (r.status() >= 400 && r.url().includes('/dev/v1/')) status = String(r.status());
-  });
+  let page, drafts;
+  async function openProfile(offline) {
+    context = await chromium.launchPersistentContext(profile, { headless: true, offline });
+    page = context.pages()[0] ?? await context.newPage();
+    page.setDefaultTimeout(15000);
+    drafts = page.getByRole('region', { name: 'Offline drafts', exact: true });
+    context.on('request', request => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/edits')) sent.push(request.postDataJSON());
+    });
+    page.on('response', r => {
+      if (r.status() >= 400 && r.url().includes('/dev/v1/')) status = String(r.status());
+    });
+    await page.goto(entry, { waitUntil: 'domcontentloaded' });
+  }
+  async function verifyFreshProfile() {
+    const fresh = await chromium.launch({ headless: true });
+    try {
+      const isolated = await fresh.newPage();
+      await isolated.goto(entry);
+      assert.deepEqual(await isolated.evaluate(async () => ({
+        pointer: localStorage.getItem('ghatana-media-dev-offline-workspace-v1'),
+        stores: (await indexedDB.databases()).filter(db => db.name?.startsWith('ghatana-media-offline-')),
+      })), { pointer: null, stores: [] });
+      assert.equal(await isolated.locator('li[data-draft-state]').count(), 0);
+    } finally { await fresh.close(); }
+  }
   async function connect() {
     step = 'Explorer PKCE';
     await page.locator('#oidc-login').click();
@@ -73,7 +92,7 @@ try {
     await connected.waitFor();
     await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
   }
-  await page.goto(entry);
+  await openProfile(false);
   await connect();
   step = 'dedicated project';
   const title = 'Offline reconnect ' + run;
@@ -102,7 +121,6 @@ try {
   await page.getByLabel('Project ID').fill(project.projectId);
   await page.getByRole('button', { name: 'Open existing project' }).click();
   await page.getByText(/Opened existing DEV_ONLY project/u).waitFor();
-  const drafts = page.getByRole('region', { name: 'Offline drafts', exact: true });
   const item = name => drafts.locator('li[data-draft-state]', { hasText: 'Add scene ' + name });
   const id = name => item(name).locator('p').first().locator('code').last().innerText();
   const button = (name, label) => item(name).getByRole('button', { name: label, exact: true });
@@ -233,8 +251,16 @@ try {
   assert.equal(sent[2].expectedHeadRevisionId, final.revisionId);
   await page.unroute(editUrl, dropReply);
   await page.unroute(receiptUrl, dropLookup);
-  step = 'recover unresolved draft after reload';
-  await page.reload();
+  step = 'isolate unresolved draft from a fresh browser profile';
+  await context.close();
+  await verifyFreshProfile();
+  step = 'restore unresolved encrypted draft after offline browser restart';
+  await openProfile(true);
+  await page.getByTestId('offline-link-state').filter({ hasText: 'Offline' }).waitFor();
+  assert.equal(await id('owner-lost-ack'), lost);
+  assert.equal(await item('owner-lost-ack').getAttribute('data-draft-state'), 'OUTCOME_UNKNOWN');
+  assert.equal(sent.length, 3);
+  await context.setOffline(false);
   await connect();
   assert.equal(await id('owner-lost-ack'), lost);
   assert.equal(await item('owner-lost-ack').getAttribute('data-draft-state'), 'OUTCOME_UNKNOWN');
@@ -265,6 +291,7 @@ try {
   console.error('Installed offline edit failed at ' + step + ' ' + status + ' run=' + run);
   process.exitCode = 1;
 } finally {
-  await browser?.close();
+  await context?.close();
+  if (profile) rmSync(profile, { recursive: true, force: true });
   await server?.close();
 }
