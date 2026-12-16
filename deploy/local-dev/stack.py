@@ -4537,7 +4537,10 @@ def run_journey_test(selection: str, *, offline: bool = True, state: pathlib.Pat
     selectors, requires_verified_license_catalog = _journey_test_selectors(selection)
     env = _gradle_environment()
     if selection == "J-23":
-        _installed_owner_environment(state, env, "J23")
+        # J-23 includes the source-bound clip journey, whose exact policy follows
+        # the project head and can require a managed Media-only recreation.
+        env.setdefault("MEDIA_J23_MANAGED_POLICY", "1")
+        _j23_clip_environment(state, env)
     elif selection == "J-06":
         _j06_installed_environment(state, env)
     elif requires_verified_license_catalog:
@@ -4779,7 +4782,11 @@ def parser() -> argparse.ArgumentParser:
     sub.add_parser("verify-j11-source", help="read back the exact J-11 source and its current rights")
     j10 = sub.add_parser("verify-j10-installed", help="verify the installed licensed reference-scene journey")
     j10.add_argument("--owner-username", required=True)
-    j10.add_argument("--readback", action="store_true", help="read the previously verified run without generating")
+    j10_mode = j10.add_mutually_exclusive_group()
+    j10_mode.add_argument("--readback", action="store_true", help="read the previously verified run without generating")
+    j10_mode.add_argument("--prepare-project-binding", action="store_true", help="read the J10 timeline edit binding")
+    j10_mode.add_argument("--prepare-project-graphs", action="store_true", help="read the J10 graph binding after timeline placement")
+    j10_mode.add_argument("--bind-project", action="store_true", help="bind and read back the exact J10 project graphs")
     warm = sub.add_parser("warm-qwen", help="load Qwen in the running DEV CPU sidecar without inference")
     warm.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     warm.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
@@ -4907,7 +4914,10 @@ def main(argv: list[str] | None = None) -> int:
                  cwd=MEDIA_ROOT, env=env, timeout=300, capture=False)
         elif args.command == "verify-j10-installed":
             import verify_j10
-            verify_j10.run(state.resolve(strict=True), args.owner_username, args.readback)
+            stage = ("prepare-project-binding" if args.prepare_project_binding else
+                     "prepare-project-graphs" if args.prepare_project_graphs else
+                     "bind-project" if args.bind_project else None)
+            verify_j10.run(state.resolve(strict=True), args.owner_username, args.readback, project_stage=stage)
         elif args.command in {"prepare-j06-source", "prepare-a6-source"}:
             env = os.environ.copy()
             _configure_render_tool_environment(env)

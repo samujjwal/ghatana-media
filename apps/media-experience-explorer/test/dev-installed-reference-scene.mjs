@@ -123,7 +123,7 @@ print(minimum)`;
     assert.equal((await call(continuityPath, 'POST', { requestId: key + '-continuity' })).artifact.artifactId, observation.artifact.artifactId);
     return { candidate: video.artifact, observation: observation.artifact };
   }
-  if (process.argv[2] === '--bind-project') {
+  if (['--prepare-project-binding', '--prepare-project-graphs', '--bind-project'].includes(process.argv[2])) {
     const binding = JSON.parse(readFileSync(env.MEDIA_J10_BINDING_FILE, 'utf8'));
     assert.equal(binding.bindingRevision, 2);
     const result = await call(base + '/runs/' + encodeURIComponent(binding.runId));
@@ -144,6 +144,19 @@ print(minimum)`;
     const original = source(binding.sourceId, binding.sourceVersion);
     const candidate = source(binding.candidate.artifactId, binding.candidate.artifactVersionId);
     const scenes = result.manifest.scenes;
+    const sources = [candidate, ...scenes.map(scene => source(scene.artifact.artifactId,
+      scene.artifact.artifactVersionId)), original];
+    function facts(stage, revision) {
+      const selected = revision.timelines.find(t => t.graph.timelineId === timelineId);
+      assert.ok(selected);
+      return { stage, projectId, workspaceId: env.MEDIA_J10_WORKSPACE, revisionId: revision.revisionId,
+        timelineId, timelineSemanticVersionId: selected.semanticVersionId, sources,
+        sourceDigests: [binding.candidate.sha256, ...scenes.map(scene => scene.artifact.sha256), digest] };
+    }
+    if (process.argv[2] === '--prepare-project-binding') {
+      console.log(JSON.stringify(facts('TIMELINE_EDIT', timeline)));
+      return;
+    }
     const time = (ticks, clock) => ({ ticks: String(ticks), rateNumerator: '1000', rateDenominator: '1', clock });
     const edits = [];
     for (const [i, scene] of scenes.entries()) {
@@ -162,6 +175,10 @@ print(minimum)`;
     const { revision: edited } = await call(projectPath + '/timelines/' + timelineId + '/edits', 'POST', {
       expectedHeadRevisionId: timeline.revisionId, requestId: key + '-timeline-edit', edits,
     }, 201);
+    if (process.argv[2] === '--prepare-project-graphs') {
+      console.log(JSON.stringify(facts('SCENE_GRAPH_BIND', edited)));
+      return;
+    }
     const graphs = scenes.map((scene, i) => ({ sceneGraphId: 'reference-graph-' + i, semanticVersion: 'v1',
       content: { schema: 'media.dev.reference-scene-graph.v1', runId: binding.runId, sceneIndex: i,
         generator: result.manifest.generator, candidate,
