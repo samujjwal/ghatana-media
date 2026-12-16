@@ -362,4 +362,56 @@ class MediaDevDeliveryAckIT {
         assertThat(rig.receiver.partWrites().stream().filter(write -> write.objectKey().equals(key))).hasSize(1);
     }
 
+    @Test @Order(12)
+    void deployedPrivateReceiverRecoversLostAckFromDurableSignedStatusAndExactBytes() throws Exception {
+        // Use the actual private receiver implementation with its own database and signing identity.
+        // The proxy only withholds one response after the receiver has committed the bytes.
+        try (var receiver = new PrivateAckReceiverFixture(MediaDevAckRig.RECEIVER_IDENTITY);
+             var isolated = new MediaDevAckRig(POSTGRES, LOCALSTACK, "2500")) {
+            isolated.environment.put("MEDIA_DELIVERY_DEV_RECEIVER_URL", receiver.url());
+            isolated.environment.put("MEDIA_J22_RECEIVER_CREDENTIAL", receiver.credential());
+            isolated.environment.put("MEDIA_J22_RECEIVER_ACK_KEY", receiver.signingKey());
+            isolated.environment.put("MEDIA_DELIVERY_DEV_RECEIVER_TIMEOUT_MS", "1500");
+            isolated.start();
+            var source = isolated.artifact("private-receiver", 160, 120, true);
+            String request = "private-lost-ack-" + isolated.run;
+            receiver.loseNextAcknowledgement();
+            JsonNode first = body(isolated.export(request, source), 202);
+            assertThat(first.path("ackState").asString()).isEqualTo("UNKNOWN");
+            assertThat(first.path("destinationReceiptRef").isNull()).isTrue();
+            assertThat(receiver.putRequests()).isEqualTo(1);
+
+            isolated.kill();
+            receiver.restart();
+            isolated.start();
+            JsonNode reopened = isolated.read(request);
+            assertThat(reopened.path("ackState").asString()).isEqualTo("UNKNOWN");
+            assertThat(reopened.path("artifactVersionId").asString()).isEqualTo(source.versionId());
+            JsonNode resolved = body(isolated.reconcile(request, false), 200);
+            assertThat(resolved.path("ackState").asString()).isEqualTo("DELIVERED");
+            assertThat(resolved.path("artifactDigest")).isEqualTo(reopened.path("artifactDigest"));
+            assertThat(resolved.path("destinationReceiptRef").asString()).startsWith("dev-http-receiver-receipt:");
+            assertThat(receiver.putRequests()).as("reconciliation never reuploads committed bytes").isEqualTo(1);
+            assertThat(isolated.ledgerStatus(request)).isEqualTo("DESTINATION_CONFIRMED:" + source.bytes().length);
+            assertThat(isolated.ledgerRows(request)).isEqualTo(1);
+
+            var binding = new java.util.HashMap<String, Object>();
+            binding.put("targetId", "isolated-j22");
+            binding.put("tenantId", isolated.tenant);
+            binding.put("principalId", isolated.owner);
+            for (String field : List.of("requestId", "artifactId", "artifactVersionId", "artifactDigest",
+                    "destinationId", "destinationReceiptRef", "status")) {
+                binding.put(field, resolved.path(field).asString());
+            }
+            binding.put("sizeBytes", source.bytes().length);
+            JsonNode proof = receiver.verify(JSON.readTree(JSON.writeValueAsString(binding)));
+            assertThat(proof.path("scope").asString()).isEqualTo("RECEIVER_READBACK_ONLY");
+            assertThat(proof.path("signedReceiptVerified").asBoolean()).isTrue();
+            assertThat(proof.path("bytes").asInt()).isEqualTo(source.bytes().length);
+            assertThat(proof.path("sha256").asString()).isEqualTo(
+                    java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(source.bytes())));
+            assertThat(isolated.read(request).path("destinationReceiptRef")).isEqualTo(resolved.path("destinationReceiptRef"));
+        }
+    }
+
 }

@@ -39,8 +39,10 @@ final class MediaDevAckRig implements AutoCloseable {
     final String run = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
     final String tenant = "tenant-dev-j22-" + run;
     final String otherTenant = "tenant-dev-j22-other-" + run;
-    final String owner = "test-principal-owner-" + run;
-    final String confirmer = "test-principal-confirmer-" + run;
+    final String ownerSubject = "test-principal-owner-" + run;
+    final String confirmerSubject = "test-principal-confirmer-" + run;
+    final String owner;
+    final String confirmer;
     final String bucket = "media-dev-j22-" + run;
     final String schema = "media_dev_j22_" + run;
     final int port;
@@ -49,6 +51,7 @@ final class MediaDevAckRig implements AutoCloseable {
     final Path log;
     final String classpath;
     final Map<String, String> environment;
+    final MediaDevIssuerHeadlessAuthFixture auth;
     Process launcher;
 
     record Artifact(String artifactId, String versionId, byte[] bytes) { }
@@ -60,6 +63,12 @@ final class MediaDevAckRig implements AutoCloseable {
         receiver = new LocalAckReceiver(RECEIVER_IDENTITY, "upload-credential-" + run, "ack-signing-key-" + run + "-0123456789");
         services = Files.createTempDirectory("media-dev-j22-services-");
         log = Files.createTempFile("media-dev-j22-process-", ".log");
+        // Rights declarations require the verified explorer claim. These locally signed test identities
+        // exercise the route without claiming a real human login or external rights decision.
+        auth = new MediaDevIssuerHeadlessAuthFixture(postgres, services.resolve("shared-auth"),
+                UUID.randomUUID().toString().replace("-", ""), tenant, ownerSubject);
+        owner = auth.principal();
+        confirmer = com.ghatana.media.runtime.MediaVerifiedIdentityContracts.oidcPrincipalId(auth.issuer(), confirmerSubject);
         try (var s3 = s3(localstack)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
         installDescriptors(services);
         String child = System.getProperty("media.child.classpath", "");
@@ -82,11 +91,13 @@ final class MediaDevAckRig implements AutoCloseable {
         environment.put("MEDIA_J22_RECEIVER_ACK_KEY", receiver.ackKey());
         environment.put("MEDIA_DELIVERY_DEV_RECEIVER_TENANTS", tenant);
         environment.put("MEDIA_DELIVERY_DEV_RECEIVER_TIMEOUT_MS", "15000");
+        auth.configure(environment);
     }
 
     void start() throws Exception {
         launcher = startLauncher(classpath, environment, log);
         awaitReady(launcher, port);
+        auth.selectWorkspaceContext(port, ownerToken());
     }
 
     /** Hard kill (no shutdown hooks), as a crash would. */
@@ -103,11 +114,25 @@ final class MediaDevAckRig implements AutoCloseable {
     String ownerToken() throws Exception { return token(tenant, owner); }
 
     String token(String forTenant, String principal) throws Exception {
-        return issueDevToken(forTenant, principal, "media:delivery:dev:export", "media:delivery:dev:read");
+        return auth.syntheticHumanExplorerToken(forTenant, subject(principal), permissions(true), 300);
     }
 
     /** A token that can read artifacts and exports but holds no delivery export permission. */
-    String readOnlyToken() throws Exception { return issueDevToken(tenant, owner, "media:delivery:dev:read"); }
+    String readOnlyToken() { return auth.syntheticHumanExplorerToken(tenant, ownerSubject, permissions(false), 300); }
+
+    private String subject(String principal) {
+        if (owner.equals(principal)) return ownerSubject;
+        if (confirmer.equals(principal)) return confirmerSubject;
+        throw new IllegalArgumentException("Unknown test principal");
+    }
+
+    private static List<String> permissions(boolean export) {
+        var permissions = new java.util.ArrayList<>(List.of("media:project:dev:create", "media:project:dev:read",
+                "media:project:dev:write", "media:artifact:create", "media:artifact:write", "media:artifact:read",
+                "media:delivery:dev:read"));
+        if (export) permissions.add("media:delivery:dev:export");
+        return List.copyOf(permissions);
+    }
 
     /** Noise PNG of roughly {@code width*height*3} bytes (incompressible), uploaded in 256 KiB chunks. */
     Artifact artifact(String label, int width, int height, boolean attested) throws Exception {
@@ -128,7 +153,7 @@ final class MediaDevAckRig implements AutoCloseable {
     /** Exercises the current DEV_ONLY review prerequisite with the fixture's separate synthetic principal. */
     private void review(String artifactId, String versionId) throws Exception {
         String ownerToken = ownerToken();
-        String reviewerToken = issueDevToken(tenant, confirmer);
+        String reviewerToken = token(tenant, confirmer);
         String caseId = post(port, tenant, ownerToken, "/dev/v1/reviews",
                 Map.of("subject", Map.of("kind", "ARTIFACT_VERSION", "artifactId", artifactId,
                         "artifactVersionId", versionId)), 201).path("reviewCaseId").asString();
@@ -239,6 +264,7 @@ final class MediaDevAckRig implements AutoCloseable {
     @Override public void close() {
         try { if (launcher != null && launcher.isAlive()) stopLauncher(launcher); } catch (Exception ignored) { }
         receiver.close();
+        try { auth.close(); } catch (Exception ignored) { }
         deleteBucket(localstack, bucket);
         dropSchema(postgres, schema);
         deleteTree(services);
