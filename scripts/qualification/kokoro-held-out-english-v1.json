@@ -1,0 +1,29 @@
+{
+  "setId": "kokoro-held-out-english-v1",
+  "authorship": "Original machine-authored English development references, separate from the pilot",
+  "language": "en",
+  "thresholds": {
+    "maxWer": 0.15,
+    "maxCer": 0.10,
+    "minDurationSeconds": 0.5,
+    "maxDurationSeconds": 30,
+    "minRms": 0.001,
+    "maxClippedSamplesPerClip": 0,
+    "maxSynthesisSecondsPerClip": 120,
+    "maxRecognitionSecondsPerClip": 120
+  },
+  "references": [
+    {"id": "heldout-01", "text": "A gentle breeze scattered the dry leaves across the courtyard."},
+    {"id": "heldout-02", "text": "The package weighs twenty four pounds and arrives on Friday."},
+    {"id": "heldout-03", "text": "Mara checked the green label before opening the envelope."},
+    {"id": "heldout-04", "text": "Could you bring a clean glass and a fresh towel?"},
+    {"id": "heldout-05", "text": "The last train leaves the station at half past six."},
+    {"id": "heldout-06", "text": "After the rain stopped, the children walked toward the hill."},
+    {"id": "heldout-07", "text": "Choose either the silver key or the brass key for the lock."},
+    {"id": "heldout-08", "text": "A quiet bell rang twice while the audience waited."},
+    {"id": "heldout-09", "text": "The recipe calls for three cups of flour and a little salt."},
+    {"id": "heldout-10", "text": "Jon asked whether the east entrance would remain open tonight."},
+    {"id": "heldout-11", "text": "Place the empty jar under the tap until the water runs clear."},
+    {"id": "heldout-12", "text": "We thought the road was closed, but the bridge was open."}
+  ]
+}

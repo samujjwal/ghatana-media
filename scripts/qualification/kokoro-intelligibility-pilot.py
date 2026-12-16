@@ -25,6 +25,8 @@ TEXTS = (
     "Turn left at the garden gate, then follow the narrow path.",
 )
 VOICE = "af_heart"
+HELD_OUT_PATH = Path(__file__).with_name("kokoro-held-out-english-v1.json")
+HELD_OUT_SHA256 = "6077fbd04248d84efffa7afff44657da989999c5e23f99ee683b3eb3a88232a9"
 REVISION = "f3ff3571791e39611d31c381e3a41a3af07b4987"
 PINS = {"kokoro-v1_0.pth": "496dba118d1a58f5f3db2efc88dbdc216e0483fc89fe6e47ee1f2c53f18ad1e4",
         "config.json": "5abb01e2403b072bf03d04fde160443e209d7a0dad49a423be15196b9b43c17f",
@@ -43,6 +45,46 @@ def sha256(path):
 def normalize(text):
     import re
     return " ".join(re.sub(r"[^a-z0-9' ]", " ", text.lower()).split())
+
+
+def load_held_out(path=HELD_OUT_PATH):
+    if sha256(path) != HELD_OUT_SHA256:
+        raise ValueError("held-out references or thresholds differ from the frozen set")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    references = data["references"]
+    ids = [item["id"] for item in references]
+    texts = [normalize(item["text"]) for item in references]
+    if (data["language"] != "en" or len(references) != 12 or len(set(ids)) != 12
+            or len(set(texts)) != 12 or not all(ids) or not all(texts)
+            or set(texts).intersection(map(normalize, TEXTS))):
+        raise ValueError("invalid or overlapping held-out references")
+    return data
+
+
+def evaluate_development(scoring, measurements, held_out):
+    """Evaluate only the frozen English development checks on measured results."""
+    limits = held_out["thresholds"]
+    count = len(held_out["references"])
+
+    def number(value):
+        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+    def at_most(value, limit):
+        return number(value) and value <= limit
+
+    checks = {
+        "complete": scoring.get("clipCount") == count and len(measurements) == count,
+        "wer": at_most(scoring.get("wer"), limits["maxWer"]),
+        "cer": at_most(scoring.get("cer"), limits["maxCer"]),
+        "pcmDuration": all(number(m.get("durationSeconds")) and
+                           limits["minDurationSeconds"] <= m["durationSeconds"] <= limits["maxDurationSeconds"]
+                           for m in measurements),
+        "pcmRms": all(number(m.get("rms")) and m["rms"] >= limits["minRms"] for m in measurements),
+        "clipping": all(at_most(m.get("clippedSamples"), limits["maxClippedSamplesPerClip"]) for m in measurements),
+        "synthesisTime": all(at_most(m.get("synthesisSeconds"), limits["maxSynthesisSecondsPerClip"]) for m in measurements),
+        "recognitionTime": all(at_most(m.get("recognitionSeconds"), limits["maxRecognitionSecondsPerClip"]) for m in measurements),
+    }
+    return {"result": "PASS" if all(checks.values()) else "FAIL", "checks": checks, "thresholds": limits}
 
 
 def pcm_measurement(path):
@@ -64,7 +106,10 @@ def pcm_measurement(path):
             "clippedSamples": sum(x in (-32768, 32767) for x in samples), "sha256": sha256(path)}
 
 
-def run_pilot(model_dir, python, whisper_bundle, ffmpeg):
+def run_pilot(model_dir, python, whisper_bundle, ffmpeg, *, held_out=False):
+    reference_set = load_held_out() if held_out else None
+    references = ([(item["id"], item["text"]) for item in reference_set["references"]]
+                  if reference_set else [(str(index), text) for index, text in enumerate(TEXTS)])
     sys.path.insert(0, str(ROOT / "deploy/local-dev"))
     import whisper_tiny
     whisper_tiny.verified_overlay(whisper_bundle)
@@ -97,7 +142,7 @@ def run_pilot(model_dir, python, whisper_bundle, ffmpeg):
     rows, predictions, measurements = [], [], []
     with tempfile.TemporaryDirectory(prefix="media-kokoro-quality-") as temporary:
         directory = Path(temporary)
-        for index, reference in enumerate(TEXTS):
+        for index, (clip_id, reference) in enumerate(references):
             text = directory / f"{index}.txt"
             wav = directory / f"{index}.wav"
             pcm = directory / f"{index}-16k.wav"
@@ -119,8 +164,8 @@ def run_pilot(model_dir, python, whisper_bundle, ffmpeg):
             recognition_seconds = time.monotonic() - started
             result = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
             hypothesis = " ".join(segment["text"] for segment in result["transcription"])
-            rows.append({"clipId": str(index), "transcript": normalize(reference)})
-            predictions.append({"clipId": str(index), "text": normalize(hypothesis)})
+            rows.append({"clipId": clip_id, "transcript": normalize(reference)})
+            predictions.append({"clipId": clip_id, "text": normalize(hypothesis)})
             measurements.append(dict(measurement, synthesisSeconds=synthesis_seconds,
                                      recognitionSeconds=recognition_seconds))
         scorer = Path(__file__).with_name("asr-scoring.mjs").resolve().as_uri()
@@ -129,23 +174,31 @@ def run_pilot(model_dir, python, whisper_bundle, ffmpeg):
                 "const {rows,predictions}=JSON.parse(s); process.stdout.write(JSON.stringify(scoreLocale(rows,predictions)));")
         score = subprocess.run(["node", "--input-type=module", "-e", code], input=json.dumps({"rows": rows,
                                "predictions": predictions}), text=True, capture_output=True, check=True, timeout=30)
-    return {"scope": "MACHINE_AUTHORED_ENGLISH_STOCK_VOICE_PILOT_ONLY", "qualification": "NOT_QUALIFIED",
+    scoring = json.loads(score.stdout)
+    report = {"scope": "MACHINE_AUTHORED_ENGLISH_STOCK_VOICE_PILOT_ONLY", "qualification": "NOT_QUALIFIED",
             "modelRevision": manifest["source"]["revision"], "voice": VOICE,
             "kokoroWeightsSha256": entries["kokoro-v1_0.pth"]["sha256"], "voiceSha256": entries["voices/" + VOICE + ".pt"]["sha256"],
             "recognizerSha256": pins["WEIGHTS"], "runtimeSha256": pins["RUNTIME"],
             "referenceSha256": hashlib.sha256(json.dumps(TEXTS).encode()).hexdigest(),
-            "scoring": json.loads(score.stdout), "measurements": measurements,
+            "scoring": scoring, "measurements": measurements,
             "limitations": ["recognizer errors affect this proxy", "no human intelligibility assessment",
                             "no app-domain or multilingual qualification", "no product rights or consent implied"]}
+    if reference_set:
+        report.update(scope="MACHINE_AUTHORED_ENGLISH_STOCK_VOICE_HELD_OUT_DEV_ONLY",
+                      referenceSetId=reference_set["setId"], referenceSha256=HELD_OUT_SHA256,
+                      developmentEvaluation=evaluate_development(scoring, measurements, reference_set))
+    return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("model-dir", "kokoro-python", "whisper-bundle", "ffmpeg"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--held-out", action="store_true", help="evaluate the frozen English development set")
     args = parser.parse_args()
     try:
-        print(json.dumps(run_pilot(args.model_dir, args.kokoro_python, args.whisper_bundle, args.ffmpeg), sort_keys=True))
+        print(json.dumps(run_pilot(args.model_dir, args.kokoro_python, args.whisper_bundle, args.ffmpeg,
+                                   held_out=args.held_out), sort_keys=True))
     except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, "Stock voice pilot failed (" + type(error).__name__ + ")\n")
 
