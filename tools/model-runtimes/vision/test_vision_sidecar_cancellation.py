@@ -4,10 +4,12 @@ import base64
 import contextlib
 import io
 import importlib.util
+import hashlib
 import json
 import pathlib
 import sys
 import threading
+import tempfile
 import types
 import time
 import unittest
@@ -22,6 +24,27 @@ sys.modules[SPEC.name] = sidecar
 SPEC.loader.exec_module(sidecar)
 
 TOKEN = "test-token-for-local-sidecar-cancellation"
+
+
+class LoadedModelIdentityTest(unittest.TestCase):
+    def test_identity_binds_the_verified_manifest_bytes_only_after_load(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            weights = b"fixture weights"
+            (root / "weights").write_bytes(weights)
+            manifest = {"modelId": "fixture", "spdxLicense": "MIT", "revision": "a" * 40,
+                        "files": [{"path": "weights", "sha256": hashlib.sha256(weights).hexdigest()}]}
+            raw = json.dumps(manifest).encode()
+            (root / sidecar.MANIFEST_NAME).write_bytes(raw)
+            verified = sidecar.verify_manifest(directory, "fixture", "MIT")
+            self.assertIsNone(sidecar.loaded_model_identity(None, verified))
+            (root / sidecar.MANIFEST_NAME).write_text("{}")
+            self.assertEqual(sidecar.loaded_model_identity(object(), verified), {
+                "modelId": "fixture", "revision": "a" * 40, "manifestSha256": hashlib.sha256(raw).hexdigest()})
+            (root / "weights").write_bytes(b"changed")
+            (root / sidecar.MANIFEST_NAME).write_bytes(raw)
+            with self.assertRaisesRegex(RuntimeError, "digest mismatch"):
+                sidecar.verify_manifest(directory, "fixture", "MIT")
 
 
 class QwenCpuProfileTest(unittest.TestCase):

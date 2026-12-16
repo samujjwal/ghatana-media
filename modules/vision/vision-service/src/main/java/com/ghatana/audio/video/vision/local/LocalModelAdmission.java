@@ -36,7 +36,10 @@ public final class LocalModelAdmission {
     public static final String NOT_ADMITTED_OWNER_DECISION = "MODEL_OWNER_DECISION_MISMATCH";
 
     /** Outcome of one admission evaluation. {@code manifest} is present only when it parsed. */
-    public record Admission(State state, String reasonCode, LocalModelManifest manifest) {
+    public record Admission(State state, String reasonCode, LocalModelManifest manifest, String manifestSha256) {
+        public Admission(State state, String reasonCode, LocalModelManifest manifest) {
+            this(state, reasonCode, manifest, null);
+        }
         public boolean qualified() { return state == State.QUALIFIED; }
     }
 
@@ -73,7 +76,7 @@ public final class LocalModelAdmission {
         }
         LocalModelManifest.Verification verification = manifest.verify(modelDir, manifestSha);
         return switch (verification.status()) {
-            case VERIFIED -> new Admission(State.QUALIFIED, "QUALIFIED", manifest);
+            case VERIFIED -> new Admission(State.QUALIFIED, "QUALIFIED", manifest, manifestSha);
             case LICENSE_NOT_ALLOWED -> new Admission(State.NOT_ADMITTED, NOT_ADMITTED_LICENSE, manifest);
             case OWNER_DECISION_MISMATCH -> new Admission(State.NOT_ADMITTED, NOT_ADMITTED_OWNER_DECISION, manifest);
             case MANIFEST_INVALID -> new Admission(State.NOT_ADMITTED, NOT_ADMITTED_MANIFEST_MISSING, manifest);

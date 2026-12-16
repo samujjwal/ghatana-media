@@ -128,8 +128,11 @@ def sha256_file(path):
 def verify_manifest(model_dir, expected_model_id, expected_spdx):
     """Return the manifest after verifying licence id and the digest of every listed file."""
     path = os.path.join(model_dir, MANIFEST_NAME)
-    with open(path, "r", encoding="utf-8") as handle:
-        manifest = json.load(handle)
+    with open(path, "rb") as handle:
+        raw = handle.read(2 * 1024 * 1024 + 1)
+    if len(raw) > 2 * 1024 * 1024:
+        raise RuntimeError("manifest is too large")
+    manifest = json.loads(raw)
     if manifest.get("modelId") != expected_model_id:
         raise RuntimeError("manifest modelId mismatch")
     if manifest.get("spdxLicense") != expected_spdx:
@@ -141,7 +144,16 @@ def verify_manifest(model_dir, expected_model_id, expected_spdx):
         full = os.path.join(model_dir, rel)
         if not os.path.isfile(full) or sha256_file(full) != entry["sha256"]:
             raise RuntimeError("digest mismatch for " + rel)
+    # Preserve the exact bytes verified at load time even if the directory changes later.
+    manifest["_manifestSha256"] = hashlib.sha256(raw).hexdigest()
     return manifest
+
+
+def loaded_model_identity(loaded, manifest):
+    if loaded is None or not manifest:
+        return None
+    return {"modelId": manifest.get("modelId"), "revision": manifest.get("revision"),
+            "manifestSha256": manifest.get("_manifestSha256")}
 
 
 class OperationCancelled(Exception):
@@ -583,6 +595,8 @@ def make_handler(engines, token):
                     "status": "UP",
                     "floren2Loaded": engines._florence is not None,
                     "qwenLoaded": engines._qwen is not None,
+                    "florenceModel": loaded_model_identity(engines._florence, engines.florence_manifest),
+                    "qwenModel": loaded_model_identity(engines._qwen, engines.qwen_manifest),
                     "device": engines.device,
                     "deviceInfo": engines.device_info()})
             return self._send(404, {"error": "NOT_FOUND"})

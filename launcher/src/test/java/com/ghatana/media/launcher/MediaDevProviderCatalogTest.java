@@ -465,6 +465,12 @@ class MediaDevProviderCatalogTest {
                 LocalVisionRightsAuthority.unavailable());
     }
 
+    private static String modelHealth(Path dir, String modelId) throws IOException {
+        String digest = sha256(Files.readAllBytes(dir.resolve(LocalModelManifest.DIRECTORY_MANIFEST_FILE)));
+        return "{\"modelId\":\"" + modelId + "\",\"revision\":\"" + "a".repeat(40)
+                + "\",\"manifestSha256\":\"" + digest + "\"}";
+    }
+
     @Test
     void oversizedVisionHealthIsCancelledBeforeTheResponseCompletes() throws Exception {
         var finish = new CountDownLatch(1);
@@ -496,6 +502,11 @@ class MediaDevProviderCatalogTest {
         Path florence = modelDir(tmp, "florence", LocalVisionEngine.FLORENCE_MODEL_ID, "VISION", "MIT");
         Path qwen = modelDir(tmp, "qwen", LocalVisionEngine.QWEN_MODEL_ID, "MULTIMODAL_QA", "Apache-2.0");
         try (FakeSidecar sidecar = new FakeSidecar()) {
+            String models = "\"florenceModel\":" + modelHealth(florence, LocalVisionEngine.FLORENCE_MODEL_ID)
+                    + ",\"qwenModel\":" + modelHealth(qwen, LocalVisionEngine.QWEN_MODEL_ID);
+            String goodHealth = "{\"status\":\"UP\",\"floren2Loaded\":true,\"qwenLoaded\":false,"
+                    + "\"deviceInfo\":{\"kind\":\"GPU\",\"name\":\"Fixture GPU\",\"torch\":\"fixture\"}," + models + "}";
+            sidecar.body.set(goodHealth);
             LocalVisionEngine engine = engine(sidecar, florence, qwen);
             Probe florenceProbe = new MediaDevProviderCatalog.VisionProbe(LocalProvider.FLORENCE, "VISION", engine, false);
 
@@ -507,8 +518,7 @@ class MediaDevProviderCatalogTest {
             assertThat(ready.extras()).containsEntry("modelLoaded", true)
                     .containsEntry("qualityQualification", "NOT_QUALIFIED");
 
-            String goodHealth = sidecar.body.get();
-            sidecar.body.set("{\"status\":\"UP\",\"floren2Loaded\":false,\"qwenLoaded\":true}");
+            sidecar.body.set("{\"status\":\"UP\",\"floren2Loaded\":false,\"qwenLoaded\":true," + models + "}");
             Observation unloaded = florenceProbe.observe();
             assertThat(unloaded.state()).isEqualTo(State.DEGRADED);
             assertThat(unloaded.reason()).isEqualTo("MODEL_NOT_LOADED");
@@ -523,6 +533,14 @@ class MediaDevProviderCatalogTest {
             }
             sidecar.body.set("{\"status\":\"UP\",\"floren2Loaded\":\"true\"}");
             assertThat(florenceProbe.observe().reason()).isEqualTo("SIDECAR_HEALTH_MALFORMED");
+            sidecar.body.set("{\"status\":\"UP\",\"floren2Loaded\":true}");
+            assertThat(florenceProbe.observe().reason()).isEqualTo("SIDECAR_MODEL_IDENTITY_MISSING");
+            sidecar.body.set("{\"status\":\"UP\",\"floren2Loaded\":true,\"florenceModel\":"
+                    + modelHealth(qwen, LocalVisionEngine.QWEN_MODEL_ID) + "}");
+            assertThat(florenceProbe.observe().reason()).isEqualTo("SIDECAR_MODEL_IDENTITY_MISMATCH");
+            sidecar.body.set(goodHealth.replace(sha256(Files.readAllBytes(
+                    florence.resolve(LocalModelManifest.DIRECTORY_MANIFEST_FILE))), "b".repeat(64)));
+            assertThat(florenceProbe.observe().state()).isEqualTo(State.NOT_ADMITTED);
             sidecar.body.set(goodHealth);
             sidecar.stop();
             Observation down = florenceProbe.observe();

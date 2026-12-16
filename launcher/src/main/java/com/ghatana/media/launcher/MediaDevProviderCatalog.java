@@ -614,6 +614,7 @@ final class MediaDevProviderCatalog {
                 identity.noticeRequired = manifest.attribution().noticeRequired();
                 identity.notice = manifest.attribution().notice();
                 identity.digests.put("fileSetSha256", manifest.fileSetSha256());
+                if (admission.manifestSha256() != null) identity.digests.put("manifestSha256", admission.manifestSha256());
                 LocalModelManifest.FileEntry weights = manifest.first(LocalModelManifest.FileRole.WEIGHTS);
                 if (weights != null) identity.digests.put("weightsSha256", weights.sha256());
                 identity.languages = manifest.verifiedLanguages();
@@ -650,6 +651,15 @@ final class MediaDevProviderCatalog {
                     identity.extras.put("modelLoaded", loaded);
                     if (!loaded) {
                         yield identity.build(State.DEGRADED, "MODEL_NOT_LOADED", "");
+                    }
+                    Object reported = body.get(qwen ? "qwenModel" : "florenceModel");
+                    if (!(reported instanceof Map<?, ?> model) || admission.manifestSha256() == null) {
+                        yield identity.build(State.UNAVAILABLE, "SIDECAR_MODEL_IDENTITY_MISSING", "");
+                    }
+                    if (!identity.modelId.equals(model.get("modelId"))
+                            || !identity.revision.equals(model.get("revision"))
+                            || !admission.manifestSha256().equals(model.get("manifestSha256"))) {
+                        yield identity.build(State.NOT_ADMITTED, "SIDECAR_MODEL_IDENTITY_MISMATCH", "");
                     }
                     yield identity.build(health.elapsedMillis() > SLOW_PROBE.toMillis() ? State.DEGRADED : State.READY,
                             health.elapsedMillis() > SLOW_PROBE.toMillis() ? "PROBE_SLOW" : "VERIFIED_AND_PROBED", "");
