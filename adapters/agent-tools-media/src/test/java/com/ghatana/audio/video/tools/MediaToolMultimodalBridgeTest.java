@@ -136,6 +136,22 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
         verify(runtime, never()).submit(any(), any(), anyString(), anyString());
     }
 
+    @Test void revokedAuthorityPreventsReadingCompletedResult() throws Exception {
+        when(runtime.artifact("tenant", "owner", "source")).thenReturn(Optional.of(source));
+        when(authority.resolve(eq(actor), eq(source), any())).thenReturn(Optional.of(children()));
+        when(runtime.submit(any(), eq(actor), eq("workspace"), eq("test-bearer"))).thenAnswer(call -> {
+            ProcessingJobRequest request = call.getArgument(0);
+            return new ProcessingJob("job", request.requestId(), "tenant", "owner", "source", JobType.MULTIMODAL,
+                    "provider", JobStatus.COMPLETED, now, now, now, Map.of(), "", 1,
+                    request.expectedArtifactVersion(), "sha256:" + "c".repeat(64),
+                    request.canonicalTargetOperationRef(), request.canonicalTargetOperationVersion());
+        });
+        when(authority.current(eq(actor), eq(source), any(), any())).thenReturn(false);
+        assertThat(call().status()).isEqualTo(ToolExecutionStatus.OUTCOME_UNKNOWN);
+        verify(runtime, never()).job(anyString(), anyString(), anyString());
+        verify(runtime, never()).copyArtifactContent(anyString(), anyString(), anyString(), any(), any(), anyLong());
+    }
+
     @Test void realToolsHostUsesDurableClaimAndRechecksFourthResult(@TempDir Path directory) throws Exception {
         var sourceRef = MediaArtifactVersionReference.from(source).canonicalRef();
         byte[] bytes = ("{\"resultDisposition\":\"UNKNOWN\",\"sourceRefs\":[\"" + sourceRef

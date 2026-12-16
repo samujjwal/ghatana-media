@@ -97,6 +97,13 @@ public final class MediaToolMultimodalBridge {
                 current = found.orElseThrow();
             }
             if (current.status() != JobStatus.COMPLETED) return MediaToolJobBridge.observed(envelope, current, start);
+            // Revalidate current authority before reading any result bytes, and again after
+            // readback. Revocation during the read must also prevent disclosure.
+            if (!authority.current(actor, source.orElseThrow(), mapped.binding(), current)) {
+                return ToolExecutionResult.outcomeUnknown(envelope.invocationId(), current.jobId(), null,
+                        envelope.invocationId(), "MULTIMODAL_RESULT_UNAVAILABLE", Instant.now(),
+                        Duration.between(start, Instant.now()));
+            }
             var sourceRef = MediaArtifactVersionReference.from(source.orElseThrow());
             var dims = Set.copyOf(mapped.binding().getAnalysisRequest().getDimensionsList());
             var result = results.completed(envelope, actor, current.jobId(), fingerprintRef(current.requestFingerprint()), sourceRef, dims);
