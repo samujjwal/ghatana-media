@@ -1,6 +1,7 @@
 import tempfile
 import threading
 import unittest
+import json
 from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -69,6 +70,42 @@ class CapacityProfileTest(unittest.TestCase):
             backend.submit()
         self.assertEqual(len(calls), 1)
         self.assertEqual(len(backend.unknown), 1)
+        self.assertEqual(backend.failure, {"stage": "SUBMISSION", "type": "OSError"})
+
+    def test_unknown_receipt_is_classified_without_replay(self):
+        def unknown(*args):
+            return {"outcome": "OUTCOME_UNKNOWN", "error": {"code": "AUTHORITY_UNAVAILABLE"}}
+        backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, unknown)
+        with self.assertRaisesRegex(RuntimeError, "receipt unavailable"):
+            backend.submit()
+        self.assertEqual(backend.failure["outcome"], "OUTCOME_UNKNOWN")
+        self.assertEqual(backend.failure["code"], "AUTHORITY_UNAVAILABLE")
+        self.assertEqual(len(backend.unknown), 1)
+
+    def test_recovered_journal_is_archived_only_with_matching_fence(self):
+        target = {"targetBindingRef": "target"}
+        request = "pxd296-" + "a" * 32 + "-1"
+        digest = profile.transcode.digest(profile.transcode.canonical(profile.transcode.transcode_request(self.facts, request)))
+        journal_path = self.gate / "capacity-profile-journal.jsonl"
+        journal = profile.Journal(journal_path)
+        journal.write({"state": "SUBMITTING", "requestId": request, "requestDigest": digest})
+        journal.close()
+        report = self.gate / "capacity-profile-result.json"
+        profile.stack._write_private(report, "{}")
+        proof_path = self.gate / ("capacity-profile-recovery-" + request + ".json")
+        proof = {**target, "requestId": request, "requestDigest": digest, "targetRestored": True,
+                 "outcome": "NO_DURABLE_ADMISSION_AFTER_MEDIA_FENCE",
+                 "readback": {"matches": 0, "attempts": 0, "delegations": 1}}
+        profile.stack._write_private(proof_path, json.dumps(proof))
+        with self.assertRaises(profile.stack.StackError):
+            profile.archive_recovered_journal(self.gate, target, self.facts)
+        self.assertTrue(journal_path.exists())
+        proof["readback"]["delegations"] = 0
+        profile.stack._write_private(proof_path, json.dumps(proof))
+        profile.archive_recovered_journal(self.gate, target, self.facts)
+        self.assertFalse(journal_path.exists())
+        self.assertTrue(journal_path.with_name(journal_path.name + ".recovered-" + request).exists())
+        self.assertTrue(report.with_name(report.name + ".recovered-" + request).exists())
 
     def test_unknown_cancel_is_never_resent(self):
         backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, self.call)

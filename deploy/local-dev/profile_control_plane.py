@@ -71,6 +71,7 @@ class Backend:
         self.cancel_pending = set()
         self.halted = threading.Event()
         self.sequence = 0
+        self.failure = None
 
     def get_job(self, job):
         result = self.call(self.token(), "/api/v1/jobs/" + job["jobId"])
@@ -91,8 +92,12 @@ class Backend:
             self.journal.write({"state": "SUBMITTING", "requestId": request_id, "requestDigest": digest})
             self.unknown.add(request_id)
         started = time.monotonic()
+        stage = "TOKEN"
         try:
-            response = self.call(self.token(), "/api/v2/jobs", "POST", request, (202, 422, 503))
+            token = self.token()
+            stage = "SUBMISSION"
+            response = self.call(token, "/api/v2/jobs", "POST", request, (202, 422, 503))
+            stage = "RECEIPT"
             elapsed = (time.monotonic() - (started if arrival is None else arrival)) * 1000
             receipt = response.get("durableAdmissionReceipt", {})
             if response.get("outcome") == "REJECTED" and response.get("requestId") == request_id:
@@ -103,6 +108,14 @@ class Backend:
             if (response.get("outcome") != "REQUEST_ACKNOWLEDGED" or response.get("requestId") != request_id
                     or not ID.fullmatch(receipt.get("jobId", ""))
                     or not re.fullmatch(r"sha256:[0-9a-f]{64}", receipt.get("requestFingerprint", ""))):
+                outcome = response.get("outcome", "")
+                code = (response.get("error") or {}).get("code", "")
+                with self.lock:
+                    self.failure = {"stage": stage, "type": "INVALID_OR_UNKNOWN_RECEIPT"}
+                    if isinstance(outcome, str) and re.fullmatch(r"[A-Z_]{1,64}", outcome):
+                        self.failure["outcome"] = outcome
+                    if isinstance(code, str) and re.fullmatch(r"[A-Z_]{1,64}", code):
+                        self.failure["code"] = code
                 raise RuntimeError("admission receipt unavailable")
             job = {"jobId": receipt["jobId"], "requestId": request_id,
                    "requestFingerprint": receipt["requestFingerprint"]}
@@ -112,11 +125,15 @@ class Backend:
                 self.journal.write({"state": "ACKNOWLEDGED", **job})
                 self.owned[job["jobId"]] = job
                 self.unknown.discard(request_id)
+            stage = "HOLD_READBACK"
             self.verify_hold(job)
             return job, elapsed
         except Rejected:
             raise
-        except Exception:
+        except Exception as error:
+            with self.lock:
+                if self.failure is None:
+                    self.failure = {"stage": stage, "type": type(error).__name__}
             self.halted.set()
             raise
 
@@ -354,6 +371,40 @@ def require_idle(state, shared, target):
         raise stack.StackError("other Media jobs are active; capacity provisioning deferred")
 
 
+def archive_recovered_journal(state, target, facts):
+    """Retain a fenced, read-only reconciled run before starting a fresh one."""
+    journal = state / "capacity-profile-journal.jsonl"
+    if not journal.exists():
+        return
+    prior = inspect_journal(state)
+    unknown = prior["unknownSubmissions"]
+    if len(unknown) != 1 or prior["unresolvedJobs"]:
+        raise stack.StackError("previous capacity journal requires reconciliation")
+    request, digest = next(iter(unknown.items()))
+    if not re.fullmatch(r"pxd296-[0-9a-f]{32}-[1-9][0-9]*", request):
+        raise stack.StackError("previous capacity request identity is invalid")
+    proof = stack._load_json(state / ("capacity-profile-recovery-" + request + ".json"))
+    if (proof.get("targetBindingRef") != target["targetBindingRef"] or proof.get("requestId") != request
+            or proof.get("requestDigest") != digest
+            or digest != transcode.digest(transcode.canonical(transcode.transcode_request(facts, request)))
+            or proof.get("outcome") != "NO_DURABLE_ADMISSION_AFTER_MEDIA_FENCE"
+            or proof.get("targetRestored") is not True
+            or proof.get("readback") != {"matches": 0, "attempts": 0, "delegations": 0}):
+        raise stack.StackError("previous capacity recovery does not bind the original request")
+    records = (journal, state / "capacity-profile-result.json")
+    for path in records:
+        if not path.exists() or path.is_symlink() or path.stat().st_mode & 0o077:
+            raise stack.StackError("previous capacity records are unsafe")
+        archive = path.with_name(path.name + ".recovered-" + request)
+        if archive.exists():
+            if not os.path.samefile(path, archive):
+                raise stack.StackError("capacity archive conflicts with an existing record")
+        else:
+            os.link(path, archive, follow_symlinks=False)
+    for path in records:
+        path.unlink()
+
+
 def require_installed_hold(container):
     """Bind the running Compose mount to the installed launcher containing the hold."""
     mounts = json.loads(stack._run(["docker", "inspect", "--format", "{{json .Mounts}}", container],
@@ -421,6 +472,7 @@ def execute(state, shared):
         raise stack.StackError("insufficient private journal capacity")
     # Do not interrupt other journeys when changing the isolated Media container.
     require_idle(state, shared, target)
+    archive_recovered_journal(state, target, facts)
     binding, initial = transcode.destination_identity(state, shared, source=True, cancel=True)
     if binding["principal"] != facts["principalId"] or binding["workspaceId"] != facts["workspaceId"]:
         raise stack.StackError("capacity source identity differs")
@@ -443,6 +495,10 @@ def execute(state, shared):
             require_idle(state, shared, target)
             provision_attempted = True
             limits = provision(state, shared, tier, facts["sha256"])
+            # Workspace selection is a runtime authority and must be re-established
+            # against the newly recreated Media instance before any submission.
+            transcode.media_call(backend.token(), "/api/v1/workspace-context", "PUT",
+                                 {"workspaceId": binding["workspaceId"]}, 204)
             container = stack._verify_installed_dispatch(state, shared)["media"]
             resources = Resources(container)
             resources.start()
@@ -503,6 +559,8 @@ def execute(state, shared):
             resources.thread.join(25)
         report["unknownRequestIds"] = sorted(backend.unknown)
         report["unresolvedJobIds"] = sorted(backend.owned)
+        if backend.failure is not None:
+            report["failure"] = backend.failure
         report["submitted"] = backend.sequence
         journal.close()
         if can_restore:
