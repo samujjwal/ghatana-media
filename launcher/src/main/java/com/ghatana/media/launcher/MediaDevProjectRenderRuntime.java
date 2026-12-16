@@ -56,8 +56,8 @@ import java.util.function.Function;
  * <p>The render is a pure function of (revision graph, exact source bytes, profile). A retry with the same
  * requestId after a crash therefore re-derives identical bytes and resumes the same durable upload session;
  * a reused requestId with a different payload is rejected by the upload idempotency fingerprint.
- * Only still images (PNG/GIF/JPEG first frame) on VIDEO or OVERLAY tracks are supported; audio, caption and
- * time-based video sources are a typed {@link RenderNotSupportedException}, never silently dropped.
+ * GIF output supports still images on VIDEO or OVERLAY tracks. MP4 output additionally supports bounded moving
+ * MP4 video, WAV audio and WebVTT captions. Unsupported sources are refused without silently dropping tracks.
  */
 public final class MediaDevProjectRenderRuntime {
     public static final String RENDER_SCHEMA = "media.dev.project-render.v1";
@@ -891,8 +891,9 @@ public final class MediaDevProjectRenderRuntime {
     }
 
     /**
-     * MP4 path: each VIDEO still clip becomes exactly one frame held for its story duration (normalized to the
-     * requested even geometry). A single WAV clip on an AUDIO track starting at story time 0 becomes the AAC track
+     * MP4 path: still images are held for their story duration. Moving MP4 clips are sampled on the output frame
+     * grid using the preceding source presentation frame, with source PTS retained in lineage. A single WAV clip
+     * on an AUDIO track starting at story time 0 becomes the AAC track
      * directly; any other AUDIO layout (several clips on any AUDIO tracks, overlapping or not, or a single clip not
      * starting at 0) is placed exactly and mixed by {@link MediaDevProjectAudioMix} into one timeline-length 16-bit
      * stereo WAV that becomes the AAC track, with each clip's exact version, offset and gain in lineage. The bounded FFmpeg renderer verifies the result with ffprobe before any registration.
@@ -910,7 +911,8 @@ public final class MediaDevProjectRenderRuntime {
                     "MP4 rendering requires even width and height");
         }
         List<MultitrackRenderPlanner.Clip> planClips = new ArrayList<>();
-        Map<String, byte[]> videoFrames = new LinkedHashMap<>();
+        Map<String, List<byte[]>> videoFrames = new LinkedHashMap<>();
+        long videoFrameBytes = 0;
         Map<String, byte[]> audio = new LinkedHashMap<>();
         List<MediaDevProjectAudioMix.Input> audioInputs = new ArrayList<>();
         List<MultitrackRenderPlanner.Clip> audioPlanClips = new ArrayList<>();
@@ -930,14 +932,41 @@ public final class MediaDevProjectRenderRuntime {
             AuthorizedSource authorized = authorizedSource(sourceUses, clip);
             source.put("sourceSha256", authorized.artifact().sha256());
             if (kind == TrackKind.VIDEO) {
-                byte[] frame = normalizedFrame(tenantId, principalId, clip, authorized,
-                        request.width(), request.height());
-                String digest = sha256Hex(frame);
-                videoFrames.put(clip.clipId(), frame);
                 MultitrackRenderPlanner.Time zero = new MultitrackRenderPlanner.Time(0, 1);
+                List<byte[]> frames;
+                List<MultitrackRenderPlanner.Time> pts;
+                String digest;
+                String contentType = authorized.artifact().contentType().toLowerCase(Locale.ROOT);
+                if (contentType.equals("video/mp4")) {
+                    byte[] video = readExact(tenantId, principalId, authorized.artifact(), authorized,
+                            MediaDevProjectVideoFrames.MAX_SOURCE_BYTES);
+                    var decoded = MediaDevProjectVideoFrames.decode(mp4Renderer.config(), video,
+                            seconds(clip.sourceIn()), seconds(clip.sourceOut()), duration,
+                            request.framesPerSecond(), request.width(), request.height());
+                    frames = decoded.pngs();
+                    pts = decoded.pts();
+                    digest = decoded.sha256();
+                    source.put("sampledSourcePts", decoded.sourcePts());
+                    source.put("sourceTimeBase", Map.of("numerator", decoded.sourceTimeBase().numerator(),
+                            "denominator", decoded.sourceTimeBase().denominator()));
+                    source.put("sampling", "PREVIOUS_PRESENTATION_FRAME_ON_OUTPUT_GRID");
+                } else {
+                    byte[] frame = normalizedFrame(tenantId, principalId, clip, authorized,
+                            request.width(), request.height());
+                    frames = List.of(frame);
+                    pts = List.of(zero);
+                    digest = sha256Hex(frame);
+                }
+                for (byte[] frame : frames) {
+                    videoFrameBytes = Math.addExact(videoFrameBytes, frame.length);
+                    if (videoFrameBytes > FfmpegMultitrackRenderer.MAX_TOTAL_SOURCE_BYTES) {
+                        throw new RenderNotSupportedException("RENDER_LIMIT_EXCEEDED", "video frames exceed the render byte ceiling");
+                    }
+                }
+                videoFrames.put(clip.clipId(), frames);
                 planClips.add(new MultitrackRenderPlanner.Clip(clip.clipId(), MultitrackRenderPlanner.Modality.VIDEO,
                         clip.source().artifactId(), clip.source().artifactVersionId(), digest, timelineStart,
-                        zero, duration, List.of(zero)));
+                        zero, duration, pts));
                 source.put("normalizedFrameSha256", digest);
             } else if (kind == TrackKind.AUDIO) {
                 MediaArtifact artifact = authorized.artifact();
@@ -966,7 +995,7 @@ public final class MediaDevProjectRenderRuntime {
                         captionWindows, captions, authorized));
             } else {
                 throw new RenderNotSupportedException("TRACK_KIND_NOT_SUPPORTED",
-                        "MP4 rendering supports VIDEO still-image, AUDIO WAV and CAPTION WebVTT clips only");
+                        "MP4 rendering supports VIDEO images or MP4, AUDIO WAV and CAPTION WebVTT clips only");
             }
             sources.add(source);
         }
@@ -1002,9 +1031,9 @@ public final class MediaDevProjectRenderRuntime {
         }
         FfmpegMultitrackRenderer.SourceProvider provider = new FfmpegMultitrackRenderer.SourceProvider() {
             @Override public List<byte[]> readVideoFrames(FfmpegMultitrackRenderer.ClipSource clip) throws IOException {
-                byte[] frame = videoFrames.get(clip.clipId());
-                if (frame == null) throw new IOException("unknown video clip");
-                return List.of(frame);
+                List<byte[]> frames = videoFrames.get(clip.clipId());
+                if (frames == null) throw new IOException("unknown video clip");
+                return frames;
             }
             @Override public byte[] readAudio(FfmpegMultitrackRenderer.ClipSource clip) throws IOException {
                 byte[] bytes = audio.get(clip.clipId());

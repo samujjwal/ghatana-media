@@ -158,6 +158,9 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
         this.config = Objects.requireNonNull(config, "config");
     }
 
+    /** The configured local toolchain used by the host source adapter. */
+    public Config config() { return config; }
+
     @Override public boolean admitted() { return config.admitted(); }
 
     @Override public boolean available() { return probeTools() == null; }
