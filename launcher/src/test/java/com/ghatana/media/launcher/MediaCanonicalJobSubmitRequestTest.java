@@ -43,6 +43,7 @@ class MediaCanonicalJobSubmitRequestTest {
     @Test
     void parsesExactTranscodeIntentWithoutAdmittingTheRenderTransport() throws Exception {
         Map<String, Object> request = transcodeIntent();
+        assertThat(MediaCanonicalJobSubmitRequest.targetsTranscodeOperation(JSON.writeValueAsBytes(request))).isTrue();
         var parsed = MediaCanonicalJobSubmitRequest.parseTranscode(JSON.writeValueAsBytes(request));
         assertThat(parsed.canonicalRequest()).isEqualTo(request);
         assertThat(parsed.inputs().source().artifactId()).isEqualTo("source-1");
@@ -55,6 +56,8 @@ class MediaCanonicalJobSubmitRequestTest {
                 .isEqualTo("delivery-destination:media.dev.private-artifact-registration:1");
         assertThatThrownBy(() -> MediaCanonicalJobSubmitRequest.parse(
                 JSON.writeValueAsBytes(request), JSON, "tenant-1")).isInstanceOf(IllegalArgumentException.class);
+        request.put("targetOperationRef", "media.operation.action.submit-render");
+        assertThat(MediaCanonicalJobSubmitRequest.targetsTranscodeOperation(JSON.writeValueAsBytes(request))).isFalse();
     }
 
     @Test

@@ -380,6 +380,33 @@ export type CanonicalLifecycleCheckpointAck = LifecycleCheckpointAck;
 export type CanonicalLifecycleJobReadback = MediaLifecycleJobReadback;
 export type CanonicalTranscodeResult = MediaTranscodeResult;
 
+/** Exact source-bound PXD-291 submission. The server resolves rights and profile authority. */
+export interface CanonicalTranscodeJobRequest {
+  readonly operationRef: "media.operation.job.submit.v1";
+  readonly operationVersion: 1;
+  readonly capabilityRef: "media.deliver.transcode";
+  readonly targetOperationRef: "media.operation.capability.media-deliver-transcode";
+  readonly targetOperationVersion: 1;
+  readonly requestId: string;
+  readonly typedInputs: readonly [
+    { readonly artifactType: "accepted-media-artifact-or-composition"; readonly payload: {
+      readonly kind: "accepted-media-artifact"; readonly artifactId: string; readonly versionId: string;
+      readonly sourceRef: string } },
+    { readonly artifactType: "requested-delivery-profile-and-destination"; readonly payload: {
+      readonly profileId: string; readonly profileVersion: string } },
+  ];
+  readonly parameters: { readonly destinationRef: string; readonly deliveryProfileRef: string;
+    readonly expectedSourceVersionRefs: readonly [string] };
+  readonly profile: { readonly profileRef: string; readonly profileVersion: string;
+    readonly profileVersionRef: string; readonly configurationDigest: string };
+  readonly fallbackPolicy: { readonly mode: "DENY"; readonly alternatives: readonly [] };
+  readonly deadline: { readonly maximumDurationMs: number };
+  readonly resourceBudget: { readonly maximumInputBytes: number; readonly maximumOutputBytes: number;
+    readonly maximumAttempts: 1; readonly maximumCostUnits: number };
+  readonly purpose: string;
+  readonly purposeRef: string;
+}
+
 /** Exact runtime StreamSession projection (additionalProperties: false). */
 export interface CanonicalStreamSession {
   readonly tenantId: string;
@@ -2435,6 +2462,54 @@ export class MediaCanonicalClient {
       throw failure;
     }
     return job;
+  }
+
+  /** Submit the exact PXD-291 request; an acknowledgement establishes admission only. */
+  public async submitTranscodeJob(
+    request: CanonicalTranscodeJobRequest,
+    signal?: AbortSignal,
+  ): Promise<{ readonly jobId: string; readonly requestFingerprint: string }> {
+    const route = canonicalMediaHttpRoutes.submitFinalRenderJob;
+    const requestId = request?.requestId;
+    let body: string;
+    try {
+      this.requirePrincipalId("transcode job submit");
+      if (typeof requestId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$/u.test(requestId)
+        || request.operationRef !== "media.operation.job.submit.v1"
+        || request.targetOperationRef !== "media.operation.capability.media-deliver-transcode") throw new Error();
+      body = JSON.stringify(request);
+    } catch {
+      throw new MediaOperationNotAdmittedError("media.deliver.transcode");
+    }
+    let dispatched = false;
+    try {
+      return await this.transport.fetchRawMutation(
+        `${this.transport.baseUrl}${route}`, { method: "POST", body },
+        { "X-Request-ID": requestId, "Content-Type": "application/json" },
+        async response => {
+          const value: unknown = await response.json();
+          if (!value || typeof value !== "object" || Array.isArray(value)) throw new TypeError("Invalid transcode response.");
+          const result = value as Record<string, unknown>;
+          if (result.requestId !== requestId || result.operationRef !== "media.operation.capability.media-deliver-transcode"
+            || result.operationVersion !== 1) throw new TypeError("Transcode response does not bind the request.");
+          if (response.status === 422 && result.outcome === "REJECTED") {
+            throw new MediaOperationNotAdmittedError("media.deliver.transcode");
+          }
+          const receipt = result.durableAdmissionReceipt as Record<string, unknown> | undefined;
+          if (response.status !== 202 || result.outcome !== "REQUEST_ACKNOWLEDGED" || !receipt
+            || typeof receipt.jobId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(receipt.jobId)
+            || typeof receipt.requestFingerprint !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(receipt.requestFingerprint)
+            || receipt.attemptNumber !== 1 || receipt.snapshotSchemaVersion !== "media.transcode-submission-snapshot.v1") {
+            throw new TypeError("Transcode admission is unconfirmed.");
+          }
+          return { jobId: receipt.jobId, requestFingerprint: receipt.requestFingerprint };
+        }, signal, () => { dispatched = true; },
+      );
+    } catch (failure) {
+      if (failure instanceof MediaOperationNotAdmittedError) throw failure;
+      if (dispatched) throw new MediaOperationAmbiguousError(route, failure, { requestId, requestKey: requestId });
+      throw new MediaOperationNotAdmittedError("media.deliver.transcode");
+    }
   }
 
   /**

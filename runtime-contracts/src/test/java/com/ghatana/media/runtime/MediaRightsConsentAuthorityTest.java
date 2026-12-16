@@ -736,7 +736,8 @@ class MediaRightsConsentAuthorityTest {
                 "Big Buck Bunny; Blender Foundation; CC BY 3.0; source frame 02401.",
                 Set.of(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE,
                         MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE,
-                        MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE));
+                        MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE,
+                        MediaTranscodeSubmissionSnapshot.CAPABILITY_REF));
         AuthenticatedPrincipal registrar = new AuthenticatedPrincipal(
                 TENANT, "oidc:123456789012:storyboard-license-registrar", T0, AssuranceSource.OIDC_VERIFIED);
         var registration = new VerifiedLicenseRegistration(ARTIFACT, VERSION, DIGEST,
@@ -769,6 +770,20 @@ class MediaRightsConsentAuthorityTest {
         assertThat(diGate.resolve(diRequest, who(UPLOADER)).status())
                 .as("current exact-version license purpose can admit its DI destination through source policy")
                 .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+
+        for (String provider : List.of("local-ffmpeg-transcode", "other-provider")) {
+            var transcode = new MediaSourceAuthorizationContracts.Request(TENANT, UPLOADER, ARTIFACT,
+                    new MediaRuntimeContracts.ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                    MediaRuntimeContracts.JobType.TRANSCODE.name(), MediaTranscodeSubmissionSnapshot.CAPABILITY_REF,
+                    provider, "local-ffmpeg-transcode-v1", MediaRuntimeContracts.ProcessingBoundary.LOCAL,
+                    "local", MediaRuntimeContracts.ProviderDataRetention.TRANSIENT, VERSION);
+            var transcodeGate = MediaRightsConsentAuthority.gate(delegate(new MediaSourceAuthorizationContracts.Decision(
+                    MediaSourceAuthorizationContracts.Status.ALLOWED, licensedEvidence(transcode, licenseId))), authority);
+            assertThat(transcodeGate.resolve(transcode, who(UPLOADER)).status())
+                    .as("licensed transcode requires the exact local provider")
+                    .isEqualTo(provider.equals("local-ffmpeg-transcode")
+                            ? MediaSourceAuthorizationContracts.Status.ALLOWED : MediaSourceAuthorizationContracts.Status.DENIED);
+        }
 
         var wrongDestination = new MediaSourceAuthorizationContracts.Request(TENANT, UPLOADER, ARTIFACT,
                 new MediaRuntimeContracts.ArtifactVersion("sha256:" + DIGEST), DIGEST,

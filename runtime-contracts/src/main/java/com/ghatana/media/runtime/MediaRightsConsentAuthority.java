@@ -1055,15 +1055,26 @@ public final class MediaRightsConsentAuthority implements RightsConsentResolver 
                     // resolves this exact artifact/license record and evaluates source policy in the
                     // workspace persisted on that record; require the license workspace itself to exist.
                     case PROCESSING -> !source.workspaceId().isBlank()
-                            && request.operation().equalsIgnoreCase(
+                            && (request.operation().equalsIgnoreCase(
                                     MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION)
-                            && request.purpose().equals(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE);
+                                && request.purpose().equals(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE)
+                                || licensedLocalTranscode(request));
                 };
                 return source.preparedArtifactSha256().equals(rightsRequest.contentSha256())
                         && source.artifactOwnerPrincipalId().equals(request.principalId())
                         && source.sourceOwner().equals(evidence.sourceOwnerId())
                         && source.allowedProcessingPurposes().contains(request.purpose())
                         && workspaceMatches;
+            }
+
+            private boolean licensedLocalTranscode(MediaSourceAuthorizationContracts.Request request) {
+                return request.operation().equals(MediaRuntimeContracts.JobType.TRANSCODE.name())
+                        && request.purpose().equals(MediaTranscodeSubmissionSnapshot.CAPABILITY_REF)
+                        && request.providerId().equals("local-ffmpeg-transcode")
+                        && request.providerVersion().equals("local-ffmpeg-transcode-v1")
+                        && request.processingBoundary() == MediaRuntimeContracts.ProcessingBoundary.LOCAL
+                        && request.processingRegion().equals("local")
+                        && request.providerRetention() == MediaRuntimeContracts.ProviderDataRetention.TRANSIENT;
             }
         };
     }

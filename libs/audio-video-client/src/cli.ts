@@ -22,6 +22,7 @@ import { MediaDevOnlyRecoveredOutcomeClient } from './dev-job-outcome-reconcilia
 import { MediaDevOnlyRenderExportClient } from './dev-render-export.js';
 import type { DevExportResult, DevRenderFormat } from './dev-render-export.js';
 import { MediaDevArtifactMetadataClient } from './dev-artifact-metadata.js';
+import { loadDevTranscodeBinding, type DevTranscodeBinding } from './dev-transcode-binding.js';
 import { sameMediaRetention } from './retention-duration.js';
 import { isCanonicalMediaContentType } from './upload-validation.js';
 import {
@@ -856,6 +857,7 @@ async function runBatchCliCommand(
   common: readonly string[],
   token: string,
   signal: AbortSignal,
+  binding?: DevTranscodeBinding,
 ): Promise<BatchItemOutcome> {
   const realOut = process.stdout.write;
   const realErr = process.stderr.write;
@@ -866,7 +868,7 @@ async function runBatchCliCommand(
   process.stdout.write = ((chunk: unknown) => { stdout += String(chunk); return true; }) as typeof process.stdout.write;
   process.stderr.write = ((chunk: unknown) => { stderr += String(chunk); return true; }) as typeof process.stderr.write;
   try {
-    await run([...args, ...common], token, 'local-development', signal, true);
+    await run([...args, ...common], token, 'local-development', signal, true, binding);
     return { exitCode: Number(process.exitCode ?? 0), stdout, stderr };
   } finally {
     process.stdout.write = realOut;
@@ -875,8 +877,9 @@ async function runBatchCliCommand(
   }
 }
 
-async function dispatchBatchItem(item: BatchItem, common: readonly string[], token: string, signal: AbortSignal): Promise<BatchItemOutcome> {
-  return runBatchCliCommand([...item.command.split(' '), ...item.flags], common, token, signal);
+async function dispatchBatchItem(item: BatchItem, common: readonly string[], token: string, signal: AbortSignal,
+  binding?: DevTranscodeBinding): Promise<BatchItemOutcome> {
+  return runBatchCliCommand([...item.command.split(' '), ...item.flags], common, token, signal, binding);
 }
 
 interface BatchInvocation {
@@ -982,13 +985,18 @@ async function runBatchCommand(argv: readonly string[], token: string | undefine
     return;
   }
   let items: readonly BatchItem[];
+  let binding: DevTranscodeBinding | undefined;
   try {
     items = parseBatch(decodeBatchFile(fileBytes));
+    binding = await loadDevTranscodeBinding(invocation.tenant, invocation.principal);
     const common = ['--endpoint', endpoint, '--tenant', invocation.tenant, '--principal', invocation.principal];
     // Validate every command through the existing single-command parser before any item is dispatched.
     for (const [index, item] of items.entries()) {
       try {
         parseArguments([...item.command.split(' '), ...common, ...item.flags], 'local-development');
+        if (binding && item.options['job-type'] === 'TRANSCODE') {
+          binding.request(item.options.artifact, item.options['request-id']);
+        }
       } catch (error) {
         throw new BatchValidationError('BATCH_SCHEMA_INVALID',
           `items[${index}].options failed job-submit validation: ${error instanceof Error ? error.message : 'invalid item'}`,
@@ -1035,7 +1043,7 @@ async function runBatchCommand(argv: readonly string[], token: string | undefine
       report = inspect
         ? await inspectBatch(items, saved, { ...context, findJobId, readJob: (jobId, requestId) =>
           runBatchCliCommand(['job', 'get', '--job', jobId, '--request-id', requestId], common, bearerToken, controller.signal) })
-        : await runBatch(items, { ...context, dispatch: item => dispatchBatchItem(item, common, bearerToken, controller.signal) });
+        : await runBatch(items, { ...context, dispatch: item => dispatchBatchItem(item, common, bearerToken, controller.signal, binding) });
     } catch (error) {
       if (error instanceof BatchValidationError) { writeError(error.code, error.message, {}, 2, command, commandIds); return; }
       throw error;
@@ -1057,6 +1065,7 @@ async function run(
   channel: CliChannel,
   signal?: AbortSignal,
   fromBatchRun = false,
+  batchBinding?: DevTranscodeBinding,
 ): Promise<void> {
   const command = `${argv[0] ?? ''} ${argv[1] ?? ''}`;
   if (channel === 'local-development' && (command === 'batch run' || command === 'batch inspect')) {
@@ -1124,7 +1133,9 @@ async function run(
     writeError('INVALID_CONFIGURATION', 'GHATANA_MEDIA_BEARER_TOKEN is not a valid bearer credential.', {}, 2, args.command, commandIds);
     return;
   }
-  const batchScopedOidcSubmit = fromBatchRun && args.command === 'job submit'
+  const batchScopedOidcSubmit = (fromBatchRun || (channel === 'local-development'
+    && args.values['--job-type'] === 'TRANSCODE'
+    && process.env.GHATANA_MEDIA_DEV_TRANSCODE_BINDING !== undefined)) && args.command === 'job submit'
     && hasConfiguredOidcIdentityClaims(bearerToken, args.tenant, args.principal);
   if (channel === 'local-development'
     && !hasLocalIdentityClaims(bearerToken, args.tenant, args.principal, args.command)
@@ -1341,7 +1352,25 @@ async function run(
     const readJob = (jobId: string, readSignal = signal) => args.values['--request-id'] === undefined || args.command === 'job submit'
       ? canonical.getJob(jobId, readSignal)
       : canonical.getJobByRequest(jobId, args.values['--request-id'], readSignal);
-    let job = args.command === 'job submit'
+    const transcodeBinding = channel === 'local-development' && args.command === 'job submit'
+      && args.values['--job-type'] === 'TRANSCODE'
+      ? (fromBatchRun ? batchBinding : await loadDevTranscodeBinding(args.tenant, args.principal)) : undefined;
+    let job = args.command === 'job submit' && transcodeBinding !== undefined
+      ? await (async () => {
+        if (args.values['--provider-hint'] !== undefined) throw new Error('A pinned transcode binding cannot use a provider hint.');
+        const request = transcodeBinding.request(args.values['--artifact']!, args.values['--request-id']!);
+        const receipt = await canonical.submitTranscodeJob(request, signal);
+        knownJobId = receipt.jobId;
+        const observed = await canonical.getJob(receipt.jobId, signal);
+        if (observed.jobId !== receipt.jobId || observed.requestId !== request.requestId
+          || observed.artifactId !== args.values['--artifact'] || observed.jobType !== 'TRANSCODE'
+          || observed.requestFingerprint !== receipt.requestFingerprint) {
+          throw new MediaOperationAmbiguousError('/api/v2/jobs', new Error('Transcode readback differs.'),
+            { requestId: request.requestId, requestKey: request.requestId });
+        }
+        return observed;
+      })()
+      : args.command === 'job submit'
       ? await canonical.submitJob({
         requestId: args.values['--request-id']!, correlationId: `cli-${args.values['--request-id']!}`.slice(0, 128),
         artifactId: args.values['--artifact']!,

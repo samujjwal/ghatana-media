@@ -2474,6 +2474,16 @@ public final class MediaHttpHandler implements HttpHandler {
         rejectQuery(exchange);
         byte[] body = boundedBody(exchange, runtime.config().maximumBodyBytes());
         MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal = authenticatedPrincipal(exchange);
+        final boolean transcode;
+        try {
+            transcode = MediaCanonicalJobSubmitRequest.targetsTranscodeOperation(body);
+        } catch (Exception invalidBody) {
+            throw new IllegalArgumentException("Canonical job request body is invalid", invalidBody);
+        }
+        if (transcode) {
+            submitCanonicalTranscodeJob(exchange, tenantId, principal, body);
+            return;
+        }
         MediaCanonicalJobSubmitRequest request;
         try {
             request = MediaCanonicalJobSubmitRequest.parse(body, mapper, tenantId);

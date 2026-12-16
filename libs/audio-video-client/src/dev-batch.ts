@@ -119,7 +119,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * unsafe for a confirmed plan because the displayed and dispatched values can differ.
  * This bounded scanner rejects duplicate keys before JSON.parse validates the grammar.
  */
-function rejectDuplicateKeys(source: string): void {
+export function rejectDuplicateKeys(source: string): void {
   let index = 0;
 
   const whitespace = () => {
