@@ -5,6 +5,7 @@ services:
     build: !reset null
     environment:
       MEDIA_DEV_FFMPEG_JOB_SPOOL: /var/lib/media/transcode
+      MEDIA_DEV_FFMPEG_JOB_FAULT_GATE_DIR: /var/lib/media/transcode/fault-gates
       MEDIA_DEV_TRANSCODE_FFMPEG_DIGEST: ${MEDIA_DEV_TRANSCODE_FFMPEG_DIGEST:?exact approved digest required}
       MEDIA_DEV_TRANSCODE_FFPROBE_DIGEST: ${MEDIA_DEV_TRANSCODE_FFPROBE_DIGEST:?exact approved digest required}
       MEDIA_DEV_TRANSCODE_CONFIGURATION_DIGEST: ${MEDIA_DEV_TRANSCODE_CONFIGURATION_DIGEST:?exact approved digest required}

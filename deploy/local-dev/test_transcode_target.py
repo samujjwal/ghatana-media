@@ -7,9 +7,24 @@ import unittest
 from unittest.mock import patch
 
 import transcode_target as target
+import transcode_reconciliation_policy as reconciliation
 
 
 class TranscodeTargetTest(unittest.TestCase):
+    def test_reconciliation_policy_is_exact_and_preserves_other_rules(self):
+        original = {"schemaVersion": "media.policy-snapshot.v1", "version": "old", "rules": [{"id": "existing"}]}
+        facts = {"principalId": "principal", "artifactId": "source"}
+        job = {"jobId": "job-1", "tenantId": "media-local", "principalId": "principal", "artifactId": "source",
+               "jobType": "TRANSCODE", "status": "RUNNING"}
+        result = reconciliation.make_snapshot(original, facts, job)
+        self.assertEqual(result["rules"][0], original["rules"][0])
+        self.assertEqual(result["rules"][-1]["conditions"]["jobId"], "job-1")
+        self.assertEqual(reconciliation.make_snapshot(result, facts, job), result)
+        with self.assertRaises(target.stack.StackError):
+            reconciliation.make_snapshot(original, facts, {**job, "principalId": "other"})
+        with self.assertRaises(target.stack.StackError):
+            reconciliation.make_snapshot(original, facts, {**job, "status": "COMPLETED"})
+
     def test_fixture_and_schema_are_stable(self):
         self.assertEqual(target.fixture(), target.fixture())
         self.assertRegex(target.target_schema(), r"^sha256:[0-9a-f]{64}$")

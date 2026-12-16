@@ -162,7 +162,7 @@ def destination_identity(state, shared, *, source=False):
     if target.get("tenant") != "media-local" or not re.fullmatch(r"sha256:[0-9a-f]{64}", target.get("targetBindingRef", "")):
         raise stack.StackError("a bound media-local target is required")
     purpose = "submitter" if source else "destination"
-    roles_required = DESTINATION_ROLES + (("media:job:create", "media:job:read") if source else ())
+    roles_required = DESTINATION_ROLES + (("media:job:create", "media:job:read", "media:job:reconcile") if source else ())
     scopes_required = DESTINATION_SCOPES + (("media.operation-slice.submit-job.v1",
                                             "media.operation.job.submit.v1") if source else ())
     client_name = "media-dev-transcode-" + purpose + "-" + target["targetBindingRef"][7:19]
@@ -524,7 +524,7 @@ def verify_registered_output(token, job):
             "decodedFrames": frames, "sampleRateHz": 8000, "channels": 1}
 
 
-def run_j20(state, shared, retry_rejected=False):
+def submit_j20(state, shared, retry_rejected=False):
     facts = stack._load_json(state / "transcode-source.json")
     target = stack._load_json(state / "target.json")
     if facts["targetBindingRef"] != target["targetBindingRef"]:
@@ -559,6 +559,11 @@ def run_j20(state, shared, retry_rejected=False):
             raise stack.StackError("transcode admission job ID is invalid")
         receipt.update(jobId=admission["jobId"], requestFingerprint=admission["requestFingerprint"])
         stack._write_private(receipt_path, json.dumps(receipt, sort_keys=True) + "\n")
+    return facts, token, request_id, receipt
+
+
+def run_j20(state, shared, retry_rejected=False):
+    facts, token, request_id, receipt = submit_j20(state, shared, retry_rejected)
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         job = media_call(token, "/api/v1/jobs/" + receipt["jobId"], headers={"X-Request-ID": request_id})
@@ -578,6 +583,70 @@ def run_j20(state, shared, retry_rejected=False):
             raise stack.StackError("transcode job ended " + job["status"] + ": " + str(job.get("failureCode")))
         time.sleep(0.5)
     raise stack.StackError("transcode job not final; resume readback of the same job")
+
+
+def hold_j20(state, shared, retry_rejected=False):
+    """Hold the real provider after its durable commit; prepare exact-job recovery authority."""
+    facts = stack._load_json(state / "transcode-source.json")
+    gate = state / "transcode-spool/fault-gates"
+    gate.mkdir(mode=0o700, exist_ok=True)
+    if gate.is_symlink() or gate.stat().st_uid != os.getuid() or gate.stat().st_mode & 0o077:
+        raise stack.StackError("transcode fault gate must be private")
+    tag = "after-commit-" + facts["sha256"][:16]
+    hold, reached = gate / ("hold-" + tag), gate / ("reached-" + tag)
+    if not hold.exists():
+        if reached.exists() or (state / "transcode-j20-recovery-command.json").exists():
+            raise stack.StackError("recovery has already been attempted; read the original command")
+        stack._write_private(hold, "hold\n", exclusive=True)
+    facts, token, request_id, receipt = submit_j20(state, shared, retry_rejected)
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        job = media_call(token, "/api/v1/jobs/" + receipt["jobId"], headers={"X-Request-ID": request_id})
+        if (job.get("jobId") != receipt["jobId"] or job.get("requestId") != request_id
+                or job.get("principalId") != facts["principalId"] or job.get("tenantId") != facts["tenantId"]
+                or job.get("artifactId") != facts["artifactId"] or job.get("jobType") != "TRANSCODE"
+                or job.get("requestFingerprint") != receipt["requestFingerprint"]):
+            raise stack.StackError("held transcode job identity differs")
+        if reached.exists() and job.get("status") == "RUNNING":
+            import transcode_reconciliation_policy
+            transcode_reconciliation_policy.provision(state, facts, job)
+            stack._write_private(state / "transcode-j20-held.json", json.dumps(job, sort_keys=True) + "\n")
+            return receipt["jobId"]
+        if job.get("status") in ("COMPLETED", "FAILED", "CANCELLED", "OUTCOME_UNKNOWN"):
+            raise stack.StackError("transcode did not reach the durable commit gate")
+        time.sleep(0.5)
+    raise stack.StackError("transcode has not reached the durable commit gate; inspect the original job")
+
+
+def recover_j20(state, shared):
+    """After the managed restart, finalize the original committed effect with current authority."""
+    facts, token, request_id, receipt = submit_j20(state, shared)
+    held = stack._load_json(state / "transcode-j20-held.json")
+    if held.get("jobId") != receipt["jobId"] or held.get("requestFingerprint") != receipt["requestFingerprint"]:
+        raise stack.StackError("held transcode binding differs")
+    job = media_call(token, "/api/v1/jobs/" + receipt["jobId"], headers={"X-Request-ID": request_id})
+    if (job.get("jobId") != receipt["jobId"] or job.get("requestId") != request_id
+            or job.get("tenantId") != facts["tenantId"] or job.get("principalId") != facts["principalId"]
+            or job.get("requestFingerprint") != receipt["requestFingerprint"] or job.get("status") != "OUTCOME_UNKNOWN"):
+        raise stack.StackError("the restarted transcode must have the exact UNKNOWN outcome")
+    version = job.get("version")
+    if type(version) is not int or version < 1:
+        raise stack.StackError("the restarted transcode has no durable version")
+    command = {"requestId": "transcode-reconcile-" + digest(canonical(held))[7:39], "expectedJobVersion": version}
+    path = state / "transcode-j20-recovery-command.json"
+    if path.exists():
+        if stack._load_json(path) != command:
+            raise stack.StackError("reconciliation command differs; inspect the original command")
+    else:
+        stack._write_private(path, json.dumps(command, sort_keys=True) + "\n", exclusive=True)
+    response = media_call(token, "/dev/v1/jobs/" + receipt["jobId"] + "/reconcile-outcome", "POST", command)
+    if (response.get("outcome") != "SUCCEEDED" or response.get("jobId") != receipt["jobId"]
+            or response.get("requestId") != command["requestId"] or not response.get("reconciliationReceiptRef")):
+        raise stack.StackError("transcode reconciliation did not establish the original output")
+    stack._write_private(state / "transcode-j20-recovery-result.json", json.dumps(response, sort_keys=True) + "\n")
+    tag = "after-commit-" + facts["sha256"][:16]
+    (state / "transcode-spool/fault-gates" / ("hold-" + tag)).unlink(missing_ok=True)
+    return run_j20(state, shared)
 
 
 def run_j24(state, shared):
@@ -817,7 +886,8 @@ def main():
     parser.add_argument("--shared", required=True, type=pathlib.Path)
     parser.add_argument("--retry-rejected", action="store_true",
                         help="retry the same request only after a recorded definitive rejection")
-    parser.add_argument("action", choices=("qualify", "prepare", "prepare-source", "activate", "restart", "run-j20", "run-j24"))
+    parser.add_argument("action", choices=("qualify", "prepare", "prepare-source", "activate", "restart", "run-j20",
+                                          "hold-j20", "recover-j20", "run-j24"))
     args = parser.parse_args()
     try:
         state, shared = args.state.resolve(strict=True), args.shared.resolve(strict=True)
@@ -827,6 +897,12 @@ def main():
             return
         if args.action == "run-j20":
             print("Completed canonical transcode job: " + run_j20(state, shared, args.retry_rejected))
+            return
+        if args.action == "hold-j20":
+            print("Held committed transcode job for restart: " + hold_j20(state, shared, args.retry_rejected))
+            return
+        if args.action == "recover-j20":
+            print("Recovered canonical transcode job: " + recover_j20(state, shared))
             return
         if args.action == "run-j24":
             print("Completed installed CLI transcode batch: " + ", ".join(run_j24(state, shared)))
