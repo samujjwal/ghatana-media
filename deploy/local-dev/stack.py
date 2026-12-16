@@ -4117,6 +4117,16 @@ def _configure_render_tool_environment(env: dict[str, str]) -> None:
                 env[variable] = resolved
 
 
+def _configure_playwright_browser_environment(env: dict[str, str], managed_browser: pathlib.Path,
+                                              default_browser: pathlib.Path) -> None:
+    # Respect explicit configuration and never download browsers during a test.
+    if "PLAYWRIGHT_BROWSERS_PATH" in env:
+        return
+    executable = pathlib.Path("chromium-1243/chrome-linux64/chrome")
+    if not (default_browser / executable).is_file() and (managed_browser / executable).is_file():
+        env["PLAYWRIGHT_BROWSERS_PATH"] = str(managed_browser)
+
+
 def _gradle_environment() -> dict[str, str]:
     jdk_root = pathlib.Path.home() / ".gradle/jdks"
     candidates = sorted(jdk_root.glob("*/bin/java"), reverse=True)
@@ -4138,6 +4148,8 @@ def _gradle_environment() -> dict[str, str]:
     env = os.environ.copy()
     env["JAVA_HOME"] = str(java)
     env["PATH"] = str(java / "bin") + os.pathsep + env.get("PATH", "")
+    _configure_playwright_browser_environment(env, pathlib.Path("/tmp/ghatana-playwright-browsers"),
+                                              pathlib.Path.home() / ".cache/ms-playwright")
     _configure_render_tool_environment(env)
     return env
 

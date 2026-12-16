@@ -24,6 +24,26 @@ SPEC.loader.exec_module(stack)
 
 
 class LocalStackTest(unittest.TestCase):
+    def test_managed_browser_cache_is_used_only_when_needed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            managed, default = root / "managed", root / "default"
+            binary = managed / "chromium-1243/chrome-linux64/chrome"
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            env = {}
+            stack._configure_playwright_browser_environment(env, managed, default)
+            self.assertEqual(env["PLAYWRIGHT_BROWSERS_PATH"], str(managed))
+            explicit = {"PLAYWRIGHT_BROWSERS_PATH": "selected"}
+            stack._configure_playwright_browser_environment(explicit, managed, default)
+            self.assertEqual(explicit["PLAYWRIGHT_BROWSERS_PATH"], "selected")
+            other = default / "chromium-1243/chrome-linux64/chrome"
+            other.parent.mkdir(parents=True)
+            other.touch()
+            env = {}
+            stack._configure_playwright_browser_environment(env, managed, default)
+            self.assertNotIn("PLAYWRIGHT_BROWSERS_PATH", env)
+
     def test_capture_source_requires_private_pinned_index_and_tls_files(self):
         with tempfile.TemporaryDirectory() as temp:
             state = pathlib.Path(temp)
