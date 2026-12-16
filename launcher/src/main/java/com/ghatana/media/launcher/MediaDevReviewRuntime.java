@@ -198,9 +198,10 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
         DecisionRecord decision = (DecisionRecord) latest.record().payload();
         boolean accepted = decision.decision() == Decision.ACCEPT && latest.currentness() == Currentness.CURRENT
                 && snapshot.currentness() == Currentness.CURRENT
-                && isAssignedAuthority(latest.record().authorityVersion());
+                && currentDecisionAssignment(registered.get(), latest.record(), null);
         return new SubjectReviewStatus(caseId, true, accepted, decision.decision().name(),
-                latest.currentness().name());
+                accepted || latest.currentness() != Currentness.CURRENT ? latest.currentness().name()
+                        : currentDecisionAssignment(registered.get(), latest.record(), null) ? "CURRENT" : "STALE");
     }
 
     /** The exact registered case reference for this owner, or empty (also for another owner's case). */
@@ -314,6 +315,30 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
     /** True when the decision was recorded for a reviewer verified by the OIDC identity provider. */
     public static boolean isIdpVerifiedAuthority(String authorityVersion) {
         return authorityVersion != null && authorityVersion.startsWith(IDP_ASSIGNED_AUTHORITY_PREFIX);
+    }
+
+    /** A decision can only support current acceptance while its exact assignment remains live. */
+    private boolean currentDecisionAssignment(ReviewCaseRef reviewCase, ReviewRecord record, ReviewScope requiredScope) {
+        return currentDecisionAssignment(reviewCase, record, requiredScope, assignments(reviewCase), clock.instant());
+    }
+
+    static boolean currentDecisionAssignment(ReviewCaseRef reviewCase, ReviewRecord record, ReviewScope requiredScope,
+                                             List<ReviewAssignment> assignments, Instant now) {
+        String authority = record.authorityVersion();
+        String prefix = isIdpVerifiedAuthority(authority) ? IDP_ASSIGNED_AUTHORITY_PREFIX : ASSIGNED_AUTHORITY_PREFIX;
+        if (!isAssignedAuthority(authority) || !record.tenantId().equals(reviewCase.tenantId())
+                || !record.actor().tenantId().equals(reviewCase.tenantId())
+                || !record.reviewSubjectRef().equals(reviewCase.reviewSubjectRef())
+                || !record.reviewCaseId().equals(reviewCase.reviewCaseId())) return false;
+        return assignments.stream().anyMatch(assignment ->
+                assignment.tenantId().equals(record.tenantId())
+                        && assignment.reviewCaseId().equals(record.reviewCaseId())
+                        && assignment.reviewerPrincipalId().equals(record.actor().principalId())
+                        && assignment.activeAt(now)
+                        && assignment.scopes().stream().anyMatch(scope ->
+                            (requiredScope == null || requiredScope == scope)
+                                    && authority.equals(prefix + assignment.assignmentId() + ":v"
+                                            + assignment.assignmentVersion() + ":" + scope.name())));
     }
 
     public ReviewSnapshot inspect(String tenantId, String principalId, ReviewCaseRef reviewCase) {
@@ -657,7 +682,8 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
                 continue;
             }
             DecisionRecord decision = (DecisionRecord) latest.record().payload();
-            boolean current = latest.currentness() == Currentness.CURRENT && snapshot.currentness() == Currentness.CURRENT;
+            boolean current = latest.currentness() == Currentness.CURRENT && snapshot.currentness() == Currentness.CURRENT
+                    && currentDecisionAssignment(reviewCase, latest.record(), null);
             String authority = latest.record().authorityVersion();
             String[] parts = authority.split(":");
             boolean accepted = decision.decision() == Decision.ACCEPT && current && isAssignedAuthority(authority);
@@ -743,6 +769,10 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
         if (!isAssignedAuthority(authority) || !ReviewScope.APPROVAL.name().equals(parts[parts.length - 1])) {
             return new DeliveryAdmission(false, "REVIEW_APPROVAL_SCOPE_REQUIRED",
                     "Delivery needs an assigned reviewer's ACCEPT within the APPROVAL scope", caseId);
+        }
+        if (!currentDecisionAssignment(registered.get(), latest.record(), ReviewScope.APPROVAL)) {
+            return new DeliveryAdmission(false, "REVIEW_ASSIGNMENT_STALE",
+                    "The reviewer assignment for this exact decision is revoked, expired or no longer matches", caseId);
         }
         String message = "An assigned DEV_ONLY reviewer accepted this exact current version (not a human or production approval)";
         if (restored.isPresent()) {

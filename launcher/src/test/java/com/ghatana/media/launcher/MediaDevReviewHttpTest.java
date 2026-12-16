@@ -597,6 +597,44 @@ class MediaDevReviewHttpTest {
                 .containsEntry("establishesApproval", false).containsEntry("humanReviewApproval", false);
     }
 
+    @Test
+    void revokedOrExpiredAssignmentCannotKeepAnExactVersionAcceptedForDelivery() throws Exception {
+        var reviews = new MediaDevReviewRuntime(reviewStore, runtime,
+                new MediaDevProjectTimelineRuntime(projectStore), REVIEW_CLOCK);
+        for (boolean revoke : List.of(true, false)) {
+            String suffix = revoke ? "revoke" : "expire";
+            MediaArtifact artifact = upload(runtime, suffix + ".png", "image/png", png(0xff00ff00), suffix);
+            HttpResponse<String> opened = post("/dev/v1/reviews", JSON.writeValueAsString(Map.of("subject", Map.of(
+                    "kind", "ARTIFACT_VERSION", "artifactId", artifact.artifactId(),
+                    "artifactVersionId", artifact.versionId()))), PRINCIPAL);
+            assertThat(opened.statusCode()).isEqualTo(201);
+            String caseId = (String) read(opened.body()).get("reviewCaseId");
+            String assignmentId = (String) object(read(assign(caseId, REVIEWER, List.of("APPROVAL"),
+                    "2026-11-13T20:30:00Z", 0, "assign-" + suffix, 201).body()).get("assignment")).get("assignmentId");
+            assertThat(decide(caseId, REVIEWER, "decide-" + suffix, 0, "APPROVAL").statusCode()).isEqualTo(201);
+            assertThat(reviews.deliveryAdmission(TENANT, PRINCIPAL, artifact.artifactId(), artifact.versionId()).admitted())
+                    .isTrue();
+            try {
+                if (revoke) {
+                    var response = post("/dev/v1/reviews/" + caseId + "/assignments/" + assignmentId + "/revoke",
+                            JSON.writeValueAsString(Map.of("requestId", "revoke-" + suffix,
+                                    "expectedCaseRevision", 1)), PRINCIPAL);
+                    assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+                } else CLOCK_OFFSET.set(Duration.ofHours(1));
+                var admission = reviews.deliveryAdmission(TENANT, PRINCIPAL, artifact.artifactId(), artifact.versionId());
+                assertThat(admission.admitted()).isFalse();
+                assertThat(admission.code()).isEqualTo("REVIEW_ASSIGNMENT_STALE");
+                assertThat(reviews.artifactReviewStatus(TENANT, PRINCIPAL, artifact.artifactId(), artifact.versionId())
+                        .acceptedByAssignedReviewer()).isFalse();
+                Map<String, Object> state = object(read(get("/dev/v1/reviews/" + caseId, PRINCIPAL).body()).get("reviewState"));
+                assertThat(state).containsEntry("status", "DEV_ASSIGNED_REVIEWER_ACCEPT_STALE")
+                        .containsEntry("assignmentCurrent", false).containsEntry("establishesApproval", false);
+            } finally {
+                CLOCK_OFFSET.set(Duration.ZERO);
+            }
+        }
+    }
+
     private static String decisionBody(String requestId, long revision, String scope) throws Exception {
         return JSON.writeValueAsString(Map.of("requestId", requestId, "expectedCaseRevision", revision,
                 "decision", "ACCEPT", "reason", "assigned review", "scope", scope, "confirmed", true));

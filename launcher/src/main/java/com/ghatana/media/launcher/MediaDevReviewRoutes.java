@@ -412,10 +412,14 @@ final class MediaDevReviewRoutes {
             state.put("status", "NO_DECISION");
         } else {
             DecisionRecord decision = (DecisionRecord) latestDecision.record().payload();
+            boolean assignmentCurrent = MediaDevReviewRuntime.currentDecisionAssignment(
+                    reviewCase, latestDecision.record(), null, assignments, snapshot.observedAt());
+            boolean decisionCurrent = latestDecision.currentness() == Currentness.CURRENT && assignmentCurrent;
             state.put("latestDecision", Map.of("decision", decision.decision().name(),
                     "appendRecordId", latestDecision.record().appendRecordId(),
                     "caseRevision", latestDecision.record().caseRevision(),
-                    "currentness", latestDecision.currentness().name()));
+                    "currentness", decisionCurrent ? "CURRENT" : "STALE"));
+            state.put("assignmentCurrent", assignmentCurrent);
             String family = MediaDevReviewRuntime.isIdpVerifiedAuthority(latestDecision.record().authorityVersion())
                     ? "IDP_VERIFIED_REVIEWER_"
                     : MediaDevReviewRuntime.isAssignedAuthority(latestDecision.record().authorityVersion())
@@ -423,7 +427,7 @@ final class MediaDevReviewRoutes {
             state.put("identityAssurance", MediaDevReviewRuntime.isIdpVerifiedAuthority(
                     latestDecision.record().authorityVersion()) ? "OIDC_VERIFIED" : "NOT_IDP_VERIFIED");
             state.put("status", family + decision.decision().name()
-                    + (latestDecision.currentness() == Currentness.CURRENT ? "_CURRENT" : "_STALE"));
+                    + (decisionCurrent ? "_CURRENT" : "_STALE"));
         }
         state.put("establishesApproval", false);
         state.put("humanReviewApproval", false);
