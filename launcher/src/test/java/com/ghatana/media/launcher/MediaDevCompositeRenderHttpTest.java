@@ -100,12 +100,17 @@ class MediaDevCompositeRenderHttpTest {
     private static final int W = 320, H = 240, FPS = 25;
 
     private final ConcurrentHashMap<String, Verdict> verdicts = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, String> requiredPurposes = new ConcurrentHashMap<>();
     private final AtomicInteger registrations = new AtomicInteger();
     private final RightsConsentResolver resolver = new RightsConsentResolver() {
         @Override public String resolverId() { return "test-resolver"; }
         @Override public boolean ready() { return true; }
         @Override public Resolution resolve(ResolutionRequest request) {
             Verdict verdict = verdicts.getOrDefault(request.artifactId(), Verdict.ADMITTED);
+            String requiredPurpose = requiredPurposes.get(request.artifactId());
+            if (requiredPurpose != null && !requiredPurpose.equals(request.purpose())) {
+                verdict = Verdict.DENIED;
+            }
             return switch (verdict) {
                 case ADMITTED -> new Resolution(Verdict.ADMITTED, Set.of(), List.of("att-" + request.artifactId()), resolverId());
                 case REVOKED -> new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), resolverId());
@@ -658,6 +663,10 @@ class MediaDevCompositeRenderHttpTest {
             String base = base(server);
             Fixture fx = withUniformCanonicalCredit(base, fixture(base, runtime, root));
             String requestId = "job-caption-companion";
+            requiredPurposes.put(fx.a().artifactId(), "media.recording.render");
+            assertThatThrown(() -> support.requireProcessing(TENANT, OWNER, fx.a(), "media.wrong-purpose"))
+                    .isInstanceOfSatisfying(MediaDevSpeechRuntime.SpeechRefusedException.class,
+                            refused -> assertThat(refused.code()).isEqualTo("RIGHTS_DECISION_DENIED"));
             OwnerRenderSetup setup = ownerRenderSetup(requestId, fx);
             var owner = setup.owner();
             RenderSubmissionSnapshot snapshot = setup.snapshot();
@@ -1978,8 +1987,12 @@ class MediaDevCompositeRenderHttpTest {
             command.addAll(List.of("-f", "lavfi", "-i", "color=c=" + colours[i] + ":s=" + size + ":r=" + fps + ":d=1"));
             graph.append('[').append(i).append(":v]");
         }
-        graph.append("concat=n=").append(colours.length).append(":v=1:a=0[v]");
+        graph.append("concat=n=").append(colours.length)
+                .append(":v=1:a=0[combined];[combined]scale=in_color_matrix=bt601:out_color_matrix=bt709,")
+                .append("setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[v]");
         command.addAll(List.of("-filter_complex", graph.toString(), "-map", "[v]", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+                "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off",
                 "-crf", "12", out.toString()));
         run(command.toArray(String[]::new));
     }
