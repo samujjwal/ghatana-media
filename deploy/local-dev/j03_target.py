@@ -57,9 +57,10 @@ def run(state, username, mode):
     for key in ("OWNER_FILE", "PRINCIPAL", "WORKSPACE"):
         env["MEDIA_J03_" + key] = env["MEDIA_J18_" + key]
     env["MEDIA_J03_OWNER_USERNAME"] = username
-    secret = state / "secrets/media-license-source-registrar-client-secret"
-    stack._read_private(secret, max_bytes=4096)
-    env["MEDIA_J03_REGISTRAR_SECRET_FILE"] = str(secret.resolve(strict=True))
+    if mode == "revoke":
+        secret = state / "secrets/media-product-license-registrar-client-secret"
+        stack._read_private(secret, max_bytes=4096)
+        env["MEDIA_J03_REGISTRAR_SECRET_FILE"] = str(secret.resolve(strict=True))
     binding_path = state / ("j03-stock-binding-" + hashlib.sha256(username.encode()).hexdigest()[:16] + ".json")
     if binding_path.exists():
         binding = stack._load_json(binding_path)

@@ -81,36 +81,32 @@ try {
     artifactVersionId = metadata.artifactVersionId;
   }
   assert.ok(artifactId && artifactVersionId);
-  if (mode === '--register' || mode === '--revoke') {
+  if (mode === '--revoke') {
     const path = env.MEDIA_J03_REGISTRAR_SECRET_FILE;
     const stat = lstatSync(path);
     assert.ok(stat.isFile() && (stat.mode & 0o077) === 0);
     const auth = await fetch(issuer + '/protocol/openid-connect/token', { method: 'POST', redirect: 'error',
       signal: AbortSignal.timeout(15000), body: new URLSearchParams({ grant_type: 'client_credentials',
-        client_id: 'media-license-source-registrar', client_secret: readFileSync(path, 'utf8').trim() }) });
+        client_id: 'media-license-registrar',
+        client_secret: readFileSync(path, 'utf8').trim() }) });
     assert.equal(auth.status, 200);
     const registrar = (await auth.json()).access_token;
     assert.ok(typeof registrar === 'string' && registrar.length > 16);
     const grant = { catalogEntryId: catalogId, artifactId, artifactVersionId };
-    if (mode === '--register') {
-      const registered = await call('/dev/v1/rights/license-registrations', 'POST', grant, [200, 201],
-        { Authorization: 'Bearer ' + registrar });
-      assert.equal(registered.contentSha256, digest);
-    } else {
-      const rights = await call('/dev/v1/rights/artifacts/' + encodeURIComponent(artifactId) + '/versions/'
-        + encodeURIComponent(artifactVersionId) + '/attestations');
-      const attestation = rights.attestations.find(a => a.origin === 'VERIFIED_LICENSE'
-        && a.contentSha256 === digest && a.licenseProvenance.catalogEntryId === catalogId);
-      assert.ok(attestation);
-      const revoked = await call('/api/v1/rights/verified-license-registrations/' + encodeURIComponent(attestation.attestationId)
-        + '/revoke', 'POST', { ...grant, reason: 'J03 isolated revocation check' }, [200],
+    const rights = await call('/dev/v1/rights/artifacts/' + encodeURIComponent(artifactId) + '/versions/'
+      + encodeURIComponent(artifactVersionId) + '/attestations');
+    const attestation = rights.attestations.find(a => a.origin === 'VERIFIED_LICENSE'
+      && a.contentSha256 === digest && a.licenseProvenance.catalogEntryId === catalogId);
+    assert.ok(attestation);
+    const revoked = await call('/api/v1/rights/verified-license-registrations/' + encodeURIComponent(attestation.attestationId)
+      + '/revoke', 'POST', { ...grant, reason: 'J03 isolated revocation check' }, [200],
       { Authorization: 'Bearer ' + registrar });
-      assert.equal(revoked.status, 'REVOKED');
-      assert.equal(revoked.artifactVersionId, artifactVersionId);
-      assert.equal(revoked.contentSha256, digest);
-    }
+    assert.equal(revoked.status, 'REVOKED');
+    assert.equal(revoked.artifactVersionId, artifactVersionId);
+    assert.equal(revoked.contentSha256, digest);
   }
-  if (mode === '--verify') {
+  // Upload completion already registers this catalog source with the product registrar.
+  if (mode === '--verify' || mode === '--register') {
     const rights = await call('/dev/v1/rights/artifacts/' + encodeURIComponent(artifactId) + '/versions/'
       + encodeURIComponent(artifactVersionId) + '/attestations');
     assert.equal(rights.processingAdmissionByPurpose.transcription.verdict, 'ADMITTED');
@@ -130,6 +126,13 @@ try {
       baseArtifactId: base.artifact.artifactId, expectedVersionId: base.artifact.artifactVersionId, correctedText: reference };
   }
   if (mode === '--run' || mode === '--readback') {
+    if (mode === '--readback') {
+      // Never redispatch recognition when the durable result is missing.
+      const outcome = await call('/dev/v1/request-outcomes/speech.transcribe/' + encodeURIComponent(request.requestId));
+      assert.equal(outcome.state, 'COMPLETED');
+      assert.equal(outcome.requestId, request.requestId);
+      assert.ok(outcome.outputs.some(output => output.role === 'transcript'));
+    }
     const stt = await call('/dev/v1/speech/transcriptions', 'POST', request,
       mode === '--run' ? [201, 200] : [200]);
     assert.ok(stt.text?.trim() && stt.cueCount > 0);
