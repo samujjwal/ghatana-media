@@ -1,5 +1,6 @@
 package com.ghatana.audio.video.vision.video;
 
+import java.io.Closeable;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -26,6 +27,8 @@ public final class DevFrameExtractionHost {
     private static final int MAX_BMP = 32 << 20;
     private static final Duration DEADLINE = Duration.ofSeconds(90);
 
+    private static final Duration GRACE = Duration.ofSeconds(5);
+
     private DevFrameExtractionHost() { }
 
     public static void main(String[] args) throws Exception {
@@ -35,7 +38,12 @@ public final class DevFrameExtractionHost {
         try (var listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
             listener.bind(UnixDomainSocketAddress.of(socket), 4);
             Object identity = fileIdentity(socket);
-            Thread hook = new Thread(() -> unlink(socket, identity), "frame-host-unlink");
+            var worker = new Worker();
+            Thread hook = new Thread(() -> {
+                try { listener.close(); } catch (IOException ignored) { /* stopping */ }
+                worker.stop(GRACE);
+                unlink(socket, identity);
+            }, "frame-host-shutdown");
             Runtime.getRuntime().addShutdownHook(hook);
             try {
                 Files.setPosixFilePermissions(socket, PosixFilePermissions.fromString("rw-------"));
@@ -48,7 +56,7 @@ public final class DevFrameExtractionHost {
                         var peer = client.getOption(ExtendedSocketOptions.SO_PEERCRED);
                         if (peer == null || !user.equals(peer.user().getName())) continue;
                         // No unbounded queue or overlapping workers, including after timeout.
-                        Thread request = Thread.ofPlatform().name("frame-host-request").start(() -> {
+                        Thread request = worker.start(client, () -> {
                             try {
                                 exchange(new DataInputStream(Channels.newInputStream(client)),
                                         new DataOutputStream(Channels.newOutputStream(client)), new VideoFrameExtractor());
@@ -56,17 +64,53 @@ public final class DevFrameExtractionHost {
                                 // Closing the connection conveys failure without leaking paths or media.
                             }
                         });
-                        if (!request.join(DEADLINE)) {
-                            client.close();
-                            request.interrupt();
-                            request.join();
+                        if (!request.join(DEADLINE) && !worker.cancel(GRACE)) {
+                            throw new IOException("Frame worker failed to terminate");
                         }
                     }
                 }
             } finally {
+                worker.stop(GRACE);
                 unlink(socket, identity);
-                Runtime.getRuntime().removeShutdownHook(hook);
+                try { Runtime.getRuntime().removeShutdownHook(hook); }
+                catch (IllegalStateException ignored) { /* already shutting down */ }
             }
+        }
+    }
+
+    // The worker never acquires this monitor. Admission and cancellation are serialized,
+    // including when shutdown races with a freshly accepted connection.
+    static final class Worker {
+        private Thread active;
+        private Closeable connection;
+        private boolean stopping;
+
+        synchronized Thread start(Closeable client, Runnable task) throws IOException {
+            if (stopping || (active != null && active.isAlive())) throw new IOException("Frame worker unavailable");
+            connection = client;
+            active = Thread.ofPlatform().daemon(true).name("frame-host-request").start(task);
+            return active;
+        }
+
+        synchronized void stop(Duration grace) {
+            stopping = true;
+            cancel(grace);
+        }
+
+        synchronized boolean cancel(Duration grace) {
+            if (active == null || !active.isAlive()) return true;
+            try { connection.close(); } catch (IOException ignored) { /* also interrupt below */ }
+            active.interrupt();
+            try {
+                if (active.join(grace)) return true;
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            // Never admit a replacement after a failed cancellation, or wait a second
+            // grace period when the listener and JVM shutdown hook both stop.
+            stopping = true;
+            active = null;
+            return false;
         }
     }
 
