@@ -154,6 +154,16 @@ class MediaDevDubTimingTest {
     }
 
     @Test
+    void malformedSynthesizerOutputReturnsTypedUnknownWithoutRetryingTheProvider() {
+        assertThatThrownBy(() -> MediaDevDubbingRuntime.decodeSynthesizedWav(new byte[44]))
+                .isInstanceOfSatisfying(MediaDevSpeechRuntime.SpeechRefusedException.class, failure -> {
+                    assertThat(failure.status()).isEqualTo(503);
+                    assertThat(failure.code()).isEqualTo("DUB_OUTCOME_UNKNOWN");
+                    assertThat(failure.details()).containsEntry("registered", false);
+                });
+    }
+
+    @Test
     void aProvenanceCommentChunkMakesBytesDifferWithoutTouchingTheSamples() throws Exception {
         short[] samples = {0, 5, -5, 1000, 0};
         byte[] plain = MediaDevDubTiming.encodeWav(samples);

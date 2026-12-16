@@ -108,7 +108,7 @@ final class MediaDevDubbingRuntime {
                         throw new MediaDevSpeechRuntime.SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE",
                                 "the local model changed during synthesis; the output was discarded");
                     }
-                    return new Synthesized(MediaDevDubTiming.decodeWav(result.wav()), result.modelSha256());
+                    return new Synthesized(decodeSynthesizedWav(result.wav()), result.modelSha256());
                 } catch (LocalTtsException failure) {
                     throw switch (failure.code()) {
                         case INVALID_INPUT -> new MediaDevSpeechRuntime.SpeechRefusedException(422, "SPEECH_INPUT_INVALID",
@@ -135,6 +135,14 @@ final class MediaDevDubbingRuntime {
                 Map.of("registered", false, "retrySafe", true));
     }
 
+    static short[] decodeSynthesizedWav(byte[] wav) {
+        try {
+            return MediaDevDubTiming.decodeWav(wav);
+        } catch (IllegalArgumentException malformed) {
+            throw unknown();
+        }
+    }
+
     /** ffmpeg {@code atempo} (pitch-preserving) between files in a private temporary directory. */
     static MediaDevDubTiming.TempoAdjuster ffmpegTempo(Path ffmpeg) {
         return (samples, tempo) -> {
@@ -151,7 +159,11 @@ final class MediaDevDubbingRuntime {
                 if (!result.succeeded() || !Files.isRegularFile(out)) {
                     throw new IOException("ffmpeg atempo did not produce an output");
                 }
-                return MediaDevDubTiming.decodeWav(Files.readAllBytes(out));
+                try {
+                    return MediaDevDubTiming.decodeWav(Files.readAllBytes(out));
+                } catch (IllegalArgumentException malformed) {
+                    throw new IOException("ffmpeg atempo produced invalid PCM", malformed);
+                }
             } finally {
                 try (var files = Files.walk(work)) {
                     files.sorted(java.util.Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
