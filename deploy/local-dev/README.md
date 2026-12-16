@@ -207,6 +207,27 @@ browser key custody. The disposable `j23-faults` selector covers the destructive
 fault cases without changing the installed project. The combined `J-23` selector
 requires the selected owner and runs both methods.
 
+### Installed J-23 source clip edits
+
+Use `j23-clip-installed` only after the project owner selects a dedicated
+project, its exact current head, an empty video track and an authorized video
+source. Set `MEDIA_J23_OWNER_USERNAME` as for the scene selector. Supply
+`MEDIA_J23_CLIP_PROJECT_ID`, `MEDIA_J23_CLIP_HEAD_REVISION`,
+`MEDIA_J23_CLIP_TIMELINE_ID`, `MEDIA_J23_CLIP_TRACK_ID`,
+`MEDIA_J23_CLIP_SOURCE_ID`, `MEDIA_J23_CLIP_SOURCE_VERSION`,
+`MEDIA_J23_CLIP_SOURCE_SHA256`, `MEDIA_J23_CLIP_SOURCE_OUT_TICKS` and
+`MEDIA_J23_CLIP_RATE`. The last two define the owner-selected source range
+from zero and its integer ticks per second. The source must be at most 50 MiB.
+
+Run `python3 deploy/local-dev/stack.py test j23-clip-installed` with the
+same private target and browser setup as the scene selector. The driver
+verifies the exact source metadata and byte digest, then creates three clip
+revisions and a competing scene revision on the selected project. It checks
+encrypted offline reload, explicit conflict resolution and original receipt
+readback after a lost reply. The host must admit current source use on every
+write. Metadata and owner selection grant no rights. A changed head or source
+refuses the run. The driver leaves committed revisions in place.
+
 ### Isolated J-26 owner erasure
 
 With the selected private target running and Playwright Chromium available,

@@ -2568,6 +2568,23 @@ class LocalStackTest(unittest.TestCase):
             self.assertEqual(env["MEDIA_J23_PRINCIPAL"], principal)
             di.assert_not_called()
 
+    def test_j23_clip_requires_exact_owner_selected_source_before_installed_checks(self):
+        state = pathlib.Path("/tmp/j23-selected")
+        env = {}
+        with mock.patch.object(stack, "_installed_owner_environment") as installed:
+            with self.assertRaisesRegex(stack.StackError, "MEDIA_J23_CLIP_PROJECT_ID"):
+                stack._j23_clip_environment(state, env)
+            for field in ("PROJECT_ID", "HEAD_REVISION", "TIMELINE_ID", "TRACK_ID", "SOURCE_ID", "SOURCE_VERSION"):
+                env["MEDIA_J23_CLIP_" + field] = "selected-" + field.lower()
+            with self.assertRaisesRegex(stack.StackError, "MEDIA_J23_CLIP_SOURCE_SHA256"):
+                stack._j23_clip_environment(state, env)
+            env.update(MEDIA_J23_CLIP_SOURCE_SHA256="a" * 64, MEDIA_J23_CLIP_SOURCE_OUT_TICKS="24",
+                       MEDIA_J23_CLIP_RATE="24")
+            stack._j23_clip_environment(state, env)
+            installed.assert_called_once_with(state, env, "J23")
+        command = stack._selector_gradle_command("j23-clip-installed")
+        self.assertIn("com.ghatana.media.integration.MediaDevInstalledOfflineClipIT", command)
+
     def test_j06_restart_refuses_a_replaced_launcher(self):
         def installed(state, env):
             env["MEDIA_J06_CONTAINER"] = "b" * 64

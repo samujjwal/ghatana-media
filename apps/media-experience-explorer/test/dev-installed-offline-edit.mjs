@@ -1,6 +1,6 @@
 // Two independently authenticated sessions. Only an empty, dedicated project is eligible.
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ let step = 'selected owner';
 let status = '';
 let server, context, profile;
 const env = process.env;
+const clipMode = process.argv.includes('--source-clip');
 const run = env.MEDIA_J23_RUN_ID ?? randomUUID();
 const entry = 'http://127.0.0.1:4178/dev-project-timeline.html';
 try {
@@ -96,25 +97,83 @@ try {
   await connect();
   step = 'dedicated project';
   const title = 'Offline reconnect ' + run;
-  const { project } = await call('/dev/v1/projects', 'POST', {
-    requestId: 'j23-' + run, selectedAuthorizedWorkspaceId: workspace, title,
-  });
+  let project, pinnedSource, clipTarget;
+  if (clipMode) {
+    // The owner explicitly selects a dedicated project, its current head, an
+    // empty video track and an exact source version. Never choose a source.
+    const id = key => {
+      const value = env['MEDIA_J23_CLIP_' + key];
+      assert.match(value ?? '', /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u);
+      return value;
+    };
+    clipTarget = { project: id('PROJECT_ID'), head: id('HEAD_REVISION'), timeline: id('TIMELINE_ID'),
+      track: id('TRACK_ID'), source: id('SOURCE_ID'), version: id('SOURCE_VERSION') };
+    assert.match(env.MEDIA_J23_CLIP_SOURCE_SHA256 ?? '', /^[a-f0-9]{64}$/u);
+    for (const key of ['SOURCE_OUT_TICKS', 'RATE']) {
+      assert.match(env['MEDIA_J23_CLIP_' + key] ?? '', /^[1-9][0-9]{0,8}$/u);
+    }
+    const selected = await call('/dev/v1/projects/' + encodeURIComponent(clipTarget.project));
+    project = selected.project;
+    assert.equal(project.workspaceId, workspace);
+    assert.equal(project.ownerPrincipalId, env.MEDIA_J23_PRINCIPAL);
+    assert.equal(project.tenantId, owner.tenant);
+    assert.equal(selected.currentRevision.revisionId, clipTarget.head);
+    pinnedSource = await call('/dev/v1/projects/' + encodeURIComponent(clipTarget.project)
+      + '/source-artifacts/' + encodeURIComponent(clipTarget.source) + '/metadata');
+    assert.equal(pinnedSource.scope, 'DEV_ONLY');
+    assert.equal(pinnedSource.projectId, clipTarget.project);
+    assert.equal(pinnedSource.tenantId, owner.tenant);
+    assert.equal(pinnedSource.principalId, env.MEDIA_J23_PRINCIPAL);
+    assert.equal(pinnedSource.artifactId, clipTarget.source);
+    assert.equal(pinnedSource.artifactVersionId, clipTarget.version);
+    assert.equal(pinnedSource.sha256, env.MEDIA_J23_CLIP_SOURCE_SHA256);
+    assert.ok(pinnedSource.contentType.startsWith('video/'));
+    assert.ok(Number.isSafeInteger(pinnedSource.sizeBytes) && pinnedSource.sizeBytes > 0
+      && pinnedSource.sizeBytes <= 50 * 1024 * 1024);
+    const hash = createHash('sha256');
+    const query = new URLSearchParams({ versionId: clipTarget.version, version: 'sha256:' + pinnedSource.sha256 });
+    for (let start = 0; start < pinnedSource.sizeBytes; start += 4 * 1024 * 1024) {
+      const end = Math.min(start + 4 * 1024 * 1024, pinnedSource.sizeBytes) - 1;
+      const response = await fetch('http://127.0.0.1:18090/dev/v1/artifacts/'
+        + encodeURIComponent(clipTarget.source) + '/content?' + query, {
+        redirect: 'error', signal: AbortSignal.timeout(20000),
+        headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant, Range: 'bytes=' + start + '-' + end },
+      });
+      assert.equal(response.status, 206);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      assert.equal(bytes.length, end - start + 1);
+      hash.update(bytes);
+    }
+    assert.equal(hash.digest('hex'), pinnedSource.sha256);
+  } else {
+    ({ project } = await call('/dev/v1/projects', 'POST', {
+      requestId: 'j23-' + run, selectedAuthorizedWorkspaceId: workspace, title,
+    }));
+  }
   assert.equal(project.workspaceId, workspace);
   assert.equal(project.ownerPrincipalId, env.MEDIA_J23_PRINCIPAL);
-  assert.equal(project.title, title);
+  if (!clipMode) assert.equal(project.title, title);
   const base = '/dev/v1/projects/' + encodeURIComponent(project.projectId);
-  const edits = base + '/timelines/offline/edits';
+  const edits = base + '/timelines/' + encodeURIComponent(clipTarget?.timeline ?? 'offline') + '/edits';
   const current = async () => (await call(base)).currentRevision;
   let initial = await current();
   step = 'timeline creation';
-  if (!initial.timelines.length) {
+  if (clipMode) {
+    const graph = initial.timelines.find(t => t.graph.timelineId === clipTarget.timeline)?.graph;
+    const track = graph?.tracks.find(t => t.trackId === clipTarget.track);
+    assert.ok(track && track.kind === 'VIDEO' && graph.scenes.some(s => s.sceneId === track.sceneId));
+    assert.equal(graph.clips.filter(c => c.trackId === clipTarget.track).length, 0);
+    assert.equal(initial.revisionId, env.MEDIA_J23_CLIP_HEAD_REVISION);
+  } else if (!initial.timelines.length) {
     await call(base + '/timelines', 'POST', { requestId: 'timeline-' + run,
       expectedHeadRevisionId: initial.revisionId, timelineId: 'offline' });
     initial = await current();
   }
-  assert.equal(initial.timelines.length, 1);
-  assert.equal(initial.timelines[0].graph.timelineId, 'offline');
-  assert.equal(initial.timelines[0].graph.scenes.length, 0);
+  if (!clipMode) {
+    assert.equal(initial.timelines.length, 1);
+    assert.equal(initial.timelines[0].graph.timelineId, 'offline');
+    assert.equal(initial.timelines[0].graph.scenes.length, 0);
+  }
   step = 'open owner timeline';
   await page.reload();
   await connect();
@@ -126,7 +185,7 @@ try {
   const button = (name, label) => item(name).getByRole('button', { name: label, exact: true });
   const nonces = new Set();
   async function verifyLocalCustody(scene) {
-    const observed = await page.evaluate(async sceneId => {
+    const observed = await page.evaluate(async privateValues => {
       const result = request => new Promise((resolve, reject) => {
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
@@ -153,8 +212,8 @@ try {
         scope: [entry.tenantId, entry.principalId, entry.projectId],
         rows: rows.length, nonce: Array.from(new Uint8Array(row.nonce)),
         authenticated: ciphertext.length === row.payloadBytes + 16,
-        plaintext: Object.hasOwn(row, 'payload') || new TextDecoder().decode(ciphertext).includes(sceneId) };
-    }, scene);
+        plaintext: Object.hasOwn(row, 'payload') || privateValues.some(value => new TextDecoder().decode(ciphertext).includes(value)) };
+    }, clipMode ? [scene, clipTarget.source, clipTarget.version, pinnedSource.sha256].filter(value => value.length >= 16) : [scene]);
     const { nonce, ...facts } = observed;
     assert.deepEqual(facts, { keys: 1, blocked: true, extractable: false, algorithm: 'AES-GCM', bits: 256,
       scope: [owner.tenant, env.MEDIA_J23_PRINCIPAL, project.projectId], rows: 1, authenticated: true, plaintext: false });
@@ -189,6 +248,139 @@ try {
     await item(name).getByLabel('Draft review').waitFor();
     assert.equal(sent.length, count);
   }
+  if (clipMode) {
+    const clipItem = name => drafts.locator('li[data-draft-state]', { hasText: 'Put clip ' + name });
+    const clipButton = (name, label) => clipItem(name).getByRole('button', { name: label, exact: true });
+    const clipRequest = name => clipItem(name).locator('p').first().locator('code').last().innerText();
+    const rate = env.MEDIA_J23_CLIP_RATE;
+    const duration = env.MEDIA_J23_CLIP_SOURCE_OUT_TICKS;
+    const names = ['j23-' + run + '-a', 'j23-' + run + '-b', 'j23-' + run + '-c'];
+    async function draftClip(name, position) {
+      step = 'inspect authorized clip source';
+      await drafts.getByLabel('Edit', { exact: true }).selectOption('putClip');
+      await drafts.getByLabel('Source artifact id').fill(clipTarget.source);
+      await drafts.getByRole('button', { name: 'Inspect source' }).click();
+      await drafts.getByText(clipTarget.version, { exact: true }).waitFor();
+      await drafts.getByText(pinnedSource.sha256, { exact: true }).waitFor();
+      const count = sent.length;
+      await context.setOffline(true);
+      await page.getByTestId('offline-link-state').filter({ hasText: 'Offline' }).waitFor();
+      await drafts.getByLabel('Clip id').fill(name);
+      await drafts.getByLabel('Track', { exact: true }).selectOption(clipTarget.track);
+      const fields = { sourceIn: '0', sourceOut: duration, sourceRate: rate, sourceDenominator: '1',
+        storyStart: (BigInt(duration) * BigInt(position)).toString(), storyDuration: duration,
+        storyRate: rate, storyDenominator: '1' };
+      for (const [field, value] of Object.entries(fields)) await drafts.getByLabel(field, { exact: true }).fill(value);
+      await drafts.getByRole('button', { name: 'Save as offline draft' }).click();
+      const requestId = await clipRequest(name);
+      await verifyLocalCustody(name);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      assert.equal(await clipRequest(name), requestId);
+      assert.equal(sent.length, count);
+      return requestId;
+    }
+    async function reviewClip(name, requestId) {
+      await context.setOffline(false);
+      await connect();
+      assert.equal(await clipRequest(name), requestId);
+      await clipButton(name, 'Review and replay').click();
+      await clipItem(name).getByLabel('Draft review').waitFor();
+    }
+    function graphOf(revision) {
+      return revision.timelines.find(t => t.graph.timelineId === clipTarget.timeline).graph;
+    }
+    function checkClip(revision, name) {
+      const clip = graphOf(revision).clips.find(c => c.clipId === name);
+      assert.ok(clip);
+      assert.equal(clip.trackId, clipTarget.track);
+      assert.deepEqual(clip.source, { artifactId: clipTarget.source, artifactVersionId: clipTarget.version });
+      assert.equal(clip.sourceOut.ticks, duration);
+      assert.equal(clip.sourceOut.rateNumerator, rate);
+    }
+    const first = await draftClip(names[0], 0);
+    await reviewClip(names[0], first);
+    await clipButton(names[0], 'Confirm replay').click();
+    await drafts.getByText('No offline drafts.').waitFor();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].requestId, first);
+    assert.equal(sent[0].expectedHeadRevisionId, initial.revisionId);
+    const applied = await current();
+    assert.equal(applied.parentRevisionId, initial.revisionId);
+    checkClip(applied, names[0]);
+
+    const second = await draftClip(names[1], 1);
+    step = 'competing owner edit';
+    const graph = graphOf(applied);
+    const sceneOrder = Math.max(-1, ...graph.scenes.map(s => s.order)) + 1;
+    const competing = await call(edits, 'POST', { requestId: 'compete-' + run,
+      expectedHeadRevisionId: applied.revisionId, edits: [{ type: 'addScene', sceneId: 'j23-other-' + run, order: sceneOrder }] });
+    await reviewClip(names[1], second);
+    await clipItem(names[1]).getByTestId('offline-conflict').waitFor();
+    assert.equal(await clipButton(names[1], 'Confirm replay').count(), 0);
+    await clipButton(names[1], 'Keep mine (rebase onto current head)').click();
+    await page.getByTestId('offline-draft-status').filter({ hasText: 'Kept mine' }).waitFor();
+    const rebased = await clipRequest(names[1]);
+    assert.notEqual(rebased, second);
+    assert.equal(sent.length, 1);
+    await clipButton(names[1], 'Review and replay').click();
+    await clipButton(names[1], 'Confirm replay').click();
+    await drafts.getByText('No offline drafts.').waitFor();
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1].requestId, rebased);
+    assert.equal(sent[1].expectedHeadRevisionId, competing.revision.revisionId);
+    const final = await current();
+    assert.equal(final.parentRevisionId, competing.revision.revisionId);
+    checkClip(final, names[0]); checkClip(final, names[1]);
+
+    const lost = await draftClip(names[2], 2);
+    await reviewClip(names[2], lost);
+    step = 'lose clip acknowledgement and receipt';
+    let committed;
+    const editUrl = '**' + edits, receiptUrl = editUrl + '/receipt';
+    const dropReply = async route => {
+      const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
+      if (response.status() === 201) committed = (await response.json()).revision;
+      await route.abort('failed');
+    };
+    const failedLookup = page.waitForEvent('requestfailed', {
+      predicate: r => r.method() === 'POST' && new URL(r.url()).pathname === edits + '/receipt',
+    });
+    const dropLookup = route => route.abort('failed');
+    await page.route(editUrl, dropReply);
+    await page.route(receiptUrl, dropLookup);
+    await clipButton(names[2], 'Confirm replay').click();
+    assert.deepEqual((await failedLookup).postDataJSON(), sent[2]);
+    await clipItem(names[2]).getByText(/OUTCOME_UNKNOWN: The host did not confirm/u).first().waitFor();
+    assert.equal(committed?.parentRevisionId, final.revisionId);
+    assert.equal(sent.length, 3);
+    assert.equal(sent[2].requestId, lost);
+    await page.unroute(editUrl, dropReply); await page.unroute(receiptUrl, dropLookup);
+    await context.close();
+    await verifyFreshProfile();
+    await openProfile(true);
+    await page.getByTestId('offline-link-state').filter({ hasText: 'Offline' }).waitFor();
+    assert.equal(await clipRequest(names[2]), lost);
+    assert.equal(await clipItem(names[2]).getAttribute('data-draft-state'), 'OUTCOME_UNKNOWN');
+    await context.setOffline(false); await connect();
+    const lookup = page.waitForResponse(r => r.request().method() === 'POST'
+      && new URL(r.url()).pathname === edits + '/receipt');
+    await clipButton(names[2], 'Review and replay').click();
+    const receipt = await lookup;
+    assert.equal(receipt.status(), 200);
+    assert.deepEqual(receipt.request().postDataJSON(), sent[2]);
+    assert.deepEqual(await receipt.json(), { scope: 'DEV_ONLY', outcome: 'APPLIED',
+      requestId: lost, revisionId: committed.revisionId });
+    await clipItem(names[2]).getByText(/The host receipt confirms the original request/u).waitFor();
+    assert.equal(await clipButton(names[2], 'Confirm replay').count(), 0);
+    await clipButton(names[2], 'Confirm receipt and remove local draft').click();
+    await drafts.getByText('No offline drafts.').waitFor();
+    assert.equal(sent.length, 3);
+    for (const name of names) checkClip(committed, name);
+    token = await signIn(owner);
+    assert.deepEqual(await current(), committed);
+    assert.deepEqual((await call(base + '/revisions/' + committed.revisionId)).revision, committed);
+    console.log(JSON.stringify({ projectId: project.projectId, revisionId: committed.revisionId, edits: sent.length }));
+  } else {
   const first = await disconnectAndDraft('owner-first', 0);
   await review('owner-first', first);
   step = 'exact replay';
@@ -286,6 +478,7 @@ try {
   assert.deepEqual((await call(base + '/revisions/' + committed.revisionId)).revision, committed);
   assert.deepEqual((await call(base + '/revisions/' + final.revisionId)).revision, final);
   console.log(JSON.stringify({ projectId: project.projectId, revisionId: committed.revisionId, edits: sent.length }));
+  }
 } catch (error) {
   console.error(error.name, error.cause?.code, error.stack?.split("\n").filter(l => l.includes("dev-installed-offline-edit.mjs:")).slice(0,2));
   console.error('Installed offline edit failed at ' + step + ' ' + status + ' run=' + run);

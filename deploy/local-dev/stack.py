@@ -133,6 +133,7 @@ TEST_SELECTORS = {
     "vision-di-installed-bbb": "com.ghatana.media.integration.MediaDevInstalledBbbSceneTextIT",
     "j23-faults": "com.ghatana.media.integration.MediaDevExplorerOfflineReconnectLiveIT",
     "j23-installed": "com.ghatana.media.integration.MediaDevInstalledOfflineEditIT",
+    "j23-clip-installed": "com.ghatana.media.integration.MediaDevInstalledOfflineClipIT",
     "first-use": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
     "first-use-soak": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
     "first-use-soak-smoke": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
@@ -4288,6 +4289,21 @@ def _j06_installed_environment(state: pathlib.Path, env: dict[str, str], *, prep
     _installed_owner_environment(state, env, "J06", prepare=prepare)
 
 
+def _j23_clip_environment(state: pathlib.Path, env: dict[str, str]) -> None:
+    # The owner selects the dedicated project, immutable source and empty track.
+    # Validate before checking or contacting the installed services.
+    for field in ("PROJECT_ID", "HEAD_REVISION", "TIMELINE_ID", "TRACK_ID", "SOURCE_ID", "SOURCE_VERSION"):
+        key = "MEDIA_J23_CLIP_" + field
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", env.get(key, "")):
+            raise StackError(f"J-23 clip needs {key} from the project owner")
+    for field, pattern in (("SOURCE_SHA256", r"[a-f0-9]{64}"),
+                           ("SOURCE_OUT_TICKS", r"[1-9][0-9]{0,8}"), ("RATE", r"[1-9][0-9]{0,8}")):
+        key = "MEDIA_J23_CLIP_" + field
+        if not re.fullmatch(pattern, env.get(key, "")):
+            raise StackError(f"J-23 clip needs valid {key} from the project owner")
+    _installed_owner_environment(state, env, "J23")
+
+
 def _restart_j06_media(state: pathlib.Path) -> None:
     env = os.environ.copy()
     expected = env.pop("MEDIA_J06_CONTAINER", None)
@@ -4320,6 +4336,10 @@ def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None 
         if state is None:
             raise StackError("J-23 needs the selected installed target")
         _installed_owner_environment(state, env, "J23")
+    if selector == "j23-clip-installed":
+        if state is None:
+            raise StackError("J-23 clip needs the selected installed target")
+        _j23_clip_environment(state, env)
     if selector == "vision-di-installed-bbb":
         if state is None:
             raise StackError("A6 needs the selected installed target")
@@ -4577,7 +4597,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in {"frame-worker", "monitor", "up", "owner", "lifecycle-subscriber", "down", "restart-j06-media", "status"}:
             _check_execution_target(state, shared_root, pin=args.command != "status")
         elif args.command == "test" and (args.selector in LICENSED_SOURCE_TEST_SELECTORS
-                or args.selector in {"j23-installed", "j06-installed", "vision-di-installed-bbb", "J-23", "J-06", "J-07", "J-17", "J-19"}):
+                or args.selector in {"j23-installed", "j23-clip-installed", "j06-installed", "vision-di-installed-bbb", "J-23", "J-06", "J-07", "J-17", "J-19"}):
             _check_execution_target(state, shared_root, pin=True)
         if args.command == "init":
             init_target(state, shared_root, new_local_target=args.new_local_target)
