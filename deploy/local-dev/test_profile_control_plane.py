@@ -3,6 +3,7 @@ import threading
 import unittest
 import json
 import hashlib
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -19,6 +20,54 @@ class Journal:
 
 
 class CapacityProfileTest(unittest.TestCase):
+    def test_installed_hold_requires_the_selected_runtime_mounts_and_provider(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            candidate = root / "candidate"
+            launcher = candidate / "launcher"
+            (launcher / "lib").mkdir(parents=True)
+            helper = "com/ghatana/media/launcher/MediaDevTranscodeQualificationHold.class"
+            provider = "com/ghatana/media/launcher/MediaDevFfmpegTranscodeProvider.class"
+            with zipfile.ZipFile(launcher / "lib/runtime.jar", "w") as archive:
+                archive.writestr(helper, b"hold")
+                archive.writestr(provider, b"MediaDevTranscodeQualificationHold")
+            mounts = [
+                {"Destination": "/opt/media", "Source": str(launcher), "RW": False},
+                {"Destination": "/run/media/verified-source-license-catalog.json",
+                 "Source": str(candidate / "catalog.json"), "RW": False},
+                {"Destination": "/run/media/license-evidence", "Source": str(candidate / "evidence"), "RW": False},
+            ]
+            with patch.object(profile.stack, "_runtime_selection_path", return_value=candidate), \
+                    patch.object(profile.stack, "_run", side_effect=lambda *a, **kw: SimpleNamespace(
+                        stdout=json.dumps(mounts).encode())):
+                profile.require_installed_hold("container", root)
+                mounts[1]["Source"] = str(root / "other-catalog")
+                with self.assertRaisesRegex(profile.stack.StackError, "mounts differ"):
+                    profile.require_installed_hold("container", root)
+                mounts[1]["Source"] = str(candidate / "catalog.json")
+                mounts[0]["RW"] = True
+                with self.assertRaisesRegex(profile.stack.StackError, "mounts differ"):
+                    profile.require_installed_hold("container", root)
+
+    def test_legacy_installed_hold_is_allowed_only_without_selection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            launcher = root / "launcher/build/install/launcher"
+            (launcher / "lib").mkdir(parents=True)
+            with zipfile.ZipFile(launcher / "lib/runtime.jar", "w") as archive:
+                archive.writestr("com/ghatana/media/launcher/MediaDevTranscodeQualificationHold.class", b"hold")
+                archive.writestr("com/ghatana/media/launcher/MediaDevFfmpegTranscodeProvider.class",
+                                 b"MediaDevTranscodeQualificationHold")
+            mounts = [{"Destination": "/opt/media", "Source": str(launcher), "RW": False}]
+            with patch.object(profile.stack, "MEDIA_ROOT", root), \
+                    patch.object(profile.stack, "_runtime_selection_path", return_value=None), \
+                    patch.object(profile.stack, "_run", return_value=SimpleNamespace(stdout=json.dumps(mounts).encode())):
+                profile.require_installed_hold("container", root)
+                mounts[0]["Source"] = str(root / "other")
+                with patch.object(profile.stack, "_run", return_value=SimpleNamespace(stdout=json.dumps(mounts).encode())):
+                    with self.assertRaisesRegex(profile.stack.StackError, "mounts differ"):
+                        profile.require_installed_hold("container", root)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

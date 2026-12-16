@@ -581,13 +581,25 @@ def archive_recovered_journal(state, target, facts, shared=None):
         path.unlink()
 
 
-def require_installed_hold(container):
+def require_installed_hold(container, state):
     """Bind the running Compose mount to the installed launcher containing the hold."""
     mounts = json.loads(stack._run(["docker", "inspect", "--format", "{{json .Mounts}}", container],
                                   timeout=20).stdout)
-    expected = (stack.MEDIA_ROOT / "launcher/build/install/launcher").resolve()
-    if not any(m.get("Destination") == "/opt/media" and Path(m.get("Source", "")).resolve() == expected for m in mounts):
-        raise stack.StackError("the Media launcher mount differs from the installed target")
+    selected = stack._runtime_selection_path(state)
+    expected = (selected / "launcher" if selected else
+                stack.MEDIA_ROOT / "launcher/build/install/launcher").resolve()
+    required = {"/opt/media": expected}
+    if selected:
+        required.update({
+            "/run/media/verified-source-license-catalog.json": selected / "catalog.json",
+            "/run/media/license-evidence": selected / "evidence",
+        })
+    for destination, source in required.items():
+        matches = [m for m in mounts if m.get("Destination") == destination]
+        if (len(matches) != 1 or not matches[0].get("Source")
+                or Path(matches[0]["Source"]).resolve() != source.resolve()
+                or matches[0].get("RW") is not False):
+            raise stack.StackError("the Media runtime mounts differ from the selected installed target")
     helper = "com/ghatana/media/launcher/MediaDevTranscodeQualificationHold.class"
     provider = "com/ghatana/media/launcher/MediaDevFfmpegTranscodeProvider.class"
     matches = []
@@ -632,7 +644,7 @@ class Token:
 def execute(state, shared):
     stack._check_execution_target(state, shared)
     installed = stack._verify_installed_dispatch(state, shared)
-    require_installed_hold(installed["media"])
+    require_installed_hold(installed["media"], state)
     facts = stack._load_json(state / "transcode-source.json")
     target = stack._load_json(state / "target.json")
     if (facts.get("targetBindingRef") != target["targetBindingRef"] or facts.get("tenantId") != "media-local"

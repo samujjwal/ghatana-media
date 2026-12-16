@@ -17,12 +17,14 @@ On the Linux worker, install Shared Auth Gateway and Media together from the Med
 python3 deploy/local-dev/stack.py gradle install
 ```
 
-For an initialized target, `gradle install` also stages and selects a coherent
+Managed `gradle install` writes to `launcher/build/managed-install/launcher`,
+leaving the legacy `launcher/build/install/launcher` mount untouched. For an
+initialized target, it also stages and selects a coherent
 launcher, license catalog and evidence snapshot. The installed launcher itself
 must load and verify the exact catalog before selection changes. A failed check
 leaves the previous selection intact. No running service is restarted by staging.
-For an install built separately, use `stack.py stage-runtime` with the same
-`--state-dir` and `--shared-root` as the target. Managed `up` and Media
+For an already built managed output, use `stack.py stage-runtime` with the
+same `--state-dir` and `--shared-root` as the target. Managed `up` and Media
 recreation reuse the selected snapshot. An existing target without a selection
 is staged once before startup or recreation.
 

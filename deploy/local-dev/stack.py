@@ -3004,10 +3004,10 @@ def stage_runtime_candidate(state: pathlib.Path) -> str:
 
 
 def _stage_runtime_candidate_locked(state: pathlib.Path) -> str:
-    source = MEDIA_ROOT / "launcher/build/install/launcher"
+    source = MEDIA_ROOT / "launcher/build/managed-install/launcher"
     catalog = MEDIA_ROOT / "config/development/verified-source-license-catalog.json"
     if not (source / "bin/launcher").is_file() or not catalog.is_file():
-        raise StackError("Media installDist or verified license catalog is missing")
+        raise StackError("managed Media installDist or verified license catalog is missing; run 'gradle install'")
     root = state.resolve() / "runtime-candidates"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     if root.is_symlink():
@@ -3613,7 +3613,9 @@ def _frame_worker(state: pathlib.Path, image: str) -> None:
                MEDIA_DEV_FRAME_SOCKET=str(_frame_socket(state)),
                GHATANA_MEDIA_VISION_WORKER_IMAGE=image, GHATANA_MEDIA_VISION_WORKER_PLATFORM="linux/amd64")
     java = str(pathlib.Path(env["JAVA_HOME"]) / "bin/java") if "JAVA_HOME" in env else "java"
-    os.execvpe(java, [java, "-Xmx512m", "-cp", str(MEDIA_ROOT / "launcher/build/install/launcher/lib/*"),
+    selected = _runtime_selection_path(state)
+    distribution = selected / "launcher" if selected else MEDIA_ROOT / "launcher/build/install/launcher"
+    os.execvpe(java, [java, "-Xmx512m", "-cp", str(distribution / "lib/*"),
                       "com.ghatana.audio.video.vision.video.DevFrameExtractionHost"], env)
 
 
@@ -4625,6 +4627,8 @@ def run_gradle(operation: str, shared_root: pathlib.Path, *, offline: bool = Tru
         command = ["./gradlew", "-Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE",
                          "-Pghatana.media.compositeScope=FOCUSED",
                          f"-Pghatana.media.focusedModules={module}"]
+        if operation == "install":
+            command.append("-Pghatana.media.managedInstall=true")
         if state is not None and operation in {"build", "install"} \
                 and _document_intelligence_enabled(state):
             repository = _stage_document_intelligence_client_repository(state, env)

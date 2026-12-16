@@ -2617,6 +2617,7 @@ class LocalStackTest(unittest.TestCase):
             self.assertIn(
                 f"-Pghatana.media.documentIntelligenceClientRepository={repository.as_uri()}", media_install)
             self.assertIn(":services:media:launcher:installDist", media_install)
+            self.assertIn("-Pghatana.media.managedInstall=true", media_install)
 
     def test_legacy_target_derives_missing_di_setting_from_existing_model_cache(self):
         with tempfile.TemporaryDirectory() as temp:

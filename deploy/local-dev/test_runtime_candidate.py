@@ -19,7 +19,7 @@ class RuntimeCandidateTest(unittest.TestCase):
         self.repo = self.root / "repo"
         self.state = self.root / "state"
         self.state.mkdir()
-        launcher = self.repo / "launcher/build/install/launcher"
+        launcher = self.repo / "launcher/build/managed-install/launcher"
         (launcher / "bin").mkdir(parents=True)
         (launcher / "bin/launcher").write_text("launcher v1")
         (launcher / "lib").mkdir()
@@ -51,6 +51,19 @@ class RuntimeCandidateTest(unittest.TestCase):
             self.assertNotEqual(first, second)
             stack._select_runtime_candidate(self.state, first)
             self.assertEqual(stack._runtime_selection_path(self.state), selected)
+
+    def test_legacy_live_mount_is_not_used_as_managed_source(self):
+        legacy = self.repo / "launcher/build/install/launcher"
+        (legacy / "bin").mkdir(parents=True)
+        (legacy / "bin/launcher").write_text("live")
+        (legacy / "lib").mkdir()
+        (legacy / "lib/runtime.jar").write_bytes(b"live")
+        with mock.patch.object(stack, "_probe_runtime_catalog"):
+            identity = stack.stage_runtime_candidate(self.state)
+        candidate = stack._runtime_selection_path(self.state)
+        self.assertEqual(candidate.name, identity)
+        self.assertEqual((candidate / "launcher/lib/runtime.jar").read_bytes(), b"jar v1")
+        self.assertEqual((legacy / "lib/runtime.jar").read_bytes(), b"live")
 
     def test_incompatible_catalog_preserves_previous_selection(self):
         with mock.patch.object(stack, "_probe_runtime_catalog"):

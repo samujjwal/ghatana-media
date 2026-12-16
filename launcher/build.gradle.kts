@@ -1,5 +1,6 @@
 import com.google.protobuf.gradle.id
 import org.gradle.jvm.application.tasks.CreateStartScripts
+import org.gradle.api.tasks.Sync
 import java.util.zip.ZipFile
 
 plugins {
@@ -98,8 +99,13 @@ val verifySourceRightsDistributionEntryPoint = tasks.register("verifySourceRight
     }
 }
 
-tasks.named("installDist") {
+tasks.named<Sync>("installDist") {
     dependsOn(verifyVisionDistributionEntryPoint, verifySourceRightsDistributionEntryPoint)
+    // The legacy local Compose target may still bind build/install/launcher.
+    // Managed upgrades must never replace files beneath that live mount.
+    if (providers.gradleProperty("ghatana.media.managedInstall").orNull == "true") {
+        into(layout.buildDirectory.dir("managed-install/launcher"))
+    }
 }
 
 protobuf {
