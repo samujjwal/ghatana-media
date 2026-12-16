@@ -459,8 +459,12 @@ class Engines:
         prefix = '{"evidence":['
         for kind, offered in groups.items():
             self._check_cancelled(cancel_event)
-            instruction = ("\nRequested modality: " + kind + ". Select one supporting evidence ID, then write "
-                           "one brief factual claim. If unsupported, select no ID and leave text empty.")
+            # The decoder permits only this modality's IDs. Show those same choices to the
+            # model so it need not infer the allowed subset from the mixed evidence prompt.
+            instruction = ("\nRequested modality: " + kind + ". Available evidence IDs: " + ", ".join(offered)
+                           + ". Select one of these IDs only if its observation supports the answer. "
+                           "Write one brief factual claim from that observation. "
+                           "If none supports the answer, select no ID and leave text empty.")
             messages = [{"role": "user", "content": [
                 {"type": "image"}, {"type": "text", "text": question + instruction}]}]
             text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True) + prefix

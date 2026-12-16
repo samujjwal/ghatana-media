@@ -121,6 +121,9 @@ class QwenCpuProfileTest(unittest.TestCase):
                                            {"evidence": ["F0"], "text": "a visible fact"}])
         self.assertEqual(model.budget, 37)
         self.assertEqual(len(calls), 3)
+        for prompt, kind, evidence_id in zip(calls, ("speech", "frame", "screen"), ("T0", "F0", "D0")):
+            self.assertIn(f"Requested modality: {kind}. Available evidence IDs: {evidence_id}.", prompt)
+            self.assertIn("If none supports the answer, select no ID", prompt)
 
     def test_grounded_prefill_slices_only_generated_tokens(self):
         seen = {}
