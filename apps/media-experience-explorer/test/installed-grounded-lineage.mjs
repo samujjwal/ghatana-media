@@ -1,5 +1,37 @@
 import assert from 'node:assert/strict';
 
+const ANSWER_STATUSES = ['GROUNDED', 'UNGROUNDED', 'PARTIALLY_GROUNDED'];
+const EVIDENCE_KINDS = ['TRANSCRIPT_SEGMENT', 'FRAME', 'FRAME_OBJECT', 'FRAME_TEXT'];
+const DIAGNOSTIC_LIMIT = 4096;
+
+// Only fixed enum names and bounded counts can reach the diagnostic output.
+export function groundedDispositionSummary(document) {
+  const answer = document?.answer;
+  const counts = (values, field, allowed) => {
+    const result = Object.fromEntries([...allowed, 'OTHER'].map(key => [key, 0]));
+    if (Array.isArray(values)) for (const item of values.slice(0, DIAGNOSTIC_LIMIT)) {
+      const key = allowed.includes(item?.[field]) ? item[field] : 'OTHER';
+      result[key]++;
+    }
+    return result;
+  };
+  const claims = Array.isArray(answer?.claims) ? answer.claims : [];
+  const flagged = Array.isArray(answer?.flaggedClaims) ? answer.flaggedClaims : [];
+  return {
+    status: ANSWER_STATUSES.includes(answer?.status) ? answer.status : 'OTHER',
+    claims: counts(claims, 'status', ['GROUNDED', 'NOT_GROUNDED']),
+    flaggedClaims: counts(flagged, 'status', ['GROUNDED', 'NOT_GROUNDED']),
+    evidence: counts(document?.evidence, 'kind', EVIDENCE_KINDS),
+  };
+}
+
+export class GroundedAnswerDispositionError extends Error {
+  constructor(document) {
+    super('grounded answer disposition mismatch');
+    this.summary = groundedDispositionSummary(document);
+  }
+}
+
 // A successful POST is either the first registration or an exact durable replay.
 // The HTTP status and replay marker must agree before validating the lineage.
 export function groundedPostMode(status, view) {
@@ -26,8 +58,8 @@ export function checkGroundedLineage(view, source, request, mode) {
   for (const key of ['artifactId', 'artifactVersionId', 'sha256']) assert.equal(doc.source[key], source[key]);
   assert.equal(doc.source.contentType, 'video/mp4');
   assert.equal(doc.evidenceCompleteness, 'COMPLETE');
-  assert.equal(doc.answer.status, 'GROUNDED');
-  assert.deepEqual(doc.answer.flaggedClaims, []);
+  if (doc.answer?.status !== 'GROUNDED' || !Array.isArray(doc.answer.flaggedClaims)
+    || doc.answer.flaggedClaims.length !== 0) throw new GroundedAnswerDispositionError(doc);
   assert.equal(artifact.artifactId, view.outputId);
   assert.notEqual(view.outputId, source.artifactId);
   assert.match(view.outputId, /\S/u);

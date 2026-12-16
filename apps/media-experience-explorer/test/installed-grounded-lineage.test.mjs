@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkGroundedLineage, groundedPostMode } from './installed-grounded-lineage.mjs';
+import { checkGroundedLineage, groundedPostMode, groundedDispositionSummary,
+  GroundedAnswerDispositionError } from './installed-grounded-lineage.mjs';
 
 const source = { artifactId: 'input', artifactVersionId: 'v1', sha256: 'b'.repeat(64), contentType: 'video/mp4' };
 const request = { artifactId: 'input', artifactVersionId: 'v1', question: 'fixture?', requestId: 'req' };
@@ -33,6 +34,25 @@ test('POST status must agree with the durable replay marker', () => {
   checkGroundedLineage(view, source, request, groundedPostMode(200, view));
   view.lineage.resultSha256 = 'd'.repeat(64);
   assert.throws(() => checkGroundedLineage(view, source, request, groundedPostMode(200, view)));
+});
+
+test('disposition diagnostics contain only fixed enums and bounded counts', () => {
+  const view = fixture();
+  view.document.answer = { status: 'PARTIALLY_GROUNDED', claims: [{ status: 'GROUNDED', text: 'private' }],
+    flaggedClaims: [{ status: 'NOT_GROUNDED', flags: ['private'], evidenceIds: ['secret'] }] };
+  view.document.evidence = [{ kind: 'FRAME', text: 'private' }, { kind: 'secret' }, ...Array(5000).fill({ kind: 'FRAME_TEXT' })];
+  const summary = groundedDispositionSummary(view.document);
+  assert.equal(summary.status, 'PARTIALLY_GROUNDED');
+  assert.equal(summary.claims.GROUNDED, 1);
+  assert.equal(summary.flaggedClaims.NOT_GROUNDED, 1);
+  assert.equal(summary.evidence.FRAME, 1);
+  assert.equal(summary.evidence.OTHER, 1);
+  assert.equal(summary.evidence.FRAME_TEXT, 4094);
+  assert.doesNotMatch(JSON.stringify(summary), /private|secret/u);
+  assert.throws(() => checkGroundedLineage(view, source, request, 'create'), error =>
+    error instanceof GroundedAnswerDispositionError && assert.deepEqual(error.summary, summary) === undefined);
+  view.document.answer.status = 'secret';
+  assert.equal(groundedDispositionSummary(view.document).status, 'OTHER');
 });
 
 test('historical GET and currently admitted replay are distinct', () => {

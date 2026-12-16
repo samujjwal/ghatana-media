@@ -5,7 +5,7 @@ import { postGrounded } from './installed-grounded-http.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { checkGroundedLineage, groundedPostMode } from './installed-grounded-lineage.mjs';
+import { checkGroundedLineage, groundedPostMode, GroundedAnswerDispositionError } from './installed-grounded-lineage.mjs';
 import { checkGeneratedGroundTruth } from './installed-j06-ground-truth.mjs';
 import { client, issuer, signIn } from './installed-owner-pkce.mjs';
 const sha = data => createHash('sha256').update(data).digest('hex');
@@ -235,7 +235,12 @@ async function run() {
     await content();
   }
 }
-run().catch(() => {
-  console.error((bbb ? 'A6' : 'J-06') + ' installed check failed at ' + step);
+run().catch(error => {
+  // Report only a source location. Assertion values can contain private media or tokens.
+  const location = String(error?.stack ?? '').match(
+    /((?:installed-grounded-lineage|installed-j06-ground-truth|dev-installed-grounded-answer)\.mjs:\d+:\d+)/u);
+  console.error((bbb ? 'A6' : 'J-06') + ' installed check failed at ' + step
+    + (location ? ' (' + location[1] + ')' : '')
+    + (error instanceof GroundedAnswerDispositionError ? ' ' + JSON.stringify(error.summary) : ''));
   process.exitCode = 1;
 });
