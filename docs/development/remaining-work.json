@@ -23,8 +23,8 @@
       "journeys": 30
     },
     "byState": {
-      "VERIFIED": 62,
-      "OPEN": 40,
+      "VERIFIED": 63,
+      "OPEN": 39,
       "OPTIONAL_DEFERRED_NO_CORE_BLOCKER": 1
     },
     "byWorkStartReadiness": {
@@ -32,9 +32,9 @@
       "OPTIONAL_DOWNSTREAM": 1,
       "READY_ENGINEERING_REAL_POSITIVE_INPUT_WHEN_AVAILABLE": 6,
       "READY_FOR_INDEPENDENT_ENGINEERING": 3,
-      "READY_SCENARIO_DESIGN_AND_NEGATIVE_TESTS": 18,
+      "READY_SCENARIO_DESIGN_AND_NEGATIVE_TESTS": 19,
       "SAFE_PREPARATION_NOW_DELETION_HELD": 1,
-      "WAITING_ON_EXACT_DEPENDENCY": 11
+      "WAITING_ON_EXACT_DEPENDENCY": 10
     },
     "archiveCandidates": 42,
     "archiveBytes": 428652561

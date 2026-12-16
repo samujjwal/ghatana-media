@@ -291,12 +291,17 @@ try {
     const duration = env.MEDIA_J23_CLIP_SOURCE_OUT_TICKS;
     const existingClips = initial.timelines.find(t => t.graph.timelineId === clipTarget.timeline).graph.clips
       .filter(c => c.trackId === clipTarget.track);
+    // The canonical timeline may reduce rational times to a different rate.
+    // Round upward to the target clock so a new clip cannot overlap an existing one.
+    const targetTicks = time => {
+      const numerator = BigInt(time.ticks) * BigInt(time.rateDenominator) * BigInt(rate);
+      const denominator = BigInt(time.rateNumerator);
+      assert(denominator > 0n && numerator >= 0n);
+      return (numerator + denominator - 1n) / denominator;
+    };
     const firstTick = existingClips.reduce((end, clip) => {
-      for (const time of [clip.storyStart, clip.storyDuration]) {
-        assert.equal(time.rateNumerator, Number(rate)); assert.equal(time.rateDenominator, 1);
-      }
-      return end > BigInt(clip.storyStart.ticks) + BigInt(clip.storyDuration.ticks)
-        ? end : BigInt(clip.storyStart.ticks) + BigInt(clip.storyDuration.ticks);
+      const clipEnd = targetTicks(clip.storyStart) + targetTicks(clip.storyDuration);
+      return end > clipEnd ? end : clipEnd;
     }, 0n);
     const names = ['j23-' + run + '-a', 'j23-' + run + '-b', 'j23-' + run + '-c'];
     async function draftClip(name, position) {
@@ -377,9 +382,15 @@ try {
     assert.notEqual(rebased, second);
     assert.equal(sent.length, 1);
     await refreshClipPolicy();
+    step = 'replay rebased clip';
     await clipButton(names[1], 'Review and replay').click();
     await clipButton(names[1], 'Confirm replay').click();
-    await drafts.getByText('No offline drafts.').waitFor();
+    try { await drafts.getByText('No offline drafts.').waitFor(); }
+    catch (error) {
+      const message = await page.getByTestId('offline-draft-status').textContent().catch(() => '');
+      const outcome = await clipItem(names[1]).locator('[role="status"]').allTextContents();
+      throw new Error('Rebased clip was not removed: ' + message + ' ' + outcome.join(' ') + ' (HTTP ' + status + ')', { cause: error });
+    }
     assert.equal(sent.length, 2);
     assert.equal(sent[1].requestId, rebased);
     assert.equal(sent[1].expectedHeadRevisionId, competing.revision.revisionId);
