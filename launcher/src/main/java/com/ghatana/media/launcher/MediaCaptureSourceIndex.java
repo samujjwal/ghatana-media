@@ -42,15 +42,20 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
     private static final int MAX_FRAMES = 100_000;
     private record Entry(String peerSha256, String fileSha256, CaptureGrpcProvider.Source source) { }
     private final Map<Scope, Entry> sources;
-    private final BiPredicate<Scope, String> currentDisclosure;
+    @FunctionalInterface
+    private interface Disclosure {
+        boolean allowed(Scope scope, String fileSha256, boolean receiptOnly);
+    }
+    private final Disclosure currentDisclosure;
 
-    private MediaCaptureSourceIndex(Map<Scope, Entry> sources, BiPredicate<Scope, String> currentDisclosure) {
+    private MediaCaptureSourceIndex(Map<Scope, Entry> sources, Disclosure currentDisclosure) {
         this.sources = Map.copyOf(sources);
         this.currentDisclosure = Objects.requireNonNull(currentDisclosure);
     }
 
     static MediaCaptureSourceIndex load(Path index, String expectedSha256,
                                         BiPredicate<Scope, String> currentDisclosure) throws IOException {
+        Objects.requireNonNull(currentDisclosure);
         if (expectedSha256 == null || !expectedSha256.matches("[a-f0-9]{64}")) {
             throw new IllegalArgumentException("A deployment-pinned capture index digest is required");
         }
@@ -130,7 +135,7 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                 throw new IllegalArgumentException("Duplicate capture source");
             }
         }
-        return new MediaCaptureSourceIndex(sources, currentDisclosure);
+        return new MediaCaptureSourceIndex(sources, (scope, digest, receiptOnly) -> currentDisclosure.test(scope, digest));
     }
 
     static MediaCaptureSourceIndex load(Path index, String expectedSha256, MediaRuntime runtime,
@@ -154,7 +159,7 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                         entry.getValue().source(), entry.getValue().fileSha256(), ffprobe));
             }
         }
-        return new MediaCaptureSourceIndex(indexData.sources, (scope, fileSha256) -> {
+        return new MediaCaptureSourceIndex(indexData.sources, (scope, fileSha256, receiptOnly) -> {
             var clock = clocks.get(scope);
             var videoClock = videoClocks.get(scope);
             if (clock == null && videoClock == null || !sourceRights.ready()) return false;
@@ -166,7 +171,8 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                     && scope.getPurpose().equals(session.metadata().get("governance.purpose"))
                     && runtime.streamWorkspaceId(scope.getTenant(), scope.getPrincipal(), scope.getSession())
                             .filter(scope.getWorkspace()::equals).isPresent()
-                    && runtime.captureSourceConsentAllowed(session))) return false;
+                    && (receiptOnly ? runtime.terminalReceiptDisclosureAllowed(session)
+                                    : runtime.captureSourceConsentAllowed(session)))) return false;
             var artifact = runtime.artifact(scope.getTenant(), scope.getPrincipal(),
                     new MediaArtifactVersionReference(scope.getSource(), scope.getVersion())).orElse(null);
             if (artifact == null || !fileSha256.equals(artifact.sha256())) return false;
@@ -215,7 +221,7 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                     == MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT
                     && record.consentDecisionId().isEmpty();
         }
-        // The live session consent is independently checked by captureSourceConsentAllowed.
+        // The current session consent is independently checked for each disclosure.
         // A source holder's recording grant must bind that same consent identity.
         return record.sourceKind() == MediaSourceAuthorizationContracts.SourceKind.HUMAN_RECORDING
                 && record.humanConsentDisposition() == MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED
@@ -230,12 +236,20 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
     }
 
     @Override public CaptureGrpcProvider.Access resolve(X509Certificate peer, Scope requested) {
+        return resolve(peer, requested, false);
+    }
+
+    @Override public CaptureGrpcProvider.Access resolveReceipt(X509Certificate peer, Scope requested) {
+        return resolve(peer, requested, true);
+    }
+
+    private CaptureGrpcProvider.Access resolve(X509Certificate peer, Scope requested, boolean receiptOnly) {
         Entry entry = sources.get(requested);
         if (entry == null || peer == null || !entry.peerSha256().equals(fingerprint(peer))) {
             return new CaptureGrpcProvider.Access(Decision.Status.DENIED, null);
         }
         try {
-            if (!currentDisclosure.test(requested, entry.fileSha256())) {
+            if (!currentDisclosure.allowed(requested, entry.fileSha256(), receiptOnly)) {
                 return new CaptureGrpcProvider.Access(Decision.Status.REVOKED, null);
             }
         } catch (RuntimeException unavailable) {

@@ -106,6 +106,11 @@ public final class CaptureGrpcProvider {
     @FunctionalInterface
     public interface Authority {
         Access resolve(X509Certificate verifiedPeer, Scope requested);
+
+        /** Metadata-only receipt authorization. Implementations may retain the stricter live check. */
+        default Access resolveReceipt(X509Certificate verifiedPeer, Scope requested) {
+            return resolve(verifiedPeer, requested);
+        }
     }
 
     public static Server start(int port, Path trustRoots, Path certificateChain, Path privateKey,
@@ -251,7 +256,7 @@ public final class CaptureGrpcProvider {
                     || s.getWorkspace().isBlank() || s.getPurpose().isBlank() || s.getSource().isBlank()
                     || s.getVersion().isBlank() || s.getClockEpoch().isBlank()) return denied;
             var peer = Objects.requireNonNull(PEER.get());
-            Access access = authority.resolve(peer, s);
+            Access access = authority.resolveReceipt(peer, s);
             Source source = access.source();
             if (source == null || !source.scope().equals(s)) return denied;
             StreamSession session = runtime.stream(s.getTenant(), s.getPrincipal(), s.getSession()).orElse(null);
@@ -267,7 +272,7 @@ public final class CaptureGrpcProvider {
                     || !runtime.terminalReceiptMatches(session, p.getSequence())
                     || !runtime.terminalReceiptDisclosureAllowed(session)) return denied;
             // A grant or session may change while consent or the durable receipt is read.
-            Access current = authority.resolve(peer, s);
+            Access current = authority.resolveReceipt(peer, s);
             if (!source.equals(current.source())
                     || !runtime.stream(s.getTenant(), s.getPrincipal(), s.getSession()).filter(session::equals).isPresent()
                     || !runtime.terminalReceiptDisclosureAllowed(session)) return denied;
@@ -283,7 +288,7 @@ public final class CaptureGrpcProvider {
                     || s.getWorkspace().isBlank() || s.getPurpose().isBlank() || s.getSource().isBlank()
                     || s.getVersion().isBlank() || s.getClockEpoch().isBlank()) return denied;
             var peer = Objects.requireNonNull(PEER.get());
-            Access access = authority.resolve(peer, s);
+            Access access = authority.resolveReceipt(peer, s);
             Source source = access.source();
             if (source == null) return Decision.newBuilder().setStatus(access.status()).build();
             if (!source.scope().equals(s)) return denied;
@@ -292,7 +297,6 @@ public final class CaptureGrpcProvider {
                     || !MediaGrpcCapture.matchesVersion(session, s.getVersion())
                     || session.finality() != StreamFinality.NONE || session.inFlightSequence() != null
                     || session.state() != StreamState.CONNECTED && session.state() != StreamState.DEGRADED
-                    || session.leaseExpiresAt() == null || !session.leaseExpiresAt().isAfter(runtime.currentTime())
                     || session.reconnectCount() < 1 || !s.getKind().name().equals(session.streamKind().name())
                     || !s.getSource().equals(session.sourceRef()) || !s.getVersion().equals(session.sourceVersion())
                     || !s.getClockEpoch().equals(session.clockDomainRef())
@@ -300,17 +304,17 @@ public final class CaptureGrpcProvider {
                     || s.getSequenceStart() != session.sequenceStart()
                     || !runtime.streamWorkspaceId(s.getTenant(), s.getPrincipal(), s.getSession())
                             .filter(s.getWorkspace()::equals).isPresent()
-                    || !runtime.captureDisclosureAllowed(session)) return denied;
+                    || !runtime.terminalReceiptDisclosureAllowed(session)) return denied;
             long first = session.sequenceStart(), head = session.lastSequence(), requested = p.getSequence();
             if (requested < first || requested > head || head - first >= source.frames().size()
                     || session.sourceCursor() == null
                     || session.sourceCursor() != source.firstCursor() + (head - first)) return unknown;
             if (!runtime.matchesCaptureHistory(session, sequence -> proof(source, sequence))) return unknown;
             // Recheck the grant and exact session generation after the durable read.
-            Access current = authority.resolve(peer, s);
+            Access current = authority.resolveReceipt(peer, s);
             StreamSession refreshed = runtime.stream(s.getTenant(), s.getPrincipal(), s.getSession()).orElse(null);
             if (!source.equals(current.source()) || !session.equals(refreshed)
-                    || !runtime.captureDisclosureAllowed(refreshed)) return denied;
+                    || !runtime.terminalReceiptDisclosureAllowed(refreshed)) return denied;
             var position = p.toBuilder().setCursor(source.firstCursor() + (requested - first)).build();
             return Decision.newBuilder().setStatus(Decision.Status.AUTHORIZED).setAuthorizedPosition(position)
                     .setFrameFingerprint(proof(source, requested).fingerprint()).setEndOfStream(false).build();

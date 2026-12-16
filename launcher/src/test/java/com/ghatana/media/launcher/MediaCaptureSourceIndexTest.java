@@ -172,6 +172,19 @@ class MediaCaptureSourceIndexTest {
         var authority = MediaCaptureSourceIndex.load(index, hash(Files.readAllBytes(index)), runtime, rights, sourceRights);
         assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.AUTHORIZED);
         verify(rights).resolve(request);
+        // An expired processing lease must not disclose frames. A separately authorized
+        // metadata receipt can still reconcile the exact durable prefix while consent is current.
+        when(runtime.captureSourceConsentAllowed(session)).thenReturn(false);
+        when(runtime.terminalReceiptDisclosureAllowed(session)).thenReturn(true);
+        assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+        assertThat(authority.resolveReceipt(certificate, scope).status()).isEqualTo(Decision.Status.AUTHORIZED);
+        assertThat(authority.resolveReceipt(null, scope).status()).isEqualTo(Decision.Status.DENIED);
+        assertThat(authority.resolveReceipt(certificate, scope.toBuilder().setSession("other").build()).status())
+                .isEqualTo(Decision.Status.DENIED);
+        when(runtime.terminalReceiptDisclosureAllowed(session)).thenReturn(false);
+        assertThat(authority.resolveReceipt(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+        when(runtime.captureSourceConsentAllowed(session)).thenReturn(true);
+        when(runtime.terminalReceiptDisclosureAllowed(session)).thenReturn(true);
         var now = java.time.Instant.now();
         String recordedClockRef = MediaCapturePcmClock.verify(new CaptureGrpcProvider.Source(scope, 10, source,
                 List.of(new CaptureGrpcProvider.Segment(44, 8, hash(java.util.Arrays.copyOfRange(wav, 44, 52)), 0, null)), true),
@@ -212,6 +225,7 @@ class MediaCaptureSourceIndexTest {
                 new MediaRightsConsentContracts.Resolution(MediaRightsConsentContracts.Verdict.REVOKED,
                         Set.of(), List.of(), "test"));
         assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+        assertThat(authority.resolveReceipt(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
         when(runtime.captureSourceConsentAllowed(session)).thenReturn(false);
         assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
     }

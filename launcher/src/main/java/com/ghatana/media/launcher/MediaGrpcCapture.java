@@ -172,7 +172,7 @@ final class MediaGrpcCapture implements AutoCloseable {
             throw new IllegalStateException("Capture receipt could not be established");
         }
         var current = runtime.stream(tenant, owner, id).orElseThrow(() -> new SecurityException("Stream unavailable"));
-        if (current.version() != session.version() || !runtime.captureDisclosureAllowed(current)) {
+        if (current.version() != session.version() || !runtime.terminalReceiptDisclosureAllowed(current)) {
             throw new IllegalStateException("Capture session changed during receipt readback");
         }
         return new CommittedView("ACKNOWLEDGED", sequence,
