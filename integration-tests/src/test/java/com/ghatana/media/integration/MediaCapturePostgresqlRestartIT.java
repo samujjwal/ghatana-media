@@ -86,7 +86,7 @@ class MediaCapturePostgresqlRestartIT {
                             array_agg(f.frame_sequence ORDER BY f.frame_sequence) sequences,
                             array_agg(f.source_cursor ORDER BY f.frame_sequence) cursors,
                             array_agg(f.source_pts_ticks ORDER BY f.frame_sequence) ticks,
-                            count(DISTINCT f.attempt_id) attempts
+                            count(f.capture_fingerprint) fingerprints, count(DISTINCT f.attempt_id) attempts
                      FROM media_stream_sessions s LEFT JOIN media_stream_frame_outcomes f USING(tenant_id,session_id)
                      WHERE s.tenant_id='capture-test' GROUP BY s.tenant_id,s.session_id
                      """)) {
@@ -101,6 +101,7 @@ class MediaCapturePostgresqlRestartIT {
                     assertThat(rows.getObject("source_cursor")).isNull();
                     assertThat(rows.getLong("last_sequence")).isEqualTo(7);
                     assertThat(rows.getString("sequences")).isEqualTo("{8}");
+                    assertThat(rows.getInt("fingerprints")).isZero();
                     failed.add(owner);
                     continue;
                 }
@@ -113,6 +114,7 @@ class MediaCapturePostgresqlRestartIT {
                 assertThat(rows.getString("sequences")).isEqualTo(resumed ? "{8,9,10}" : "{8}");
                 assertThat(rows.getString("cursors")).isEqualTo(resumed
                         ? "{" + cursor + "," + (cursor + 1) + ",NULL}" : "{" + cursor + "}");
+                assertThat(rows.getInt("fingerprints")).isEqualTo(resumed ? 2 : 1);
                 assertThat(rows.getInt("attempts")).isEqualTo(resumed ? 3 : 1);
                 if ("VIDEO".equals(rows.getString("stream_kind"))) {
                     assertThat(rows.getString("ticks")).isEqualTo(resumed ? "{3003,6006,NULL}" : "{3003}");

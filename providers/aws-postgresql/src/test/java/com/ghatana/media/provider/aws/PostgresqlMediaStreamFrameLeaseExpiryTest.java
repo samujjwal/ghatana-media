@@ -493,6 +493,62 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
     }
 
     @Test
+    void resumedCaptureRequiresEverySourceFingerprintAcrossFetchPages() throws Exception {
+        String bucket = "media-prefix-" + UUID.randomUUID();
+        createBucket(bucket);
+        String tenant = "tenant-prefix";
+        String id = "prefix-" + UUID.randomUUID();
+        Instant now = Instant.now();
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var store = new PostgresqlMediaStreamSessionStore()) {
+            var opened = store.create(new StreamSession(tenant, id, "owner", StreamKind.AUDIO, "provider",
+                    StreamState.OPEN, 6, 0, 1024, 0, now.plusSeconds(120), now, now, null, Map.of(), 1,
+                    "", 0, StreamFinality.NONE, null, "", null, null, null, "audio.clock",
+                    "capture://microphone-7/source@v4", 7), TOKEN_HASH);
+            var head = store.connect(opened, TOKEN_HASH, now.plusSeconds(120));
+            java.util.function.LongFunction<com.ghatana.media.runtime.MediaRuntimeContracts.CaptureFrameProof> index =
+                    seq -> new com.ghatana.media.runtime.MediaRuntimeContracts.CaptureFrameProof("%064x".formatted(seq), null);
+            for (long sequence = 7; sequence <= 136; sequence++) {
+                var attempt = store.beginFrame(head, sequence, "attempt-" + sequence);
+                head = store.recordCaptureFrame(attempt, sequence, 16, "source-v4", sequence + 200, null, null,
+                        index.apply(sequence).fingerprint(), () -> { });
+            }
+            try (var recovered = new PostgresqlMediaStreamSessionStore();
+                 var db = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())) {
+                var resumed = recovered.connect(head, TOKEN_HASH, now.plusSeconds(120));
+                assertThat(recovered.matchesCaptureHistory(head, index)).isFalse();
+                assertThat(recovered.matchesCaptureHistory(resumed, index)).isTrue();
+                assertThat(recovered.matchesCaptureHistory(resumed, seq -> index.apply(seq == 7 ? 8 : seq))).isFalse();
+                for (String mutation : java.util.List.of("UPDATE media_stream_frame_outcomes SET attempt_id='attempt-7'",
+                        "UPDATE media_stream_frame_outcomes SET capture_fingerprint=NULL",
+                        "UPDATE media_stream_frame_outcomes SET source_cursor=337",
+                        "DELETE FROM media_stream_frame_outcomes")) {
+                    db.setAutoCommit(false);
+                    try (var change = db.prepareStatement(mutation + " WHERE tenant_id=? AND session_id=? AND frame_sequence=8")) {
+                        change.setString(1, tenant);
+                        change.setString(2, id);
+                        assertThat(change.executeUpdate()).isOne();
+                        db.commit();
+                    }
+                    assertThat(recovered.matchesCaptureHistory(resumed, index)).isFalse();
+                    if (!mutation.startsWith("DELETE")) {
+                        try (var repair = db.prepareStatement("UPDATE media_stream_frame_outcomes SET attempt_id='attempt-8',"
+                                + " capture_fingerprint=?,source_cursor=208 WHERE tenant_id=? AND session_id=? AND frame_sequence=8")) {
+                            repair.setString(1, index.apply(8).fingerprint());
+                            repair.setString(2, tenant);
+                            repair.setString(3, id);
+                            assertThat(repair.executeUpdate()).isOne();
+                            db.commit();
+                        }
+                        assertThat(recovered.matchesCaptureHistory(resumed, index)).isTrue();
+                    }
+                }
+                assertThat(recovered.find(tenant, id)).contains(resumed);
+            }
+        }
+    }
+
+    @Test
     void readsOnlyCompleteSourceRangesAtTheExactOwnedSessionVersion() throws Exception {
         String bucket = "media-stream-range-" + UUID.randomUUID();
         createBucket(bucket);

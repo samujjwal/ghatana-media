@@ -301,6 +301,16 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
                 try (var resumed = connect(dir, server.getPort(), "client")) {
                     var current = resumed.audio(scope.getWorkspace()).readback(request, 18, 9);
                     assertThat(current.sourceCursor()).isEqualTo(18);
+                    // A peer must not silently replace a prior committed sample while retaining
+                    // the same source version, next cursor and valid next payload.
+                    var changed = new CaptureGrpcProvider.Source(scope, 17, file, List.of(
+                            segment(0, new byte[]{9, 2}, null), source.frames().getLast()), true);
+                    access.set(new CaptureGrpcProvider.Access(Decision.Status.AUTHORIZED, changed));
+                    assertThatThrownBy(() -> reader.readBatch(request, current, 1, 2))
+                            .isInstanceOf(StatusRuntimeException.class)
+                            .hasMessageContaining("FAILED_PRECONDITION");
+                    assertThat(provider.calls()).isOne();
+                    access.set(new CaptureGrpcProvider.Access(Decision.Status.AUTHORIZED, source));
                     Files.write(file, new byte[]{1, 2, 0, 4});
                     assertThatThrownBy(() -> reader.readBatch(request, current, 1, 2))
                             .isInstanceOf(StatusRuntimeException.class);

@@ -1366,7 +1366,7 @@ public final class LocalMediaRuntimeSupport {
                     session.finality(), session.inFlightSequence(), session.inFlightAttemptId(), null, null,
                     null, session.clockDomainRef(), session.sourceRef(), session.sequenceStart(), null, null);
             if (sessions.putIfAbsent(key(session.tenantId(), session.sessionId()),
-                    new StoredStream(session, tokenHash)) != null) {
+                    new StoredStream(session, tokenHash, "")) != null) {
                 throw new IllegalStateException("Media stream session already exists");
             }
             return session;
@@ -1534,6 +1534,38 @@ public final class LocalMediaRuntimeSupport {
                 StreamSession expected, long sequence, long buffered, boolean end,
                 String sourceVersion, Long sourceCursor, SourcePresentationTime sourcePresentationTime,
                 StreamFrameModality modality) {
+            return commitFrame(expected, sequence, buffered, end, sourceVersion, sourceCursor,
+                    sourcePresentationTime, modality, null);
+        }
+
+        @Override public StreamSession recordCaptureFrame(StreamSession expected, long sequence, long buffered,
+                String sourceVersion, long sourceCursor, SourcePresentationTime pts, StreamFrameModality modality,
+                String fingerprint, Runnable revalidateAuthority) {
+            if (fingerprint == null || !fingerprint.matches("[a-f0-9]{64}")) {
+                throw new IllegalArgumentException("Invalid source capture fingerprint");
+            }
+            revalidateAuthority.run();
+            return commitFrame(expected, sequence, buffered, false, sourceVersion, sourceCursor, pts, modality, fingerprint);
+        }
+
+        @Override public boolean matchesCaptureHistory(StreamSession session,
+                java.util.function.LongFunction<com.ghatana.media.runtime.MediaRuntimeContracts.CaptureFrameProof> source) {
+            var current = sessions.get(key(session.tenantId(), session.sessionId()));
+            if (current == null || !session.equals(current.session()) || current.prefix().isEmpty()
+                    || session.sourceCursor() == null || session.inFlightSequence() != null) return false;
+            String prefix = "";
+            for (long sequence = session.sequenceStart(); sequence <= session.lastSequence(); sequence++) {
+                var proof = source.apply(sequence);
+                if (proof == null || sequence == session.lastSequence()
+                        && !java.util.Objects.equals(session.sourcePresentationTime(), proof.presentationTime())) return false;
+                prefix = MediaDevProjectRenderRuntime.sha256Hex(prefix + proof.fingerprint());
+            }
+            return prefix.equals(current.prefix());
+        }
+
+        private StreamSession commitFrame(StreamSession expected, long sequence, long buffered, boolean end,
+                String sourceVersion, Long sourceCursor, SourcePresentationTime sourcePresentationTime,
+                StreamFrameModality modality, String fingerprint) {
             if (expected.state() != StreamState.CONNECTED && expected.state() != StreamState.DEGRADED) {
                 throw new IllegalStateException("Media stream must be connected before accepting frames");
             }
@@ -1633,7 +1665,7 @@ public final class LocalMediaRuntimeSupport {
                     null, "", committedSourceVersion, committedSourceCursor, committedPresentationTime,
                     expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart(), null, modality);
             StoredStream current = sessions.get(key(expected.tenantId(), expected.sessionId()));
-            replace(expected, updated, current == null ? "" : current.tokenHash());
+            replace(expected, updated, current == null ? "" : current.tokenHash(), fingerprint);
             return updated;
         }
         @Override public StreamSession markFrameOutcomeUnknown(StreamSession expected) {
@@ -1702,12 +1734,23 @@ public final class LocalMediaRuntimeSupport {
             }
         }
         private void replace(StreamSession expected, StreamSession updated, String tokenHash) {
+            replace(expected, updated, tokenHash, null);
+        }
+
+        private void replace(StreamSession expected, StreamSession updated, String tokenHash, String fingerprint) {
             if (!java.util.Objects.equals(expected.sourceRef(), updated.sourceRef())
                     || expected.sequenceStart() != updated.sequenceStart()) {
                 throw new IllegalArgumentException("Media stream source binding is immutable");
             }
-            if (!sessions.replace(key(expected.tenantId(), expected.sessionId()),
-                    new StoredStream(expected, tokenHash), new StoredStream(updated, tokenHash))) {
+            String id = key(expected.tenantId(), expected.sessionId());
+            var old = sessions.get(id);
+            if (old == null || !old.session().equals(expected) || !old.tokenHash().equals(tokenHash)) {
+                throw new IllegalStateException("Media stream session version changed concurrently");
+            }
+            // Keep the in-memory DEV store bounded. The digest advances only with the same session CAS.
+            String prefix = fingerprint == null ? old.prefix()
+                    : MediaDevProjectRenderRuntime.sha256Hex(old.prefix() + fingerprint);
+            if (!sessions.replace(id, old, new StoredStream(updated, tokenHash, prefix))) {
                 throw new IllegalStateException("Media stream session version changed concurrently");
             }
         }
@@ -1745,7 +1788,7 @@ public final class LocalMediaRuntimeSupport {
                 case CLOSED, FAILED -> false;
             };
         }
-        private record StoredStream(StreamSession session, String tokenHash) { }
+        private record StoredStream(StreamSession session, String tokenHash, String prefix) { }
     }
 
     public static final class DiagnosticProcessor implements MediaProcessingProvider {
