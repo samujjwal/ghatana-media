@@ -23,6 +23,7 @@ import static com.ghatana.media.integration.MediaDevCompositeSupport.*;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.JSON;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.sha256;
 import static com.ghatana.media.integration.MediaDevStoryboardSupport.*;
+import com.ghatana.media.integration.MediaDevStoryboardFaultIT.StoryboardOidcHost;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 
@@ -49,7 +50,7 @@ class MediaDevStoryboardJourneyIT {
             "MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
 
     /** The storyboard the journey renders: intro (animation, stored A), middle (stored B, animation; narrated), outro. */
-    static List<Map<String, Object>> scenes(Host host, String a, String b, String narration,
+    static List<Map<String, Object>> scenes(StoryboardOidcHost host, String a, String b, String narration,
                                             long teal) throws Exception {
         return List.of(
                 scene("intro", "Intro", null, shot("s1", 1000, animation("#FF8000", true)),
@@ -89,7 +90,8 @@ class MediaDevStoryboardJourneyIT {
 
     @Test
     void briefBecomesAVersionedStoryboardRendersExactlyAndIsReviewedPerVersion() throws Exception {
-        try (Host host = Host.start(POSTGRES, LOCALSTACK, withEnv(Map.of()))) {
+        try (StoryboardOidcHost host = StoryboardOidcHost.start(POSTGRES, LOCALSTACK,
+                withEnv(Map.of("MEDIA_DEV_ERASURE_REQUIRE_OIDC", "true")))) {
             Media media = generate(host.work.resolve("gen"));
             byte[] narrationBytes = narration(host.work.resolve("gen"), 1.5);
             String a = host.upload("a.mp4", "video/mp4", media.videoA());
@@ -419,14 +421,43 @@ class MediaDevStoryboardJourneyIT {
             assertThat(blockerCodes(afterErase.path("blockers"))).contains("NARRATION_UNAVAILABLE@middle");
             HttpResponse<String> erasedRender = host.owner("POST", base + "/j09/renders", render("r-v3", 3));
             assertThat(erasedRender.statusCode()).as("a blocked storyboard never replays an erased render").isGreaterThanOrEqualTo(403);
-            host.passed = true;
+            host.markPassed();
         }
     }
 
-    static HttpResponse<byte[]> reviewerBytes(Host host, String path) throws Exception {
+    private static String version(StoryboardOidcHost host, String artifactId) throws Exception {
+        return MediaDevStoryboardSupport.version(host.storage, host.principal, artifactId);
+    }
+
+    private static Map<String, Object> ref(StoryboardOidcHost host, String artifactId) throws Exception {
+        return Map.of("artifactId", artifactId, "artifactVersionId", version(host, artifactId));
+    }
+
+    private static Map<String, Object> asset(StoryboardOidcHost host, String artifactId, long sourceInMs) throws Exception {
+        return MediaDevStoryboardSupport.asset(artifactId, version(host, artifactId), sourceInMs);
+    }
+
+    private static int storyboardRenderRows(StoryboardOidcHost host, String storyboardId, int version) throws Exception {
+        return MediaDevStoryboardSupport.storyboardRenderRows(host.postgres, host.tenant, host.principal, storyboardId, version);
+    }
+
+    private static long caseRevision(StoryboardOidcHost host, String reviewCaseId, boolean owner) throws Exception {
+        String path = "/dev/v1/reviews/" + reviewCaseId;
+        var response = owner ? host.owner("GET", path, null) : host.other("GET", path, null);
+        return JSON.readTree(response.body()).path("caseRevision").asLong();
+    }
+
+    private static String attestStoryboard(StoryboardOidcHost host, JsonNode version) throws Exception {
+        return host.ownerPost("/dev/v1/rights/attestations", Map.of("artifactId", version.path("artifact").path("artifactId").asString(),
+                "artifactVersionId", version.path("artifact").path("artifactVersionId").asString(), "statementKind", "MEDIA_RIGHTS",
+                "scopes", List.of("PROCESSING"), "basis", "TEST_ONLY: authored procedural animation in this automated test; "
+                        + "synthetic test-principal statement, not a legal determination"), 201).path("attestationId").asString();
+    }
+
+    static HttpResponse<byte[]> reviewerBytes(StoryboardOidcHost host, String path) throws Exception {
         return java.net.http.HttpClient.newHttpClient().send(java.net.http.HttpRequest.newBuilder(
                         java.net.URI.create("http://127.0.0.1:" + host.port + path))
-                .header("Authorization", "Bearer " + host.otherToken()).header("X-Tenant-Id", host.tenant).GET().build(),
+                .header("Authorization", "Bearer " + host.otherToken).header("X-Tenant-Id", host.tenant).GET().build(),
                 HttpResponse.BodyHandlers.ofByteArray());
     }
 
