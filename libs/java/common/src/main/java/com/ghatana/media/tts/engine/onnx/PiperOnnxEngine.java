@@ -142,20 +142,43 @@ public final class PiperOnnxEngine implements TtsEngine {
     @Override
     public void synthesizeStreaming(String text, SynthesisOptions options, java.util.function.Consumer<com.ghatana.media.common.AudioChunk> chunkConsumer) {
         AudioData audio = synthesize(text, options);
+        emitPcmChunks(audio, chunkConsumer);
+    }
+
+    /** The provider declares the verified voice's PCM format before the first chunk. */
+    @Override
+    public TtsStreamingSession startStreaming(String text, SynthesisOptions options, TtsStreamSink sink) {
+        Objects.requireNonNull(sink, "sink");
+        AtomicBoolean declared = new AtomicBoolean();
+        TtsStreamSink declaringSink = new TtsStreamSink() {
+            @Override public boolean isReady() { return sink.isReady(); }
+            @Override public boolean isCancelled() { return sink.isCancelled(); }
+            @Override public void awaitReady() throws InterruptedException { sink.awaitReady(); }
+            @Override public void onChunk(AudioChunk chunk) {
+                if (declared.compareAndSet(false, true)) {
+                    sink.onAudioFormat(new CanonicalAudioFormat(voiceSampleRate, 1, 16, AudioFormat.PCM));
+                }
+                sink.onChunk(chunk);
+            }
+        };
+        return TtsEngine.super.startStreaming(text, options, declaringSink);
+    }
+
+    /** Emits 100 ms PCM frames on the sample clock, including a possibly shorter final frame. */
+    static void emitPcmChunks(AudioData audio, java.util.function.Consumer<AudioChunk> consumer) {
+        if (audio.format() != AudioFormat.PCM || audio.channels() != 1 || audio.bitsPerSample() != 16
+                || audio.dataLength() == 0 || (audio.dataLength() & 1) != 0) {
+            throw new IllegalArgumentException("Piper streaming requires nonempty mono PCM S16LE");
+        }
         byte[] data = audio.data();
-
-        // Calculate chunk size (100ms worth of samples)
-        int bytesPerSample = 2; // 16-bit
-        int samplesPerChunk = options.sampleRate() > 0 ? options.sampleRate() / 10 : config.sampleRate() / 10;
-        int chunkSize = samplesPerChunk * bytesPerSample;
-
+        int chunkBytes = (int) Math.min(64 * 1024L, Math.max(1L, audio.sampleRate() / 10L) * 2);
         int sequence = 0;
-        for (int i = 0; i < data.length; i += chunkSize) {
-            int end = Math.min(i + chunkSize, data.length);
-            byte[] chunk = Arrays.copyOfRange(data, i, end);
-            boolean isLast = end == data.length;
-
-            chunkConsumer.accept(new AudioChunk(chunk, sequence++, isLast, System.currentTimeMillis()));
+        for (int offset = 0; offset < data.length;) {
+            int end = offset + Math.min(chunkBytes, data.length - offset);
+            long timestampMs = (long) (offset / 2) * 1_000 / audio.sampleRate();
+            consumer.accept(new AudioChunk(Arrays.copyOfRange(data, offset, end), sequence++, end == data.length,
+                    timestampMs));
+            offset = end;
         }
     }
 
