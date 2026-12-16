@@ -4,6 +4,11 @@ This package creates one isolated, persistent local Docker Compose target. It re
 
 Private S3 storage runs [PGSTY Silo](https://github.com/pgsty/silo), a maintained MinIO-compatible fork, pinned to the multi-architecture image digest `docker.io/pgsty/silo@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329`. Silo preserves the S3 API, `MINIO_ROOT_*` configuration, and `/minio/*` routes used by this target. The previously selected MinIO community image now returns HTTP 401 from Quay.
 
+Media requests SSE-S3 for upload chunks. The managed stack generates a private
+`secrets/media-minio-key` once per target and pins its digest in `target.json`.
+Back up this file securely with the target state. Restore the original key
+when recovering its data volume. A replacement cannot decrypt existing objects.
+
 ## Build once
 
 On the Linux worker, install Shared Auth Gateway and Media together from the Media checkout (JDK 27, offline):
@@ -131,6 +136,15 @@ This check restarts the pinned Media launcher and rejoins its vision sidecar
 to verify durable replay. Schedule it when that interruption is acceptable.
 
 ### Installed Document Intelligence check on Big Buck Bunny
+
+Enable the installed grounded-model profile as well as DI. The Media
+grounded-answer route needs the local vision engine even for a silent clip.
+If this target lacks a version licensed for grounding, select the owner with
+`MEDIA_A6_OWNER_USERNAME` and run `python3 stack.py prepare-a6-source`.
+This command resumes the same upload, checks the stored bytes and exact
+license, and returns the artifact ID, immutable version ID and SHA-256.
+Use those identifiers for the independent owner policy decision. Preparation
+does not issue policy or change older J-19 grants.
 
 For an independent A6 check, use the already registered J-19 degraded MP4
 with catalog entry `blender-big-buck-bunny-j19-degraded-source` and the

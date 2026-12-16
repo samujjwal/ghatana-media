@@ -2956,7 +2956,25 @@ def _create_bucket(state: pathlib.Path, shared_root: pathlib.Path, env: dict[str
         raise StackError("local private object bucket creation failed")
 
 
+def _ensure_minio_key(state: pathlib.Path) -> None:
+    """Pin one persistent SSE-S3 key. Never regenerate a previously pinned key."""
+    target = _load_json(state / "target.json")
+    key = state / "secrets/media-minio-key"
+    prefix = ("media-" + target["id"] + ":").encode("ascii")
+    if "minioKeySha256" not in target and not key.exists():
+        _write_private(key, prefix + base64.b64encode(secrets.token_bytes(32)), exclusive=True)
+    data = _read_private(key, max_bytes=128)
+    digest = hashlib.sha256(data).hexdigest()
+    if (not data.startswith(prefix) or not re.fullmatch(rb"[A-Za-z0-9+/]{43}=", data[len(prefix):])
+            or target.get("minioKeySha256", digest) != digest):
+        raise StackError("local object encryption key changed or invalid, restore the original private key")
+    if "minioKeySha256" not in target:
+        target["minioKeySha256"] = digest
+        _write_private(state / "target.json", json.dumps(target, indent=2, sort_keys=True) + "\n")
+
+
 def _install_tls_target(state: pathlib.Path, shared_root: pathlib.Path, env: dict[str, str]) -> None:
+    _ensure_minio_key(state)
     compose = _compose_args(state, shared_root)
     # The compose call starts only the new target's infrastructure, never another project.
     _run(compose + ["up", "-d", "db-tls-init", "keycloak-realm-init", "db", "keycloak", "minio"],
@@ -4130,7 +4148,7 @@ def _installed_owner_environment(state: pathlib.Path, env: dict[str, str], journ
     membership = _owner_workspace_request(state, username)
     if needs_di and "media.operation.multimodal-analysis.v1" not in membership["scopes"]:
         raise StackError(f"{journey} requires a current owner multimodal workspace grant")
-    if needs_di and not (journey == "J06" and prepare):
+    if needs_di and not prepare:
         for key in (f"MEDIA_{journey}_SOURCE_ID", f"MEDIA_{journey}_SOURCE_VERSION"):
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", env.get(key, "")):
                 raise StackError(f"{journey} needs {key} for the exact registered source")
@@ -4420,6 +4438,7 @@ def parser() -> argparse.ArgumentParser:
     j26 = sub.add_parser("verify-j26-owner", help="erase one generated file in disposable stores via installed PKCE")
     j26.add_argument("--owner-username", required=True)
     j26.add_argument("--provider-sha256", help="use only this digest of the locally built PostgreSQL provider")
+    sub.add_parser("prepare-a6-source", help="prepare the licensed nonhuman OCR source without issuing policy")
     sub.add_parser("prepare-j06-source", help="upload and verify the licensed source without issuing consent")
     sub.add_parser("restart-j06-media", help="restart only the launcher pinned by the installed J-06 check")
     down = sub.add_parser("down", help="stop local containers without removing persistent volumes")
@@ -4463,11 +4482,13 @@ def main(argv: list[str] | None = None) -> int:
                 verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256)
             except verify_j26.stack.StackError as error:
                 raise StackError(str(error)) from error
-        elif args.command == "prepare-j06-source":
+        elif args.command in {"prepare-j06-source", "prepare-a6-source"}:
             env = os.environ.copy()
             _configure_render_tool_environment(env)
-            _j06_installed_environment(state, env, prepare=True)
-            _run(["node", "apps/media-experience-explorer/test/dev-installed-grounded-answer.mjs", "--prepare-source"],
+            a6 = args.command == "prepare-a6-source"
+            _installed_owner_environment(state, env, "A6" if a6 else "J06", prepare=True)
+            _run(["node", "apps/media-experience-explorer/test/dev-installed-grounded-answer.mjs",
+                  "--prepare-a6-source" if a6 else "--prepare-source"],
                  cwd=MEDIA_ROOT, env=env, timeout=300, capture=False)
         elif args.command == "restart-j06-media":
             _restart_j06_media(state)

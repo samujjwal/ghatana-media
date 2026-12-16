@@ -2352,6 +2352,23 @@ class LocalStackTest(unittest.TestCase):
                     "MEDIA_J06_OWNER_USERNAME": "test", "MEDIA_J06_SOURCE_ID": "source"})
             docker.assert_not_called()
 
+    def test_minio_key_persists_and_refuses_rotation_or_loss(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = pathlib.Path(directory)
+            stack._write_private(state / "target.json", '{"id":"target"}')
+            stack._ensure_minio_key(state)
+            key = state / "secrets/media-minio-key"
+            original = stack._read_private(key)
+            stack._ensure_minio_key(state)
+            self.assertEqual(original, key.read_bytes())
+            stack._write_private(key, b"media-target:" + b"A" * 43 + b"=")
+            with self.assertRaises(stack.StackError):
+                stack._ensure_minio_key(state)
+            key.unlink()
+            with self.assertRaises(stack.StackError):
+                stack._ensure_minio_key(state)
+            self.assertFalse(key.exists())
+
     def test_installed_bbb_di_requires_separate_owner_exact_version_and_current_multimodal_scope(self):
         state = pathlib.Path("/tmp/installed-bbb")
         target = {"mediaRoot": str(stack.MEDIA_ROOT), "tenant": "media-local",
@@ -2369,6 +2386,8 @@ class LocalStackTest(unittest.TestCase):
                 stack._installed_owner_environment(state, env, "A6")
             membership.return_value = {"scopes": stack.OWNER_SCOPES}
             with self.assertRaisesRegex(stack.StackError, "MEDIA_A6_SOURCE_VERSION"):
+                stack._installed_owner_environment(state, env, "A6")
+            with self.assertRaisesRegex(stack.StackError, "owner and membership"):
                 stack._installed_owner_environment(state, env, "A6", prepare=True)
             enabled.return_value = False
             with self.assertRaisesRegex(stack.StackError, "required profile"):

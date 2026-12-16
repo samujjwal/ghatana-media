@@ -192,12 +192,19 @@ services:
     image: ${S3_COMPATIBLE_IMAGE:?a pinned S3-compatible image is required}
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
+      MINIO_KMS_SECRET_KEY_FILE: /run/secrets/media-minio-key
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
     ports:
       - "127.0.0.1:19000:9000"
     volumes:
       - minio-data:/data
+      - type: bind
+        source: ${MEDIA_LOCAL_DEV_ROOT}/secrets/media-minio-key
+        target: /run/secrets/media-minio-key
+        read_only: true
+        bind:
+          create_host_path: false
 
   media:
     image: ${COMPOSE_PROJECT_NAME}-media-runtime:local

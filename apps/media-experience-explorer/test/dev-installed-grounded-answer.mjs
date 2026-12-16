@@ -66,21 +66,25 @@ function validateDocument(document, source, request, frames) {
   assert.ok(cited.has('FRAME_TEXT') && cited.has('TRANSCRIPT_SEGMENT') && (cited.has('FRAME') || cited.has('FRAME_OBJECT')));
 }
 
+const bbb = process.argv[2] === '--prepare-a6-source';
 async function run() {
   const env = process.env;
-  const owner = JSON.parse(readFileSync(env.MEDIA_J06_OWNER_FILE, 'utf8'));
+  const owner = JSON.parse(readFileSync(bbb ? env.MEDIA_A6_OWNER_FILE : env.MEDIA_J06_OWNER_FILE, 'utf8'));
   assert.equal(owner.issuer, issuer);
   assert.equal(owner.clientId, client);
   assert.equal(owner.tenant, 'media-local');
-  assert.equal(owner.username, env.MEDIA_J06_OWNER_USERNAME);
-  const sourceFile = 'test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1/prepared/tears-of-steel-dialogue-and-credit-roll.mp4';
+  assert.equal(owner.username, bbb ? env.MEDIA_A6_OWNER_USERNAME : env.MEDIA_J06_OWNER_USERNAME);
+  const sourceFile = bbb
+    ? 'test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/prepared/big-buck-bunny-02401-02448-24fps-h264-crf32.mp4'
+    : 'test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1/prepared/tears-of-steel-dialogue-and-credit-roll.mp4';
   const bytes = readFileSync(sourceFile);
   const digest = sha(bytes);
-  assert.equal(digest, '93dca2e12921689b681dbb21fc761fb852b1753279171a992ce848e2789f24f7');
+  assert.equal(digest, bbb ? 'f8130cdbccae06da5267122719ad1a919fbbcb461f1334bd396c4599f4bf7e43'
+    : '93dca2e12921689b681dbb21fc761fb852b1753279171a992ce848e2789f24f7');
   const frames = JSON.parse(execFileSync(env.MEDIA_DEV_RENDER_FFPROBE, ['-v', 'error', '-select_streams', 'v:0',
     '-show_entries', 'format=start_time,duration:stream=time_base:frame=pts,pts_time,width,height', '-of', 'json', sourceFile],
   { maxBuffer: 4 * 1024 * 1024, timeout: 60000 }));
-  const workspaceId = env.MEDIA_J06_WORKSPACE;
+  const workspaceId = bbb ? env.MEDIA_A6_WORKSPACE : env.MEDIA_J06_WORKSPACE;
   step = 'owner PKCE';
   let token = await signIn(owner);
   async function call(path, method = 'GET', data, status = 200, extra = {}, raw = false) {
@@ -99,16 +103,16 @@ async function run() {
   }
   const select = () => call('/api/v1/workspace-context', 'PUT', { workspaceId }, 204);
   await select();
-  const prepare = process.argv[2] === '--prepare-source';
+  const prepare = bbb || process.argv[2] === '--prepare-source';
   let source;
   if (prepare) {
     // Reuse a durable upload and project on interruption. Never issue performer consent here.
-    const key = 'j06-' + sha(workspaceId + ':' + digest);
+    const key = (bbb ? 'a6-' : 'j06-') + sha(workspaceId + ':' + digest);
     const { project } = await call('/dev/v1/projects', 'POST', {
-      selectedAuthorizedWorkspaceId: workspaceId, title: 'Tears of Steel grounding', requestId: key }, [200, 201]);
+      selectedAuthorizedWorkspaceId: workspaceId, title: bbb ? 'Big Buck Bunny scene text' : 'Tears of Steel grounding', requestId: key }, [200, 201]);
     const uploads = '/api/v1/artifacts/uploads';
     const session = await call(uploads, 'POST', {
-      tenantId: owner.tenant, principalId: env.MEDIA_J06_PRINCIPAL, fileName: sourceFile.split('/').at(-1),
+      tenantId: owner.tenant, principalId: bbb ? env.MEDIA_A6_PRINCIPAL : env.MEDIA_J06_PRINCIPAL, fileName: sourceFile.split('/').at(-1),
       contentType: 'video/mp4', expectedSizeBytes: bytes.length, expectedSha256: digest,
       classification: 'INTERNAL', retention: 'P30D', metadata: {},
     }, 201, { 'Idempotency-Key': key });
@@ -150,7 +154,8 @@ async function run() {
   assert.equal(rights.processingAdmissionByPurpose['grounded-answer'].verdict, 'ADMITTED');
   assert.ok(rights.attestations.some(a => a.origin === 'VERIFIED_LICENSE' && a.contentSha256 === digest
     && a.artifactId === source.artifactId && a.artifactVersionId === source.artifactVersionId
-    && a.licenseProvenance.catalogEntryId === 'blender-tears-of-steel-j06-cross-modal-source'));
+    && a.licenseProvenance.catalogEntryId === (bbb ? 'blender-big-buck-bunny-j19-degraded-source'
+      : 'blender-tears-of-steel-j06-cross-modal-source')));
   if (prepare) {
     console.log(JSON.stringify({ artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
       sha256: digest }));
@@ -194,6 +199,6 @@ async function run() {
   }
 }
 run().catch(() => {
-  console.error('J-06 installed check failed at ' + step);
+  console.error((bbb ? 'A6' : 'J-06') + ' installed check failed at ' + step);
   process.exitCode = 1;
 });
