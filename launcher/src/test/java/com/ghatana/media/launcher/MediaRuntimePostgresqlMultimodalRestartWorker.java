@@ -46,6 +46,13 @@ public final class MediaRuntimePostgresqlMultimodalRestartWorker {
         String parentJobId = args[3];
         String childJobId = args[4];
         String parentRequestId = args[5];
+        if ("qualified-cross-modal".equals(mode)) {
+            Path root = marker.getParent().resolve("qualified-cross-modal-artifacts");
+            Files.createDirectories(root);
+            MediaRuntimeMultimodalAdmissionTest.explicitlyQualifiedCrossModalRunsThroughCanonicalRuntimeAndReadsTypedResult(root);
+            write(marker, "QUALIFIED_CROSS_MODAL_TYPED_READBACK");
+            return;
+        }
         switch (mode) {
             case "seed" -> seedAndWait(marker, tenantId, parentJobId, childJobId, parentRequestId, false);
             case "seed-no-dispatch" -> seedAndWait(marker, tenantId, parentJobId, childJobId, parentRequestId, true);

@@ -40,6 +40,31 @@ class MediaRuntimePostgresqlMultimodalRestartTest {
     private record Identity(String tenantId, String parentJobId, String childJobId, String parentRequestId) { }
 
     @Test
+    void qualifiedCrossModalUsesDurableAttemptsAndTypedReadback(@TempDir Path tempDir) throws Exception {
+        String runId = UUID.randomUUID().toString().replace("-", "");
+        String bucket = "media-mm-qualified-" + runId;
+        createBucket(bucket);
+        Path marker = tempDir.resolve("qualified.marker");
+        Path log = tempDir.resolve("qualified.log");
+        // The durable production admission boundary requires an HTTPS S3 endpoint.
+        // The proxy terminates test TLS and forwards to the actual isolated LocalStack S3.
+        try (var proxy = new LocalTlsS3Proxy(tempDir, LOCALSTACK.getEndpointOverride(S3))) {
+            Map<String, String> env = environment(bucket);
+            env.put("MEDIA_S3_ENDPOINT", proxy.endpoint());
+            env.put("MEDIA_MM_TEST_TRUSTSTORE", proxy.trustStore().toString());
+            Process worker = startWorker(env, "qualified-cross-modal", marker,
+                    new Identity("unused", "unused", "unused", "unused"), log);
+            try {
+                awaitMarker(worker, marker, "QUALIFIED_CROSS_MODAL_TYPED_READBACK", log);
+                assertThat(worker.waitFor(15, TimeUnit.SECONDS)).isTrue();
+                assertThat(worker.exitValue()).isZero();
+            } finally {
+                if (worker.isAlive()) worker.destroyForcibly().waitFor(15, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
     void restartedLocalSingleChildProvesNoEffectOnlyFromExactCleanup(@TempDir Path tempDir) throws Exception {
         String runId = UUID.randomUUID().toString().replace("-", "");
         String bucket = "media-mm-no-dispatch-" + runId;
@@ -168,11 +193,19 @@ class MediaRuntimePostgresqlMultimodalRestartTest {
             throws Exception {
         String classpath = System.getProperty("media.child.classpath", "");
         if (classpath.isBlank()) throw new IllegalStateException("Gradle did not provide media.child.classpath");
-        Path java = Path.of(System.getProperty("java.home"), "bin", "java");
-        ProcessBuilder builder = new ProcessBuilder(java.toString(), "-cp", classpath,
+        Path javaExecutable = Path.of(System.getProperty("java.home"), "bin", "java");
+        var command = new java.util.ArrayList<String>();
+        command.add(javaExecutable.toString());
+        if (environment.containsKey("MEDIA_MM_TEST_TRUSTSTORE")) {
+            command.add("-Djavax.net.ssl.trustStore=" + environment.get("MEDIA_MM_TEST_TRUSTSTORE"));
+            command.add("-Djavax.net.ssl.trustStoreType=PKCS12");
+            command.add("-Djavax.net.ssl.trustStorePassword=" + LocalTlsS3Proxy.PASSWORD);
+        }
+        command.addAll(java.util.List.of("-cp", classpath,
                 MediaRuntimePostgresqlMultimodalRestartWorker.class.getName(), mode,
                 marker.toString(), identity.tenantId(), identity.parentJobId(),
-                identity.childJobId(), identity.parentRequestId());
+                identity.childJobId(), identity.parentRequestId()));
+        ProcessBuilder builder = new ProcessBuilder(command);
         builder.environment().putAll(environment);
         builder.redirectErrorStream(true);
         builder.redirectOutput(log.toFile());

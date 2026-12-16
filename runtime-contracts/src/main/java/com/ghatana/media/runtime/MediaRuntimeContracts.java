@@ -1759,6 +1759,18 @@ public final class MediaRuntimeContracts {
                     authorization.revocationEpoch());
         }
 
+        /**
+         * Compare the immutable requested operation after the runtime has resolved current rights.
+         * A newly issued authorization can have different decision IDs. The original evidence
+         * remains attached to the accepted job and is never replaced by this comparison.
+         */
+        public boolean sameIntent(MultimodalOperationSnapshot other) {
+            return other != null && version.equals(other.version)
+                    && sourceClockEvidenceRef.equals(other.sourceClockEvidenceRef)
+                    && MediaJobRequestFingerprint.canonicalJson(spec)
+                            .equals(MediaJobRequestFingerprint.canonicalJson(other.spec));
+        }
+
         /** Reconstructs the operation spec exactly as persisted at job creation. */
         public MultimodalOperationSpec operationSpec() {
             return MultimodalOperationSpec.fromParameterValue(spec);
@@ -2359,6 +2371,15 @@ public final class MediaRuntimeContracts {
      * and outbox path — identical to a direct authenticated job submission.
      */
     public interface MediaChildJobDispatcher {
+        /**
+         * The original verified caller, including authentication time and assurance.
+         * Dispatchers without an authenticated host boundary cannot attest a caller.
+         * No bearer token or credential is exposed.
+         */
+        default Optional<MediaSourceAuthorizationContracts.AuthenticatedPrincipal> authenticatedPrincipal() {
+            return Optional.empty();
+        }
+
         /**
          * An internal upload capability bound to this dispatch, its authenticated actor and
          * the persisted parent workspace. No public upload ID can authorize registration.

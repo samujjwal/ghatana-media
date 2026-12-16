@@ -123,6 +123,21 @@ class SourceGroundedCrossModalResultPublisherTest {
     }
 
     @Test
+    void refusesResolvedActorWithDifferentAuthenticationEvenForSamePrincipal() throws Exception {
+        configure(JSON);
+        var differentTime = new AuthenticatedPrincipal("tenant", "owner", NOW.minusSeconds(1));
+        var differentAssurance = new AuthenticatedPrincipal("tenant", "owner", NOW,
+                com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.OIDC_VERIFIED);
+        for (var differentAuthentication : List.of(differentTime, differentAssurance)) {
+            when(authority.resolve(any(), any(), any(), anyInt())).thenReturn(Optional.of(
+                    new SourceGroundedCrossModalResultPublisher.Resolved(differentAuthentication,
+                            JSON.getBytes(StandardCharsets.UTF_8))));
+            assertThat(publish()).isEmpty();
+        }
+        verify(dispatcher, never()).beginCrossModalResult(any(), anyString(), any(), any(), any());
+    }
+
+    @Test
     void revokedFenceWhileStagingWithholdsCompletion() throws Exception {
         configure(JSON);
         when(authority.current(any(), any(), any(), any())).thenReturn(true, true, false);
@@ -179,6 +194,7 @@ class SourceGroundedCrossModalResultPublisherTest {
                 new ProviderQualification(MultimodalOperationSpec.LOCAL_DELEGATING_PROVIDER_ID,
                         "qualification.v1", "rights.v1", "sha256:" + SHA, true),
                 "policy.v1", NOW.minusSeconds(1), NOW.plusSeconds(300));
+        when(dispatcher.authenticatedPrincipal()).thenReturn(Optional.of(ACTOR));
         when(authority.resolveAdmission(eq(context.request()), eq(SOURCE), anyString(), anyString(), eq(ACTOR)))
                 .thenReturn(Optional.of(admission));
         when(authority.resolve(any(), any(), any(), anyInt())).thenReturn(Optional.of(
@@ -218,7 +234,7 @@ class SourceGroundedCrossModalResultPublisherTest {
     private static ProcessingJob parent(JobStatus status, Map<String, Object> result) {
         return new ProcessingJob("job", "req", "tenant", "owner", "src", JobType.MULTIMODAL,
                 MultimodalOperationSpec.LOCAL_DELEGATING_PROVIDER_ID, status, NOW, NOW,
-                status == JobStatus.RUNNING ? null : NOW, result, "", 1, "sha256:" + SHA, SHA, OP, 1L);
+                status == JobStatus.RUNNING ? null : NOW, result, "", 1, "sha256:" + SHA, "sha256:" + SHA, OP, 1L);
     }
 
     private static ProcessingJob child(JobType type, String key) {

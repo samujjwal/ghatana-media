@@ -1061,7 +1061,7 @@ public final class LocalMediaRuntimeSupport {
             synchronized (requestKey.intern()) {
                 ProcessingJob stored = create(job, submissionDigest, sttSnapshot);
                 var existing = multimodalSnapshots.get(requestKey);
-                if (existing != null && !existing.equals(mmSnapshot)) {
+                if (existing != null && !existing.sameIntent(mmSnapshot)) {
                     throw new IllegalStateException(
                             "Media request ID was reused with a different multimodal operation spec");
                 }

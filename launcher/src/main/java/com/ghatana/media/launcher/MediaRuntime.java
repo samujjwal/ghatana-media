@@ -11677,7 +11677,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                                 "WORKLOAD_DELEGATION_NO_LONGER_CURRENT");
                     } else {
                     Map<String, Object> providerResult = dispatchAttempt == null ? outcome.result() : outcome.submission().result();
-                    providerResult = withoutOutputVersionRefs(providerResult);
+                    if (!isTypedCrossModal(value)) {
+                        providerResult = withoutOutputVersionRefs(providerResult);
+                    }
                     SynthesizedAudioRegistration audioRegistration = registerSynthesizedAudio(
                             request, dispatchArtifact, value, dispatchAttempt, outcome.provider(), providerResult);
                     DeliveryPackageRegistration deliveryRegistration = registerDeliveryPackage(
@@ -12057,8 +12059,23 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             }
             return Map.of("outputVersionRefs", List.of());
         }
-        return completedResultWithOutputManifest(
+        Map<String, Object> completed = completedResultWithOutputManifest(
                 persistedJob.jobType(), result, registeredArtifact, transcriptCommitReady, providerOutput);
+        if (isTypedCrossModal(persistedJob)) {
+            if (result == null || !(result.get("outputVersionRefs") instanceof List<?> refs) || refs.size() != 1) {
+                throw new IllegalArgumentException("Cross-modal completion requires its validated output version");
+            }
+            var copy = new LinkedHashMap<>(completed);
+            copy.put("outputVersionRefs", List.copyOf(refs));
+            return Map.copyOf(copy);
+        }
+        return completed;
+    }
+
+    private static boolean isTypedCrossModal(ProcessingJob job) {
+        return job != null && job.jobType() == JobType.MULTIMODAL
+                && "media.operation.capability.media-multimodal-analyze-cross-modal".equals(job.canonicalTargetOperationRef())
+                && Long.valueOf(1).equals(job.canonicalTargetOperationVersion());
     }
 
     /** Provider typed-inline VISION values are never copied into the durable attempt observation. */
@@ -12781,6 +12798,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
 
         @Override
+        public Optional<MediaSourceAuthorizationContracts.AuthenticatedPrincipal> authenticatedPrincipal() {
+            return Optional.of(authenticated);
+        }
+
+        @Override
         public CrossModalUpload beginCrossModalResult(UploadRequest upload, String key, ProviderAttemptContext attempt,
                 MediaSourceAuthorizationContracts.AuthenticatedPrincipal actor, Runnable requireCurrentProfile) {
             ensureOpen();
@@ -12795,7 +12817,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     || !isCrossModalOutput(upload.metadata()) || !"application/json".equals(upload.contentType())
                     || !MediaArtifactVersionReference.from(source).canonicalRef().equals(upload.metadata().get("sourceRef"))
                     || !attempt.jobId().equals(upload.metadata().get("parentJobId"))
-                    || !attempt.requestFingerprint().equals(upload.metadata().get("requestFingerprint"))
+                    || !attempt.requestFingerprint().equals(upload.metadata().get("attemptRequestFingerprint"))
                     || !("mm-result:" + sha256Hex(attempt.jobId() + "\u0000" + attempt.requestFingerprint())).equals(key)
                     || upload.expectedSizeBytes() > config.maximumArtifactBytes()) {
                 throw new SecurityException("Cross-modal registration does not match the authenticated dispatch");
@@ -12811,7 +12833,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         .filter(j -> j.status() == JobStatus.RUNNING && j.jobType() == JobType.MULTIMODAL
                                 && j.tenantId().equals(tenant) && j.principalId().equals(principal)
                                 && j.jobId().equals(attempt.jobId()) && j.requestId().equals(attempt.requestId())
-                                && j.requestFingerprint().equals(attempt.requestFingerprint())
+                                && j.requestFingerprint().equals(upload.metadata().get("requestFingerprint"))
+                                && j.requestFingerprint().matches("sha256:[0-9a-f]{64}")
                                 && j.artifactId().equals(source.artifactId())
                                 && j.expectedArtifactVersion().equals(source.version().value())
                                 && parent.canonicalTargetOperationRef().equals(j.canonicalTargetOperationRef())
@@ -12819,13 +12842,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         .orElseThrow(() -> new SecurityException("Cross-modal parent is no longer running"));
                 var persisted = jobStore.findProcessingAttempt(tenant, job.jobId(), attempt.attemptNumber())
                         .filter(a -> ProviderAttemptContext.from(a).equals(attempt)
+                                && !a.providerOperationId().isBlank() && !a.providerReceiptId().isBlank()
                                 && job.providerId().equals(a.providerId()) && a.finality() == AttemptFinality.UNKNOWN)
                         .orElseThrow(() -> new SecurityException("Cross-modal attempt is no longer current"));
                 jobStore.latestAttempt(tenant, job.jobId())
                         .filter(a -> a.attemptNumber() == attempt.attemptNumber()
                                 && a.fencingToken() == attempt.fencingToken()
                                 && a.requestId().equals(attempt.requestId()) && a.providerId().equals(job.providerId())
-                                && (a.status() == JobAttemptStatus.DISPATCHED || a.status() == JobAttemptStatus.RUNNING))
+                                // Ordinary provider attempts retain DISPATCH_INTENT until final observation.
+                                // The exact prepared receipt above binds this live dispatch to its durable intent.
+                                && (a.status() == JobAttemptStatus.DISPATCH_INTENT
+                                    || a.status() == JobAttemptStatus.DISPATCHED || a.status() == JobAttemptStatus.RUNNING))
                         .orElseThrow(() -> new SecurityException("Cross-modal attempt was superseded"));
                 if (!workspace.equals(jobStore.lifecycleWorkspaceId(tenant, job.jobId()).orElse(null))
                         || !workspace.equals(artifactWorkspaceId(tenant, principal,

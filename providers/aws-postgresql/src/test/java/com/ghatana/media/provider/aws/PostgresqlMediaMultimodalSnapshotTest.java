@@ -81,6 +81,19 @@ class PostgresqlMediaMultimodalSnapshotTest {
             // Same request identity with the identical spec resolves to the same job.
             assertThat(store.create(job, job.requestFingerprint(), null, snapshot(spec)).jobId())
                     .isEqualTo(job.jobId());
+            // A fresh rights resolution may issue a new decision for the same immutable intent.
+            var renewed = new MultimodalOperationSnapshot(retained.version(), retained.spec(),
+                    "rights-new", "policy-new", "policy-v2", retained.consentDecisionId(),
+                    retained.sourceClockEvidenceRef(), retained.revocationEpoch());
+            assertThat(store.create(job, job.requestFingerprint(), null, renewed).jobId()).isEqualTo(job.jobId());
+            assertThat(store.findMultimodalOperationSnapshot(job.tenantId(), job.jobId()).orElseThrow())
+                    .isEqualTo(retained);
+            var changedClock = new MultimodalOperationSnapshot(retained.version(), retained.spec(),
+                    renewed.rightsDecisionId(), renewed.policyDecisionId(), renewed.policyVersion(),
+                    renewed.consentDecisionId(), "different-clock", renewed.revocationEpoch());
+            org.assertj.core.api.Assertions.assertThatThrownBy(
+                    () -> store.create(job, job.requestFingerprint(), null, changedClock))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("different multimodal operation spec");
             // A different tenant sees no snapshot.
             assertThat(store.findMultimodalOperationSnapshot("tenant-other", job.jobId()))
                     .isEmpty();
@@ -288,8 +301,13 @@ class PostgresqlMediaMultimodalSnapshotTest {
             String requestId = "request-mm-" + runId();
             ProcessingJob job = mmJob(requestId);
             store.create(job, job.requestFingerprint(), null, snapshot(spec(1)));
+            var original = spec(1);
+            var changed = new MultimodalOperationSpec(original.specVersion(), original.capabilityRef(),
+                    original.operationRef(), original.operationVersion(), original.sourceArtifactId(),
+                    original.sourceVersion(), original.sourceSha256(), original.children(), original.sourceClock(),
+                    Map.of("purpose", "different-purpose"));
             assertThatThrownBy(() -> store.create(
-                    job, job.requestFingerprint(), null, snapshot(spec(2))))
+                    job, job.requestFingerprint(), null, snapshot(changed)))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("different multimodal operation spec");
         }

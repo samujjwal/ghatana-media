@@ -70,6 +70,29 @@ class MediaModalityContractsTest {
     }
 
     @Test
+    void canonicalCrossModalRequiresAnExactSourceBoundOutputPointer() {
+        var source = artifact();
+        var request = new ProcessingJobRequest("request-1", "tenant-a", "principal-a", "correlation-1",
+                source.artifactId(), source.version().value(), JobType.MULTIMODAL, "", Map.of(), governance(false),
+                "media.operation.capability.media-multimodal-analyze-cross-modal", 1L);
+        var output = new MediaArtifactVersionReference("result-1", "version-1");
+        var pointer = Map.of("artifactType", "source-grounded-cross-modal-result-with-provenance-and-uncertainty",
+                "payload", Map.of("artifactId", output.artifactId(), "versionId", output.versionId(),
+                        "contentSchemaRef", "media.multimodal.result-content.cross-modal.v1",
+                        "sourceRef", MediaArtifactVersionReference.from(source).canonicalRef(),
+                        "declaredMediaType", "application/json", "declaredByteLength", 42));
+        var result = Map.<String, Object>of("outputs", List.of(pointer), "outputVersionRefs", List.of(output.canonicalRef()));
+        assertThat(MediaModalityContracts.governedResult(request, source, "multi", "v1", "model-v1",
+                result, ConsentDecision.unverified())).containsEntry("outputVersionRefs", List.of(output.canonicalRef()));
+        assertThatThrownBy(() -> MediaModalityContracts.governedResult(request, source, "multi", "v1", "model-v1",
+                Map.of("outputs", List.of(pointer), "outputVersionRefs", List.of("another-version")),
+                ConsentDecision.unverified())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> MediaModalityContracts.governedResult(request, source, "multi", "v1", "model-v1",
+                Map.of("observations", List.of("unbound")), ConsentDecision.unverified()))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void externalModalityResultRequiresMatchingActiveConsentAndRegion() {
         MediaGovernanceContext governance = new MediaGovernanceContext(
                 "consent-1", "media-analysis", DataClassification.CONFIDENTIAL, "us-west-2",

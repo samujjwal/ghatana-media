@@ -74,29 +74,11 @@ class MediaRuntimeMultimodalAdmissionTest {
         }
     }
 
-    @Test
-    void explicitlyQualifiedCrossModalRunsThroughCanonicalRuntimeAndReadsTypedResult() throws Exception {
+    static void explicitlyQualifiedCrossModalRunsThroughCanonicalRuntimeAndReadsTypedResult(
+            java.nio.file.Path root) throws Exception {
         // The authority and child providers are test fixtures. This exercises the real
         // runtime, orchestration, upload and typed readback without asserting model qualification.
-        var root = Files.createTempDirectory("media-mm-qualified-fixture-");
-        var backing = new LocalMediaRuntimeSupport.JobStore();
-        var workspaces = new java.util.concurrent.ConcurrentHashMap<String, String>();
-        var store = (MediaJobStore) Proxy.newProxyInstance(MediaJobStore.class.getClassLoader(),
-                new Class<?>[] {MediaJobStore.class}, (proxy, method, args) -> {
-                    if (method.getName().equals("lifecycleWorkspaceId")) {
-                        return java.util.Optional.ofNullable(workspaces.get(args[0] + ":" + args[1]));
-                    }
-                    if (method.getName().equals("create") && args != null && args.length == 6) {
-                        ProcessingJob job = (ProcessingJob) args[0];
-                        ProcessingJob created = backing.create(job, (String) args[1],
-                                (com.ghatana.media.runtime.MediaRuntimeContracts.SttSubmissionSnapshot) args[2],
-                                (com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSnapshot) args[3]);
-                        if (args[5] != null) workspaces.putIfAbsent(created.tenantId() + ":" + created.jobId(), (String) args[5]);
-                        return created;
-                    }
-                    try { return method.invoke(backing, args); }
-                    catch (InvocationTargetException e) { throw e.getCause(); }
-                });
+        var store = new com.ghatana.media.provider.aws.PostgresqlMediaJobStore();
         var target = new java.util.concurrent.atomic.AtomicReference<MediaRuntime>();
         var port = (com.ghatana.media.runtime.MediaProcessingRuntimePort) Proxy.newProxyInstance(
                 com.ghatana.media.runtime.MediaProcessingRuntimePort.class.getClassLoader(),
@@ -109,10 +91,12 @@ class MediaRuntimeMultimodalAdmissionTest {
                     resolve(com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext context,
                     com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext attempt,
                     List<ProcessingJob> children, int limit) {
-                var actor = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal("tenant-a", "principal-a", Instant.now());
+                var actor = context.requireChildDispatcher().authenticatedPrincipal().orElse(null);
+                if (actor == null) return java.util.Optional.empty();
                 String source = com.ghatana.media.runtime.MediaArtifactVersionReference.from(context.artifact()).canonicalRef();
-                String json = "{"resultDisposition":"ABSTAINED","sourceRefs":["" + source
-                        + ""],"claims":[],"reasonRefs":["fixture.no-semantic-claims"]}";
+                String json = """
+                        {"resultDisposition":"ABSTAINED","sourceRefs":["%s"],"claims":[],"reasonRefs":["fixture.no-semantic-claims"]}
+                        """.formatted(source);
                 return java.util.Optional.of(new com.ghatana.multimodal.engine.SourceGroundedCrossModalResultPublisher.Resolved(
                         actor, json.getBytes(StandardCharsets.UTF_8)));
             }
@@ -136,20 +120,55 @@ class MediaRuntimeMultimodalAdmissionTest {
             }
         };
         var publisher = new com.ghatana.multimodal.engine.SourceGroundedCrossModalResultPublisher(
-                port, authority, 4096, 1024, Duration.ofMinutes(2));
+                port, authority, 4096, 32, Duration.ofMinutes(2));
         var provider = new com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider(publisher);
-        try (var runtime = runtimeWithAuthority(root, store, List.of(provider, sttProvider(), visionProvider(Map.of())),
-                allowAllAuthority())) {
+        try (var rights = new com.ghatana.media.provider.aws.PostgresqlMediaSourceRightsAdministration();
+             var sourceAuthority = new com.ghatana.media.provider.aws.PostgresqlMediaSourceAuthorizationAuthority(
+                     new FixtureAllowPolicy(), "policy-v1");
+             var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_048_576, 4096, 1_048_576,
+                        Duration.ofSeconds(20), 8, "", "", false, false, root),
+                com.ghatana.media.provider.aws.SignedFixtureArtifactStore.create(), store,
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(20)), MediaLifecyclePublisher.disabled(),
+                List.of(provider, qualifiedFixtureChild(sttProvider()), qualifiedFixtureChild(visionProvider(Map.of("caption", "fixture")))),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(), sourceAuthority,
+                new com.ghatana.media.provider.aws.PostgresqlMediaTranscriptStore(), Clock.systemUTC())) {
             target.set(runtime);
-            var source = artifact(runtime, "tenant-a", "principal-a", sourceClockMetadata(), "workspace-a");
+            var actor = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal("tenant-a", "principal-a", Instant.now());
+            // A real PCM WAV container with a one-second silent test signal.
+            var wav = java.nio.ByteBuffer.allocate(44 + 32_000).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            wav.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(36 + 32_000)
+                    .put("WAVEfmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16)
+                    .putShort((short) 1).putShort((short) 1).putInt(16_000).putInt(32_000)
+                    .putShort((short) 2).putShort((short) 16)
+                    .put("data".getBytes(StandardCharsets.US_ASCII)).putInt(32_000);
+            byte[] bytes = wav.array();
+            String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+            var upload = runtime.beginUpload(new com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest(
+                    "tenant-a", "principal-a", "source.wav", "audio/wav", bytes.length, sha,
+                    "CONFIDENTIAL", Duration.ofMinutes(10), sourceClockMetadata()), "qualified-upload",
+                    actor, "qualified-upload-correlation", "workspace-a");
+            for (int offset = 0, index = 0; offset < bytes.length; offset += 4096, index++) {
+                runtime.appendChunk("tenant-a", "principal-a", upload.uploadId(), index,
+                        java.util.Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + 4096)));
+            }
+            var source = runtime.completeUpload(actor, upload.uploadId());
+            rights.register(new com.ghatana.media.runtime.MediaSourceRightsAdministration.RegisterRequest(
+                    "tenant-a", "principal-a", source.artifactId(), source.versionId(), source.sha256(), "principal-a",
+                    MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                    MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT, "",
+                    Set.of("multimodal", "speech_to_text", "vision", "caption_version_write"), Set.of("mm-observe"),
+                    Set.of("local"), Set.of(ProviderDataRetention.NONE), "fixture-clock-evidence",
+                    "provenance://test/qualified-cross-modal", Instant.now().plusSeconds(3600), "fixture-rights",
+                    "workspace-a"), actor);
             var children = List.of(
                     new MultimodalOperationSpec.ChildOperationSpec("speech", JobType.SPEECH_TO_TEXT, source.artifactId(),
                             source.version().value(), source.sha256(), "test-stt", sttParameters()),
                     new MultimodalOperationSpec.ChildOperationSpec("vision", JobType.VISION, source.artifactId(),
                             source.version().value(), source.sha256(), "test-vision", Map.of()));
             var spec = new MultimodalOperationSpec(MultimodalOperationSpec.SPEC_VERSION,
-                    "media.multimodal.analyze.cross-modal",
-                    "media.operation.capability.media-multimodal-analyze-cross-modal", 1,
+                    "media.multimodal.analyze.cross-modal", "media.operation.capability.media-multimodal-analyze-cross-modal", 1,
                     source.artifactId(), source.version().value(), source.sha256(), children,
                     new MultimodalOperationSpec.SourceClockBinding("fixture-clock-evidence", 1, 0, "fixture-clock", 1),
                     Map.of("analysisRequest", Map.of("dimensions", List.of("speech", "vision"),
@@ -157,7 +176,6 @@ class MediaRuntimeMultimodalAdmissionTest {
                                     "analysisMethodRef", "fixture-method", "profileRef", "fixture-profile",
                                     "configurationDigest", "sha256:" + "a".repeat(64), "purposeRef", "mm-observe"))));
             var request = mmRequest(source, spec);
-            var actor = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal("tenant-a", "principal-a", Instant.now());
             var submitted = runtime.submit(request, actor, "workspace-a");
             ProcessingJob observed = submitted;
             long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
@@ -173,8 +191,75 @@ class MediaRuntimeMultimodalAdmissionTest {
             assertThat(result.content().resultDisposition())
                     .isEqualTo(com.ghatana.multimodal.engine.SourceGroundedCrossModalResultValidator.ResultDisposition.ABSTAINED);
             assertThat(runtime.submit(request, actor, "workspace-a").jobId()).isEqualTo(submitted.jobId());
-            assertThat(backing.list("tenant-a", 100)).hasSize(3);
+            assertThat(store.list("tenant-a", 100)).hasSize(3);
         }
+    }
+
+    /** Explicit policy fixture; real source records and issued decisions are persisted by the authority. */
+    private static final class FixtureAllowPolicy implements com.ghatana.governance.PolicyEngine {
+        @Override public java.util.concurrent.CompletionStage<com.ghatana.governance.PolicyDecisionRecord> evaluate(
+                com.ghatana.governance.PolicyEvaluationRequest request) {
+            var now = Instant.now();
+            var context = new com.ghatana.governance.PolicyEvaluationContext(
+                    request.principalId(), request.tenantId(), request.actionClass(), request.targetType(),
+                    request.targetId(), request.toolId(), request.criticality(), request.reversibility(),
+                    request.attributes(), now, request.correlationId(), request.verifiedContext());
+            return CompletableFuture.completedFuture(new com.ghatana.governance.PolicyDecisionRecord(
+                    "fixture-policy-decision", com.ghatana.governance.PolicyDecisionOutcome.ALLOW,
+                    List.of("policy-v1:fixture"), List.of("fixture"), List.of("test fixture"), context, now,
+                    null, "policy-v1", List.of(com.ghatana.governance.PolicyReasonCode.POLICY_ALLOWED)));
+        }
+        @Override public java.util.concurrent.CompletionStage<Boolean> policyExists(String id) {
+            return CompletableFuture.completedFuture("policy-v1".equals(id));
+        }
+        @Override public java.util.concurrent.CompletionStage<Boolean> policyExists(String id, String version) {
+            return policyExists(id);
+        }
+        @Override public boolean isOpen() { return true; }
+        @Override public void close() { }
+        @Override public com.ghatana.governance.PolicyEngineLifecycle.State lifecycleState() {
+            return com.ghatana.governance.PolicyEngineLifecycle.State.OPEN;
+        }
+        @Override public long inFlightEvaluations() { return 0; }
+        @Override public com.ghatana.governance.PolicyEngineLifecycle.Result drain(Duration timeout) {
+            return new com.ghatana.governance.PolicyEngineLifecycle.Result(
+                    com.ghatana.governance.PolicyEngineLifecycle.State.DRAINED, 0);
+        }
+        @Override public com.ghatana.governance.PolicyEngineLifecycle.Result close(Duration timeout) {
+            return new com.ghatana.governance.PolicyEngineLifecycle.Result(
+                    com.ghatana.governance.PolicyEngineLifecycle.State.CLOSED, 0);
+        }
+    }
+
+    private static MediaProcessingProvider qualifiedFixtureChild(MediaProcessingProvider delegate) {
+        return (MediaProcessingProvider) Proxy.newProxyInstance(MediaProcessingProvider.class.getClassLoader(),
+                new Class<?>[] {MediaProcessingProvider.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("prepareAttemptIdentity")) {
+                        var attempt = (com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext) args[2];
+                        return java.util.Optional.of(new com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptIdentity(
+                                "fixture-operation:" + attempt.jobId(), "fixture-receipt:" + attempt.jobId()));
+                    }
+                    if (method.getName().equals("processAttempt")) {
+                        var context = (ProcessingContext) args[0];
+                        var attempt = (com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext) args[1];
+                        Map<String, Object> result = context.request().jobType() == JobType.SPEECH_TO_TEXT
+                                ? Map.of("text", "fixture", "semanticObservations", Map.of(
+                                        "requestFingerprint", attempt.requestFingerprint(),
+                                        "glossaryApplication", Map.of("disposition", "NOT_REQUESTED"),
+                                        "transcriptResponse", Map.of(
+                                                "sourceArtifactVersionRef", context.artifact().version().value(),
+                                                "requestFingerprint", attempt.requestFingerprint(),
+                                                "transcriptText", "fixture", "glossaryDisposition", "NOT_REQUESTED",
+                                                "transcriptVersionRef", "transcript:v1:sha256:" + "b".repeat(64))))
+                                : Map.of("caption", "fixture");
+                        return CompletableFuture.completedFuture(new com.ghatana.media.runtime.MediaRuntimeContracts.ProviderSubmission(
+                                com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality.SUCCEEDED,
+                                "fixture-operation:" + attempt.jobId(), "fixture-receipt:" + attempt.jobId(),
+                                result, "b".repeat(64), Instant.now()));
+                    }
+                    try { return method.invoke(delegate, args); }
+                    catch (InvocationTargetException e) { throw e.getCause(); }
+                });
     }
 
     @Test

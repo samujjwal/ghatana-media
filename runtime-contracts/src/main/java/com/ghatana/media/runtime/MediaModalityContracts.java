@@ -313,7 +313,14 @@ public final class MediaModalityContracts {
         Objects.requireNonNull(providerRetention, "providerRetention");
         Map<String, Object> source = rawResult == null ? Map.of() : rawResult;
         validateContextReferences(request);
-        validateTypedResult(request.jobType(), source);
+        if (request.jobType() == JobType.MULTIMODAL
+                && "media.operation.capability.media-multimodal-analyze-cross-modal".equals(request.canonicalTargetOperationRef())
+                && Long.valueOf(1).equals(request.canonicalTargetOperationVersion())) {
+            validateValue(source, 0, new Counter());
+            validateCrossModalPointer(artifact, source);
+        } else {
+            validateTypedResult(request.jobType(), source);
+        }
         validateBiometricResult(request.governanceContext(), consent, source);
         validateExternalGovernance(request, consent, boundary, providerRetention);
 
@@ -370,6 +377,27 @@ public final class MediaModalityContracts {
                 && (!governance.providerRetentionAllowed()
                         || !consent.permitsProviderRetention(providerRetention))) {
             throw new SecurityException("provider retention posture is not permitted by verified consent");
+        }
+    }
+
+    /** The canonical cross-modal publisher returns an exact artifact pointer, not inline observations. */
+    private static void validateCrossModalPointer(MediaArtifact source, Map<String, Object> result) {
+        if (!(result.get("outputs") instanceof List<?> outputs) || outputs.size() != 1
+                || !(outputs.getFirst() instanceof Map<?, ?> pointer)
+                || !"source-grounded-cross-modal-result-with-provenance-and-uncertainty".equals(pointer.get("artifactType"))
+                || !(pointer.get("payload") instanceof Map<?, ?> payload)
+                || !"media.multimodal.result-content.cross-modal.v1".equals(payload.get("contentSchemaRef"))
+                || !"application/json".equals(payload.get("declaredMediaType"))
+                || !(payload.get("declaredByteLength") instanceof Number size) || size.longValue() <= 0
+                || !MediaArtifactVersionReference.from(source).canonicalRef().equals(payload.get("sourceRef"))
+                || !(payload.get("artifactId") instanceof String artifactId)
+                || !(payload.get("versionId") instanceof String versionId)
+                || artifactId.equals(source.artifactId())) {
+            throw new IllegalArgumentException("Cross-modal result requires an exact source-bound typed artifact");
+        }
+        var ref = new MediaArtifactVersionReference(artifactId, versionId).canonicalRef();
+        if (!List.of(ref).equals(result.get("outputVersionRefs"))) {
+            throw new IllegalArgumentException("Cross-modal output version does not match its typed artifact");
         }
     }
 

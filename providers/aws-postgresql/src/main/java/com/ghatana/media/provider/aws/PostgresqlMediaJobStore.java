@@ -7019,9 +7019,11 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     throw new MediaJobStoreConflictException(
                             "Media request disappeared while checking its multimodal operation snapshot");
                 }
-                String retained = result.getString(1);
-                String replayed = encodeMmSnapshot(requestedSnapshot);
-                if (!java.util.Objects.equals(retained, replayed)) {
+                MultimodalOperationSnapshot retained = decodeMmSnapshot(result.getString(1));
+                // The caller resolves current rights before replay. Keep the original decision
+                // evidence while comparing the immutable operation and source-clock binding.
+                boolean sameIntent = retained == null ? requestedSnapshot == null : retained.sameIntent(requestedSnapshot);
+                if (!sameIntent) {
                     throw new IllegalStateException(
                             "Media request ID was reused with a different multimodal operation spec");
                 }

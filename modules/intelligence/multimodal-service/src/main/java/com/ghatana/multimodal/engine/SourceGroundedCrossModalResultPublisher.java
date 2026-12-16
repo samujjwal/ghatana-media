@@ -187,8 +187,9 @@ public final class SourceGroundedCrossModalResultPublisher {
             // Claim keys are a set. The immutable spec digest separately preserves request order and duplicates.
             Set<String> dimensions = new LinkedHashSet<>();
             for (Object dimension : requested) dimensions.add((String) dimension);
-            if (owner.job(source.tenantId(), source.principalId(), attempt.jobId())
-                    .filter(job -> currentParent(job, attempt, source)).isEmpty()
+            var parent = owner.job(source.tenantId(), source.principalId(), attempt.jobId())
+                    .filter(job -> currentParent(job, attempt, source)).orElse(null);
+            if (parent == null
                     || owner.artifact(source.tenantId(), source.principalId(), source.artifactId())
                     .filter(source::equals).filter(a -> a.expiresAt().isAfter(Instant.now())).isEmpty()
                     || deadline.expired() || context.cancellation().cancelled()) return Optional.empty();
@@ -202,14 +203,17 @@ public final class SourceGroundedCrossModalResultPublisher {
             String sourceRef = MediaArtifactVersionReference.from(source).canonicalRef();
             if (!content.sourceRefs().contains(sourceRef)) return Optional.empty();
             var actor = resolved.actor();
-            if (!actor.tenantId().equals(source.tenantId()) || !actor.principalId().equals(source.principalId())) {
+            if (context.childDispatcher() == null
+                    || context.childDispatcher().authenticatedPrincipal().filter(actor::equals).isEmpty()
+                    || !actor.tenantId().equals(source.tenantId()) || !actor.principalId().equals(source.principalId())) {
                 return Optional.empty();
             }
             Runnable check = () -> {
                 if (deadline.expired() || context.cancellation().cancelled()
                         || !authority.current(context, attempt, actor, content)
                         || owner.job(actor.tenantId(), actor.principalId(), attempt.jobId())
-                        .filter(job -> currentParent(job, attempt, source)).isEmpty()
+                        .filter(job -> currentParent(job, attempt, source))
+                        .filter(job -> parent.requestFingerprint().equals(job.requestFingerprint())).isEmpty()
                         || owner.artifact(actor.tenantId(), actor.principalId(), source.artifactId())
                         .filter(source::equals).filter(a -> a.expiresAt().isAfter(Instant.now())).isEmpty()
                         || deadline.expired() || context.cancellation().cancelled()) {
@@ -220,7 +224,8 @@ public final class SourceGroundedCrossModalResultPublisher {
             var upload = new UploadRequest(actor.tenantId(), actor.principalId(), "cross-modal-result.json",
                     "application/json", bytes.length, digest, source.classification(), retention,
                     Map.of("purpose", "multimodal-result", "sourceRef", sourceRef,
-                            "requestFingerprint", attempt.requestFingerprint(), "parentJobId", attempt.jobId(),
+                            "requestFingerprint", parent.requestFingerprint(),
+                            "attemptRequestFingerprint", attempt.requestFingerprint(), "parentJobId", attempt.jobId(),
                             "requestedDimensions", dimensions.stream().sorted().toList(),
                             "specDigest", spec.specDigest(),
                             "contentSchemaRef", SourceGroundedCrossModalResultValidator.CONTENT_SCHEMA_REF));
@@ -268,7 +273,8 @@ public final class SourceGroundedCrossModalResultPublisher {
         return job.status() == JobStatus.RUNNING && job.jobType() == JobType.MULTIMODAL
                 && job.jobId().equals(attempt.jobId()) && job.requestId().equals(attempt.requestId())
                 && job.tenantId().equals(source.tenantId()) && job.principalId().equals(source.principalId())
-                && job.requestFingerprint().equals(attempt.requestFingerprint())
+                && MultimodalOperationSpec.LOCAL_DELEGATING_PROVIDER_ID.equals(job.providerId())
+                && job.requestFingerprint().matches("sha256:[0-9a-f]{64}")
                 && job.artifactId().equals(source.artifactId()) && job.expectedArtifactVersion().equals(source.version().value())
                 && OPERATION.equals(job.canonicalTargetOperationRef()) && Long.valueOf(1).equals(job.canonicalTargetOperationVersion());
     }
