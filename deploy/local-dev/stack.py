@@ -5186,6 +5186,7 @@ def parser() -> argparse.ArgumentParser:
     worker.add_argument("--image", required=True)
     sub.add_parser("prepare-a6-source", help="prepare the licensed nonhuman OCR source without issuing policy")
     sub.add_parser("prepare-j06-source", help="upload and verify the licensed source without issuing consent")
+    sub.add_parser("requalify-j06-source", help="requalify the existing exact licensed source with bounded retention")
     j06 = sub.add_parser("verify-j06-installed", help="verify grounded answers with a temporary isolated PKCE client")
     j06.add_argument("--owner-username", required=True)
     j06.add_argument("--source-id", required=True)
@@ -5369,13 +5370,14 @@ def main(argv: list[str] | None = None) -> int:
                 env["MEDIA_J06_GROUNDED_CLIENT"] = client
                 _run(["node", "apps/media-experience-explorer/test/dev-installed-grounded-answer.mjs"],
                      cwd=MEDIA_ROOT, env=env, timeout=1800, capture=False)
-        elif args.command in {"prepare-j06-source", "prepare-a6-source"}:
+        elif args.command in {"prepare-j06-source", "requalify-j06-source", "prepare-a6-source"}:
             env = os.environ.copy()
             _configure_render_tool_environment(env)
             a6 = args.command == "prepare-a6-source"
             _installed_owner_environment(state, env, "A6" if a6 else "J06", prepare=True)
             _run(["node", "apps/media-experience-explorer/test/dev-installed-grounded-answer.mjs",
-                  "--prepare-a6-source" if a6 else "--prepare-source"],
+                  "--prepare-a6-source" if a6 else "--requalify-source"
+                  if args.command == "requalify-j06-source" else "--prepare-source"],
                  cwd=MEDIA_ROOT, env=env, timeout=300, capture=False)
         elif args.command == "restart-j06-media":
             _restart_j06_media(state)

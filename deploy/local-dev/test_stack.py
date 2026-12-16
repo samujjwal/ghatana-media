@@ -24,6 +24,21 @@ SPEC.loader.exec_module(stack)
 
 
 class LocalStackTest(unittest.TestCase):
+    def test_grounded_source_requalification_uses_existing_owner_preflight(self):
+        for command, journey, mode in (
+                ("prepare-j06-source", "J06", "--prepare-source"),
+                ("requalify-j06-source", "J06", "--requalify-source"),
+                ("prepare-a6-source", "A6", "--prepare-a6-source")):
+            with self.subTest(command=command), \
+                    mock.patch.object(stack, "_configure_render_tool_environment"), \
+                    mock.patch.object(stack, "_installed_owner_environment") as owner, \
+                    mock.patch.object(stack, "_run") as run:
+                self.assertEqual(stack.main([command]), 0)
+                self.assertEqual(owner.call_args.args[2], journey)
+                self.assertEqual(owner.call_args.kwargs, {"prepare": True})
+                self.assertEqual(run.call_args.args[0], ["node",
+                    "apps/media-experience-explorer/test/dev-installed-grounded-answer.mjs", mode])
+
     def test_grounded_dev_client_is_target_bound_and_narrow(self):
         first = stack._grounded_dev_client("target-one")
         second = stack._grounded_dev_client("target-two")
