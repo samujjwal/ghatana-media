@@ -157,6 +157,7 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
             int dropped = 0;
             int frameIndex = 0;
             List<MediaDevGroundedAnswerRuntime.SceneTextFrame> sampledCrops = new ArrayList<>();
+            List<MediaDevGroundedEvidence.Item> derivedLines = new ArrayList<>();
             for (int frameNumber : chosen) {
                 long ptsTicks = ptsList[frameNumber];
                 long ptsUs = MediaDevGroundedClock.ticksToMicros(ptsTicks,
@@ -230,18 +231,26 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                             binding.frameHeight(), binding.frameSha256(), binding.cropSha256()));
                 MediaDevGroundedEvidence.Frame frame = new MediaDevGroundedEvidence.Frame(ptsTicks,
                         clock.video().timebase(), sourceFrame.frameWidth(), sourceFrame.frameHeight(), frameNumber);
+                List<MediaDevGroundedEvidence.Item> frameItems = new ArrayList<>();
                 for (var observation : recognized.observations()) {
                     if (items.size() >= MediaDevGroundedAnswerRuntime.MAX_SCENE_TEXT_ITEMS) {
                         dropped++;
                         continue;
                     }
                     var box = observation.frameBox();
-                    items.add(new MediaDevGroundedEvidence.Item("DI" + frameIndex + "." + items.size(),
+                    var item = new MediaDevGroundedEvidence.Item("DI" + frameIndex + "." + items.size(),
                             MediaDevGroundedEvidence.Kind.FRAME_TEXT, ptsUs, ptsUs, frame,
                             pixelBox(box, frame),
-                            observation.text(), "Document Intelligence/ghatana.paddleocr@0.1.0/PP-OCRv5-en"));
+                            observation.text(), "Document Intelligence/ghatana.paddleocr@0.1.0/PP-OCRv5-en");
+                    items.add(item);
+                    frameItems.add(item);
                 }
+                if (guided != null) derivedLines.addAll(MediaDevGroundedTextLines.derive(frameItems, frameIndex));
                 frameIndex++;
+            }
+            for (var line : derivedLines) {
+                if (items.size() >= MediaDevGroundedAnswerRuntime.MAX_SCENE_TEXT_ITEMS) break;
+                items.add(line);
             }
             return new MediaDevGroundedAnswerRuntime.ChildResult("DOCUMENT_INTELLIGENCE",
                     MediaDevGroundedAnswerRuntime.ChildStatus.COMPLETED, pin, items, model,
