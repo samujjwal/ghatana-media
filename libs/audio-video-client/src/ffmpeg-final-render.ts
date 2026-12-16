@@ -23,6 +23,8 @@ export interface FinalRenderSourceResolver {
   resolveSceneSource(run: SceneRun): string | Promise<string>;
   resolveNarrationSource(trackRef: string): string | Promise<string>;
   resolveCaptionText(captionRef: string): string | Promise<string>;
+  /** Resolve a currently admitted, exact-version opaque PNG closing slate. */
+  resolveCreditSource?(creditRef: string): string | Promise<string>;
 }
 
 export interface PinnedFfmpegRenderOptions {
@@ -202,7 +204,9 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
 
   public async muxAndVerify(request: FinalRenderRequest, signal?: AbortSignal): Promise<RenderedContainer> {
     if (signal?.aborted) throw codecAbortError();
-    if (!request.fileName.toLowerCase().endsWith(".mp4") || request.variableFrameRate || request.creditRefs.length > 0
+    if (!request.fileName.toLowerCase().endsWith(".mp4") || request.variableFrameRate
+      || !Array.isArray(request.creditRefs) || request.creditRefs.length > 1
+      || (request.creditRefs.length > 0 && typeof this.options.resolver.resolveCreditSource !== "function")
       || request.timeBase.numerator !== 1 || request.plan.sceneRuns.length < 1
       || request.plan.sceneRuns.length > MAX_INPUTS) throw new Error("unsupported local render profile");
     const expectedFrames = expectedFrameCount(request);
@@ -211,6 +215,18 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
     if (!Number.isSafeInteger(totalMillis)
       || BigInt(totalMillis) * BigInt(request.timeBase.denominator) !== BigInt(request.durationTicks) * 1000n) {
       throw new Error("render duration does not match the exact scene clock");
+    }
+    let creditStartFrame: number | null = null;
+    if (request.creditRefs.length) {
+      const ref = request.creditRefs[0];
+      const fiveSecondFrames = BigInt(request.frameRate.numerator) * 5n;
+      const rateDenominator = BigInt(request.frameRate.denominator);
+      if (typeof ref !== "string" || !ref.trim() || ref !== ref.trim() || ref.length > 384
+        || totalMillis < 5_000 || fiveSecondFrames % rateDenominator !== 0n
+        || fiveSecondFrames / rateDenominator > BigInt(expectedFrames)) {
+        throw new Error("credit slate must cover exactly the final five seconds");
+      }
+      creditStartFrame = expectedFrames - Number(fiveSecondFrames / rateDenominator);
     }
     if (!Array.isArray(request.captions) || request.captions.length > 256) throw new Error("caption count exceeds bound");
     const captionTimes = request.captions.map((caption) => {
@@ -238,6 +254,8 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
     const root = await realpath(this.sourceRoot);
     const scenePaths = await Promise.all(request.plan.sceneRuns.map((run) => this.resolveFile(root,
       this.options.resolver.resolveSceneSource(run), "video")));
+    const creditPath = request.creditRefs.length
+      ? await this.resolveFile(root, this.options.resolver.resolveCreditSource!(request.creditRefs[0]!), "credit") : null;
     const narrationRefs = [...new Set(request.plan.sceneRuns.flatMap((run) => run.narration.map((cue) => cue.trackRef)))];
     const narrationSources: { ref: string; sceneOffsetMillis: number; cueAtMillis: number; path: string }[] = [];
     let sceneOffsetMillis = 0;
@@ -248,11 +266,11 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
       }
       sceneOffsetMillis += run.durationMillis;
     }
-    if (scenePaths.length + narrationSources.length
+    if (scenePaths.length + narrationSources.length + (creditPath ? 1 : 0)
       + (Array.isArray(request.captions) && request.captions.length > 0 ? 1 : 0) > MAX_INPUTS) {
       throw new Error("render input count exceeds bound");
     }
-    const inputBytes = (await Promise.all([...scenePaths, ...narrationSources.map((source) => source.path)]
+    const inputBytes = (await Promise.all([...scenePaths, ...narrationSources.map((source) => source.path), ...(creditPath ? [creditPath] : [])]
       .map(async (path) => (await stat(path)).size))).reduce((sum, size) => sum + size, 0);
     if (!Number.isSafeInteger(inputBytes) || inputBytes > MAX_TOTAL_SOURCE_BYTES) {
       throw new Error("combined source inputs exceed the local render bound");
@@ -267,6 +285,25 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
     if (signal?.aborted) throw codecAbortError();
     const work = await mkdtemp(resolve(tmpdir(), "media-render-"));
     try {
+      let creditPixels: Buffer | null = null;
+      const creditSnapshot = resolve(work, "credit.png");
+      if (creditPath) {
+        const png = await readFile(creditPath);
+        if (png.length < 33 || !png.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+          || png.toString("ascii", 12, 16) !== "IHDR" || png.readUInt32BE(16) !== this.width
+          || png.readUInt32BE(20) !== this.height) throw new Error("credit slate must be a full-frame PNG");
+        await writeFile(creditSnapshot, png, { mode: 0o600 });
+        const decoded = await runBounded(ffmpeg, ["-hide_banner", "-loglevel", "error", "-nostdin", "-xerror",
+          "-i", creditSnapshot, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"],
+        this.timeoutMillis, this.width * this.height * 4 + 65_536, signal);
+        if (decoded.code !== 0 || decoded.stdout.length !== this.width * this.height * 4) {
+          throw new Error("credit slate is not decodable");
+        }
+        creditPixels = decoded.stdout;
+        for (let i = 3; i < creditPixels.length; i += 4) {
+          if (creditPixels[i] !== 255) throw new Error("credit slate must be fully opaque");
+        }
+      }
       const subtitlePath = resolve(work, "captions.srt");
       if (captions.length > 0) {
         const content = captions.map((caption, index) => [String(index + 1),
@@ -281,13 +318,19 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
       }
       for (const source of narrationSources) args.push("-protocol_whitelist", "file,pipe", "-format_whitelist", "wav,mp3,mov,aac", "-i", source.path);
       if (captions.length > 0) args.push("-protocol_whitelist", "file,pipe", "-format_whitelist", "srt", "-i", subtitlePath);
+      if (creditPath) args.push("-f", "image2", "-loop", "1", "-framerate", `${request.frameRate.numerator}/${request.frameRate.denominator}`,
+        "-i", creditSnapshot);
       const filters: string[] = [];
       const fps = `${request.frameRate.numerator}/${request.frameRate.denominator}`;
       request.plan.sceneRuns.forEach((run, index) => {
         const duration = run.durationMillis / 1000;
         filters.push(`[${index}:v:0]trim=duration=${duration},setpts=PTS-STARTPTS,fps=${fps},scale=${this.width}:${this.height}:force_original_aspect_ratio=decrease,pad=${this.width}:${this.height}:(ow-iw)/2:(oh-ih)/2,setsar=1[v${index}]`);
       });
-      filters.push(`${request.plan.sceneRuns.map((_, index) => `[v${index}]`).join("")}concat=n=${scenePaths.length}:v=1:a=0[vout]`);
+      filters.push(`${request.plan.sceneRuns.map((_, index) => `[v${index}]`).join("")}concat=n=${scenePaths.length}:v=1:a=0[basevideo]`);
+      if (creditPath && creditStartFrame !== null) {
+        const creditIndex = scenePaths.length + narrationSources.length + (captions.length > 0 ? 1 : 0);
+        filters.push(`[basevideo][${creditIndex}:v:0]overlay=0:0:shortest=1:enable='gte(n,${creditStartFrame})'[vout]`);
+      } else filters.push("[basevideo]null[vout]");
       const trackRefs: string[] = [];
       for (const ref of narrationRefs) {
         const trackIndex = trackRefs.length;
@@ -367,6 +410,38 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
       if (typeof container !== "string" || !container.split(",").includes("mp4")) {
         throw new Error("output is not an MP4 container");
       }
+      if (creditPixels && creditStartFrame !== null) {
+        // Compare independently decoded boundary frames to the exact slate. H.264
+        // and chroma subsampling are lossy, so compare RGB error rather than hashes.
+        const select = [...new Set([creditStartFrame, expectedFrames - 1])];
+        const expression = select.map((frame) => `eq(n\\,${frame})`).join("+");
+        const checked = await runBounded(ffmpeg, ["-hide_banner", "-loglevel", "error", "-nostdin", "-xerror",
+          "-i", outputPath, "-vf", `select='${expression}'`, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+        this.timeoutMillis, select.length * this.width * this.height * 3 + 65_536, signal);
+        const frameBytes = this.width * this.height * 3;
+        if (checked.code !== 0 || checked.stdout.length !== frameBytes * select.length) {
+          throw new Error("rendered credit slate frames could not be decoded");
+        }
+        for (let frame = 0; frame < select.length; frame++) {
+          // Check small regions so a missing text area cannot be hidden by a
+          // large, matching background in a whole-frame average.
+          for (let top = 0; top < this.height; top += 16) {
+            for (let left = 0; left < this.width; left += 16) {
+              let error = 0, channels = 0;
+              for (let y = top; y < Math.min(top + 16, this.height); y++) {
+                for (let x = left; x < Math.min(left + 16, this.width); x++) {
+                  const pixel = y * this.width + x;
+                  for (let channel = 0; channel < 3; channel++) {
+                    error += Math.abs(checked.stdout[frame * frameBytes + pixel * 3 + channel]! - creditPixels[pixel * 4 + channel]!);
+                    channels++;
+                  }
+                }
+              }
+              if (error / channels > 25) throw new Error("rendered credit slate differs from the resolved source");
+            }
+          }
+        }
+      }
       return {
         bytes: new Uint8Array(bytes), contentType: "video/mp4",
         probe: {
@@ -380,7 +455,7 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
           narrationTrackRefs: observedRefs,
           captionTrackCount: subtitleStreams.length,
           captionTimings,
-          creditRefsIncluded: [],
+          creditRefsIncluded: creditPixels ? [...request.creditRefs] : [],
         },
       };
     } finally {
@@ -430,7 +505,7 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
     }));
   }
 
-  private async resolveFile(root: string, pathValue: string | Promise<string>, kind: "video" | "audio"): Promise<string> {
+  private async resolveFile(root: string, pathValue: string | Promise<string>, kind: "video" | "audio" | "credit"): Promise<string> {
     const inputPath = await pathValue;
     if (typeof inputPath !== "string" || !isAbsolute(inputPath)) throw new Error("source resolver must return an absolute path");
     const path = await realpath(inputPath);
@@ -442,7 +517,7 @@ export class PinnedFfmpegFinalRenderMuxer implements FinalRenderMuxAndProbePort 
     if (!info.isFile() || info.size < 1 || info.size > MAX_RENDER_OUTPUT) throw new Error("resolved source is not a bounded file");
     const extension = basename(path).toLowerCase().slice(basename(path).lastIndexOf("."));
     const allowed = kind === "video" ? new Set([".mp4", ".mov", ".m4v", ".mkv", ".webm"])
-      : new Set([".wav", ".mp3", ".m4a", ".aac"]);
+      : kind === "credit" ? new Set([".png"]) : new Set([".wav", ".mp3", ".m4a", ".aac"]);
     if (!allowed.has(extension)) throw new Error("resolved source format is outside the local profile");
     return path;
   }

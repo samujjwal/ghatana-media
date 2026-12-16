@@ -27,6 +27,62 @@ async function run(exe: string, args: string[]): Promise<void> {
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
 describe("PinnedFfmpegFinalRenderMuxer", () => {
+  it("muxes and independently verifies an opaque closing credit with narration and captions", async () => {
+    const root = await mkdtemp(join(tmpdir(), "media-render-credit-slate-"));
+    try {
+      const scene = join(root, "scene.webm");
+      const narration = join(root, "narration.wav");
+      const credit = join(root, "credit.png");
+      await run(ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+        "color=c=blue:s=160x120:r=10:d=6", "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", scene]);
+      await run(ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+        "sine=frequency=440:sample_rate=16000:duration=1", "-c:a", "pcm_s16le", narration]);
+      await run(ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+        "color=c=red:s=160x120", "-frames:v", "1", "-threads", "1", credit]);
+      const plan = orchestrateScenario({ scenarioId: "credit-slate", revision: "v1", actors: [], scenes: [{
+        sceneId: "scene", sourceRef: { kind: "MEDIA_FILE", sourceIdentity: "fixture/scene",
+          purposeRef: "purpose/local-codec-fixture", exactRightsScope: "rights/synthetic-fixture/v1",
+          sourceVersionRef: "scene@v1", secretsRef: "secrets/none", frameClockRef: "clock/10fps" },
+        actorRefs: [], narration: [{ atMillis: 0, trackRef: "narration/sine@v1" }],
+        captionRefs: ["captions/synthetic@v1"], durationMillis: 6000,
+      }] });
+      const request: FinalRenderRequest = {
+        renderId: "render/credit-slate/v1", plan, frameRate: { numerator: 10, denominator: 1 },
+        variableFrameRate: false, timeBase: { numerator: 1, denominator: 90_000 }, durationTicks: 540_000,
+        captions: [{ captionRef: "captions/synthetic@v1", startTicks: 0, endTicks: 45_000 }],
+        creditRefs: ["credits/synthetic@v1"], fileName: "credits.mp4", retention: "P1D", classification: "INTERNAL",
+      };
+      const options = { ffmpegPath, ffmpegSha256, ffprobePath, ffprobeSha256, expectedVersion,
+        sourceRoot: root, width: 160, height: 120, developmentLicenseProfileRef,
+        resolver: { resolveSceneSource: () => scene, resolveNarrationSource: () => narration,
+          resolveCaptionText: () => "Synthetic narration", resolveCreditSource: () => credit } };
+      const output = await new PinnedFfmpegFinalRenderMuxer(options).muxAndVerify(request);
+      expect(output.probe).toMatchObject({ decodedFrameCount: 60, narrationTrackRefs: ["narration/sine@v1"],
+        captionTimings: request.captions, creditRefsIncluded: request.creditRefs });
+      const rendered = join(root, "rendered.mp4");
+      await writeFile(rendered, output.bytes);
+      const pixelAt = async (frame: number) => {
+        const path = join(root, `frame-${frame}.rgb`);
+        await run(ffmpegPath, ["-hide_banner", "-loglevel", "error", "-i", rendered,
+          "-vf", `select=eq(n\\,${frame}),scale=1:1`, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", path]);
+        return readFile(path);
+      };
+      const before = await pixelAt(9), firstCredit = await pixelAt(10);
+      expect(before[2]! - before[0]!).toBeGreaterThan(100);
+      expect(firstCredit[0]! - firstCredit[2]!).toBeGreaterThan(100);
+      await expect(new PinnedFfmpegFinalRenderMuxer({ ...options, width: 162 }).muxAndVerify(request))
+        .rejects.toThrow("credit slate must be a full-frame PNG");
+      const transparent = join(root, "transparent.png");
+      await run(ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+        "color=c=red:s=160x120,format=rgba,colorchannelmixer=aa=0.5", "-frames:v", "1", "-threads", "1", transparent]);
+      await expect(new PinnedFfmpegFinalRenderMuxer({ ...options, resolver: { ...options.resolver,
+        resolveCreditSource: () => transparent } }).muxAndVerify(request))
+        .rejects.toThrow("credit slate must be fully opaque");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it("refuses opaque closing credit refs before starting the local codec", async () => {
     const root = await mkdtemp(join(tmpdir(), "media-render-credit-boundary-"));
     try {
