@@ -2,6 +2,7 @@ import React from "react";
 import type { MediaCanonicalClient, CanonicalFinalRenderJobReadback } from "@audio-video/client/canonical-operations";
 import { readFinalRenderJobOutcome, type FinalRenderJobAdmissionReceipt, type PreparedJ18FinalRenderJob } from "@audio-video/client/recorder-orchestrator";
 import type { DevProject, DevProjectRevision } from "@audio-video/client/dev-project-timeline";
+import { DevReviewSection, type DevReviewPort } from "@audio-video/ui/screens";
 import { J22DeliveryReadback, type DeliveryRead } from "./j22-delivery-readback";
 
 const PURPOSE = "studio:j18:final-render:v1";
@@ -20,11 +21,15 @@ export interface J18FinalRenderPanelProps {
   /** Open the existing caller-scoped job status workspace for an acknowledged job. */
   readonly onInspectJob?: (jobId: string) => void;
   readonly deliveryRead?: DeliveryRead;
+  /** Existing DEV_ONLY review authority for the authenticated Studio caller. */
+  readonly reviewPort?: DevReviewPort;
 }
+
+const newReviewRequestId = (): string => `studio-review:${crypto.randomUUID()}`;
 
 type Binding = ReturnType<typeof bindingFor>;
 function bindingFor(p: J18FinalRenderPanelProps) {
-  return { client: p.client, token: p.accessToken, tokenProvider: p.getAccessToken, tenant: p.tenantId,
+  return { client: p.client, reviewPort: p.reviewPort, token: p.accessToken, tokenProvider: p.getAccessToken, tenant: p.tenantId,
     principal: p.principalId, projectTenant: p.project.tenantId, project: p.project.projectId,
     workspace: p.project.workspaceId, owner: p.project.ownerPrincipalId, head: p.project.headRevisionId,
     revisionTenant: p.revision.tenantId, revisionProject: p.revision.projectId, revision: p.revision.revisionId };
@@ -86,7 +91,7 @@ export function J18FinalRenderPanel(props: J18FinalRenderPanelProps): React.Reac
     active.current?.abort(); active.current = null; busy.current = false;
     setEntry(null);
     return () => { epoch.current += 1; active.current?.abort(); active.current = null; busy.current = false; };
-  }, [props.client, props.accessToken, props.getAccessToken, props.tenantId, props.principalId,
+  }, [props.client, props.reviewPort, props.accessToken, props.getAccessToken, props.tenantId, props.principalId,
     props.project.tenantId, props.project.projectId, props.project.workspaceId, props.project.ownerPrincipalId,
     props.project.headRevisionId, props.revision.tenantId, props.revision.projectId, props.revision.revisionId]);
 
@@ -157,7 +162,11 @@ export function J18FinalRenderPanel(props: J18FinalRenderPanelProps): React.Reac
       const result = observed.outcome === "OBSERVED" ? observed.j18MultitrackRenderResult : undefined;
       if (observed.outcome === "OBSERVED" && observed.readObservation.effectFinality === "PUBLISHED"
         && (!result || result.projectRevisionRef.tenantId !== binding.tenant || result.projectRevisionRef.projectId !== binding.project
-          || result.projectRevisionRef.revisionId !== binding.revision)) throw new Error("Published result scope mismatch");
+          || result.projectRevisionRef.revisionId !== binding.revision
+          || result.artifactVersionRef.tenantId !== binding.tenant || !ID.test(result.artifactVersionRef.artifactId)
+          || !ID.test(result.artifactVersionRef.versionId) || /^(?:sha256:)?[a-f0-9]{64}$/u.test(result.artifactVersionRef.versionId))) {
+        throw new Error("Published result scope mismatch");
+      }
       update({ kind: "ack", admission, readback: observed });
     } catch { if (task.isCurrent()) update({ kind: "ack", admission, readFailed: true }); }
     finally { task.finish(); }
@@ -206,6 +215,21 @@ export function J18FinalRenderPanel(props: J18FinalRenderPanelProps): React.Reac
         && <J22DeliveryReadback read={props.deliveryRead}
           artifactId={state.readback.j18MultitrackRenderResult.artifactVersionRef.artifactId}
           versionId={state.readback.j18MultitrackRenderResult.artifactVersionRef.versionId} />}
+      {valid && props.reviewPort?.principalId === binding.principal && state.readback?.outcome === "OBSERVED"
+        && state.readback.readObservation.effectFinality === "PUBLISHED" && state.readback.j18MultitrackRenderResult && (() => {
+          const { artifactId, versionId } = state.readback.j18MultitrackRenderResult.artifactVersionRef;
+          const reference = `artifact_version:${artifactId}@${versionId}`;
+          return <section aria-label="J18 published artifact review">
+            <p>Review the exact published artifact version. DEV_ONLY decisions do not establish human approval or delivery.</p>
+            <DevReviewSection key={reference} outputs={props.reviewPort!} locked={false} newRequestId={newReviewRequestId}
+              projectId={binding.project} headKey={binding.revision} idPrefix="studio-j18-review" requiredSubjectReference={reference}
+              subjectChoices={[{ id: "render", subject: { kind: "ARTIFACT_VERSION", artifactId, artifactVersionId: versionId },
+                wantedReference: reference, label: <>Published artifact <code>{versionId}</code></> }]} />
+          </section>;
+        })()}
+      {state.readback?.outcome === "OBSERVED" && state.readback.readObservation.effectFinality === "PUBLISHED"
+        && state.readback.j18MultitrackRenderResult && (!props.reviewPort || props.reviewPort.principalId !== binding.principal)
+        && <p role="status">Review is unavailable for this caller. Connect the current Studio review authority to open a case.</p>}
     </div>}
   </section>;
 }

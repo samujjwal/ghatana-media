@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import React from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaCanonicalClient, CanonicalFinalRenderJobReadback } from "@audio-video/client/canonical-operations";
 import type { PreparedJ18FinalRenderJob, FinalRenderJobAdmissionReceipt } from "@audio-video/client/recorder-orchestrator";
 import type { DevProject, DevProjectRevision } from "@audio-video/client/dev-project-timeline";
+import type { DevReviewPort } from "@audio-video/ui/screens";
 import { J18FinalRenderPanel } from "../src/j18-final-render-panel";
 import { isAllowedMediaStudioRequest } from "../src/route-policy";
 
@@ -50,6 +51,39 @@ function confirm() {
 afterEach(() => { cleanup(); sessionStorage.clear(); });
 
 describe("J18 final render submission", () => {
+  it("opens review only for the exact published artifact and rejects unrelated case readback", async () => {
+    const h = setup();
+    const subject = { kind: "ARTIFACT_VERSION", artifactId: "output-a", artifactVersionId: "version-a" };
+    const body = { scope: "DEV_ONLY", reviewCaseId: "case-a", caseRevision: 0, currentness: "CURRENT",
+      subject: { ...subject, reference: "artifact_version:output-a@version-a" }, records: [], assignments: [],
+      reviewState: { status: "NO_DECISION", establishesApproval: false, humanReviewApproval: false } };
+    const openReview = vi.fn(async () => ({ status: 201, body }));
+    const getReview = vi.fn(async () => ({ status: 200, body: { ...body, reviewCaseId: "other-case",
+      subject: { ...subject, reference: "artifact_version:other@version-a" } } }));
+    const reviewPort = { principalId: "principal-a", openReview, getReview } as unknown as DevReviewPort;
+    h.read.mockResolvedValue({ outcome: "OBSERVED", job: { status: "COMPLETED" },
+      readObservation: { effectFinality: "PUBLISHED" }, j18MultitrackRenderResult: {
+        sourceSnapshotDigest: snapshot, renderProfileRef: "profile-a", renderProfileVersionRef: { profileVersionRef: "profile-version-a" },
+        projectRevisionRef: { tenantId: "tenant-a", projectId: "project-a", revisionId: "revision-1" },
+        artifactVersionRef: { tenantId: "tenant-a", artifactId: "output-a", versionId: "version-a" },
+      } } as unknown as CanonicalFinalRenderJobReadback);
+    render(<J18FinalRenderPanel {...props} client={h.client} reviewPort={reviewPort} />);
+    expect(screen.queryByRole("region", { name: "J18 published artifact review" })).toBeNull();
+    await ready(); confirm();
+    await screen.findByText(/Acknowledgement does not establish publication/u);
+    fireEvent.click(screen.getByRole("button", { name: "Read render outcome" }));
+    const section = within(await screen.findByRole("region", { name: "J18 published artifact review" }));
+    expect(openReview).not.toHaveBeenCalled();
+    fireEvent.click(section.getByRole("button", { name: "Open review case" }));
+    await section.findByText(/Opened DEV_ONLY review case case-a/u);
+    expect(openReview).toHaveBeenCalledExactlyOnceWith(subject);
+    fireEvent.change(section.getByLabelText("Known review case ID"), { target: { value: "other-case" } });
+    fireEvent.click(section.getByRole("button", { name: "Reopen known review case" }));
+    expect((await section.findByRole("alert")).textContent).toContain("INVALID_RESPONSE");
+    expect(section.queryByText(/Review case other-case/u)).toBeNull();
+    expect(section.queryByRole("heading", { name: /Review case case-a/u })).toBeNull();
+  });
+
   it("hands only an acknowledged job to the existing status workspace on explicit navigation", async () => {
     const h = setup();
     const inspect = vi.fn();
@@ -88,7 +122,7 @@ describe("J18 final render submission", () => {
     h.read.mockResolvedValue({ outcome: "OBSERVED", job: { status: "COMPLETED" }, readObservation: { effectFinality: "PUBLISHED" },
       j18MultitrackRenderResult: { sourceSnapshotDigest: snapshot, renderProfileRef: "profile-a",
         renderProfileVersionRef: { profileVersionRef: "profile-version-a" }, projectRevisionRef: { tenantId: "tenant-a", projectId: "project-a", revisionId: "revision-1" },
-        artifactVersionRef: { artifactId: "output-a", versionId: "version-a" } } } as unknown as CanonicalFinalRenderJobReadback);
+        artifactVersionRef: { tenantId: "tenant-a", artifactId: "output-a", versionId: "version-a" } } } as unknown as CanonicalFinalRenderJobReadback);
     fireEvent.click(screen.getByRole("button", { name: "Read render outcome" }));
     await screen.findByText("Published: output-a / version-a");
     expect(screen.getByRole("region", { name: "J22 delivery readback" }).textContent).toContain("output-a / version-a");
@@ -156,7 +190,7 @@ describe("J18 final render submission", () => {
     h.read.mockResolvedValue({ outcome: "OBSERVED", job: { status: "COMPLETED" }, readObservation: { effectFinality: "PUBLISHED" },
       j18MultitrackRenderResult: { sourceSnapshotDigest: snapshot, renderProfileRef: "profile-a",
         renderProfileVersionRef: { profileVersionRef: "profile-version-a" }, projectRevisionRef: { tenantId: "tenant-a", projectId: "other", revisionId: "revision-1" },
-        artifactVersionRef: { artifactId: "wrong-output", versionId: "version-a" } } } as unknown as CanonicalFinalRenderJobReadback);
+        artifactVersionRef: { tenantId: "tenant-a", artifactId: "wrong-output", versionId: "version-a" } } } as unknown as CanonicalFinalRenderJobReadback);
     render(<J18FinalRenderPanel {...props} client={h.client} />);
     await ready(); confirm();
     await screen.findByText(/Acknowledgement does not establish publication/u);

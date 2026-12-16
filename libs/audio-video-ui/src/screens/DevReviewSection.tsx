@@ -25,6 +25,10 @@ export interface DevReviewSectionProps {
   readonly headKey: string | null;
   /** Exact versions the owner may open a case on. Empty for the standalone assigned-reviewer view. */
   readonly subjectChoices: readonly DevReviewSubjectChoice[];
+  /** Scope DOM IDs when this section appears alongside another review workspace. */
+  readonly idPrefix?: string;
+  /** Restrict reopened cases to the exact subject displayed by an enclosing workspace. */
+  readonly requiredSubjectReference?: string;
   readonly onBusyChange?: (busy: boolean) => void;
 }
 
@@ -47,7 +51,8 @@ const asHost = (error: unknown): DevOutputsHostError => error instanceof DevOutp
   : new DevOutputsHostError("INVALID_RESPONSE", 200, error instanceof Error ? error.message : "Invalid response.");
 
 /** DEV_ONLY review: open or reopen a case, owner-assigned reviewers, comments and scoped decisions. Nothing here is approval. */
-export function DevReviewSection({ outputs, locked, newRequestId, projectId, headKey, subjectChoices, onBusyChange }: DevReviewSectionProps): React.ReactElement {
+export function DevReviewSection({ outputs, locked, newRequestId, projectId, headKey, subjectChoices, idPrefix, requiredSubjectReference, onBusyChange }: DevReviewSectionProps): React.ReactElement {
+  const elementId = (name: string): string => idPrefix ? `${idPrefix}-${name}` : name;
   const principalId = outputs.principalId;
   const [knownReviewId, setKnownReviewId] = React.useState("");
   const [subjectChoice, setSubjectChoice] = React.useState<"revision" | "render">("revision");
@@ -102,6 +107,9 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
     if (response.status !== 200) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Unexpected status.");
     const view = parseReviewView(response.body);
     if (view.reviewCaseId !== caseId) throw new DevOutputsHostError("INVALID_RESPONSE", 200, "Review case identity mismatch.");
+    if (requiredSubjectReference && view.subjectReference !== requiredSubjectReference) {
+      throw new DevOutputsHostError("INVALID_RESPONSE", 200, "Review case belongs to a different exact version.");
+    }
     if (review?.reviewCaseId === caseId && (view.subjectKind !== review.subjectKind
       || view.subjectReference !== review.subjectReference || view.caseRevision < review.caseRevision)) {
       throw new DevOutputsHostError("INVALID_RESPONSE", 200, "Review subject changed or case revision regressed.");
@@ -174,7 +182,7 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
     if (busy || !OPAQUE_ID.test(caseId)) return;
     const requestedTargetBindingKey = targetBindingKey;
     const requestedTargetReference = targetReference;
-    setPending("refresh-review"); setReviewOutcome(null);
+    setPending("refresh-review"); setReviewOutcome(null); setReview(null); resetAttempts();
     setReviewMessage(`Reopening known review case ${caseId}…`);
     try {
       const view = await readCase(caseId);
@@ -396,29 +404,29 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
   const toggleScope = (value: DevReviewScope, on: boolean): void =>
     setAssignScopes((current) => on ? [...new Set([...current, value])] : current.filter((entry) => entry !== value));
 
-  return <section aria-labelledby="review-title">
-    <h4 id="review-title">DEV_ONLY review</h4>
+  return <section aria-labelledby={elementId("review-title")}>
+    <h4 id={elementId("review-title")}>DEV_ONLY review</h4>
     <aside role="note" aria-label="Review approval disclaimer" data-approval="false">
       <strong>A DEV_ONLY ACCEPT is not human approval.</strong> A DEV_ONLY decision is recorded either by the synthetic local owner or by a reviewer the owner assigned for this case. The DEV_ONLY signed identity is not a trusted human identity, so every review record carries establishesApproval=false and humanReviewApproval=false and authorizes no delivery or publication. DEV_ASSIGNED_REVIEWER_ACCEPT is DEV-only evidence.
     </aside>
-    {subjectChoices.length > 0 && <form id="review-open-form" onSubmit={(event) => { event.preventDefault(); void openReview(); }}>
-      <fieldset aria-labelledby="review-subject-legend">
-        <legend id="review-subject-legend">Exact version to review</legend>
+    {subjectChoices.length > 0 && <form id={elementId("review-open-form")} onSubmit={(event) => { event.preventDefault(); void openReview(); }}>
+      <fieldset aria-labelledby={elementId("review-subject-legend")}>
+        <legend id={elementId("review-subject-legend")}>Exact version to review</legend>
         {subjectChoices.map((entry) => <label key={entry.id}><input type="radio" name="review-subject" value={entry.id} checked={choice?.id === entry.id}
           onChange={() => setSubjectChoice(entry.id)} disabled={locked || busy || entry.disabled === true} />{entry.label}</label>)}
       </fieldset>
       <button type="submit" disabled={locked || busy || target === null}>Open review case</button>
     </form>}
-    <p id="review-status" role="status" aria-live="polite" aria-atomic="true" aria-busy={busy}
+    <p id={elementId("review-status")} role="status" aria-live="polite" aria-atomic="true" aria-busy={busy}
       data-state={reviewOutcome ? reviewOutcome.tone : review ? review.currentness : "idle"}>{reviewMessage}</p>
     {reviewOutcome && <p role="alert" data-outcome={reviewOutcome.tone}><strong>{reviewOutcome.tone === "unknown" ? "Outcome unknown" : reviewOutcome.tone === "denied" ? "Denied" : reviewOutcome.tone === "unavailable" ? "Unavailable" : "Not recorded"} · <code>{reviewOutcome.code}</code></strong></p>}
-    <form id="review-known-form" onSubmit={(event) => { event.preventDefault(); void reopenKnownReview(); }}>
-      <label htmlFor="known-review-id">Known review case ID</label>
-      <input id="known-review-id" value={knownReviewId} onChange={(event) => setKnownReviewId(event.currentTarget.value)} disabled={busy} autoComplete="off" spellCheck={false} />
+    <form id={elementId("review-known-form")} onSubmit={(event) => { event.preventDefault(); void reopenKnownReview(); }}>
+      <label htmlFor={elementId("known-review-id")}>Known review case ID</label>
+      <input id={elementId("known-review-id")} value={knownReviewId} onChange={(event) => setKnownReviewId(event.currentTarget.value)} disabled={busy} autoComplete="off" spellCheck={false} />
       <button type="submit" disabled={busy || !OPAQUE_ID.test(knownReviewId.trim())}>Reopen known review case</button>
     </form>
-    {review && <article aria-labelledby="review-case-title" data-review-case={review.reviewCaseId}>
-      <h5 id="review-case-title">Review case <code>{review.reviewCaseId}</code></h5>
+    {review && <article aria-labelledby={elementId("review-case-title")} data-review-case={review.reviewCaseId}>
+      <h5 id={elementId("review-case-title")}>Review case <code>{review.reviewCaseId}</code></h5>
       <dl>
         <div><dt>Exact subject</dt><dd><code>{review.subjectReference}</code></dd></div>
         <div><dt>Currentness</dt><dd data-currentness={review.currentness}>{review.currentness === "CURRENT" ? "CURRENT · subject is still the exact reviewed version"
@@ -431,9 +439,9 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
         <div><dt>This page's identity</dt><dd data-identity={principalId ?? "unknown"}><code>{principalId ?? "unknown"}</code></dd></div>
       </dl>
       {review.note && <p>{review.note}</p>}
-      <h6 id="review-assignments-title">Reviewer assignments</h6>
+      <h6 id={elementId("review-assignments-title")}>Reviewer assignments</h6>
       {review.assignments.length === 0 ? <p>No reviewer is assigned. Only an assigned reviewer can record a decision.</p>
-        : <ul aria-labelledby="review-assignments-title">{review.assignments.map((assignment) => <li key={assignment.assignmentId} data-assignment-status={assignment.status}>
+        : <ul aria-labelledby={elementId("review-assignments-title")}>{review.assignments.map((assignment) => <li key={assignment.assignmentId} data-assignment-status={assignment.status}>
           <code>{assignment.reviewerPrincipalId}</code> · {assignment.scopes.join(", ")} · {assignment.status} · expires {assignment.expiresAt} · v{assignment.assignmentVersion}
           {canManage && assignment.status === "ACTIVE" && <> <button type="button" onClick={() => void revoke(assignment)} disabled={busy || locked}
             aria-label={`Revoke ${assignment.reviewerPrincipalId} assignment`}>Revoke</button></>}
@@ -444,44 +452,44 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
         {record.kind === "COMMENT" ? ` · ${record.text ?? ""}` : record.reason ? ` · ${record.reason}` : ""}
       </li>)}</ol>}
       <button type="button" onClick={() => void refreshReview()} disabled={busy}>Re-read review case</button>
-      <form id="review-comment-form" onSubmit={(event) => void submitComment(event)}>
-        <label htmlFor="review-comment-text">Comment</label>
-        <textarea id="review-comment-text" value={commentText} onChange={(event) => setCommentText(event.currentTarget.value)} disabled={busy} required />
-        <label htmlFor="review-comment-disposition">Disposition</label>
-        <select id="review-comment-disposition" value={disposition} onChange={(event) => setDisposition(event.currentTarget.value as DevCommentDisposition)} disabled={busy}>
+      <form id={elementId("review-comment-form")} onSubmit={(event) => void submitComment(event)}>
+        <label htmlFor={elementId("review-comment-text")}>Comment</label>
+        <textarea id={elementId("review-comment-text")} value={commentText} onChange={(event) => setCommentText(event.currentTarget.value)} disabled={busy} required />
+        <label htmlFor={elementId("review-comment-disposition")}>Disposition</label>
+        <select id={elementId("review-comment-disposition")} value={disposition} onChange={(event) => setDisposition(event.currentTarget.value as DevCommentDisposition)} disabled={busy}>
           {DISPOSITIONS.map((value) => <option key={value} value={value}>{value}</option>)}
         </select>
         <button type="submit" disabled={busy || commentText.trim() === ""}>Add comment</button>
       </form>
-      {canManage && <form id="review-assign-form" onSubmit={(event) => void submitAssign(event)}>
-        <fieldset aria-labelledby="review-assign-legend">
-          <legend id="review-assign-legend">Assign a DEV_ONLY reviewer (owner only)</legend>
-          <label htmlFor="review-assign-principal">Reviewer principal ID</label>
-          <input id="review-assign-principal" value={reviewerId} onChange={(event) => setReviewerId(event.currentTarget.value)} disabled={busy || locked} autoComplete="off" spellCheck={false} />
+      {canManage && <form id={elementId("review-assign-form")} onSubmit={(event) => void submitAssign(event)}>
+        <fieldset aria-labelledby={elementId("review-assign-legend")}>
+          <legend id={elementId("review-assign-legend")}>Assign a DEV_ONLY reviewer (owner only)</legend>
+          <label htmlFor={elementId("review-assign-principal")}>Reviewer principal ID</label>
+          <input id={elementId("review-assign-principal")} value={reviewerId} onChange={(event) => setReviewerId(event.currentTarget.value)} disabled={busy || locked} autoComplete="off" spellCheck={false} />
           <fieldset aria-label="Reviewer scopes">
             {DEV_REVIEW_SCOPES.map((value) => <label key={value}><input type="checkbox" value={value} checked={assignScopes.includes(value)}
               onChange={(event) => toggleScope(value, event.currentTarget.checked)} disabled={busy || locked} /> {value}</label>)}
           </fieldset>
-          <label htmlFor="review-assign-days">Expires in days (1 to 30)</label>
-          <input id="review-assign-days" inputMode="numeric" value={expiryDays} onChange={(event) => setExpiryDays(event.currentTarget.value)} disabled={busy || locked} />
+          <label htmlFor={elementId("review-assign-days")}>Expires in days (1 to 30)</label>
+          <input id={elementId("review-assign-days")} inputMode="numeric" value={expiryDays} onChange={(event) => setExpiryDays(event.currentTarget.value)} disabled={busy || locked} />
           {!daysOk && <p role="note">Expiry must be a whole number of days from 1 to 30.</p>}
           <p role="note">The owner cannot assign themselves and cannot decide on this case. The assigned principal connects with their own DEV_ONLY token and opens this case by its ID.</p>
           <button type="submit" disabled={assignDisabled}>Assign reviewer</button>
         </fieldset>
       </form>}
-      <form id="review-decision-form" onSubmit={(event) => void submitDecision(event)}>
-        <label htmlFor="review-decision">Decision</label>
-        <select id="review-decision" value={decision} onChange={(event) => { setDecision(event.currentTarget.value as DevReviewDecision); setConfirmed(false); }} disabled={busy || decisionsOff}>
+      <form id={elementId("review-decision-form")} onSubmit={(event) => void submitDecision(event)}>
+        <label htmlFor={elementId("review-decision")}>Decision</label>
+        <select id={elementId("review-decision")} value={decision} onChange={(event) => { setDecision(event.currentTarget.value as DevReviewDecision); setConfirmed(false); }} disabled={busy || decisionsOff}>
           {DECISIONS.map((value) => <option key={value} value={value}>{value}</option>)}
         </select>
-        <label htmlFor="review-scope">Scope</label>
-        <select id="review-scope" value={effectiveScope} onChange={(event) => { setScope(event.currentTarget.value as DevReviewScope | ""); setConfirmed(false); }} disabled={busy || decisionsOff} required>
+        <label htmlFor={elementId("review-scope")}>Scope</label>
+        <select id={elementId("review-scope")} value={effectiveScope} onChange={(event) => { setScope(event.currentTarget.value as DevReviewScope | ""); setConfirmed(false); }} disabled={busy || decisionsOff} required>
           <option value="">Choose an assigned scope</option>
           {allowedScopes.map((value) => <option key={value} value={value}>{value}</option>)}
         </select>
-        <label htmlFor="review-reason">Reason</label>
-        <input id="review-reason" value={reason} onChange={(event) => setReason(event.currentTarget.value)} disabled={busy || decisionsOff} required />
-        <label htmlFor="review-confirm"><input id="review-confirm" type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.currentTarget.checked)} disabled={busy || decisionsOff} />
+        <label htmlFor={elementId("review-reason")}>Reason</label>
+        <input id={elementId("review-reason")} value={reason} onChange={(event) => setReason(event.currentTarget.value)} disabled={busy || decisionsOff} required />
+        <label htmlFor={elementId("review-confirm")}><input id={elementId("review-confirm")} type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.currentTarget.checked)} disabled={busy || decisionsOff} />
           I confirm this records a DEV_ONLY {decision} decision on this exact version only. It is not human approval.</label>
         {gate && !gate.allowed && <p role="note" data-decision-gate={gate.reason}>{gate.text}</p>}
         {stale && <p role="note">Decisions are disabled because this case is STALE. Open a review case on the new exact version.</p>}

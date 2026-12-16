@@ -213,7 +213,7 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
           project={project} revision={revision} />}
         {canonicalClient && <J18FinalRenderPanel client={canonicalClient} accessToken={accessToken}
           getAccessToken={getAccessToken} tenantId={tenantId} principalId={principalId}
-          project={project} revision={revision} onInspectJob={onInspectJob} deliveryRead={deliveryRead} />}
+          project={project} revision={revision} onInspectJob={onInspectJob} deliveryRead={deliveryRead} reviewPort={outputs} />}
         <DevProjectTimelineWorkspaceScreen key={timelineHeadRefreshVersion} client={client} outputs={outputs} project={project} revision={revision}
           onRevisionObserved={onRevisionObserved} scopeNotice={STUDIO_TIMELINE_SCOPE_NOTICE} />
         </>}
