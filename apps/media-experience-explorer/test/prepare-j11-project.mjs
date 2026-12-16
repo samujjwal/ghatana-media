@@ -56,7 +56,16 @@ try {
   assert.equal(graph.tracks[0].trackId, 'video'); assert.equal(graph.tracks[0].kind, 'VIDEO');
   for (const clip of graph.clips) {
     assert.equal(clip.trackId, 'video');
-    assert.deepEqual(clip.source, { artifactId: source, artifactVersionId: version });
+    if (clip.source.artifactId === source && clip.source.artifactVersionId === version) continue;
+    // An applied edit must be the exact derivative of this source-bound J11 lineage.
+    const key = createHash('sha256').update(source + ':' + version + ':' + digest).digest('hex');
+    const lineage = await call('/dev/v1/region-edits/lineages/j11-' + key.slice(0, 40));
+    assert.equal(lineage.versions[0].artifact.artifactId, source);
+    assert.equal(lineage.versions[0].artifact.artifactVersionId, version);
+    const edited = lineage.versions.find(v => v.kind === 'EDIT');
+    assert.ok(edited);
+    assert.deepEqual(clip.source, { artifactId: edited.artifact.artifactId,
+      artifactVersionId: edited.artifact.artifactVersionId });
   }
   const timelineVersion = revision.timelines.find(t => t.graph.timelineId === 'region').semanticVersionId;
   assert.ok(timelineVersion);

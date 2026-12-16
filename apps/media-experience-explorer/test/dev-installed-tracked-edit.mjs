@@ -10,8 +10,11 @@ import { client, issuer, signIn } from './installed-owner-pkce.mjs';
 import { postInstalledInference } from './installed-grounded-http.mjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
-const sourceDigest = '07188badcd49a1510b4ce9ad03ac94d074617e8ff265cb15813422f4e70df994';
-const root = 'examples/media-reference-pack/j11-generated-tracked-v1/prepared/j11-tracked-geometry.mp4';
+const projectVariant = process.env.MEDIA_J11_PROJECT_VARIANT === '1';
+const sourceDigest = projectVariant ? '54085bf0aa1ca7bc2c713b855e46191b781c87edecc00616dd5a67e6b7a6f532'
+  : '07188badcd49a1510b4ce9ad03ac94d074617e8ff265cb15813422f4e70df994';
+const root = projectVariant ? 'examples/media-reference-pack/j11-generated-project-tracked-v1/prepared/j11-project-tracked.mp4'
+  : 'examples/media-reference-pack/j11-generated-tracked-v1/prepared/j11-tracked-geometry.mp4';
 const truth = JSON.parse(readFileSync('examples/media-reference-pack/j06-generated-grounded-v1/manifest.json')).scenes;
 const source = { artifactId: process.env.MEDIA_J11_SOURCE_ID, artifactVersionId: process.env.MEDIA_J11_SOURCE_VERSION };
 const mode = process.argv[2];
