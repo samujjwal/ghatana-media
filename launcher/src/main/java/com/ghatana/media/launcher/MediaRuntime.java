@@ -9503,6 +9503,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return new StreamSessionRegistration(session, token);
     }
 
+    boolean matchesCaptureHistory(StreamSession session,
+            java.util.function.LongFunction<MediaRuntimeContracts.CaptureFrameProof> source) {
+        ensureOpen();
+        return streamStore.matchesCaptureHistory(session, source);
+    }
+
     /** A peer grant cannot substitute for current session consent at a source disclosure boundary. */
     boolean captureDisclosureAllowed(StreamSession observed) {
         ensureOpen();
@@ -9596,7 +9602,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             long expectedVersion,
             long expectedLastSequence,
             Instant expectedLeaseExpiry,
-            java.util.function.BooleanSupplier sourceCurrent) {
+            java.util.function.BooleanSupplier sourceCurrent, String fingerprint) {
         ensureOpen();
         if (frame.payload().length > config.maximumChunkBytes()) {
             throw new IllegalArgumentException("Stream frame exceeds MEDIA_MAX_CHUNK_BYTES");
@@ -9605,13 +9611,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 streamKey(frame.tenantId(), frame.sessionId()), ignored -> new Object());
         synchronized (lock) {
             return acceptFrameLocked(frame, expectedReconnectCount, expectedVersion,
-                    expectedLastSequence, expectedLeaseExpiry, sourceCurrent);
+                    expectedLastSequence, expectedLeaseExpiry, sourceCurrent, fingerprint);
         }
     }
 
     /** Performs the provider call and cursor commit under the per-session stream fence. */
     private StreamAck acceptFrameLocked(StreamFrame frame, Integer expectedReconnectCount) {
-        return acceptFrameLocked(frame, expectedReconnectCount, null, null, null, () -> true);
+        return acceptFrameLocked(frame, expectedReconnectCount, null, null, null, () -> true, null);
     }
 
     private void requireCurrentCaptureSource(StreamSession session, java.util.function.BooleanSupplier sourceCurrent) {
@@ -9691,7 +9697,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             Long expectedVersion,
             Long expectedLastSequence,
             Instant expectedLeaseExpiry,
-            java.util.function.BooleanSupplier sourceCurrent) {
+            java.util.function.BooleanSupplier sourceCurrent, String fingerprint) {
         String streamKey = streamKey(frame.tenantId(), frame.sessionId());
         if (closingStreams.contains(streamKey)) {
             throw new IllegalStateException("Media stream is closing");
@@ -9793,13 +9799,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 // The provider may have completed after consent was revoked or expired. Re-read
                 // the configured authority at the finality boundary; if it no longer permits the
                 // stream, leave the durable reservation UNKNOWN rather than committing an ACK.
-                recorded = streamStore.recordFrame(
-                        reserved, frame.sequence(), ack.bufferedBytes(), frame.endOfStream(),
-                        frame.sourceVersion(), frame.sourceCursor(), frame.sourcePresentationTime(), frame.modality(),
-                        () -> {
-                            requireCurrentCaptureSource(reserved, sourceCurrent);
-                            refreshConsent(reserved, control);
-                        });
+                Runnable revalidate = () -> {
+                    requireCurrentCaptureSource(reserved, sourceCurrent);
+                    refreshConsent(reserved, control);
+                };
+                recorded = fingerprint == null
+                        ? streamStore.recordFrame(reserved, frame.sequence(), ack.bufferedBytes(), frame.endOfStream(),
+                                frame.sourceVersion(), frame.sourceCursor(), frame.sourcePresentationTime(),
+                                frame.modality(), revalidate)
+                        : streamStore.recordCaptureFrame(reserved, frame.sequence(), ack.bufferedBytes(),
+                                frame.sourceVersion(), frame.sourceCursor(), frame.sourcePresentationTime(),
+                                frame.modality(), fingerprint, revalidate);
                 requireCommittedStreamFrame(reserved, recorded, frame, ack);
             }
             frameAcknowledgementPersisted = true;

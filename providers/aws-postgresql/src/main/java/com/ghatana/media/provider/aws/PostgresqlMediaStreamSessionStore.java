@@ -2,6 +2,7 @@ package com.ghatana.media.provider.aws;
 
 import tools.jackson.core.type.TypeReference;
 import com.ghatana.media.runtime.MediaLifecycleEvent;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CaptureFrameProof;
 import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamSessionStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
@@ -566,6 +567,24 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             StreamSession expected, long sequence, long bufferedBytes, boolean endOfStream,
             String sourceVersion, Long sourceCursor, SourcePresentationTime sourcePresentationTime,
             StreamFrameModality modality, Runnable revalidateAuthority) {
+        return commitFrame(expected, sequence, bufferedBytes, endOfStream, sourceVersion, sourceCursor,
+                sourcePresentationTime, modality, null, revalidateAuthority);
+    }
+
+    @Override
+    public StreamSession recordCaptureFrame(StreamSession expected, long sequence, long bufferedBytes,
+            String sourceVersion, long sourceCursor, SourcePresentationTime pts, StreamFrameModality modality,
+            String fingerprint, Runnable revalidateAuthority) {
+        if (fingerprint == null || !fingerprint.matches("[a-f0-9]{64}")) {
+            throw new IllegalArgumentException("Invalid source capture fingerprint");
+        }
+        return commitFrame(expected, sequence, bufferedBytes, false, sourceVersion, sourceCursor, pts,
+                modality, fingerprint, revalidateAuthority);
+    }
+
+    private StreamSession commitFrame(StreamSession expected, long sequence, long bufferedBytes,
+            boolean endOfStream, String sourceVersion, Long sourceCursor, SourcePresentationTime sourcePresentationTime,
+            StreamFrameModality modality, String fingerprint, Runnable revalidateAuthority) {
         java.util.Objects.requireNonNull(revalidateAuthority, "revalidateAuthority");
         ensureOpen();
         java.util.Objects.requireNonNull(expected, "expected");
@@ -670,7 +689,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
         String nextSourceVersion = committedSourceVersion;
         Long nextSourceCursor = committedSourceCursor;
         SourcePresentationTime nextPresentationTime = committedPresentationTime;
-        return state.withStreamCommitPermit(() -> updateLockedSession(expected, true, now -> {
+        return state.withStreamCommitPermit(() -> updateLockedSession(expected, true, fingerprint, now -> {
             // This callback runs only after SELECT FOR UPDATE has matched the full reservation.
             // A refusal leaves the attempt pending so the caller can record UNKNOWN, never an ACK.
             revalidateAuthority.run();
@@ -910,6 +929,11 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
     /** Compare the full durable snapshot under its row lock, including the lease when required. */
     private StreamSession updateLockedSession(StreamSession expected, boolean requireLiveLease,
                                             Function<Instant, StreamSession> mutation) {
+        return updateLockedSession(expected, requireLiveLease, null, mutation);
+    }
+
+    private StreamSession updateLockedSession(StreamSession expected, boolean requireLiveLease,
+            String fingerprint, Function<Instant, StreamSession> mutation) {
         try (Connection connection = state.connection()) {
             boolean originalAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
@@ -925,7 +949,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 }
                 StreamSession updated = mutation.apply(now);
                 update(connection, expected, updated, requireLiveLease ? NO_PROVIDER_CLOSE_RESERVED : null,
-                        null, requireLiveLease, now);
+                        null, requireLiveLease, now, "Media stream session version or ownership changed", fingerprint);
                 connection.commit();
                 return updated;
             } catch (SQLException | RuntimeException | Error failure) {
@@ -965,6 +989,13 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             boolean databaseClockLeaseFence,
             Instant applicationClockFallback,
             String noRowsMessage) throws SQLException {
+        update(connection, expected, updated, extraPredicate, extraBinder, databaseClockLeaseFence,
+                applicationClockFallback, noRowsMessage, null);
+    }
+
+    private void update(Connection connection, StreamSession expected, StreamSession updated,
+            String extraPredicate, SqlBinder extraBinder, boolean databaseClockLeaseFence,
+            Instant applicationClockFallback, String noRowsMessage, String fingerprint) throws SQLException {
         if (!java.util.Objects.equals(expected.sourceRef(), updated.sourceRef())
                 || expected.sequenceStart() != updated.sequenceStart()) {
             throw new IllegalArgumentException("Media stream source binding is immutable");
@@ -1024,9 +1055,9 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
         if (expected.inFlightSequence() != null && expected.finality() == StreamFinality.NONE) {
             if (updated.lastSequence() == expected.inFlightSequence()) {
                 appendOutcome(connection, expected, updated,
-                        updated.state() == StreamState.DRAINING ? FrameOutcome.EOS : FrameOutcome.ACK);
+                        updated.state() == StreamState.DRAINING ? FrameOutcome.EOS : FrameOutcome.ACK, fingerprint);
             } else if (updated.finality() == StreamFinality.UNKNOWN) {
-                appendOutcome(connection, expected, updated, FrameOutcome.UNKNOWN);
+                appendOutcome(connection, expected, updated, FrameOutcome.UNKNOWN, null);
             }
         }
     }
@@ -1039,14 +1070,14 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
 
     // The session is the durable reservation. Write its terminal receipt before committing the same CAS.
     private static void appendOutcome(Connection connection, StreamSession reserved, StreamSession updated,
-                                      FrameOutcome outcome) throws SQLException {
+                                      FrameOutcome outcome, String fingerprint) throws SQLException {
         try (PreparedStatement insert = connection.prepareStatement("""
                 INSERT INTO media_stream_frame_outcomes
                     (tenant_id, session_id, frame_sequence, attempt_id, outcome, session_version,
                      lease_expires_at, acknowledgement_revision, frame_modality, source_version,
                      source_cursor, source_pts_status, source_pts_ticks, source_pts_timebase_numerator,
-                     source_pts_timebase_denominator, source_pts_clock_id, source_pts_unknown_reason)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     source_pts_timebase_denominator, source_pts_clock_id, source_pts_unknown_reason, capture_fingerprint)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """)) {
             insert.setString(1, reserved.tenantId());
             insert.setString(2, reserved.sessionId());
@@ -1061,6 +1092,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             insert.setString(10, outcome == FrameOutcome.ACK ? updated.sourceVersion() : null);
             nullableLongValue(insert, 11, outcome == FrameOutcome.ACK ? updated.sourceCursor() : null);
             bindSourcePresentationTime(insert, 12, outcome == FrameOutcome.ACK ? updated.sourcePresentationTime() : null);
+            insert.setString(18, fingerprint);
             if (insert.executeUpdate() != 1) throw new SQLException("Missing stream frame receipt");
         }
     }
@@ -1097,6 +1129,72 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 Instant.ofEpochMilli(row.getLong("lease_expires_at")), row.getLong("acknowledgement_revision"),
                 enumValue(row.getString("frame_modality")), row.getString("source_version"),
                 nullable(row, "source_cursor"), readSourcePresentationTime(row));
+    }
+
+    /** One scoped statement, streamed in bounded pages. Missing pre-migration hashes are not proof. */
+    @Override
+    public boolean matchesCaptureHistory(StreamSession session,
+            java.util.function.LongFunction<CaptureFrameProof> sourceFingerprint) {
+        ensureOpen();
+        if (session.sourceVersion() == null || session.sourceCursor() == null
+                || session.lastSequence() < session.sequenceStart() || session.inFlightSequence() != null) return false;
+        try (Connection connection = state.connection()) {
+            connection.setAutoCommit(false);
+            try (PreparedStatement query = connection.prepareStatement("""
+                    SELECT f.*, s.stream_kind, s.clock_domain_ref, s.last_sequence,
+                           s.source_cursor AS head_cursor, 'ACK' AS head_outcome,
+                           count(*) OVER (PARTITION BY f.attempt_id) AS uses_of_attempt
+                    FROM media_stream_sessions s
+                    JOIN media_stream_frame_outcomes f USING(tenant_id,session_id)
+                    WHERE s.tenant_id=? AND s.principal_id=? AND s.session_id=? AND s.version=?
+                      AND s.state IN ('CONNECTED','DEGRADED') AND s.finality='NONE'
+                      AND s.in_flight_sequence IS NULL AND s.source_ref=? AND s.source_version=?
+                      AND s.sequence_start=? AND s.last_sequence=? AND s.source_cursor=? AND s.clock_domain_ref=?
+                      AND NOT EXISTS (SELECT 1 FROM media_stream_provider_close_reservations c
+                                      WHERE c.tenant_id=s.tenant_id AND c.session_id=s.session_id)
+                    ORDER BY f.frame_sequence
+                    """)) {
+                query.setFetchSize(128);
+                query.setString(1, session.tenantId());
+                query.setString(2, session.principalId());
+                query.setString(3, session.sessionId());
+                query.setLong(4, session.version());
+                query.setString(5, session.sourceRef());
+                query.setString(6, session.sourceVersion());
+                query.setLong(7, session.sequenceStart());
+                query.setLong(8, session.lastSequence());
+                query.setLong(9, session.sourceCursor());
+                query.setString(10, session.clockDomainRef());
+                long sequence = session.sequenceStart(), revision = 0, version = 0;
+                try (ResultSet rows = query.executeQuery()) {
+                    while (rows.next()) {
+                        FrameReceipt frame = readReceipt(rows);
+                        String hash = rows.getString("capture_fingerprint");
+                        if (frame.sequence() != sequence || frame.outcome() != FrameOutcome.ACK
+                                || frame.attemptId().isBlank() || rows.getLong("uses_of_attempt") != 1
+                                || frame.sessionVersion() <= version || frame.sessionVersion() > session.version()
+                                || frame.acknowledgementRevision() <= revision
+                                || frame.acknowledgementRevision() > session.acknowledgementRevision()
+                                || !session.sourceVersion().equals(frame.sourceVersion()) || frame.sourceCursor() == null
+                                || frame.sourceCursor() < 0 || !matchesCheckpoint(rows, frame)
+                                || hash == null || !new CaptureFrameProof(hash, frame.presentationTime())
+                                        .equals(sourceFingerprint.apply(sequence))
+                                || sequence == session.lastSequence() && (frame.modality() != session.lastFrameModality()
+                                || !java.util.Objects.equals(frame.presentationTime(), session.sourcePresentationTime()))) {
+                            return false;
+                        }
+                        revision = frame.acknowledgementRevision();
+                        version = frame.sessionVersion();
+                        sequence++;
+                    }
+                }
+                return sequence - 1 == session.lastSequence();
+            } finally {
+                connection.rollback();
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("validate capture history", failure);
+        }
     }
 
     static final int MAX_FRAME_RECEIPTS = 1024;

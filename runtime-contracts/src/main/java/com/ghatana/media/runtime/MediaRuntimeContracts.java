@@ -4273,6 +4273,9 @@ public final class MediaRuntimeContracts {
         }
     }
 
+    /** Identity from the authenticated source index. No payload bytes are retained. */
+    public record CaptureFrameProof(String fingerprint, SourcePresentationTime presentationTime) { }
+
     public interface MediaStreamSessionStore extends AutoCloseable {
         String storeId();
         StreamSession create(StreamSession session, String connectionTokenHash);
@@ -4417,6 +4420,21 @@ public final class MediaRuntimeContracts {
             return recordFrame(expected, sequence, payloadBytes, endOfStream,
                     sourceVersion, sourceCursor, sourcePresentationTime, modality);
         }
+        /** Persist the digest of the source frame, including native timing, with this exact ACK. */
+        default StreamSession recordCaptureFrame(StreamSession expected, long sequence, long bufferedBytes,
+                String sourceVersion, long sourceCursor, SourcePresentationTime pts, StreamFrameModality modality,
+                String fingerprint, Runnable revalidateAuthority) {
+            throw new UnsupportedOperationException("Capture receipt persistence is unavailable");
+        }
+
+        /** Check all earlier effects selected by the canonical session against the authenticated peer index.
+         * The resolver receives the absolute sequence. No caller-chosen subrange.
+         */
+        default boolean matchesCaptureHistory(StreamSession session,
+                java.util.function.LongFunction<CaptureFrameProof> sourceFingerprint) {
+            return false;
+        }
+
         /** Records a provider timeout/crash/ambiguous acknowledgement and prevents blind replay. */
         default StreamSession markFrameOutcomeUnknown(StreamSession expected) {
             throw new UnsupportedOperationException("Durable unknown stream outcome is unavailable");

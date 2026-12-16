@@ -111,7 +111,10 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
                     "canonical stream reconnect generation exceeds the supported range"));
         }
         return dispatch(expected, sourceCurrent, frame.sequenceNumber(), payload, false,
-                frame.sourceVersion(), frame.sourceCursor());
+                frame.sourceVersion(), frame.sourceCursor(),
+                frame.sourceVersion() == null ? null : CaptureGrpcProvider.fingerprint(
+                        MediaDevProjectRenderRuntime.sha256Hex(payload), frame.timestampMillis(),
+                        null, null));
     }
 
     @Override
@@ -135,12 +138,12 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
             return OfferFeedback.unavailable(Result.notAdmitted(
                     "canonical stream reconnect generation exceeds the supported range"));
         }
-        return dispatch(expected, sourceCurrent, expected.lastAcknowledgedSequence() + 1, new byte[0], true, null, null);
+        return dispatch(expected, sourceCurrent, expected.lastAcknowledgedSequence() + 1, new byte[0], true, null, null, null);
     }
 
     private OfferFeedback dispatch(
             Binding expected, java.util.function.BooleanSupplier sourceCurrent, long sequence, byte[] payload, boolean endOfStream,
-            String sourceVersion, Long sourceCursor) {
+            String sourceVersion, Long sourceCursor, String fingerprint) {
         try {
             var acknowledgement = runtime.acceptFrameForBinding(
                     new StreamFrame(expected.tenantId(), expected.streamId(), connectionToken,
@@ -149,7 +152,7 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
                                     expected.tenantId(), expected.principalId(), expected.streamId(),
                                     StreamFrameModality.AUDIO)),
                     Math.toIntExact(expected.sessionRevision()), expected.storeVersion(),
-                    expected.lastAcknowledgedSequence(), expected.leaseExpiresAt(), sourceCurrent);
+                    expected.lastAcknowledgedSequence(), expected.leaseExpiresAt(), sourceCurrent, fingerprint);
             if (acknowledgement.acceptedSequence() != sequence) {
                 return OfferFeedback.unavailable(new Result(Disposition.OUTCOME_UNKNOWN, -1,
                         "canonical stream provider acknowledgement did not match the offered sequence"));

@@ -11,6 +11,9 @@ import com.ghatana.media.capture.v1.Position;
 import com.ghatana.media.capture.v1.Scope;
 import com.ghatana.media.capture.v1.VideoTiming;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
+import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTime;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CaptureFrameProof;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
 import com.ghatana.video.streaming.GrpcVideoSourceCapture;
@@ -73,6 +76,22 @@ public final class CaptureGrpcProvider {
         }
     }
 
+    // Payload digest precedes any legacy wire encoding. The scope independently pins the clock epoch.
+    static String fingerprint(String payloadSha256, long millis, Boolean keyFrame, SourcePresentationTime pts) {
+        String timing = pts == null ? "audio" : "video:" + keyFrame + ":" + pts.status() + ":" + pts.ticks()
+                + ":" + pts.timebaseNumerator() + ":" + pts.timebaseDenominator();
+        return MediaDevProjectRenderRuntime.sha256Hex("capture-v1:" + payloadSha256 + ":" + millis + ":" + timing);
+    }
+
+    private static CaptureFrameProof proof(Source source, long sequence) {
+        Segment segment = source.frames().get(Math.toIntExact(sequence - source.scope().getSequenceStart()));
+        var video = segment.video();
+        var pts = video == null ? null : SourcePresentationTime.known(video.getTicks(), video.getNumerator(),
+                video.getDenominator(), source.scope().getClockEpoch());
+        return new CaptureFrameProof(fingerprint(segment.sha256(), segment.transportMillis(),
+                video == null ? null : video.getKeyFrame(), pts), pts);
+    }
+
     public record Access(Decision.Status status, Source source) {
         public Access {
             if (Objects.requireNonNull(status) == Decision.Status.UNRECOGNIZED
@@ -116,11 +135,11 @@ public final class CaptureGrpcProvider {
         }
     }
 
-    private record Lookup(Decision decision, Source source, long sessionVersion) {
+    private record Lookup(Decision decision, Source source, StreamSession session) {
         // A live producer may append or seal during a pull. The already observed index,
         // including every native timestamp and digest, must remain an immutable prefix.
         boolean continues(Lookup previous) {
-            if (source == null || sessionVersion != previous.sessionVersion) return false;
+            if (source == null || session.version() != previous.session.version()) return false;
             Source before = previous.source;
             if (before == source) return true;
             if (before.sealed()) return before.equals(source);
@@ -141,7 +160,7 @@ public final class CaptureGrpcProvider {
         }
 
         private static Lookup refused(Decision.Status status) {
-            return new Lookup(Decision.newBuilder().setStatus(status).build(), null, -1);
+            return new Lookup(Decision.newBuilder().setStatus(status).build(), null, null);
         }
 
         private Lookup lookup(Position p, boolean batch) {
@@ -177,7 +196,7 @@ public final class CaptureGrpcProvider {
             if (p.hasCursor() && p.getCursor() != cursor) return refused(Decision.Status.DENIED);
             if (!runtime.captureDisclosureAllowed(session)) return refused(Decision.Status.DENIED);
             return new Lookup(Decision.newBuilder().setStatus(Decision.Status.AUTHORIZED)
-                    .setAuthorizedPosition(p.toBuilder().setCursor(cursor)).build(), source, session.version());
+                    .setAuthorizedPosition(p.toBuilder().setCursor(cursor)).build(), source, session);
         }
 
         @Override public void readback(Position p, StreamObserver<Decision> out) {
@@ -208,6 +227,12 @@ public final class CaptureGrpcProvider {
                     return;
                 }
                 int index = Math.toIntExact(start.getCursor() - source.firstCursor());
+                // Validate the entire committed prefix once, before opening the next payload.
+                // Each later lookup must still match this generation and preserve the same index.
+                if (index > 0 && !runtime.matchesCaptureHistory(observed.session(), sequence -> proof(source, sequence))) {
+                    out.onError(Status.FAILED_PRECONDITION.asRuntimeException());
+                    return;
+                }
                 try (var file = FileChannel.open(source.file(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
                     for (int count = 0; count < request.getMaxFrames() && index < source.frames().size(); count++) {
                         Segment segment = source.frames().get(index);

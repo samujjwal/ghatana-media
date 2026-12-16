@@ -130,7 +130,10 @@ final class MediaRuntimeCanonicalVideoStreamFramePort implements CanonicalVideoS
                     Result.notAdmitted("video frame does not satisfy the bounded wire contract"));
         }
         return dispatch(expected, sourceCurrent, frame.sequenceNumber(), wireFrame, false,
-                frame.sourceVersion(), frame.sourceCursor(), frame.presentationPts());
+                frame.sourceVersion(), frame.sourceCursor(), frame.presentationPts(),
+                frame.sourceVersion() == null ? null : CaptureGrpcProvider.fingerprint(
+                        MediaDevProjectRenderRuntime.sha256Hex(payload), frame.timestampMillis(),
+                        frame.keyFrame(), toRuntimeSourcePresentationTime(frame.presentationPts())));
     }
 
     @Override
@@ -164,12 +167,12 @@ final class MediaRuntimeCanonicalVideoStreamFramePort implements CanonicalVideoS
             return OfferFeedback.unavailable(
                     Result.notAdmitted("video end-of-stream marker violates the bounded wire contract"));
         }
-        return dispatch(expected, sourceCurrent, nextSequence, eosWireFrame, true, null, null, null);
+        return dispatch(expected, sourceCurrent, nextSequence, eosWireFrame, true, null, null, null, null);
     }
 
     private OfferFeedback dispatch(
             Binding expected, java.util.function.BooleanSupplier sourceCurrent, long sequence, byte[] payload, boolean endOfStream,
-            String sourceVersion, Long sourceCursor, VideoFrameTimebase.SourceTimestamp presentationPts) {
+            String sourceVersion, Long sourceCursor, VideoFrameTimebase.SourceTimestamp presentationPts, String fingerprint) {
         try {
             var acknowledgement = runtime.acceptFrameForBinding(
                     new StreamFrame(expected.tenantId(), expected.streamId(), connectionToken,
@@ -178,7 +181,7 @@ final class MediaRuntimeCanonicalVideoStreamFramePort implements CanonicalVideoS
                                     expected.tenantId(), expected.principalId(), expected.streamId(),
                                     StreamFrameModality.VIDEO)),
                     Math.toIntExact(expected.sessionRevision()), expected.storeVersion(),
-                    expected.lastAcknowledgedSequence(), expected.leaseExpiresAt(), sourceCurrent);
+                    expected.lastAcknowledgedSequence(), expected.leaseExpiresAt(), sourceCurrent, fingerprint);
             if (acknowledgement.acceptedSequence() != sequence) {
                 return OfferFeedback.unavailable(new Result(Disposition.OUTCOME_UNKNOWN, -1,
                         "canonical video stream provider acknowledgement did not match the offered sequence"));
