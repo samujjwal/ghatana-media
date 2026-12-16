@@ -6,6 +6,9 @@ package com.ghatana.audio.video.tools;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 
 import java.util.Optional;
@@ -46,4 +49,12 @@ public interface MediaJobSubmissionPort {
      * authenticated principal. Empty means "not observable", never "no job was created".
      */
     Optional<ProcessingJob> findByRequestId(AuthenticatedPrincipal authenticated, String requestId);
+
+    /** Current source rights only; an unavailable authority never permits result replay. */
+    default MediaSourceAuthorizationContracts.Decision resolveSourceAuthorization(
+            AuthenticatedPrincipal authenticated, String artifactId, ArtifactVersion version,
+            JobType type, String purpose) {
+        return new MediaSourceAuthorizationContracts.Decision(
+                MediaSourceAuthorizationContracts.Status.UNAVAILABLE, null);
+    }
 }

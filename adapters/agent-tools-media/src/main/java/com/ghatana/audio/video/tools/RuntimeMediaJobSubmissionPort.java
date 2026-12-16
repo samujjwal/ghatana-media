@@ -7,6 +7,9 @@ package com.ghatana.audio.video.tools;
 import com.ghatana.media.runtime.MediaProcessingRuntimePort;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 
 import java.util.Map;
@@ -37,6 +40,16 @@ public final class RuntimeMediaJobSubmissionPort implements MediaJobSubmissionPo
 
     public RuntimeMediaJobSubmissionPort(MediaProcessingRuntimePort runtime) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
+    }
+
+    @Override
+    public MediaSourceAuthorizationContracts.Decision resolveSourceAuthorization(
+            AuthenticatedPrincipal authenticated, String artifactId, ArtifactVersion version,
+            JobType type, String purpose) {
+        if (authenticated == null) return new MediaSourceAuthorizationContracts.Decision(
+                MediaSourceAuthorizationContracts.Status.DENIED, null);
+        return runtime.resolveSourceAuthorization(authenticated.tenantId(), authenticated.principalId(),
+                artifactId, version, type, purpose, authenticated);
     }
 
     @Override

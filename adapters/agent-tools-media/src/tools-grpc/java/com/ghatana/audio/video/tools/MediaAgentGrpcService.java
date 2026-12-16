@@ -32,6 +32,17 @@ public final class MediaAgentGrpcService {
                 String tenant, String invocation, String callerAgent, String toolId);
     }
 
+    /** Mount with the canonical bridge's read-only, local source-rights replay gate. */
+    public static ServerServiceDefinition install(ToolExecutor executor, Map<String, ToolContract> catalog,
+            MediaToolJobBridge jobs, MediaToolExecutionBinder.InvocationLedger ledger,
+            MediaToolExecutionBinder.InvocationReplayAuthorizer replayAuthorizer,
+            MediaToolExecutionBinder.AmbiguousInvocationReconciler reconciler,
+            GrpcServerAuthorization authorization, VerifiedIdentityPort identities,
+            SubmissionAuthority submissions, GrpcToolTransportPolicy policy) {
+        return install(executor, catalog, jobs, ledger, replayAuthorizer, reconciler,
+                jobs.replayRevalidator(), authorization, identities, submissions, policy);
+    }
+
     public static ServerServiceDefinition install(ToolExecutor executor, Map<String, ToolContract> catalog,
             MediaToolJobBridge jobs, MediaToolExecutionBinder.InvocationLedger ledger,
             MediaToolExecutionBinder.InvocationReplayAuthorizer replayAuthorizer,
