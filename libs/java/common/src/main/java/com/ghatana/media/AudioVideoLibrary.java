@@ -1,10 +1,12 @@
 package com.ghatana.media;
 
 import com.ghatana.media.common.EngineStatus;
+import com.ghatana.media.common.ModelLoadingError;
 import com.ghatana.media.capability.MediaCapabilityInventory;
 import com.ghatana.media.config.SttConfig;
 import com.ghatana.media.config.TtsConfig;
 import com.ghatana.media.config.VisionConfig;
+import com.ghatana.media.stt.api.StreamingSession;
 import com.ghatana.media.stt.api.SttEngine;
 import com.ghatana.media.stt.api.SttEngineFactory;
 import com.ghatana.media.tts.api.TtsEngine;
@@ -13,7 +15,9 @@ import com.ghatana.media.vision.api.VisionEngine;
 import com.ghatana.media.vision.api.VisionEngineFactory;
 import io.activej.promise.Promise;
 
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.Objects;
 import java.util.EnumMap;
@@ -59,6 +63,10 @@ public final class AudioVideoLibrary implements AutoCloseable {
     private volatile TtsEngine borrowedTtsEngine;
     private volatile VisionEngine borrowedVisionEngine;
 
+    private boolean sttUnloaded;
+    private boolean retirementFailed;
+    private int sttUses;
+
     private AudioVideoLibrary(LibraryConfig config) {
         this.config = Objects.requireNonNull(config, "config");
         LOG.info("AudioVideoLibrary initialized");
@@ -68,19 +76,66 @@ public final class AudioVideoLibrary implements AutoCloseable {
         return new Builder();
     }
 
-    public SttEngine getSttEngine() {
+    public enum SttUnloadResult { UNLOADED, NOT_LOADED, BUSY }
+
+    public synchronized SttEngine getSttEngine() {
         ensureNotClosed();
         if (config.sttConfig() == null) {
             throw new IllegalStateException("STT not configured. Use builder.withSttConfig()");
         }
-        synchronized (this) {
-            ensureNotClosed();
-            if (borrowedSttEngine == null) {
-                ownedSttEngine = SttEngineFactory.create(config.sttConfig(), state);
-                borrowedSttEngine = borrowedView(SttEngine.class, ownedSttEngine);
-            }
+        if (sttUnloaded) throw new ModelLoadingError("STT requires an explicit model load");
+        if (borrowedSttEngine == null) {
+            ownedSttEngine = SttEngineFactory.create(config.sttConfig(), state);
+            borrowedSttEngine = borrowedView(SttEngine.class, ownedSttEngine);
         }
         return borrowedSttEngine;
+    }
+
+    public synchronized boolean isSttModelUnloaded() {
+        return sttUnloaded;
+    }
+
+    /** Retire the configured generation without lazy initialization or closing borrowed handles. */
+    public synchronized SttUnloadResult unloadSttModel(String modelId) {
+        ensureNotClosed();
+        if (retirementFailed) throw new IllegalStateException("STT retirement failed");
+        if (ownedSttEngine == null || !config.sttConfig().modelId().equals(modelId)) {
+            return SttUnloadResult.NOT_LOADED;
+        }
+        if (sttUses != 0) return SttUnloadResult.BUSY;
+        if (!modelId.equals(ownedSttEngine.getActiveModel().modelId())) return SttUnloadResult.NOT_LOADED;
+        sttUnloaded = true;
+        borrowedSttEngine = null;
+        retirementFailed = true;
+        SttEngine retired = ownedSttEngine;
+        ownedSttEngine = null;
+        retired.close();
+        retirementFailed = false;
+        return SttUnloadResult.UNLOADED;
+    }
+
+    /** Only an explicit load may replace a retired generation. Never publish a failed replacement. */
+    public synchronized SttEngine reloadSttModel(String modelId) {
+        ensureNotClosed();
+        if (!sttUnloaded || retirementFailed || !config.sttConfig().modelId().equals(modelId)) {
+            throw new ModelLoadingError("STT model cannot be reloaded");
+        }
+        SttEngine candidate = SttEngineFactory.create(config.sttConfig(), state);
+        try {
+            candidate.loadModel(modelId);
+            if (!modelId.equals(candidate.getActiveModel().modelId())) {
+                throw new ModelLoadingError("STT model identity mismatch");
+            }
+            borrowedSttEngine = borrowedView(SttEngine.class, candidate);
+            ownedSttEngine = candidate;
+            sttUnloaded = false;
+            return borrowedSttEngine;
+        } catch (RuntimeException | Error failure) {
+            retirementFailed = true;
+            candidate.close();
+            retirementFailed = false;
+            throw failure;
+        }
     }
 
     public TtsEngine getTtsEngine() {
@@ -158,7 +213,7 @@ public final class AudioVideoLibrary implements AutoCloseable {
         return new MediaCapabilityInventory(values);
     }
 
-    public LibraryStatus getStatus() {
+    public synchronized LibraryStatus getStatus() {
         return new LibraryStatus(
                 state.isHealthy(),
                 ownedSttEngine == null ? null : ownedSttEngine.getStatus(),
@@ -208,7 +263,7 @@ public final class AudioVideoLibrary implements AutoCloseable {
     }
 
     @SuppressWarnings("unchecked")
-    private static <T> T borrowedView(Class<T> contract, T ownedDelegate) {
+    private <T> T borrowedView(Class<T> contract, T ownedDelegate) {
         return (T) Proxy.newProxyInstance(
                 contract.getClassLoader(),
                 new Class<?>[] {contract},
@@ -216,10 +271,69 @@ public final class AudioVideoLibrary implements AutoCloseable {
                     if (method.getName().equals("close") && method.getParameterCount() == 0) {
                         return null;
                     }
+                    boolean stt = contract == SttEngine.class;
+                    if (stt) {
+                        synchronized (this) {
+                            ensureNotClosed();
+                            if (borrowedSttEngine != proxy) throw new IllegalStateException("Retired STT engine");
+                            sttUses++;
+                        }
+                    }
+                    boolean transferred = false;
                     try {
-                        return method.invoke(ownedDelegate, args);
+                        Object result = method.invoke(ownedDelegate, args);
+                        if (stt && result instanceof Promise<?> promise) {
+                            promise.whenComplete((value, error) -> releaseSttUse());
+                            transferred = true;
+                        } else if (stt && result instanceof StreamingSession session) {
+                            result = leasedSession(session);
+                            transferred = true;
+                        }
+                        return result;
                     } catch (InvocationTargetException exception) {
                         throw exception.getCause();
+                    } finally {
+                        if (stt && !transferred) releaseSttUse();
+                    }
+                });
+    }
+
+    private synchronized void releaseSttUse() {
+        sttUses--;
+    }
+
+    private StreamingSession leasedSession(StreamingSession session) {
+        return (StreamingSession) Proxy.newProxyInstance(StreamingSession.class.getClassLoader(),
+                new Class<?>[] {StreamingSession.class}, new InvocationHandler() {
+                    private boolean ended;
+                    private int calls;
+
+                    @Override
+                    public synchronized Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+                        if (method.getName().equals("close")) {
+                            if (!ended) {
+                                ended = true;
+                                try {
+                                    session.close();
+                                } finally {
+                                    // A callback can close its own session reentrantly.
+                                    if (calls == 0) releaseSttUse();
+                                }
+                            }
+                            return null;
+                        }
+                        if (ended) {
+                            if (method.getName().equals("isActive")) return false;
+                            throw new IllegalStateException("Closed STT session");
+                        }
+                        calls++;
+                        try {
+                            return method.invoke(session, args);
+                        } catch (InvocationTargetException exception) {
+                            throw exception.getCause();
+                        } finally {
+                            if (--calls == 0 && ended) releaseSttUse();
+                        }
                     }
                 });
     }

@@ -75,8 +75,8 @@ provider is admitted or quality-qualified.
 | --- | --- | --- |
 | `Transcribe` | `SttEngine.transcribe` plus gRPC validation/response mapping are implemented | Production provider `NOT_ADMITTED`; no real-provider or model-quality qualification |
 | `StreamTranscribe` | Streaming SPI exists; handler fails closed with `STT_STREAM_CONSENT_NOT_ADMITTED` before session/provider work | Provider `NOT_ADMITTED`; resume, reconnect, finality, and real-provider qualification open |
-| `LoadModel` | Handler calls `SttEngine.loadModel` | Production provider `NOT_ADMITTED`; no admitted model profile |
-| `UnloadModel` | `SttEngine` has no unload operation; handler returns `UNIMPLEMENTED` | Not implemented; no provider qualification |
+| `LoadModel` | Load the configured model or explicitly recreate a retired engine | Requires trusted model administration and an admitted provider |
+| `UnloadModel` | Retire the exact idle engine through its owning library. Reject queued work and active uses. | Media artifact rights cannot authorize model administration. No production provider is admitted. |
 | `ListModels` | Handler reads `SttEngine` model catalog | Catalog data is not provider admission or qualification |
 | `AdaptModel` | Handler returns `STT_ADAPTATION_NOT_ADMITTED` (`FAILED_PRECONDITION`) | Explicitly not admitted; versioned corrections, trusted rights, and provider unavailable |
 | `GetStatus` | Handler reads local engine status/metrics | Provider readiness remains `NOT_ADMITTED` regardless of engine status |
@@ -97,7 +97,9 @@ source mapping, not approval or runtime evidence.
 The execution SPI is the shared `com.ghatana.media.stt.api.SttEngine` consumed
 through `AudioVideoLibrary`; it provides transcription, streaming sessions,
 profiles, model listing/loading, and status/metrics, but has no model-unload or
-adaptation operation. The production composition has no gRPC provider adapter.
+adaptation operation. The library owns teardown and invalidates borrowed handles.
+After unload, status reads and transcription cannot implicitly recreate the engine.
+An explicit load is required. The production composition has no gRPC provider adapter.
 `config/provider-manifest.json` lists `GRPC`, `LOCAL_ONNX`, and `NOP`, all
 `NOT_ADMITTED`. Local ONNX model metadata and digest checks do not establish
 license or quality admission. No live provider, licensed corpus, or model

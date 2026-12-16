@@ -6,6 +6,8 @@ import com.ghatana.media.stt.api.SttEngine;
 import com.ghatana.media.stt.api.TranscriptionOptions;
 import com.ghatana.media.stt.api.TranscriptionResult;
 import com.ghatana.stt.core.grpc.proto.TranscribeRequest;
+import com.ghatana.stt.core.grpc.proto.UnloadModelRequest;
+import com.ghatana.stt.core.grpc.proto.UnloadModelResponse;
 import com.ghatana.stt.core.grpc.proto.TranscribeResponse;
 import com.ghatana.stt.testutil.VerifiedJwtContext;
 import com.ghatana.stt.core.grpc.proto.STTServiceGrpc;
@@ -148,6 +150,16 @@ class SttBoundedProviderDispatchTest {
         try {
             invoke(call, service, request(), observer);
             assertThat(providerStarted.await(2, TimeUnit.SECONDS)).isTrue();
+            var refusal = new AtomicReference<Throwable>();
+            authenticatedContext().run(() -> service.unloadModel(
+                    UnloadModelRequest.newBuilder().setModelId("whisper-base").build(),
+                    new StreamObserver<UnloadModelResponse>() {
+                        public void onNext(UnloadModelResponse ignored) { throw new AssertionError("unloaded busy model"); }
+                        public void onError(Throwable error) { refusal.set(error); }
+                        public void onCompleted() { throw new AssertionError("expected busy refusal"); }
+                    }));
+            assertThat(Status.fromThrowable(refusal.get()).getCode()).isEqualTo(Status.Code.FAILED_PRECONDITION);
+            verify(library, never()).unloadSttModel(anyString());
             call.cancel(new RuntimeException("fixture post-start cancellation"));
             assertThat(observer.terminal.await(2, TimeUnit.SECONDS)).isTrue();
             assertThat(Status.fromThrowable(observer.failure).getCode()).isEqualTo(Status.Code.UNKNOWN);

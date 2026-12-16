@@ -46,6 +46,11 @@ final class SharedPolicySttRequestAuthorization implements SttRequestAuthorizati
     @Override
     public Decision authorize(Request request) {
         Objects.requireNonNull(request, "request");
+        // This resolver proves media-source rights only. A matching artifact name cannot
+        // authorize process-wide model administration.
+        if (request.operation() == Operation.UNLOAD_MODEL || request.operation() == Operation.LOAD_MODEL) {
+            return Decision.UNAVAILABLE;
+        }
         long deadline = System.nanoTime() + timeout.toNanos();
         MediaRightsSourceResolver.Resolution source;
         try {

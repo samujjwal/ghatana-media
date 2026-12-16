@@ -336,6 +336,11 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
                                 return;
                             }
                         }
+                        if (library.isSttModelUnloaded()) {
+                            tracedObserver.onError(io.grpc.Status.FAILED_PRECONDITION
+                                    .withDescription("STT model is unloaded").asRuntimeException());
+                            return;
+                        }
                         try (SttEngine stt = library.getSttEngine()) {
                             try (AudioVideoGrpcInstrumentation.BoundaryMeasurement measurement =
                                          boundaryInstrumentation.beginBoundaryMeasurement(
@@ -689,6 +694,11 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
                     .asRuntimeException());
             return;
         }
+        if (library.isSttModelUnloaded()) {
+            responseObserver.onNext(StatusResponse.getDefaultInstance());
+            responseObserver.onCompleted();
+            return;
+        }
         try (SttEngine stt = library.getSttEngine()) {
             com.ghatana.media.common.EngineStatus status = stt.getStatus();
             StatusResponse.Builder response = StatusResponse.newBuilder()
@@ -721,7 +731,7 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
     @Override
     public void healthCheck(HealthCheckRequest request, StreamObserver<HealthCheckResponse> responseObserver) {
         if (!requireAuthenticatedTenantPrincipalWithMetrics(responseObserver)) return;
-        boolean ready = Boolean.TRUE.equals(readinessProbe.getAsBoolean());
+        boolean ready = Boolean.TRUE.equals(readinessProbe.getAsBoolean()) && !library.isSttModelUnloaded();
         responseObserver.onNext(HealthCheckResponse.newBuilder()
             .setStatus(ready ? HealthStatus.HEALTH_STATUS_HEALTHY : HealthStatus.HEALTH_STATUS_UNHEALTHY)
             .setMessage(ready ? "STT_READY" : "STT_NOT_SERVING: provider readiness unavailable")
@@ -752,8 +762,9 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
             return;
         }
         long start = System.currentTimeMillis();
-        try (SttEngine stt = library.getSttEngine()) {
-            stt.loadModel(modelId);
+        boolean reload = library.isSttModelUnloaded();
+        try (SttEngine stt = reload ? library.reloadSttModel(modelId) : library.getSttEngine()) {
+            if (!reload) stt.loadModel(modelId);
             long loadTimeMs = System.currentTimeMillis() - start;
 
             long memoryBytes = stt.getMetrics().memoryUsageBytes();
@@ -793,21 +804,23 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
                 .asRuntimeException());
             return;
         }
-        try (SttEngine stt = library.getSttEngine()) {
-            // Validate model exists before attempting to unload
-            List<com.ghatana.media.stt.api.ModelInfo> models = stt.getAvailableModels();
-            boolean found = models.stream().anyMatch(m -> modelId.equals(m.modelId()));
-            if (!found) {
-                responseObserver.onError(io.grpc.Status.NOT_FOUND
-                    .withDescription("Model not found")
-                    .asRuntimeException());
-                return;
+        try {
+            AudioVideoLibrary.SttUnloadResult result;
+            synchronized (dispatchLifecycleLock) {
+                result = dispatchClosing || !outstandingTranscriptions.isEmpty()
+                        ? AudioVideoLibrary.SttUnloadResult.BUSY : library.unloadSttModel(modelId);
             }
-            // SttEngine exposes no unload operation. Merely observing the model and its
-            // memory counters cannot establish that it was unloaded, so fail explicitly.
-            responseObserver.onError(io.grpc.Status.UNIMPLEMENTED
-                .withDescription("Model unload is not supported by the active STT engine")
-                .asRuntimeException());
+            switch (result) {
+                case NOT_LOADED -> responseObserver.onError(io.grpc.Status.NOT_FOUND
+                        .withDescription("Model is not loaded").asRuntimeException());
+                case BUSY -> responseObserver.onError(io.grpc.Status.FAILED_PRECONDITION
+                        .withDescription("STT service is busy or closing").asRuntimeException());
+                case UNLOADED -> {
+                    responseObserver.onNext(UnloadModelResponse.newBuilder()
+                            .setSuccess(true).setMessage("Model unloaded").build());
+                    responseObserver.onCompleted();
+                }
+            }
         } catch (Exception e) {
             LOG.error("STT model unload failed failureType={}", failureType(e));
             responseObserver.onError(io.grpc.Status.INTERNAL
@@ -828,6 +841,11 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
         } catch (IllegalArgumentException invalidFilter) {
             responseObserver.onError(io.grpc.Status.INVALID_ARGUMENT
                     .withDescription("Invalid language filter").asRuntimeException());
+            return;
+        }
+        if (library.isSttModelUnloaded()) {
+            responseObserver.onNext(ListModelsResponse.getDefaultInstance());
+            responseObserver.onCompleted();
             return;
         }
         try (SttEngine stt = library.getSttEngine()) {

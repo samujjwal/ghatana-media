@@ -12,6 +12,12 @@ import com.ghatana.media.config.SttConfig;
 import com.ghatana.media.config.TtsConfig;
 import com.ghatana.media.config.VisionConfig;
 import com.ghatana.media.stt.api.SttEngine;
+import com.ghatana.media.stt.api.SttEngineFactory;
+import com.ghatana.media.stt.api.StreamingSession;
+import com.ghatana.media.stt.api.TranscriptionResult;
+import com.ghatana.media.stt.api.ModelInfo;
+import io.activej.promise.SettablePromise;
+import org.mockito.Mockito;
 import com.ghatana.media.tts.api.CloneOptions;
 import com.ghatana.media.tts.api.SynthesisOptions;
 import com.ghatana.media.tts.api.TtsEngine;
@@ -51,6 +57,106 @@ class AudioVideoLibraryTest {
     Path tempDirectory;
 
     private AudioVideoLibrary library;
+
+    @Test
+    void modelRetirementProtectsPromisesAndOpenStreamsAndInvalidatesOldHandles() {
+        var config = SttConfig.builder().modelPath(tempDirectory.resolve("unused.onnx")).build();
+        var delegate = Mockito.mock(SttEngine.class);
+        var session = Mockito.mock(StreamingSession.class);
+        var pending = new SettablePromise<TranscriptionResult>();
+        var audio = Mockito.mock(AudioData.class);
+        Mockito.when(delegate.transcribeAsync(audio)).thenReturn(pending);
+        Mockito.when(delegate.createStreamingSession()).thenReturn(session);
+        Mockito.when(delegate.getActiveModel()).thenReturn(new ModelInfo(config.modelId(), "test", "1",
+                new java.util.Locale[0], 0L, false));
+        try (var factory = Mockito.mockStatic(SttEngineFactory.class);
+             var owner = AudioVideoLibrary.builder().withSttConfig(config).build()) {
+            factory.when(() -> SttEngineFactory.create(Mockito.eq(config), Mockito.any())).thenReturn(delegate);
+            assertThat(owner.unloadSttModel(config.modelId())).isEqualTo(AudioVideoLibrary.SttUnloadResult.NOT_LOADED);
+            factory.verifyNoInteractions();
+            var borrowed = owner.getSttEngine();
+            borrowed.close();
+            borrowed.transcribeAsync(audio);
+            assertThat(owner.unloadSttModel(config.modelId())).isEqualTo(AudioVideoLibrary.SttUnloadResult.BUSY);
+            pending.setException(new IllegalStateException("cancelled"));
+            var stream = borrowed.createStreamingSession();
+            assertThat(owner.unloadSttModel(config.modelId())).isEqualTo(AudioVideoLibrary.SttUnloadResult.BUSY);
+            stream.close();
+            stream.close();
+            Mockito.verify(session).close();
+            assertThat(owner.unloadSttModel("other")).isEqualTo(AudioVideoLibrary.SttUnloadResult.NOT_LOADED);
+            assertThat(owner.unloadSttModel(config.modelId())).isEqualTo(AudioVideoLibrary.SttUnloadResult.UNLOADED);
+            Mockito.verify(delegate).close();
+            assertThatThrownBy(borrowed::getStatus).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(owner::getSttEngine).isInstanceOf(com.ghatana.media.common.ModelLoadingError.class);
+            assertThatThrownBy(() -> owner.reloadSttModel("other"))
+                    .isInstanceOf(com.ghatana.media.common.ModelLoadingError.class);
+        }
+    }
+
+    @Test
+    void sessionCloseWaitsForActiveCallAndReleasesExactlyOnceEvenOnFailure() throws Exception {
+        var config = SttConfig.builder().modelPath(tempDirectory.resolve("unused.onnx")).build();
+        var delegate = Mockito.mock(SttEngine.class);
+        var session = Mockito.mock(StreamingSession.class);
+        var entered = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        Mockito.doAnswer(call -> {
+            entered.countDown();
+            assertThat(finish.await(5, TimeUnit.SECONDS)).isTrue();
+            return null;
+        }).when(session).endStream();
+        Mockito.doThrow(new IllegalStateException("failed close")).when(session).close();
+        Mockito.when(delegate.createStreamingSession()).thenReturn(session);
+        Mockito.when(delegate.getActiveModel()).thenReturn(new ModelInfo(config.modelId(), "test", "1",
+                new java.util.Locale[0], 0L, false));
+        try (var factory = Mockito.mockStatic(SttEngineFactory.class);
+             var owner = AudioVideoLibrary.builder().withSttConfig(config).build();
+             var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            factory.when(() -> SttEngineFactory.create(Mockito.eq(config), Mockito.any())).thenReturn(delegate);
+            var stream = owner.getSttEngine().createStreamingSession();
+            var operation = pool.submit(stream::endStream);
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            var closing = new CountDownLatch(1);
+            var close = pool.submit(() -> {
+                closing.countDown();
+                stream.close();
+            });
+            try {
+                assertThat(closing.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThatThrownBy(() -> close.get(100, TimeUnit.MILLISECONDS))
+                        .isInstanceOf(java.util.concurrent.TimeoutException.class);
+                assertThat(owner.unloadSttModel(config.modelId())).isEqualTo(AudioVideoLibrary.SttUnloadResult.BUSY);
+            } finally {
+                finish.countDown();
+            }
+            operation.get(5, TimeUnit.SECONDS);
+            assertThatThrownBy(() -> close.get(5, TimeUnit.SECONDS)).hasRootCauseMessage("failed close");
+            stream.close();
+            Mockito.verify(session).close();
+            assertThat(owner.unloadSttModel(config.modelId())).isEqualTo(AudioVideoLibrary.SttUnloadResult.UNLOADED);
+        }
+    }
+
+    @Test
+    void failedRetirementNeverReportsSuccessOrPublishesAReplacement() {
+        var config = SttConfig.builder().modelPath(tempDirectory.resolve("unused.onnx")).build();
+        var delegate = Mockito.mock(SttEngine.class);
+        Mockito.when(delegate.getActiveModel()).thenReturn(new ModelInfo(config.modelId(), "test", "1",
+                new java.util.Locale[0], 0L, false));
+        Mockito.doThrow(new IllegalStateException("teardown failed")).when(delegate).close();
+        try (var factory = Mockito.mockStatic(SttEngineFactory.class);
+             var owner = AudioVideoLibrary.builder().withSttConfig(config).build()) {
+            factory.when(() -> SttEngineFactory.create(Mockito.eq(config), Mockito.any())).thenReturn(delegate);
+            var handle = owner.getSttEngine();
+            assertThatThrownBy(() -> owner.unloadSttModel(config.modelId())).hasMessage("teardown failed");
+            assertThatThrownBy(handle::getStatus).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> owner.unloadSttModel(config.modelId())).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> owner.reloadSttModel(config.modelId()))
+                    .isInstanceOf(com.ghatana.media.common.ModelLoadingError.class);
+        }
+        Mockito.verify(delegate).close();
+    }
 
     @BeforeEach
     void setUp() {

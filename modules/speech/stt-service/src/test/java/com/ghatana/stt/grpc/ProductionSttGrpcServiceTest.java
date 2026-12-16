@@ -116,7 +116,7 @@ class ProductionSttGrpcServiceTest {
                 mock(AudioVideoLibrary.class), new SimpleMeterRegistry(),
                 (SttRequestAuthorization) (request -> SttRequestAuthorization.Decision.ADMITTED)); // Test authority only.
 
-        ProductionSttGrpcServiceTest.<UnloadModelResponse>assertUnimplemented(
+        ProductionSttGrpcServiceTest.<UnloadModelResponse>assertInvalidArgument(
                 observer -> runWithTenantPrincipal(
                         () -> service.unloadModel(UnloadModelRequest.getDefaultInstance(), observer)));
         ProductionSttGrpcServiceTest.<AdaptResponse>assertFailedPrecondition(
@@ -500,12 +500,12 @@ class ProductionSttGrpcServiceTest {
                 "STT_GRPC_MODEL_REGION", "us-test-1");
     }
 
-    private static <T> void assertUnimplemented(java.util.function.Consumer<StreamObserver<T>> invoke) {
+    private static <T> void assertInvalidArgument(java.util.function.Consumer<StreamObserver<T>> invoke) {
         CapturingObserver<T> observer = new CapturingObserver<>();
         invoke.accept(observer);
         assertThat(observer.error).isInstanceOf(StatusRuntimeException.class);
         assertThat(((StatusRuntimeException) observer.error).getStatus().getCode())
-                .isEqualTo(Status.UNIMPLEMENTED.getCode());
+                .isEqualTo(Status.INVALID_ARGUMENT.getCode());
     }
 
     private static <T> void assertNotAdmitted(java.util.function.Consumer<StreamObserver<T>> invoke) {

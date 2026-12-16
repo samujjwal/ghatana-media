@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 /** In-memory source-rights records prove the production resolver's identity and scope binding. */
 class MediaRuntimeSttRightsSourceResolverTest {
@@ -80,10 +81,64 @@ class MediaRuntimeSttRightsSourceResolverTest {
     }
 
     @Test
+    void historicalDigestOnlyRowsNeverStandInForAnOwnerVersion() throws Exception {
+        administration.add(recordWithVersion("sha256:" + "a".repeat(64), "a".repeat(64),
+                NOW.instant().plusSeconds(60), null));
+        assertThat(await(resolver.resolve(request(IDENTITY))).status()).isEqualTo(Status.UNAVAILABLE);
+    }
+
+    @Test
+    void wrongAuthorityPartitionOrFutureRegistrationFailsClosed() throws Exception {
+        var source = record(NOW.instant().plusSeconds(60), null);
+        var store = mock(MediaSourceRightsAdministration.class);
+        when(store.ready()).thenReturn(true);
+        when(store.currentRecords("other-tenant", ARTIFACT)).thenReturn(List.of(source));
+        when(store.currentRecords(TENANT, "other-artifact")).thenReturn(List.of(source));
+        var scoped = new MediaRuntimeSttRightsSourceResolver(store, NOW);
+        assertThat(await(scoped.resolve(request(new JwtServerInterceptor.VerifiedIdentity(PRINCIPAL,
+                "other-tenant")))).status()).isEqualTo(Status.UNAVAILABLE);
+        assertThat(await(scoped.resolve(new Request(IDENTITY, SttRequestAuthorization.Operation.TRANSCRIBE,
+                "other-artifact", "a".repeat(64)))).status()).isEqualTo(Status.UNAVAILABLE);
+        administration.add(source);
+        var earlier = new MediaRuntimeSttRightsSourceResolver(administration,
+                Clock.fixed(NOW.instant().minusSeconds(1), ZoneOffset.UTC));
+        assertThat(await(earlier.resolve(request(IDENTITY))).status()).isEqualTo(Status.UNAVAILABLE);
+    }
+
+    @Test
+    void theExactTranscriptionPairGovernsBothReadsAndOnlyItsPurposeReachesPolicy() throws Exception {
+        administration.add(pairedRecord("transcription", "quality-review"));
+        Resolution admitted = await(resolver.resolve(request(IDENTITY)));
+        assertThat(admitted.status()).isEqualTo(Status.ADMITTED);
+        assertThat(admitted.facts().purpose()).isEqualTo("transcription");
+        administration.replace(pairedRecord("quality-review", "transcription"));
+        assertThat(await(resolver.revalidate(request(IDENTITY), admitted.facts())).status()).isEqualTo(Status.DENIED);
+        assertThat(await(resolver.resolve(request(IDENTITY))).status()).isEqualTo(Status.DENIED);
+    }
+
+    private static MediaSourceRightsAdministration.SourceRecord pairedRecord(String speechPurpose, String otherPurpose) {
+        return new MediaSourceRightsAdministration.SourceRecord(
+                TENANT, ARTIFACT, recordVersion(), "a".repeat(64), PRINCIPAL, PRINCIPAL,
+                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", Set.of("speech_to_text", "other"), Set.of(speechPurpose, otherPurpose),
+                Set.of(new OperationPurposePair("speech_to_text", speechPurpose),
+                        new OperationPurposePair("other", otherPurpose)), Set.of("local"),
+                Set.of(ProviderDataRetention.NONE), "clock-evidence", "provenance://test/1",
+                PRINCIPAL, NOW.instant(), NOW.instant().plusSeconds(60), 0, null, "");
+    }
+
+    @Test
     void malformedHumanConsentProjectionIsUnavailableRatherThanNonhuman() throws Exception {
-        administration.add(recordWithConsent(
-                MediaSourceAuthorizationContracts.SourceKind.HUMAN_RECORDING,
-                MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED, ""));
+        // The contract constructor already rejects this shape. Exercise an invalid provider projection.
+        var row = mock(MediaSourceRightsAdministration.SourceRecord.class);
+        when(row.tenantId()).thenReturn(TENANT);
+        when(row.artifactId()).thenReturn(ARTIFACT);
+        when(row.registeredAt()).thenReturn(NOW.instant());
+        when(row.sourceKind()).thenReturn(MediaSourceAuthorizationContracts.SourceKind.HUMAN_RECORDING);
+        when(row.humanConsentDisposition()).thenReturn(MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED);
+        when(row.consentDecisionId()).thenReturn("");
+        administration.add(row);
 
         Resolution resolution = await(resolver.resolve(request(IDENTITY)));
 
@@ -204,7 +259,7 @@ class MediaRuntimeSttRightsSourceResolverTest {
     void multipleLiveVersionsFailClosedAsUnavailable() throws Exception {
         administration.add(record(NOW.instant().plusSeconds(600), null));
         administration.add(recordWithVersion(
-                "sha256:" + "b".repeat(64), "b".repeat(64),
+                "av1_second_source", "b".repeat(64),
                 NOW.instant().plusSeconds(600), null));
         assertThat(await(resolver.resolve(request(IDENTITY))).status())
                 .isEqualTo(Status.UNAVAILABLE);
@@ -318,7 +373,7 @@ class MediaRuntimeSttRightsSourceResolverTest {
     }
 
     private static String recordVersion() {
-        return "sha256:" + "a".repeat(64);
+        return "av1_exact_source";
     }
 
     private static MediaSourceRightsAdministration.SourceRecord record(
@@ -333,7 +388,7 @@ class MediaRuntimeSttRightsSourceResolverTest {
                 MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
                 "", Set.of("speech_to_text"), Set.of("transcription"), Set.of("local"),
                 Set.of(ProviderDataRetention.NONE), "clock-evidence", "provenance://test/1",
-                PRINCIPAL, Instant.now(), NOW.instant().plusSeconds(600), epoch, null);
+                PRINCIPAL, NOW.instant(), NOW.instant().plusSeconds(600), epoch, null);
     }
 
     private static MediaSourceRightsAdministration.SourceRecord recordWithPurpose(String purpose) {
@@ -343,7 +398,7 @@ class MediaRuntimeSttRightsSourceResolverTest {
                 MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
                 "", Set.of("speech_to_text"), Set.of(purpose), Set.of("local"),
                 Set.of(ProviderDataRetention.NONE), "clock-evidence", "provenance://test/1",
-                PRINCIPAL, Instant.now(), NOW.instant().plusSeconds(600), 0, null);
+                PRINCIPAL, NOW.instant(), NOW.instant().plusSeconds(600), 0, null);
     }
 
     private static MediaSourceRightsAdministration.SourceRecord recordWithVersion(
@@ -354,7 +409,7 @@ class MediaRuntimeSttRightsSourceResolverTest {
                 MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
                 "", Set.of("speech_to_text"), Set.of("transcription"), Set.of("local"),
                 Set.of(ProviderDataRetention.NONE), "clock-evidence", "provenance://test/1",
-                PRINCIPAL, Instant.now(), expiresAt, 0, revokedAt);
+                PRINCIPAL, NOW.instant(), expiresAt, 0, revokedAt);
     }
 
     private static MediaSourceRightsAdministration.SourceRecord recordWithConsent(
@@ -365,7 +420,7 @@ class MediaRuntimeSttRightsSourceResolverTest {
                 TENANT, ARTIFACT, recordVersion(), "a".repeat(64), PRINCIPAL, PRINCIPAL,
                 kind, disposition, consentDecisionId, Set.of("speech_to_text"),
                 Set.of("transcription"), Set.of("local"), Set.of(ProviderDataRetention.NONE),
-                "clock-evidence", "provenance://test/1", PRINCIPAL, Instant.now(),
+                "clock-evidence", "provenance://test/1", PRINCIPAL, NOW.instant(),
                 NOW.instant().plusSeconds(600), 0, null);
     }
 

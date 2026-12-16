@@ -3,6 +3,7 @@ package com.ghatana.stt.grpc;
 import com.ghatana.audio.video.common.security.JwtServerInterceptor;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.HumanConsentDisposition;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -84,6 +85,10 @@ final class MediaRuntimeSttRightsSourceResolver
         List<MediaSourceRightsAdministration.SourceRecord> current = new ArrayList<>();
         MediaSourceRightsAdministration.SourceRecord newest = null;
         for (MediaSourceRightsAdministration.SourceRecord record : records) {
+            if (record == null || !tenantId.equals(record.tenantId()) || !resourceId.equals(record.artifactId())
+                    || record.registeredAt().isAfter(now)) {
+                return new Resolution(Status.UNAVAILABLE, null);
+            }
             if (newest == null || record.registeredAt().isAfter(newest.registeredAt())) {
                 newest = record;
             }
@@ -120,7 +125,8 @@ final class MediaRuntimeSttRightsSourceResolver
             return new Resolution(Status.DENIED, null);
         }
         String requiredPurpose = requiredPurpose(request.operation());
-        if (requiredPurpose != null && !record.allowedPurposes().contains(requiredPurpose)) {
+        if (requiredPurpose != null && !record.allowedOperationPurposePairs().contains(
+                new OperationPurposePair(operationToken(request.operation()), requiredPurpose))) {
             return new Resolution(Status.DENIED, null);
         }
         if (request.operation() == SttRequestAuthorization.Operation.TRANSCRIBE) {
@@ -132,7 +138,7 @@ final class MediaRuntimeSttRightsSourceResolver
         return new Resolution(Status.ADMITTED, new SourceFacts(
                 record.artifactId(),
                 record.sourceVersion(),
-                purposes(record),
+                requiredPurpose != null ? requiredPurpose : purposes(record),
                 record.provenanceRef(),
                 record.consentDecisionId().isBlank()
                         ? NO_HUMAN_CONSENT_REFERENCE
@@ -142,8 +148,9 @@ final class MediaRuntimeSttRightsSourceResolver
     }
 
     private static boolean hasValidContentBinding(MediaSourceRightsAdministration.SourceRecord record) {
-        return record.sourceSha256().matches("(?i)[0-9a-f]{64}")
-                && record.sourceVersion().equalsIgnoreCase("sha256:" + record.sourceSha256());
+        // SourceRecord validates the opaque version separately from its digest. Historical digest-only
+        // rows cannot establish an immutable owner version, even if the caller submits identical bytes.
+        return !record.legacyDigestOnly() && record.sourceSha256().matches("(?i)[0-9a-f]{64}");
     }
 
     /** Compare fixed-size digest bytes without an early-exit string comparison. */

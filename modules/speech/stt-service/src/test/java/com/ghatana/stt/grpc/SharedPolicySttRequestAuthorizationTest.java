@@ -51,6 +51,19 @@ class SharedPolicySttRequestAuthorizationTest {
                     Instant.now().plusSeconds(300), "fixture-revocation-scope");
 
     @Test
+    void artifactRightsNeverAuthorizeProcessWideModelAdministration() {
+        var policy = mock(PolicyEngine.class);
+        var resolver = mock(SharedPolicySttRequestAuthorization.MediaRightsSourceResolver.class);
+        var authorization = new SharedPolicySttRequestAuthorization(policy, resolver, Duration.ofSeconds(1));
+        for (var operation : List.of(SttRequestAuthorization.Operation.LOAD_MODEL,
+                SttRequestAuthorization.Operation.UNLOAD_MODEL)) {
+            assertThat(authorization.authorize(new SttRequestAuthorization.Request(IDENTITY, operation, "model")))
+                    .isEqualTo(SttRequestAuthorization.Decision.UNAVAILABLE);
+        }
+        verifyNoInteractions(policy, resolver);
+    }
+
+    @Test
     void sourceFactsRejectWhitespacePaddedAndUnicodeSpaceOnlyAuthorityReferences() {
         assertThatThrownBy(() -> new SharedPolicySttRequestAuthorization.MediaRightsSourceResolver.SourceFacts(
                 "\u00a0", "fixture-version", "fixture-purpose", "fixture-rights", "fixture-consent",

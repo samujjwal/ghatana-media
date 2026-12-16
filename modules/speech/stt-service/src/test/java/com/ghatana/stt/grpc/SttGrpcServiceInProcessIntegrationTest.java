@@ -4,7 +4,7 @@ import com.ghatana.media.AudioVideoLibrary;
 import com.ghatana.media.common.AudioData;
 import com.ghatana.media.common.EngineStatus;
 import com.ghatana.media.common.ModelLoadingError;
-import com.ghatana.media.stt.api.ModelInfo;
+import com.ghatana.media.config.SttConfig;
 import com.ghatana.media.stt.api.SttEngine;
 import com.ghatana.media.stt.api.TranscriptionResult;
 import com.ghatana.audio.video.common.security.JwtServerInterceptor;
@@ -44,7 +44,6 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -284,15 +283,12 @@ class SttGrpcServiceInProcessIntegrationTest {
     }
 
     @Test
-    @DisplayName("unloadModel does not report success when engine has no unload operation")
-    void unloadModelReturnsUnimplementedOverGrpc() throws Exception {
-        SttEngine engine = mock(SttEngine.class);
-        AudioVideoLibrary library = mock(AudioVideoLibrary.class);
-        when(library.getSttEngine()).thenReturn(engine);
-        when(engine.getAvailableModels()).thenReturn(List.of(new ModelInfo(
-            "whisper-base", "Whisper Base", "1.0", new Locale[]{Locale.ENGLISH}, 10L, false)));
-
-        // Authorization is a test fixture; no provider effect is admitted.
+    @DisplayName("unloadModel retires a library-owned test engine until an explicit reload")
+    void unloadModelOverGrpc(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        AudioVideoLibrary library = AudioVideoLibrary.builder().withSttConfig(SttConfig.builder()
+                .modelPath(directory.resolve("missing.onnx")).allowSyntheticFallback(true).build()).build();
+        SttEngine first = library.getSttEngine();
+        // Test authorization and a degraded engine exercise lifecycle only.
         Server replacement = ServerBuilder.forPort(0)
             .directExecutor()
             .addService(new SttGrpcService(library, new SimpleMeterRegistry(),
@@ -308,17 +304,22 @@ class SttGrpcServiceInProcessIntegrationTest {
             Metadata headers = new Metadata();
             headers.put(Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER),
                     "Bearer " + testJwt(System.getProperty("AV_JWT_SECRET")));
-            STTServiceGrpc.newBlockingStub(replacementChannel)
-                .withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers)).unloadModel(
-                UnloadModelRequest.newBuilder().setModelId("whisper-base").build());
-        } catch (StatusRuntimeException failure) {
-            assertThat(failure.getStatus().getCode()).isEqualTo(Status.UNIMPLEMENTED.getCode());
-            return;
+            var client = STTServiceGrpc.newBlockingStub(replacementChannel)
+                    .withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
+            var unload = UnloadModelRequest.newBuilder().setModelId("whisper-base").build();
+            assertThat(client.unloadModel(unload).getSuccess()).isTrue();
+            assertThatThrownBy(first::getStatus).isInstanceOf(IllegalStateException.class);
+            assertThat(client.getStatus(StatusRequest.getDefaultInstance()).getActiveModel()).isEmpty();
+            assertThat(client.listModels(ListModelsRequest.getDefaultInstance()).getModelsCount()).isZero();
+            assertRpcError(() -> client.unloadModel(unload), Status.Code.NOT_FOUND, "Model is not loaded");
+            assertThat(client.loadModel(LoadModelRequest.newBuilder().setModelId("whisper-base").build())
+                    .getSuccess()).isTrue();
+            assertThat(library.getSttEngine()).isNotSameAs(first);
         } finally {
             replacementChannel.shutdownNow();
             replacement.shutdownNow();
+            library.close();
         }
-        throw new AssertionError("unloadModel must not report success without an engine unload operation");
     }
 
     @Test
@@ -434,7 +435,7 @@ class SttGrpcServiceInProcessIntegrationTest {
                             .setModelId("unknown-model").build()),
                     Status.Code.NOT_FOUND, "Model not found or cannot be loaded");
             assertRpcError(() -> stub.unloadModel(UnloadModelRequest.getDefaultInstance()),
-                    Status.Code.UNIMPLEMENTED, "Model unload is not supported");
+                    Status.Code.INVALID_ARGUMENT, "modelId must not be blank");
 
             var models = stub.listModels(ListModelsRequest.getDefaultInstance());
             assertThat(models.getModelsCount()).isZero();

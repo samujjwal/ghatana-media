@@ -13,8 +13,6 @@ import com.ghatana.stt.core.grpc.proto.CorrectionResponse;
 import com.ghatana.stt.core.grpc.proto.CreateProfileRequest;
 import com.ghatana.stt.core.grpc.proto.GetProfileRequest;
 import com.ghatana.stt.core.grpc.proto.ProfileResponse;
-import com.ghatana.stt.core.grpc.proto.UnloadModelRequest;
-import com.ghatana.stt.core.grpc.proto.UnloadModelResponse;
 import com.ghatana.stt.core.grpc.proto.UpdateProfileRequest;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
@@ -40,7 +38,7 @@ import java.util.ServiceLoader;
  * <p>Provider selection is explicit and validated before any model is constructed. The current
  * gRPC and local ONNX profiles are both NOT_ADMITTED, so startup fails closed until an owning
  * provider/license/quality admission is recorded in the provider manifest and implemented here.
- * Synthetic STT is rejected for production-like profiles. Model unload, adaptation, speaker
+ * Synthetic STT is rejected for production-like profiles. Adaptation, speaker
  * profiles, and correction learning remain explicitly unavailable until real providers are composed.
  *
  * @doc.type class
@@ -430,14 +428,6 @@ public final class ProductionSttGrpcService extends SttGrpcService implements Au
     }
 
     @Override
-    public void unloadModel(
-            UnloadModelRequest request,
-            StreamObserver<UnloadModelResponse> responseObserver) {
-        if (!requireAuthenticatedTenantPrincipalWithMetrics(responseObserver)) return;
-        unimplemented(responseObserver, "Model unload is not supported by the single-model STT provider");
-    }
-
-    @Override
     public void adaptModel(
             AdaptRequest request,
             StreamObserver<AdaptResponse> responseObserver) {
@@ -509,10 +499,6 @@ public final class ProductionSttGrpcService extends SttGrpcService implements Au
                 ownedLibrary.close();
             }
         }
-    }
-
-    private static <T> void unimplemented(StreamObserver<T> observer, String message) {
-        observer.onError(Status.UNIMPLEMENTED.withDescription(message).asRuntimeException());
     }
 
     private static void speakerProfileNotAdmitted(StreamObserver<ProfileResponse> observer) {

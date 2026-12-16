@@ -803,25 +803,25 @@ class SttGrpcServiceTest {
     // ─────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("unloadModel: registered model is explicitly unavailable when engine has no unload API")
-    void unloadModel_registeredModel_returnsUnimplemented() throws Exception {
-        ModelInfo info = new ModelInfo("whisper-base", "Whisper Base", "1.0", 
-            new Locale[]{Locale.ENGLISH}, 150_000_000L, false);
-        when(mockEngine.getAvailableModels()).thenReturn(List.of(info)); 
-
-        CapturingObserver<UnloadModelResponse> observer = new CapturingObserver<>(); 
+    void unloadModelReportsOnlyConfirmedOwnerRetirement() {
+        when(mockLibrary.unloadSttModel("whisper-base")).thenReturn(AudioVideoLibrary.SttUnloadResult.UNLOADED);
+        var observer = new CapturingObserver<UnloadModelResponse>();
         service.unloadModel(UnloadModelRequest.newBuilder().setModelId("whisper-base").build(), observer);
-
-        assertThat(observer.hasError()).isTrue();
-        assertThat(((StatusRuntimeException) observer.getError()).getStatus().getCode())
-            .isEqualTo(Status.UNIMPLEMENTED.getCode());
-        verify(mockEngine, never()).getMetrics();
+        assertThat(observer.getValue().getSuccess()).isTrue();
+        verify(mockLibrary, never()).getSttEngine();
     }
 
     @Test
-    @DisplayName("unloadModel: model not in list → NOT_FOUND")
-    void unloadModel_unknownModel_returnsNotFound() throws Exception { 
-        when(mockEngine.getAvailableModels()).thenReturn(List.of()); 
+    void unloadModelRefusesBusyEngine() {
+        when(mockLibrary.unloadSttModel("whisper-base")).thenReturn(AudioVideoLibrary.SttUnloadResult.BUSY);
+        var observer = new CapturingObserver<UnloadModelResponse>();
+        service.unloadModel(UnloadModelRequest.newBuilder().setModelId("whisper-base").build(), observer);
+        assertThat(Status.fromThrowable(observer.getError()).getCode()).isEqualTo(Status.Code.FAILED_PRECONDITION);
+    }
+
+    @Test
+    void unloadModel_unknownModel_returnsNotFound() {
+        when(mockLibrary.unloadSttModel("ghost")).thenReturn(AudioVideoLibrary.SttUnloadResult.NOT_LOADED);
 
         CapturingObserver<UnloadModelResponse> observer = new CapturingObserver<>(); 
         service.unloadModel(UnloadModelRequest.newBuilder().setModelId("ghost").build(), observer);
