@@ -95,9 +95,34 @@ class LocalStackTest(unittest.TestCase):
                 mock.patch.object(stack, "_gradle_environment", return_value={}), \
                 mock.patch.object(stack, "_execute_journey_selection") as execute:
             stack.run_journey_batch(["J-01", "J-02"], state=pathlib.Path("/tmp/target"))
-        execute.assert_called_once_with("J-01,J-02", (("a", "one"), ("b", None)), {}, offline=True)
+        execute.assert_called_once_with("J-01,J-02", (("a", "one"), ("b", None)), {}, offline=True,
+                                        journey_plans={"J-01": plans[0][0], "J-02": plans[1][0]})
         with self.assertRaisesRegex(stack.StackError, "distinct"):
             stack.run_journey_batch(["J-01", "J-01"], state=pathlib.Path("/tmp/target"))
+
+    def test_journey_batch_attributes_only_selected_fresh_cases(self):
+        name = "com.ghatana.media.integration.SampleIT"
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "report.xml"
+            path.write_text(
+                f'<testsuite tests="3" skipped="1" failures="1" errors="0">'
+                f'<testcase classname="{name}" name="one()" />'
+                f'<testcase classname="{name}" name="two()"><skipped /></testcase>'
+                f'<testcase classname="{name}" name="three()"><failure message="private" /></testcase>'
+                '</testsuite>')
+            plans = {"J-01": ((name, "one"),), "J-02": ((name, "two"),),
+                     "J-03": ((name, "three"),), "J-04": ((name, None),)}
+            reports = {name: path}
+            methods = {name: {"one", "two", "three"}}
+            results = stack._journey_batch_readback(plans, reports, {name: None}, 0, methods, reused=False)
+            self.assertEqual(results, {"J-01": (1, 0, 0, 0), "J-02": (1, 1, 0, 0),
+                                       "J-03": (1, 0, 1, 0), "J-04": (3, 1, 1, 0)})
+            stale = stack._journey_batch_readback(plans, reports, {name: stack._report_signature(path)},
+                                                  0, methods, reused=False)
+            self.assertTrue(all(value is None for value in stale.values()))
+            path.write_text('<testsuite tests="1" />')
+            malformed = stack._journey_batch_readback(plans, reports, {name: None}, 0, methods, reused=False)
+            self.assertTrue(all(value is None for value in malformed.values()))
 
     def test_monitor_operator_paging_keeps_secrets_out_of_compose_environment(self):
         with tempfile.TemporaryDirectory() as temp:

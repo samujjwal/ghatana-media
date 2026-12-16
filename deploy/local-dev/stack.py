@@ -3857,7 +3857,7 @@ def _journey_report_path(test_class: str) -> pathlib.Path:
 
 def _validate_journey_junit_result(
         xml_bytes: bytes, selection: str, test_class: str,
-        class_selectors: tuple[str, ...] | None) -> tuple[int, int, int, int]:
+        class_selectors: tuple[str, ...] | None, *, require_clean: bool = True) -> tuple[int, int, int, int]:
     try:
         root = ET.fromstring(xml_bytes)
     except ET.ParseError as exc:
@@ -3906,7 +3906,7 @@ def _validate_journey_junit_result(
             raise StackError("journey JUnit root summary is invalid") from exc
         if declared != counts:
             raise StackError("journey JUnit root summary does not match its test cases")
-    if skipped or failures or errors:
+    if require_clean and (skipped or failures or errors):
         raise StackError(
             f"journey JUnit result is not clean (tests={len(cases)}, skipped={skipped}, "
             f"failures={failures}, errors={errors})")
@@ -4580,11 +4580,54 @@ def run_journey_batch(selections: list[str], *, offline: bool = True, state: pat
     if needs_catalog:
         _licensed_source_test_environment(state, env,
             include_product_license_registrar=bool(set(selections) & {"J-07", "J-17", "J-19"}))
-    _execute_journey_selection(",".join(selections), _journey_union(plans), env, offline=offline)
+    _execute_journey_selection(",".join(selections), _journey_union(plans), env, offline=offline,
+                               journey_plans=dict(zip(selections, plans)))
+
+
+def _journey_batch_readback(
+        plans: dict[str, tuple[tuple[str, str | None], ...]], reports: dict[str, pathlib.Path],
+        previous: dict[str, tuple[int, int, int, int] | None], started_ns: int,
+        class_methods: dict[str, set[str] | None], *, reused: bool) -> dict[str, tuple[int, int, int, int] | None]:
+    """Attribute fresh JUnit cases to each journey without treating skips as passes."""
+    cases_by_class = {}
+    for test_class, path in reports.items():
+        try:
+            signature = _report_signature(path)
+            if signature is None:
+                continue
+            _validate_junit_freshness(previous[test_class], signature, started_ns, reused=reused)
+            data = path.read_bytes()
+            if signature != _report_signature(path):
+                continue
+            methods = class_methods[test_class]
+            _validate_journey_junit_result(data, "batch", test_class,
+                                          None if methods is None else tuple(sorted(methods)), require_clean=False)
+            root = ET.fromstring(data)
+            cases_by_class[test_class] = [
+                (case.attrib.get("name", "").removesuffix("()"),
+                 bool(case.findall("skipped")), bool(case.findall("failure")), bool(case.findall("error")))
+                for case in root.iter("testcase")]
+        except (OSError, StackError, ET.ParseError):
+            continue
+    outcomes = {}
+    for journey, selectors in plans.items():
+        if any(test_class not in cases_by_class or
+               (method is not None and not any(case[0] == method for case in cases_by_class[test_class]))
+               for test_class, method in selectors):
+            outcomes[journey] = None
+            continue
+        selected = {(test_class, method) for test_class, method in selectors}
+        cases = [case for test_class in {name for name, _ in selectors}
+                 for case in cases_by_class[test_class]
+                 if (test_class, None) in selected or (test_class, case[0]) in selected]
+        outcomes[journey] = (len(cases), sum(c[1] for c in cases), sum(c[2] for c in cases),
+                             sum(c[3] for c in cases)) if cases else None
+    return outcomes
 
 
 def _execute_journey_selection(selection: str, selectors: tuple[tuple[str, str | None], ...],
-                               env: dict[str, str], *, offline: bool) -> None:
+                               env: dict[str, str], *, offline: bool,
+                               journey_plans: dict[str, tuple[tuple[str, str | None], ...]] | None = None) -> None:
     class_methods: dict[str, set[str] | None] = {}
     for test_class, method in selectors:
         if method is None:
@@ -4599,13 +4642,26 @@ def _execute_journey_selection(selection: str, selectors: tuple[tuple[str, str |
         previous_reports = {test_class: _report_signature(report) for test_class, report in reports.items()}
         started_ns = time.time_ns()
         result = _execute_gradle(gradle, MEDIA_ROOT, env, capture=True)
+        task_output = (result.stdout + result.stderr).decode(errors="replace")
+        reused = result.returncode == 0 and re.search(
+            r":services:media:integration-tests:test (?:UP-TO-DATE|FROM-CACHE)", task_output) is not None
+        if journey_plans is not None:
+            outcomes = _journey_batch_readback(journey_plans, reports, previous_reports, started_ns,
+                                              class_methods, reused=reused)
+            for journey, counts in outcomes.items():
+                if counts is None:
+                    print(f"Journey {journey}: no complete fresh JUnit result.")
+                else:
+                    tests, skipped, failures, errors = counts
+                    print(f"Journey {journey}: JUnit tests={tests}, skipped={skipped}, "
+                          f"failures={failures}, errors={errors}.")
+            if result.returncode or any(counts is None or any(counts[1:]) for counts in outcomes.values()):
+                raise StackError(f"journey batch did not pass completely (Gradle exit {result.returncode})")
+            return
         if result.returncode != 0:
             failures = _journey_failure_cases(reports, previous_reports, started_ns, class_methods)
             detail = f". Failing tests: {', '.join(failures)}" if failures else ". No fresh selected test failures reported"
             raise StackError(f"focused Gradle journey {selection} failed with exit {result.returncode}{detail}")
-        task_output = (result.stdout + result.stderr).decode(errors="replace")
-        reused = re.search(
-            r":services:media:integration-tests:test (?:UP-TO-DATE|FROM-CACHE)", task_output) is not None
         total_tests = 0
         for test_class, methods in class_methods.items():
             class_selectors = None if methods is None else tuple(sorted(methods))
