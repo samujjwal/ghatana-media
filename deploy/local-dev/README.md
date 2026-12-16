@@ -124,6 +124,17 @@ Whisper and DI. Startup checks the Whisper CLI and authenticated CPU health.
 These checks do not establish successful inference, source permission, model
 quality, or owner access to the multimodal operation.
 
+Qwen loads lazily by default. To load the verified model before a CPU run,
+use `python3 deploy/local-dev/stack.py warm-qwen --state-dir "$MEDIA_LOCAL_DEV_HOME"` with
+the same private target and Docker context as `up`. The running sidecar must
+include the warm-up handler. This command makes one authenticated, empty
+loopback request inside the verified container. It sends no source or prompt,
+performs no inference, and does not start or restart services. A busy engine
+refuses the request. An already-loaded model is reused until the sidecar exits.
+The command waits at most 600 seconds for the load. A timeout leaves the load
+unconfirmed and it may still finish. Health remains available during loading.
+Warm-up does not change the inference deadline or establish model qualification.
+
 For the installed J-06 check, export `MEDIA_J06_OWNER_USERNAME` for the
 authorized owner. With permission to ingest the prepared Tears of Steel clip,
 `python3 stack.py prepare-j06-source` uploads the source and checks its license.

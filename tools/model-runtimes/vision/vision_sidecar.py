@@ -451,9 +451,29 @@ def make_handler(engines, token):
                 return self._send(404, {"error": "OPERATION_NOT_FOUND"})
             return self._send(202, {"state": "CANCEL_REQUESTED"})
 
+        def _warm_qwen(self):
+            # No image, text, model selector or options. Never queue a second load behind
+            # inference, and leave health probes independent of the model lock.
+            if self.headers.get_all("Content-Length") != ["0"] or "Transfer-Encoding" in self.headers:
+                return self._send(400, {"error": "EMPTY_BODY_REQUIRED"})
+            if not engines.lock.acquire(blocking=False):
+                return self._send(409, {"error": "ENGINE_BUSY"})
+            try:
+                if engines._qwen is None:
+                    engines.load_qwen()
+                if engines._qwen is None:
+                    raise RuntimeError("model unavailable")
+            except Exception:
+                return self._send(503, {"error": "MODEL_LOAD_FAILED"})
+            finally:
+                engines.lock.release()
+            return self._send(200, {"qwenLoaded": True})
+
         def do_POST(self):
             if not self._authorized():
                 return self._send(401, {"error": "UNAUTHORIZED"})
+            if self.path == "/v1/warmup/qwen" and engines.device == "cpu":
+                return self._warm_qwen()
             if self.path not in ("/v1/analyze", "/v1/ask", "/v1/translate"):
                 return self._send(404, {"error": "NOT_FOUND"})
             operation_id = self.headers.get(OPERATION_ID_HEADER)

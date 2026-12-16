@@ -187,6 +187,67 @@ class LocalStackTest(unittest.TestCase):
                 stack._grounded_model_root(state, env)
             self.assertFalse((state / "secrets/vision-token").exists())
 
+    def test_warm_qwen_checks_selected_target_without_provisioning_or_starting_services(self):
+        state = pathlib.Path("/private/test")
+        shared = pathlib.Path("/private/shared")
+        with (mock.patch.object(stack, "_check_execution_target") as check,
+              mock.patch.object(stack, "_env_values", return_value={}),
+              mock.patch.object(stack, "_grounded_model_root", return_value=None) as root,
+              mock.patch.object(stack, "_run") as run,
+              contextlib.redirect_stderr(io.StringIO())):
+            self.assertEqual(stack.main(["warm-qwen", "--state-dir", str(state), "--shared-root", str(shared)]), 2)
+            check.assert_called_once_with(state, shared)
+            root.assert_called_once_with(state, {}, provision=False)
+            run.assert_not_called()
+
+    def test_warm_qwen_container_client_posts_once_without_source_or_redirect(self):
+        for status, body, code in ((200, b'{"qwenLoaded":true}', 0), (200, b'{"qwenLoaded":1}', 1),
+                                   (302, b"", 1), (409, b"", 9), (503, b"", 1)):
+            with (self.subTest(status=status, body=body), mock.patch("http.client.HTTPConnection") as connect,
+                  mock.patch.object(pathlib.Path, "read_text", return_value="test-only")):
+                connection = connect.return_value
+                response = connection.getresponse.return_value
+                response.status = status
+                response.read.return_value = body
+                if code:
+                    with self.assertRaises(SystemExit) as error:
+                        exec(stack._WARM_QWEN_CLIENT, {})
+                    self.assertEqual(error.exception.code, code)
+                else:
+                    exec(stack._WARM_QWEN_CLIENT, {})
+                connect.assert_called_once_with("127.0.0.1", 18637, timeout=600)
+                connection.request.assert_called_once_with("POST", "/v1/warmup/qwen", body=b"",
+                                                           headers={"Authorization": "Bearer test-only"})
+                connection.close.assert_called_once_with()
+
+    def test_warm_qwen_pins_exec_to_verified_container_and_handles_busy_or_unconfirmed_load(self):
+        image = "sha256:" + "a" * 64
+        container = "b" * 64
+        state = pathlib.Path("/private/test")
+        for code, error in ((0, None), (9, "busy"), (1, "could not be confirmed")):
+            with (self.subTest(code=code),
+                  mock.patch.object(stack, "_env_values", return_value={}),
+                  mock.patch.object(stack, "_grounded_model_root", return_value=state),
+                  mock.patch.object(stack, "_load_json", return_value={"composeProject": "example"}),
+                  mock.patch.object(stack, "_di_image_id", return_value=image),
+                  mock.patch.object(stack, "_compose_args", return_value=["docker", "compose"]),
+                  mock.patch.object(stack, "_run") as run, contextlib.redirect_stdout(io.StringIO())):
+                run.side_effect = [subprocess.CompletedProcess([], 0, stdout=container.encode()),
+                                   subprocess.CompletedProcess([], 0, stdout=(image + " healthy").encode()),
+                                   subprocess.CompletedProcess([], code)]
+                if error:
+                    with self.assertRaisesRegex(stack.StackError, error):
+                        stack._warm_qwen(state, state)
+                else:
+                    stack._warm_qwen(state, state)
+                self.assertEqual(run.call_count, 3)
+                self.assertIn("ps", run.call_args_list[0].args[0])
+                self.assertIn("inspect", run.call_args_list[1].args[0])
+                self.assertEqual(run.call_args.args[0], ["docker", "exec", "-i", container,
+                                                       "/usr/local/bin/python", "-B", "-"])
+                self.assertEqual(run.call_args.kwargs["timeout"], 600)
+                self.assertEqual(run.call_args.kwargs["input_bytes"], stack._WARM_QWEN_CLIENT)
+
     def test_grounded_sidecar_requires_exact_running_image_and_auth_health(self):
         image = "sha256:" + "a" * 64
         for observation in (image + " healthy", image + " unhealthy", "other healthy"):
