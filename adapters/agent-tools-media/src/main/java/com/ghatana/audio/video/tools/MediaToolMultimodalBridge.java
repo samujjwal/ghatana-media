@@ -119,6 +119,10 @@ public final class MediaToolMultimodalBridge {
             var job = jobs.findByRequestId(actor, mapped.binding().getRequestId()).orElseThrow();
             var dimensions = Set.copyOf(mapped.binding().getAnalysisRequest().getDimensionsList());
             return job.jobType() == JobType.MULTIMODAL && job.status() == JobStatus.COMPLETED
+                    && actor.tenantId().equals(job.tenantId()) && actor.principalId().equals(job.principalId())
+                    && mapped.binding().getRequestId().equals(job.requestId())
+                    && mapped.binding().getOperationRef().equals(job.canonicalTargetOperationRef())
+                    && Objects.equals((long) mapped.binding().getOperationVersion(), job.canonicalTargetOperationVersion())
                     && source.artifactId().equals(job.artifactId()) && source.version().value().equals(job.expectedArtifactVersion())
                     && authority.current(actor, source, mapped.binding(), job)
                     && results.completed(envelope, actor, job.jobId(), fingerprintRef(job.requestFingerprint()),

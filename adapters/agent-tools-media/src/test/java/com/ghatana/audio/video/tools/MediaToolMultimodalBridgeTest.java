@@ -114,6 +114,28 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
         verify(runtime, never()).submit(any(), any(), anyString(), anyString());
     }
 
+    @Test void replayRejectsJobsFromAnotherInvocationOwnerOrOperationBeforeCheckingAuthority() {
+        String requestId = MediaToolJobBridge.requestIdFor(envelope.invocationId());
+        String operation = "media.operation.capability.media-multimodal-analyze-cross-modal";
+        when(runtime.artifact("tenant", "owner", "source")).thenReturn(Optional.of(source));
+        record Identity(String request, String tenant, String owner, String operation, long version) { }
+        for (var identity : List.of(
+                new Identity("other-request", "tenant", "owner", operation, 1),
+                new Identity(requestId, "other-tenant", "owner", operation, 1),
+                new Identity(requestId, "tenant", "other-owner", operation, 1),
+                new Identity(requestId, "tenant", "owner", "other-operation", 1),
+                new Identity(requestId, "tenant", "owner", operation, 2))) {
+            var job = new ProcessingJob("job", identity.request(), identity.tenant(), identity.owner(),
+                    "source", JobType.MULTIMODAL, "provider", JobStatus.COMPLETED, now, now, now,
+                    Map.of(), "", 1, source.version().value(), "sha256:" + "c".repeat(64),
+                    identity.operation(), identity.version());
+            when(runtime.jobByRequestId(requestId, actor)).thenReturn(Optional.of(job));
+            assertThat(bridge().current(envelope, actor)).isFalse();
+        }
+        verify(authority, never()).current(any(), any(), any(), any());
+        verify(runtime, never()).submit(any(), any(), anyString(), anyString());
+    }
+
     @Test void realToolsHostUsesDurableClaimAndRechecksFourthResult(@TempDir Path directory) throws Exception {
         var sourceRef = MediaArtifactVersionReference.from(source).canonicalRef();
         byte[] bytes = ("{\"resultDisposition\":\"UNKNOWN\",\"sourceRefs\":[\"" + sourceRef
