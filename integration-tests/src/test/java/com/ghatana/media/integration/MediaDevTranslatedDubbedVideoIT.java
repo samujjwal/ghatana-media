@@ -58,7 +58,7 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
  *
  * <p>Journey: Kokoro-English-narrated MP4 with on-screen content -> rights attestation of the extracted narration audio
  * -> Whisper English transcript -> Qwen English-to-Spanish translation (segment ids and source-clock times kept) -> a
- * human revision of one segment as a new version -> Spanish dub with a Spanish stock voice fitted to the source windows
+ * scripted revision as a new version -> Spanish dub with a Spanish stock voice fitted to the source windows
  * (timing metadata) -> Whisper Spanish on the dub (WER against the translation) and independent onset measurement -> the
  * dub, its captions and the source frame rendered to a dubbed MP4 through the existing timeline render path -> launcher
  * restart readback. Faults: unadmitted target language, an overflowing translation (typed, nothing registered, nothing
@@ -80,7 +80,7 @@ class MediaDevTranslatedDubbedVideoIT {
             "Welcome to our quarterly report presentation.",
             "Revenue grew by twelve percent this year, driven by strong demand in Europe.",
             "Thank you for watching, and see you next time.");
-    /** Independent human-authored Spanish reference for the narration (informational comparison only). */
+    /** Fixed Spanish reference for the narration. WER is informational because paraphrases can differ. */
     private static final List<String> REFERENCE_ES = List.of(
             "Bienvenidos a nuestra presentación del informe trimestral.",
             "Los ingresos crecieron un doce por ciento este año, impulsados por la fuerte demanda en Europa.",
@@ -173,8 +173,16 @@ class MediaDevTranslatedDubbedVideoIT {
             }
             String spanish = normalize(String.join(" ", machineText));
             assertThat(spanish).as("the translation is Spanish").containsAnyOf(" de ", " la ", " el ", " los ", " a ", " por ", " para ");
-            System.out.println("J16_TRANSLATION_VS_REFERENCE_WER=" + wer(String.join(" ", REFERENCE_ES), String.join(" ", machineText))
-                    + " (informational: machine translation against an independent human-authored reference)");
+            double translationWer = wer(String.join(" ", REFERENCE_ES), String.join(" ", machineText));
+            System.out.println("J16_TRANSLATION_VS_REFERENCE_WER=" + translationWer
+                    + " (independent reference; paraphrases can change WER)");
+            // Preserve the independently specified facts even when Spanish wording differs.
+            String facts = normalize(String.join(" ", machineText));
+            boolean twelvePercent = facts.contains("doce por ciento") || facts.contains("12 por ciento")
+                    || String.join(" ", machineText).matches("(?s).*\\b12\\s*%.*");
+            assertThat(twelvePercent).as("the revenue increase retains its twelve-percent value").isTrue();
+            assertThat(facts).as("the increase retains its geographic and causal context")
+                    .contains("europa", "demanda");
             assertThat(sttCues.path("artifact").path("artifactId").asString()).isEqualTo(transcriptId);
 
             // Idempotent: the same request replays and runs no model.
@@ -184,11 +192,11 @@ class MediaDevTranslatedDubbedVideoIT {
             assertThat(replayed.path("translationId").asString()).isEqualTo(translationId);
             assertThat(live.rows("translationSchema")).isEqualTo(translationRows + 1);
 
-            // ---- a human revision of segment 1 as a NEW version (editable before dubbing) ----
+            // ---- a scripted revision as a NEW version (editable before dubbing) ----
             List<Map<String, Object>> revision = new ArrayList<>();
             for (int i = 0; i < translation.path("segments").size(); i++) {
                 String text = translation.path("segments").get(i).path("text").asString();
-                // Human edits: a wording change for segment 1 and the reviewer's own phrasing for segment 2.
+                // Exercise edits to two segments without claiming a human review.
                 if (i == 0) text = "Bienvenidos a todos a nuestra presentación del informe trimestral.";
                 if (i == 1) text = REFERENCE_ES.get(1);
                 revision.add(Map.of("segmentId", String.format("seg-%04d", i + 1), "text", text));
@@ -310,6 +318,30 @@ class MediaDevTranslatedDubbedVideoIT {
             System.out.println("J16_DUB_WHISPER_ES text=\"" + recognized + "\" reference=\"" + String.join(" ", finalText)
                     + "\" WER=" + dubWer + " CER=" + dubCer);
             assertThat(dubWer).as("Whisper es recognizes the dubbed speech as the translation").isLessThanOrEqualTo(DUB_WER_MAX);
+
+            // ---- mux the real dub onto the exact source video and independently read the registered result ----
+            String timingId = dub.path("outputs").path("timing").path("artifact").path("artifactId").asString();
+            String timingVersion = dub.path("outputs").path("timing").path("artifact").path("artifactVersionId").asString();
+            Map<String, Object> muxRequest = Map.of("requestId", "mux-" + live.run,
+                    "videoArtifactId", videoId, "videoArtifactVersionId", videoVersion,
+                    "timingArtifactId", timingId, "timingArtifactVersionId", timingVersion);
+            JsonNode mux = live.ownerPost("/dev/v1/dubs/mux", muxRequest, 201);
+            assertThat(mux.path("reviewStatus").asString()).isEqualTo("UNREVIEWED");
+            JsonNode muxArtifact = mux.path("video").path("artifact");
+            String muxId = muxArtifact.path("artifactId").asString();
+            byte[] muxBytes = s3Bytes(LOCALSTACK, live.bucket, storedArtifact(POSTGRES, live.tenant, live.owner, muxId));
+            assertThat(sha256(muxBytes)).isEqualTo(muxArtifact.path("sha256").asString());
+            JsonNode muxLineage = mux.path("video").path("lineage");
+            assertThat(muxLineage.path("source").path("artifactId").asString()).isEqualTo(videoId);
+            assertThat(muxLineage.path("parent").path("artifactVersionId").asString()).isEqualTo(timingVersion);
+            assertThat(muxLineage.path("measurements").path("audioReadback").asString()).isEqualTo("MATCHED");
+            assertThat(muxLineage.path("measurements").path("captionReadback").asString()).isEqualTo("MATCHED");
+            JsonNode muxProbe = probe(muxBytes, "mp4");
+            assertThat(stream(muxProbe, "audio").path("codec_name").asString()).isEqualTo("alac");
+            assertThat(stream(muxProbe, "subtitle").path("codec_name").asString()).isEqualTo("mov_text");
+            assertThat(live.subtitleText(muxBytes)).contains(finalText.getFirst());
+            assertThat(live.ownerPost("/dev/v1/dubs/mux", muxRequest, 200).path("video").path("artifact")
+                    .path("artifactId").asString()).isEqualTo(muxId);
 
             // ---- candidate composition is authored; the render boundary must fail closed without exact
             //      workspace/project/revision-scoped source-use authority ----
@@ -625,6 +657,9 @@ class MediaDevTranslatedDubbedVideoIT {
             environment.put("MEDIA_LOCAL_VISION_TIMEOUT_SECONDS", "480");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
+            // The test host selects these exact local tools. The muxer independently verifies their hashes.
+            environment.put("MEDIA_DEV_RECORDER_FFMPEG_SHA256", sha256(Files.readAllBytes(Path.of(ffmpeg()).toRealPath())));
+            environment.put("MEDIA_DEV_RECORDER_FFPROBE_SHA256", sha256(Files.readAllBytes(Path.of(ffprobe()).toRealPath())));
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
         }
 
@@ -762,13 +797,17 @@ class MediaDevTranslatedDubbedVideoIT {
                     .putInt(24_000).putInt(48_000).putShort((short) 2).putShort((short) 16)
                     .put("data".getBytes(StandardCharsets.US_ASCII)).putInt(data.length).put(data);
             Files.write(work.resolve("narration24.wav"), header.array());
+            runFfmpeg(List.of("-i", work.resolve("narration24.wav").toString(), "-ac", "1", "-ar", "16000",
+                    "-c:a", "pcm_s16le", work.resolve("narration16.wav").toString()));
+            byte[] wav = Files.readAllBytes(work.resolve("narration16.wav"));
+            // A lossless source track preserves the exact decoded PCM used as the dub clock.
+            double seconds = pcm24k(header.array()).length / 24000.0;
+            double videoSeconds = Math.ceil(seconds * 5.0) / 5.0;
             writeSceneFrame(work.resolve("frame.png"));
             runFfmpeg(List.of("-loop", "1", "-framerate", "5", "-i", work.resolve("frame.png").toString(), "-i",
-                    work.resolve("narration24.wav").toString(), "-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p",
-                    "-c:a", "aac", "-b:a", "96k", "-shortest", "-movflags", "+faststart", work.resolve("source.mp4").toString()));
-            runFfmpeg(List.of("-i", work.resolve("source.mp4").toString(), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
-                    work.resolve("narration16.wav").toString()));
-            byte[] wav = Files.readAllBytes(work.resolve("narration16.wav"));
+                    work.resolve("narration16.wav").toString(), "-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p",
+                    "-c:a", "alac", "-t", String.format(Locale.ROOT, "%.3f", videoSeconds),
+                    "-movflags", "+faststart", work.resolve("source.mp4").toString()));
             byte[] mp4 = Files.readAllBytes(work.resolve("source.mp4"));
             assertThat(wav.length).as("narration fits one upload chunk").isLessThan(4 * 1024 * 1024);
             assertThat(mp4.length).isLessThan(2_000_000);
