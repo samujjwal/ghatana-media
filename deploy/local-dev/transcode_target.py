@@ -696,17 +696,80 @@ def recover_j20(state, shared):
     return run_j20(state, shared)
 
 
+def verify_j24_package(package, client):
+    """Verify installed built outputs against the current local client and type builds."""
+    for name, source in (("client", client), ("types", client.parent / "audio-video-types")):
+        installed = package / "consumer/node_modules/@audio-video" / name
+        if installed.is_symlink() or not installed.is_dir():
+            raise stack.StackError("J24 installed package contents are unavailable")
+        for directory in ("dist", "dist-cjs"):
+            def files(root):
+                base = root / directory
+                if base.is_symlink() or not base.is_dir():
+                    raise stack.StackError("J24 package build output is unavailable")
+                entries = list(base.rglob("*"))
+                if any(p.is_symlink() for p in entries):
+                    raise stack.StackError("J24 package build output contains a symbolic link")
+                return {str(p.relative_to(base)): digest(p.read_bytes()) for p in entries if p.is_file()}
+            expected = files(source)
+            if not expected or files(installed) != expected:
+                raise stack.StackError("J24 installed package differs from the current build")
+
+
+def prepare_j24_package(state):
+    client = stack.MEDIA_ROOT / "libs/audio-video-client"
+    package_pin = digest(canonical({str(p.relative_to(client)): digest(p.read_bytes())
+        for directory in (client / "dist", client / "dist-cjs") for p in sorted(directory.rglob("*")) if p.is_file()}))
+    marker = state / "transcode-j24-package.json"
+    directory = "transcode-j24-package-" + package_pin[7:]
+    if marker.exists():
+        saved = stack._load_json(marker)
+        if saved.get("packageDigest") != package_pin or saved.get("packageDirectory", "transcode-j24-package") not in (
+                directory, "transcode-j24-package"):
+            raise stack.StackError("J24 installed package differs from the current build")
+        directory = saved.get("packageDirectory", "transcode-j24-package")
+    package = state / directory
+    if not marker.exists():
+        if package.exists():
+            raise stack.StackError("unbound J24 package installation exists")
+        stack._run(["node", str(client / "scripts/test-isolated-package-consumer.mjs"), "--install-only", str(package)], timeout=180)
+        verify_j24_package(package, client)
+        stack._write_private(marker, json.dumps({"packageDigest": package_pin, "packageDirectory": directory}) + "\n", exclusive=True)
+    else:
+        verify_j24_package(package, client)
+    return package, package_pin
+
+
 def run_j24(state, shared):
     """Run the installed DEV CLI with an explicit, pinned selection of the J20 profile."""
     facts = stack._load_json(state / "transcode-source.json")
     result = stack._load_json(state / "transcode-j20-result.json")
-    if result.get("status") != "COMPLETED" or result.get("artifactId") != facts["artifactId"]:
+    receipt = stack._load_json(state / "transcode-j20-v2-receipt.json")
+    report = stack._load_json(state / "transcode-qualification.json")
+    destination = stack._load_json(state / "transcode-destination.json")
+    request_id = "transcode-j20-" + digest(canonical(facts))[7:39] + "-v2"
+    if (result.get("status") != "COMPLETED" or result.get("jobType") != "TRANSCODE"
+            or result.get("artifactId") != facts["artifactId"] or result.get("tenantId") != facts["tenantId"]
+            or result.get("principalId") != facts["principalId"] or result.get("requestId") != request_id
+            or receipt.get("requestId") != request_id
+            or receipt.get("requestDigest") != digest(canonical(transcode_request(facts, request_id)))
+            or not receipt.get("jobId") or result.get("jobId") != receipt["jobId"]
+            or not receipt.get("requestFingerprint") or result.get("requestFingerprint") != receipt["requestFingerprint"]
+            or facts.get("configurationDigest") != report.get("configurationDigest")
+            or facts.get("configurationDigest") != destination.get("configurationDigest")
+            or facts.get("targetBindingRef") != report.get("targetBindingRef")):
         raise stack.StackError("J20 must complete against the same source before the J24 batch")
     binding, token = destination_identity(state, shared, source=True)
     if (binding["principal"] != facts["principalId"] or binding["workspaceId"] != facts["workspaceId"]
             or facts["targetBindingRef"] != stack._load_json(state / "target.json")["targetBindingRef"]):
         raise stack.StackError("J24 source identity differs from the admitted J20 source")
     media_call(token, "/api/v1/workspace-context", "PUT", {"workspaceId": binding["workspaceId"]}, 204)
+    current = media_call(token, "/api/v1/jobs/" + receipt["jobId"], headers={"X-Request-ID": request_id})
+    for field in ("jobId", "requestId", "requestFingerprint", "tenantId", "principalId", "artifactId", "jobType", "status"):
+        if current.get(field) != result.get(field):
+            raise stack.StackError("J20 durable readback differs from the original completed request")
+    if current.get("result", {}).get("outputVersionRefs") != result.get("result", {}).get("outputVersionRefs"):
+        raise stack.StackError("J20 durable output differs from the original completed request")
     selection = {"schemaVersion": "media.dev.transcode-binding.v1", "tenantId": facts["tenantId"],
                  "principalId": facts["principalId"], "artifactId": facts["artifactId"],
                  "artifactVersionId": facts["artifactVersionId"], "profileId": facts["profileId"],
@@ -739,18 +802,7 @@ def run_j24(state, shared):
         return [item["jobId"] for item in report["items"]]
     if attempt_path.exists():
         raise stack.StackError("J24 dispatch was attempted; reconcile the original batch before retrying")
-    package = state / "transcode-j24-package"
-    client = stack.MEDIA_ROOT / "libs/audio-video-client"
-    package_pin = digest(canonical({str(p.relative_to(client)): digest(p.read_bytes())
-        for directory in (client / "dist", client / "dist-cjs") for p in sorted(directory.rglob("*")) if p.is_file()}))
-    package_marker = state / "transcode-j24-package.json"
-    if not package_marker.exists():
-        if package.exists():
-            raise stack.StackError("unbound J24 package installation exists")
-        stack._run(["node", str(client / "scripts/test-isolated-package-consumer.mjs"), "--install-only", str(package)], timeout=180)
-        stack._write_private(package_marker, json.dumps({"packageDigest": package_pin}) + "\n", exclusive=True)
-    elif stack._load_json(package_marker).get("packageDigest") != package_pin:
-        raise stack.StackError("J24 installed package differs from the current build")
+    package, package_pin = prepare_j24_package(state)
     binary = package / "consumer/node_modules/.bin/ghatanamedia-api-dev"
     if not binary.is_file():
         raise stack.StackError("J24 installed CLI is unavailable")

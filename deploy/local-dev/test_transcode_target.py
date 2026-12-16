@@ -3,6 +3,7 @@ import base64
 import hashlib
 import shutil
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +12,55 @@ import transcode_reconciliation_policy as reconciliation
 
 
 class TranscodeTargetTest(unittest.TestCase):
+    def test_j24_rejects_j20_receipt_from_a_different_request(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp)
+            facts = {"artifactId": "source", "artifactVersionId": "v1", "profileId": "profile",
+                     "profileVersion": "1", "destinationRef": "destination", "configurationDigest": "config",
+                     "tenantId": "tenant", "principalId": "principal", "targetBindingRef": "target"}
+            request_id = "transcode-j20-" + target.digest(target.canonical(facts))[7:39] + "-v2"
+            receipt = {"requestId": request_id, "requestDigest": "wrong", "jobId": "job", "requestFingerprint": "fp"}
+            result = {"status": "COMPLETED", "jobType": "TRANSCODE", "artifactId": "source", "tenantId": "tenant",
+                      "principalId": "principal", "requestId": request_id, "jobId": "job", "requestFingerprint": "fp"}
+            for name, value in (("transcode-source.json", facts), ("transcode-j20-result.json", result),
+                                ("transcode-j20-v2-receipt.json", receipt),
+                                ("transcode-qualification.json", {"configurationDigest": "config", "targetBindingRef": "target"}),
+                                ("transcode-destination.json", {"configurationDigest": "config"})):
+                target.stack._write_private(state / name, target.canonical(value))
+            with patch.object(target, "destination_identity", side_effect=AssertionError("must not provision")):
+                with self.assertRaises(target.stack.StackError):
+                    target.run_j24(state, pathlib.Path("/unused"))
+
+    def test_j24_package_preserves_historical_install_and_verifies_current_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            state = root / "state"
+            state.mkdir()
+            legacy = state / "transcode-j24-package"
+            legacy.mkdir()
+            (legacy / "historical").write_text("keep")
+            for name in ("client", "types"):
+                for directory in ("dist", "dist-cjs"):
+                    path = root / "libs" / ("audio-video-" + name) / directory
+                    path.mkdir(parents=True)
+                    (path / "index.js").write_text(name + directory)
+
+            def install(command, **_):
+                package = pathlib.Path(command[-1])
+                for name in ("client", "types"):
+                    for directory in ("dist", "dist-cjs"):
+                        shutil.copytree(root / "libs" / ("audio-video-" + name) / directory,
+                                        package / "consumer/node_modules/@audio-video" / name / directory)
+
+            with patch.object(target.stack, "MEDIA_ROOT", root), patch.object(target.stack, "_run", side_effect=install):
+                package, pin = target.prepare_j24_package(state)
+                self.assertNotEqual(package, legacy)
+                self.assertEqual((legacy / "historical").read_text(), "keep")
+                self.assertEqual(target.prepare_j24_package(state), (package, pin))
+                (package / "consumer/node_modules/@audio-video/client/dist/index.js").write_text("changed")
+                with self.assertRaises(target.stack.StackError):
+                    target.prepare_j24_package(state)
+
     def test_reconciliation_policy_is_exact_and_preserves_other_rules(self):
         original = {"schemaVersion": "media.policy-snapshot.v1", "version": "old", "rules": [{"id": "existing"}]}
         facts = {"principalId": "principal", "artifactId": "source"}
