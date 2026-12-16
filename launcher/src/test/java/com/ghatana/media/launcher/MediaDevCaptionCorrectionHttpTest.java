@@ -62,6 +62,7 @@ class MediaDevCaptionCorrectionHttpTest {
             assertThat(request.artifactId()).isEqualTo(source.artifactId());
             assertThat(request.artifactVersion()).isEqualTo(source.versionId());
             assertThat(request.contentSha256()).isEqualTo(source.sha256());
+            assertThat(request.purpose()).isEqualTo("caption-correction");
             return switch (verdict.get()) {
                 case ADMITTED -> new Resolution(Verdict.ADMITTED, Set.of(), List.of("att-1"), resolverId());
                 case REVOKED -> new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), resolverId());

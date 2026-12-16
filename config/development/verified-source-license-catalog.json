@@ -895,6 +895,33 @@
       "verificationEvidenceSha256": "0643dec2ca523ec17043cdde584aebec4a90d3b842959dfb61a4e2b9adb26510",
       "preparationManifestRef": "repo:examples/media-reference-pack/j18-generated-creative-v1/manifest.json",
       "preparationManifestSha256": "8cb8797744ca2e1b925643faa4adfe3716ae732ffbb2478babecb6b0e99e9c7c"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "transcription",
+        "caption-correction"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "media-verified-generated-j03-stock-speech-v1",
+      "requiresHumanConsent": false,
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "635b236f3eb05dbe1e5fcf81114df0d3c3388091bcf4ac68ec8183b4485bddef",
+      "publisher": "Ghatana Media",
+      "requiredAttribution": "Lossless crop of synthetic Kokoro-82M stock voice af_heart (Apache-2.0); no human performance or voice cloning is claimed.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Ghatana Media development generator",
+      "sourceUrl": "https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j03-generated-stock-v1/manifest.json",
+      "upstreamAssetSha256": "8a4835f98b790ac7f4d2407cebb132c0ca70dd4e80a8d4dfb4755da71c02d8d1",
+      "upstreamFileSha256s": [
+        "c8ca2bddfd04b551542c225975bd490a6dafdb5e3c52356c8a311d718f8c87ef",
+        "8a498be225f2e634f800f15fabcbb62773099a31617d5cd2f17dfa6dab0f1662"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j18-generated-creative-v1/LICENSE.txt",
+      "verificationEvidenceSha256": "0643dec2ca523ec17043cdde584aebec4a90d3b842959dfb61a4e2b9adb26510",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j03-generated-stock-v1/manifest.json",
+      "preparationManifestSha256": "8a4835f98b790ac7f4d2407cebb132c0ca70dd4e80a8d4dfb4755da71c02d8d1"
     }
   ],
   "schemaVersion": 2

@@ -474,6 +474,40 @@ def j18_generated_entries() -> list[dict[str, object]]:
     return result
 
 
+def j03_generated_entry() -> list[dict[str, object]]:
+    directory = ROOT / "j03-generated-stock-v1"
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if (manifest["schemaVersion"] != "ghatana.media.j03-generated-stock.v1"
+            or manifest["origin"] != "LOSSLESS_CROP_OF_SYNTHETIC_STOCK_SPEECH"
+            or manifest["humanConsent"] != "NOT_APPLICABLE" or manifest["voice"]["cloning"] is not False
+            or manifest["voice"]["spdxLicense"] != "Apache-2.0"
+            or manifest["source"]["path"] != "j18-generated-creative-v1/stock-narration.wav"
+            or manifest["file"]["path"] != "stock-speech.wav"):
+        raise ValueError("unexpected J-03 generated stock provenance")
+    generator = ROOT / "prepare-j03-stock-speech.py"
+    source = J18_GENERATED / "stock-narration.wav"
+    verify_digest(generator, manifest["generator"]["sha256"])
+    verify_digest(source, manifest["source"]["sha256"])
+    verify_digest(J18_GENERATED / "manifest.json", manifest["source"]["manifestSha256"])
+    output = directory / "stock-speech.wav"
+    verify_digest(output, manifest["file"]["sha256"])
+    if output.stat().st_size != manifest["file"]["sizeBytes"]:
+        raise ValueError("unexpected J-03 generated stock size")
+    license_path = J18_GENERATED / "LICENSE.txt"
+    return [entry(
+        preparation_manifest=manifest_path, entry_id="media-verified-generated-j03-stock-speech-v1",
+        source_owner="Ghatana Media development generator", publisher="Ghatana Media",
+        license_id="CC0-1.0", license_version="1.0",
+        source_url="https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j03-generated-stock-v1/manifest.json",
+        source_asset_sha=sha256(manifest_path), source_file_shas=[sha256(generator), sha256(source)], archive_sha="",
+        prepared_sha=manifest["file"]["sha256"], evidence_ref="repo:" + license_path.relative_to(REPO).as_posix(),
+        evidence_sha=sha256(license_path), purposes=["transcription", "caption-correction"], requires_human_consent=False,
+        required_attribution="Lossless crop of synthetic Kokoro-82M stock voice af_heart (Apache-2.0); "
+                             "no human performance or voice cloning is claimed.",
+    )]
+
+
 def j06_generated_entries() -> list[dict[str, object]]:
     manifest_path = J06_GENERATED / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -573,7 +607,7 @@ def j28_generated_entries() -> list[dict[str, object]]:
 def main() -> None:
     entries = [*j07_entries(), *j17_entries(), *j18_entries(), *j19_entries(), *j08_entries(),
                *frame_entries(), *j06_entries(), *j06_generated_entries(), *j11_generated_entries(), *j28_generated_entries(),
-               *j18_generated_entries()]
+               *j18_generated_entries(), *j03_generated_entry()]
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(json.dumps({"entries": entries, "schemaVersion": 2}, indent=2, ensure_ascii=False) + "\n",
                       encoding="utf-8")

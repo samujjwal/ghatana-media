@@ -1,0 +1,151 @@
+// Exercise a dedicated, exact licensed synthetic WAV through the installed DEV runtime.
+// The correction is machine driven; this script never records a human review.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { lstatSync, readFileSync } from 'node:fs';
+import { client, issuer, signIn } from './installed-owner-pkce.mjs';
+
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const catalogId = 'media-verified-generated-j03-stock-speech-v1';
+const dir = 'examples/media-reference-pack/j03-generated-stock-v1/';
+const manifest = JSON.parse(readFileSync(dir + 'manifest.json', 'utf8'));
+const bytes = readFileSync(dir + 'stock-speech.wav');
+const digest = sha(bytes);
+assert.equal(digest, '635b236f3eb05dbe1e5fcf81114df0d3c3388091bcf4ac68ec8183b4485bddef');
+assert.equal(manifest.voice.cloning, false);
+assert.equal(manifest.voice.spdxLicense, 'Apache-2.0');
+const env = process.env;
+const owner = JSON.parse(readFileSync(env.MEDIA_J03_OWNER_FILE, 'utf8'));
+assert.equal(owner.issuer, issuer);
+assert.equal(owner.clientId, client);
+assert.equal(owner.tenant, 'media-local');
+assert.equal(owner.username, env.MEDIA_J03_OWNER_USERNAME);
+const token = await signIn(owner);
+let step = 'context';
+async function call(path, method = 'GET', body, statuses = [200], extra = {}) {
+  step = method + ' ' + path.split('/').slice(0, 4).join('/');
+  const binary = Buffer.isBuffer(body);
+  const response = await fetch('http://127.0.0.1:18090' + path, {
+    method, redirect: 'error', signal: AbortSignal.timeout(180_000),
+    headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant,
+      'Content-Type': binary ? 'application/octet-stream' : 'application/json', ...extra },
+    ...(body === undefined ? {} : { body: binary ? body : JSON.stringify(body) }),
+  });
+  const value = response.status === 204 ? null : await response.json().catch(() => null);
+  if (!statuses.includes(response.status)) {
+    throw new Error('HTTP ' + response.status + ' ' + (value?.error?.code ?? ''));
+  }
+  return value;
+}
+
+try {
+  const mode = process.argv[2];
+  assert.ok(['--prepare', '--register', '--verify', '--run', '--readback', '--revoke', '--denied'].includes(mode));
+  const identity = await call('/dev/v1/context');
+  assert.equal(identity.principalId, env.MEDIA_J03_PRINCIPAL);
+  await call('/api/v1/workspace-context', 'PUT', { workspaceId: env.MEDIA_J03_WORKSPACE }, [204]);
+  let artifactId = env.MEDIA_J03_SOURCE_ID, artifactVersionId = env.MEDIA_J03_SOURCE_VERSION;
+  if (mode === '--prepare') {
+    const key = 'j03-stock-' + sha(env.MEDIA_J03_WORKSPACE + ':' + digest);
+    const { project } = await call('/dev/v1/projects', 'POST', {
+      requestId: key, selectedAuthorizedWorkspaceId: env.MEDIA_J03_WORKSPACE,
+      title: 'DEV J03 licensed stock speech',
+    }, [200, 201]);
+    const upload = await call('/api/v1/artifacts/uploads', 'POST', { tenantId: owner.tenant,
+      principalId: env.MEDIA_J03_PRINCIPAL, fileName: 'stock-speech.wav', contentType: 'audio/wav',
+      expectedSizeBytes: bytes.length, expectedSha256: digest, classification: 'INTERNAL', retention: 'P30D', metadata: {},
+    }, [201], { 'Idempotency-Key': key + '-upload' });
+    const base = '/api/v1/artifacts/uploads/' + encodeURIComponent(upload.uploadId);
+    assert.ok(upload.bytesReceived === 0 || upload.bytesReceived === bytes.length);
+    if (!upload.bytesReceived) await call(base + '/chunks/0', 'PUT', bytes, [200], { 'X-Chunk-SHA256': digest });
+    const artifact = await call(base + '/complete', 'POST', undefined, [201]);
+    assert.equal(artifact.sha256, digest);
+    const metadata = await call('/dev/v1/projects/' + encodeURIComponent(project.projectId)
+      + '/source-artifacts/' + encodeURIComponent(artifact.artifactId) + '/metadata');
+    assert.equal(metadata.sha256, digest);
+    artifactId = metadata.artifactId;
+    artifactVersionId = metadata.artifactVersionId;
+  }
+  assert.ok(artifactId && artifactVersionId);
+  if (mode === '--register' || mode === '--revoke') {
+    const path = env.MEDIA_J03_REGISTRAR_SECRET_FILE;
+    const stat = lstatSync(path);
+    assert.ok(stat.isFile() && (stat.mode & 0o077) === 0);
+    const auth = await fetch(issuer + '/protocol/openid-connect/token', { method: 'POST', redirect: 'error',
+      signal: AbortSignal.timeout(15000), body: new URLSearchParams({ grant_type: 'client_credentials',
+        client_id: 'media-license-source-registrar', client_secret: readFileSync(path, 'utf8').trim() }) });
+    assert.equal(auth.status, 200);
+    const registrar = (await auth.json()).access_token;
+    assert.ok(typeof registrar === 'string' && registrar.length > 16);
+    const grant = { catalogEntryId: catalogId, artifactId, artifactVersionId };
+    if (mode === '--register') {
+      const registered = await call('/dev/v1/rights/license-registrations', 'POST', grant, [200, 201],
+        { Authorization: 'Bearer ' + registrar });
+      assert.equal(registered.contentSha256, digest);
+    } else {
+      const rights = await call('/dev/v1/rights/artifacts/' + encodeURIComponent(artifactId) + '/versions/'
+        + encodeURIComponent(artifactVersionId) + '/attestations');
+      const attestation = rights.attestations.find(a => a.origin === 'VERIFIED_LICENSE'
+        && a.contentSha256 === digest && a.licenseProvenance.catalogEntryId === catalogId);
+      assert.ok(attestation);
+      const revoked = await call('/api/v1/rights/verified-license-registrations/' + encodeURIComponent(attestation.attestationId)
+        + '/revoke', 'POST', { ...grant, reason: 'J03 isolated revocation check' }, [200],
+      { Authorization: 'Bearer ' + registrar });
+      assert.equal(revoked.status, 'REVOKED');
+      assert.equal(revoked.artifactVersionId, artifactVersionId);
+      assert.equal(revoked.contentSha256, digest);
+    }
+  }
+  if (mode === '--verify') {
+    const rights = await call('/dev/v1/rights/artifacts/' + encodeURIComponent(artifactId) + '/versions/'
+      + encodeURIComponent(artifactVersionId) + '/attestations');
+    assert.equal(rights.processingAdmissionByPurpose.transcription.verdict, 'ADMITTED');
+    assert.equal(rights.processingAdmissionByPurpose['caption-correction'].verdict, 'ADMITTED');
+    assert.ok(rights.attestations.some(a => a.origin === 'VERIFIED_LICENSE' && a.contentSha256 === digest
+      && a.licenseProvenance.catalogEntryId === catalogId));
+  }
+  const request = { requestId: 'j03-stt-' + sha(artifactId + ':' + artifactVersionId),
+    artifactId, artifactVersionId, language: 'en' };
+  function correctionFor(base) {
+    let reference = manifest.referenceText;
+    if (reference === base.cues.map(c => c.text).join(' ')) reference = reference.replace(', ', '; ');
+    const cues = [{ startMillis: base.cues[0].startMillis, endMillis: base.cues.at(-1).endMillis, text: reference }];
+    assert.notEqual(cues[0].text, base.cues.map(c => c.text).join(' '));
+    return { requestId: 'j03-corr-' + sha(base.artifact.artifactId + ':' + base.artifact.artifactVersionId),
+      baseArtifactId: base.artifact.artifactId, expectedVersionId: base.artifact.artifactVersionId, cues };
+  }
+  if (mode === '--run' || mode === '--readback') {
+    const stt = await call('/dev/v1/speech/transcriptions', 'POST', request,
+      mode === '--run' ? [201, 200] : [200]);
+    assert.ok(stt.text?.trim() && stt.cueCount > 0);
+    const machine = stt.captions.artifact;
+    const base = await call('/dev/v1/captions/' + encodeURIComponent(machine.artifactId));
+    assert.equal(base.artifact.artifactVersionId, machine.artifactVersionId);
+    assert.equal(base.lineage.source.artifactVersionId, artifactVersionId);
+    assert.ok(base.cues.length);
+    const correction = correctionFor(base);
+    // Discard the first response as a client with an unknown outcome would; retry the same identity.
+    if (mode === '--run') await call('/dev/v1/captions/corrections', 'POST', correction, [200, 201]);
+    const replay = await call('/dev/v1/captions/corrections', 'POST', correction, [200]);
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.lineage.parent.artifactId, machine.artifactId);
+    assert.equal(replay.lineage.parent.artifactVersionId, machine.artifactVersionId);
+    assert.equal(replay.lineage.source.artifactVersionId, artifactVersionId);
+    assert.equal(replay.review.acceptedByAssignedReviewer, false);
+    console.log(JSON.stringify({ artifactId, artifactVersionId, sha256: digest, transcriptId: stt.transcript.artifact.artifactId,
+      machineCaptionId: machine.artifactId, machineCaptionVersion: machine.artifactVersionId, correctedCaptionId: replay.captionId,
+      correctedVersion: replay.artifact.artifactVersionId, replayed: replay.replayed, scope: 'DEV_ONLY_NO_HUMAN_REVIEW' }));
+  } else {
+    if (mode === '--denied') {
+      await call('/dev/v1/speech/transcriptions', 'POST', request, [403, 422]);
+      assert.ok(env.MEDIA_J03_MACHINE_ID && env.MEDIA_J03_MACHINE_VERSION);
+      const base = await call('/dev/v1/captions/' + encodeURIComponent(env.MEDIA_J03_MACHINE_ID));
+      assert.equal(base.artifact.artifactVersionId, env.MEDIA_J03_MACHINE_VERSION);
+      await call('/dev/v1/captions/corrections', 'POST', correctionFor(base), [403, 422]);
+    }
+    console.log(JSON.stringify({ artifactId, artifactVersionId, sha256: digest }));
+  }
+} catch (error) {
+  console.error('J03 installed check failed at ' + step + ': ' + (error.message?.match(/^HTTP \d+ [A-Z_]*$/)?.[0] ?? 'contract mismatch'));
+  process.exitCode = 1;
+}

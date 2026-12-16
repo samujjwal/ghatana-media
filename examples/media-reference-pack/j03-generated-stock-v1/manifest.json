@@ -1,0 +1,38 @@
+{
+  "crop": {
+    "endSampleExclusive": 144000,
+    "sampleRate": 24000,
+    "startSample": 0
+  },
+  "file": {
+    "path": "stock-speech.wav",
+    "sha256": "635b236f3eb05dbe1e5fcf81114df0d3c3388091bcf4ac68ec8183b4485bddef",
+    "sizeBytes": 288044
+  },
+  "generator": {
+    "path": "prepare-j03-stock-speech.py",
+    "sha256": "c8ca2bddfd04b551542c225975bd490a6dafdb5e3c52356c8a311d718f8c87ef"
+  },
+  "humanConsent": "NOT_APPLICABLE",
+  "origin": "LOSSLESS_CROP_OF_SYNTHETIC_STOCK_SPEECH",
+  "referenceText": "Big Buck Bunny is by the Blender Foundation. The music and tone are from Kenney.",
+  "schemaVersion": "ghatana.media.j03-generated-stock.v1",
+  "scope": "DEV_ONLY",
+  "source": {
+    "manifestSha256": "8cb8797744ca2e1b925643faa4adfe3716ae732ffbb2478babecb6b0e99e9c7c",
+    "path": "j18-generated-creative-v1/stock-narration.wav",
+    "sha256": "8a498be225f2e634f800f15fabcbb62773099a31617d5cd2f17dfa6dab0f1662"
+  },
+  "voice": {
+    "cloning": false,
+    "files": {
+      "config.json": "5abb01e2403b072bf03d04fde160443e209d7a0dad49a423be15196b9b43c17f",
+      "kokoro-v1_0.pth": "496dba118d1a58f5f3db2efc88dbdc216e0483fc89fe6e47ee1f2c53f18ad1e4",
+      "voices/af_heart.pt": "0ab5709b8ffab19bfd849cd11d98f75b60af7733253ad0d67b12382a102cb4ff"
+    },
+    "modelId": "hexgrad/Kokoro-82M",
+    "revision": "f3ff3571791e39611d31c381e3a41a3af07b4987",
+    "spdxLicense": "Apache-2.0",
+    "voice": "af_heart"
+  }
+}

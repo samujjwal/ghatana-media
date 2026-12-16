@@ -42,6 +42,10 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION,
                     MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE));
         }
+        if (allowedProcessingPurposes.contains(MediaSourceAuthorizationContracts.TRANSCRIPTION_PURPOSE)) {
+            pairs.add(new OperationPurposePair(MediaRuntimeContracts.JobType.SPEECH_TO_TEXT.name(),
+                    MediaSourceAuthorizationContracts.TRANSCRIPTION_PURPOSE));
+        }
         if (allowedProcessingPurposes.contains(MediaSourceAuthorizationContracts.SPATIAL_EXPORT_PURPOSE)) {
             pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.SPATIAL_EXPORT_OPERATION,
                     MediaSourceAuthorizationContracts.SPATIAL_EXPORT_PURPOSE));

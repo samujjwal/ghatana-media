@@ -230,9 +230,9 @@ public final class MediaDevCaptionRuntime {
         lineage.put("rightsDecision", rightsEvidence);
         lineage.put("cueCount", cues.size());
         lineage.put("edit", edit.view());
-        lineage.put("note", "Human-edited caption text and timing registered as a new version by a DEV_ONLY "
-                + "authenticated principal; not reviewed until an assigned reviewer decides, and not a quality, "
-                + "approval or delivery claim.");
+        lineage.put("note", "Edited caption text and timing registered as a new version by a DEV_ONLY "
+                + "authenticated principal; human authorship is not verified and no review, quality, approval "
+                + "or delivery claim is made.");
         // Rights were re-resolved above on every call (a revoked source refuses even a replay). The ledger maps the
         // requestId to the registered correction, so a retry of the same correction replays it (200) and the same
         // requestId with different cues is refused.
@@ -357,7 +357,8 @@ public final class MediaDevCaptionRuntime {
         Resolution resolution;
         try {
             resolution = rights.resolve(new ResolutionRequest(tenantId, str(source.get("artifactId")),
-                    str(source.get("artifactVersionId")), str(source.get("sha256")), Scope.PROCESSING));
+                    str(source.get("artifactVersionId")), str(source.get("sha256")), Scope.PROCESSING,
+                    "caption-correction"));
         } catch (RuntimeException unavailable) {
             throw new CaptionRefusedException(422, "RIGHTS_AUTHORITY_UNAVAILABLE",
                     "source rights and consent could not be resolved for this correction");
