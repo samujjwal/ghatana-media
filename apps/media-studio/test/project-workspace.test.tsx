@@ -7,6 +7,7 @@ import type { MediaCanonicalClient } from "@audio-video/client/canonical-operati
 import type { DevProject, DevProjectRevision } from "@audio-video/client/dev-project-timeline";
 import type { DevProjectTimelineWorkspacePort } from "@audio-video/ui/screens";
 import { MediaStudioProjectWorkspace } from "../src/project-workspace";
+import { matchesExactProjectRevision, readProjectForCurrentClient } from "../src/project-readback";
 
 const project: DevProject = {
   tenantId: "tenant-a",
@@ -53,6 +54,40 @@ function deferred<T>() {
 }
 
 describe("Media Studio selected project workspace", () => {
+  it("rejects divergent immutable revision content even when the revision ID matches", async () => {
+    const observed: DevProjectRevision = {
+      ...revision,
+      timelines: [{ semanticVersionId: "timeline-v1", graph: { timelineId: "main", scenes: [], tracks: [], clips: [] } }],
+    };
+    const divergent: DevProjectRevision = {
+      ...observed,
+      timelines: [{ semanticVersionId: "timeline-v2", graph: { timelineId: "main", scenes: [], tracks: [], clips: [] } }],
+    };
+    const reordered = { timelines: observed.timelines, revisionId: observed.revisionId,
+      parentRevisionId: observed.parentRevisionId, projectId: observed.projectId, tenantId: observed.tenantId };
+    expect(matchesExactProjectRevision(observed, reordered)).toBe(true);
+    expect(matchesExactProjectRevision(observed, divergent)).toBe(false);
+    const client: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(),
+      getProject: vi.fn(async () => ({ scope: "DEV_ONLY" as const, project, currentRevision: observed })),
+      getRevision: vi.fn(async () => ({ scope: "DEV_ONLY" as const, revision: divergent })),
+      createTimeline: vi.fn(), editTimeline: vi.fn(), restoreRevision: vi.fn(),
+    };
+    await expect(readProjectForCurrentClient(client, () => client, project.projectId))
+      .rejects.toThrow("Exact project revision does not match");
+    const onRevisionObserved = vi.fn();
+    render(<MediaStudioProjectWorkspace client={client} accessToken={null} tenantId={null} principalId={null}
+      projectReadbackBinding={bindProjectReadback(client)} project={project} revision={revision}
+      onRevisionObserved={onRevisionObserved} onAccessDenied={vi.fn()} />);
+    onRevisionObserved.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh project head for First cut" }));
+    await waitFor(() => expect(screen.getByText(
+      "The current project head is unknown. Refresh before making further changes.",
+    )).toBeTruthy());
+    expect(onRevisionObserved).not.toHaveBeenCalled();
+    expect(screen.queryByRole("heading", { name: "Project timeline workspace" })).toBeNull();
+  });
+
   it("connects the host's exact project revision to the existing timeline editor", () => {
     const client: DevProjectTimelineWorkspacePort = {
       getProjectSourceArtifact: vi.fn(),

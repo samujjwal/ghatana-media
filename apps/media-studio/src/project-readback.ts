@@ -19,6 +19,24 @@ export function matchesProjectHead(project: DevProject, revision: DevProjectRevi
     && Boolean(project.headRevisionId.trim()) && project.headRevisionId === revision.revisionId;
 }
 
+/** Both reads of an immutable revision must describe the same state. */
+export function matchesExactProjectRevision(left: DevProjectRevision, right: DevProjectRevision): boolean {
+  const equal = (a: unknown, b: unknown): boolean => {
+    if (a === b) return true;
+    if (Array.isArray(a) || Array.isArray(b)) {
+      return Array.isArray(a) && Array.isArray(b) && a.length === b.length
+        && a.every((value, index) => equal(value, b[index]));
+    }
+    if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+    const first = a as Record<string, unknown>;
+    const second = b as Record<string, unknown>;
+    const keys = Object.keys(first);
+    return keys.length === Object.keys(second).length
+      && keys.every((key) => Object.prototype.hasOwnProperty.call(second, key) && equal(first[key], second[key]));
+  };
+  return equal(left, right);
+}
+
 /** Stops an old caller's project read before a later request or UI update can use it. */
 export async function readProjectForCurrentClient(
   client: CurrentProjectReadbackClient,
@@ -35,7 +53,8 @@ export async function readProjectForCurrentClient(
   }
   const exact = await client.getRevision(projectId, read.currentRevision.revisionId);
   if (!isCurrentHostContextClient(getCurrentClient(), client)) return null;
-  if (exact.scope !== "DEV_ONLY" || !matchesProjectHead(read.project, exact.revision)) {
+  if (exact.scope !== "DEV_ONLY" || !matchesProjectHead(read.project, exact.revision)
+    || !matchesExactProjectRevision(read.currentRevision, exact.revision)) {
     throw new Error("Exact project revision does not match the observed head.");
   }
   return { read, exact };

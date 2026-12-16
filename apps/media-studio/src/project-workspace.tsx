@@ -7,7 +7,7 @@ import type {
 } from "@audio-video/client/dev-project-timeline";
 import type { MediaCanonicalClient } from "@audio-video/client/canonical-operations";
 import { createMediaStudioDevProjectOutputsPort } from "./dev-project-outputs-client";
-import { matchesProjectHead } from "./project-readback";
+import { matchesExactProjectRevision, matchesProjectHead } from "./project-readback";
 import { J18PreparationInspector } from "./j18-preparation-inspector";
 
 const STUDIO_TIMELINE_SCOPE_NOTICE = "Media verifies the OIDC bearer and resolves current Shared workspace membership for each timeline operation. This editor remains DEV_ONLY and does not establish production authority.";
@@ -147,7 +147,8 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
       if (exact.scope !== "DEV_ONLY"
         || exact.revision.projectId !== project.projectId
         || exact.revision.tenantId !== project.tenantId
-        || exact.revision.revisionId !== observed.project.headRevisionId) {
+        || exact.revision.revisionId !== observed.project.headRevisionId
+        || !matchesExactProjectRevision(observed.currentRevision, exact.revision)) {
         throw new Error("The exact current project revision could not be confirmed.");
       }
       if (project.headRevisionId !== exact.revision.revisionId
