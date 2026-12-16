@@ -1,8 +1,10 @@
 # Media implementation plan for Luna
 
+**2026-12-16 J-10:** Verified the isolated licensed deterministic-template journey, exact SceneGraph/asset CAS, independent video continuity, typed faults, and restart readback. Generative-model and production qualification remain unclaimed. See the register for scope.
+
 **2026-12-16 B4/J-11:** The tracked-region component and J-11 journey are verified in the isolated development target. The selected real track scored 0.9273 mean IoU against independent geometry. Lossless pixel/PTS checks, project CAS, cancellation, replay, restart and exact undo passed. The installed clip was CFR, with VFR and drift covered by focused tests. General Florence qualification remains open. See the original register for exact bindings.
 
-**Implementation resumed at the owner’s request.** The register currently has 62 verified and 40 open core tasks, plus one optional deferred task. No task is complete merely because a local fixture passes.
+**Implementation resumed at the owner’s request.** The register currently has 70 verified and 32 open core tasks, plus one optional deferred task. No task is complete merely because a local fixture passes.
 
 ## Autonomous completion policy
 
@@ -125,7 +127,7 @@ IDs below omit `media.dev.`. Each line is independently assignable for implement
 
 - `outcome-transcript-to-reviewed-captions` · J-03 — Carry licensed audio through qualified STT, exact correction and source-permitted machine review; retain any expressly required human decision. Render captions and independently check timing.
 - `outcome-authorized-voice-synthesis` · J-04 — Use current lawful voice authorization. Decode and reopen the timeline output, and verify denied locale/profile and revoke.
-- `outcome-reference-continuity` · J-10 — Bind authorized references to the SceneGraph revision and admitted generation profile. Independently compare output and restart readback.
+- `outcome-reference-continuity` · J-10 — VERIFIED for the isolated licensed deterministic template, exact SceneGraph binding, independent video continuity, typed faults and restart readback.
 - `outcome-spatial-interactive-delivery` · J-28 — Bind approved coordinates, clock, viewer and destination. Check seam, poles, orientation, playback and authoritative receipt.
 
 ## Resolution outcomes, not recurring owner requests
