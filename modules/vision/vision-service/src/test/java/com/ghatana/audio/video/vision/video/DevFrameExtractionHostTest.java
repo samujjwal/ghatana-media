@@ -12,12 +12,64 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 class DevFrameExtractionHostTest {
+    @Test
+    @Timeout(5)
+    void shutdownClosesPeerAndWaitsForCleanupBeforeReturning() throws Exception {
+        var worker = new DevFrameExtractionHost.Worker();
+        var ready = new CountDownLatch(1);
+        var closed = new AtomicBoolean();
+        var cleaned = new AtomicBoolean();
+        Thread thread = worker.start(() -> closed.set(true), () -> {
+            ready.countDown();
+            try {
+                new CountDownLatch(1).await();
+            } catch (InterruptedException interrupted) {
+                cleaned.set(closed.get());
+            }
+        });
+        assertThat(ready.await(1, TimeUnit.SECONDS)).isTrue();
+        worker.stop(Duration.ofSeconds(1));
+        assertThat(thread.isAlive()).isFalse();
+        assertThat(cleaned.get()).isTrue();
+        assertThatThrownBy(() -> worker.start(() -> {}, () -> {})).isInstanceOf(IOException.class);
+    }
+
+    @Test
+    @Timeout(5)
+    void stuckWorkerCannotOverlapOrKeepHostAlive() throws Exception {
+        var worker = new DevFrameExtractionHost.Worker();
+        var ready = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        Thread thread = worker.start(() -> {}, () -> {
+            ready.countDown();
+            while (release.getCount() > 0) {
+                try { release.await(); } catch (InterruptedException ignored) { /* stuck worker */ }
+            }
+        });
+        try {
+            assertThat(ready.await(1, TimeUnit.SECONDS)).isTrue();
+            assertThat(thread.isDaemon()).isTrue();
+            assertThatThrownBy(() -> worker.start(() -> {}, () -> {})).isInstanceOf(IOException.class);
+            assertThat(worker.cancel(Duration.ofMillis(20))).isFalse();
+            assertThatThrownBy(() -> worker.start(() -> {}, () -> {})).isInstanceOf(IOException.class);
+        } finally {
+            release.countDown();
+            assertThat(thread.join(Duration.ofSeconds(1))).isTrue();
+        }
+        assertThatThrownBy(() -> worker.start(() -> {}, () -> {})).isInstanceOf(IOException.class);
+    }
+
     @Test
     void requiresExplicitDevPinAndPrivateNewSocket(@TempDir Path root) throws Exception {
         Path dir = root.toRealPath();

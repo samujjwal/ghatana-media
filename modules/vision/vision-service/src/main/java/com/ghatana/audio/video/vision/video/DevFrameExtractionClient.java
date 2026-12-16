@@ -7,12 +7,15 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
+import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
@@ -44,13 +47,13 @@ public final class DevFrameExtractionClient extends VideoFrameExtractor {
         Integer ordinal = config.getSourceFrameNumber();
         if (ordinal == null || config.getMaxFrames() != 1 || !"bmp".equals(config.getFormat())
                 || !video.getFileName().toString().endsWith(".mp4")
-                || !Files.isRegularFile(video, LinkOption.NOFOLLOW_LINKS)
-                || Files.size(video) > 64L * 1024 * 1024 || !socket.toRealPath().equals(socket)
+                || !socket.toRealPath().equals(socket)
                 || ((int) Files.getAttribute(socket.getParent(), "unix:mode") & 0777) != 0700
                 || ((int) Files.getAttribute(socket, "unix:mode") & 0177077) != 0140000) {
             throw new IOException("Invalid local frame request or endpoint");
         }
-        byte[] input = Files.readAllBytes(video);
+        var source = readSource(video);
+        byte[] input = source.bytes();
         byte[] sourceHash = digest(input);
         try (SocketChannel channel = SocketChannel.open(StandardProtocolFamily.UNIX)) {
             Thread deadline = Thread.startVirtualThread(() -> {
@@ -64,7 +67,7 @@ public final class DevFrameExtractionClient extends VideoFrameExtractor {
             try {
                 channel.connect(UnixDomainSocketAddress.of(socket));
                 var peer = channel.getOption(ExtendedSocketOptions.SO_PEERCRED).user();
-                if (!peer.equals(Files.getOwner(video)) || !peer.equals(Files.getOwner(socket))
+                if (!peer.equals(source.owner()) || !peer.equals(Files.getOwner(socket))
                         || !peer.equals(Files.getOwner(socket.getParent()))) {
                     throw new IOException("Unexpected frame worker identity");
                 }
@@ -81,6 +84,28 @@ public final class DevFrameExtractionClient extends VideoFrameExtractor {
             } finally {
                 deadline.interrupt();
             }
+        }
+    }
+
+    record Source(byte[] bytes, java.nio.file.attribute.UserPrincipal owner) { }
+
+    static Source readSource(Path video) throws IOException {
+        var before = Files.readAttributes(video, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!before.isRegularFile() || before.fileKey() == null || before.size() < 1 || before.size() > (64L << 20)) {
+            throw new IOException("Invalid frame source");
+        }
+        try (var file = FileChannel.open(video, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            if (file.size() != before.size()) throw new IOException("Frame source size changed");
+            var buffer = ByteBuffer.allocate((int) before.size());
+            while (buffer.hasRemaining()) {
+                if (file.read(buffer) <= 0) throw new IOException("Incomplete frame source");
+            }
+            if (file.read(ByteBuffer.allocate(1)) != -1) throw new IOException("Frame source grew");
+            var after = Files.readAttributes(video, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!before.fileKey().equals(after.fileKey()) || before.size() != after.size()
+                    || !before.lastModifiedTime().equals(after.lastModifiedTime())
+                    || !before.owner().equals(after.owner())) throw new IOException("Frame source changed");
+            return new Source(buffer.array(), before.owner());
         }
     }
 

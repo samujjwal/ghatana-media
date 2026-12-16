@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.*;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.Map;
@@ -12,6 +13,22 @@ import static org.assertj.core.api.Assertions.*;
 
 class DevFrameExtractionClientTest {
     @TempDir Path root;
+
+    @Test void requiresBoundedRegularSourceWithoutFollowingLinks() throws Exception {
+        Path video = Files.createFile(root.resolve("input.mp4"));
+        assertThatThrownBy(() -> DevFrameExtractionClient.readSource(video)).isInstanceOf(IOException.class);
+        assertThatThrownBy(() -> DevFrameExtractionClient.readSource(root)).isInstanceOf(IOException.class);
+        Files.write(video, new byte[]{1, 2, 3});
+        var source = DevFrameExtractionClient.readSource(video);
+        assertThat(source.bytes()).containsExactly(1, 2, 3);
+        assertThat(source.owner()).isEqualTo(Files.getOwner(video));
+        Path link = Files.createSymbolicLink(root.resolve("alias.mp4"), video);
+        assertThatThrownBy(() -> DevFrameExtractionClient.readSource(link)).isInstanceOf(IOException.class);
+        try (var file = new RandomAccessFile(video.toFile(), "rw")) {
+            file.setLength((64L << 20) + 1);
+        }
+        assertThatThrownBy(() -> DevFrameExtractionClient.readSource(video)).isInstanceOf(IOException.class);
+    }
 
     @Test void refusesProductionAndRequiredBroker() {
         for (String profile : new String[]{"production", "dev"}) {
