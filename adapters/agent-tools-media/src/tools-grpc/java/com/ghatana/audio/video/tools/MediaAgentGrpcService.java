@@ -32,6 +32,20 @@ public final class MediaAgentGrpcService {
                 String tenant, String invocation, String callerAgent, String toolId);
     }
 
+    /** Mount the user-bearer verifier outside the Tools interceptor so its per-call context
+     * is available only during this RPC. Shared resolves the server-selected workspace on use. */
+    public static ServerServiceDefinition installVerified(ToolExecutor executor, Map<String, ToolContract> catalog,
+            MediaToolJobBridge jobs, MediaToolExecutionBinder.InvocationLedger ledger,
+            MediaToolExecutionBinder.InvocationReplayAuthorizer replayAuthorizer,
+            MediaToolExecutionBinder.AmbiguousInvocationReconciler reconciler,
+            MediaToolExecutionBinder.ReplayRevalidator revalidator,
+            GrpcServerAuthorization authorization, VerifiedIdentityPort identities,
+            MediaVerifiedSubmissionAuthority submissions, GrpcToolTransportPolicy policy) {
+        Objects.requireNonNull(submissions);
+        return ServerInterceptors.intercept(install(executor, catalog, jobs, ledger, replayAuthorizer,
+                reconciler, revalidator, authorization, identities, submissions, policy), submissions);
+    }
+
     /** Mount with the canonical bridge's read-only, local source-rights replay gate. */
     public static ServerServiceDefinition install(ToolExecutor executor, Map<String, ToolContract> catalog,
             MediaToolJobBridge jobs, MediaToolExecutionBinder.InvocationLedger ledger,
