@@ -347,10 +347,8 @@ final class MediaDevTranslationRuntime {
         lineage.put("rightsDecision", rights.evidenceRef());
         lineage.put("segmentCount", segments.size());
         // The text itself is user content: only digests are recorded in lineage.
-        lineage.put("inputTextSha256", MediaDevProjectRenderRuntime.sha256Hex(
-                String.join("\n", segments.stream().map(Segment::sourceText).toList()).getBytes(StandardCharsets.UTF_8)));
-        lineage.put("outputTextSha256", MediaDevProjectRenderRuntime.sha256Hex(
-                String.join("\n", segments.stream().map(Segment::text).toList()).getBytes(StandardCharsets.UTF_8)));
+        lineage.put("inputTextSha256", textDigest(segments.stream().map(Segment::sourceText).toList()));
+        lineage.put("outputTextSha256", textDigest(segments.stream().map(Segment::text).toList()));
         return lineage;
     }
 
@@ -585,10 +583,27 @@ final class MediaDevTranslationRuntime {
 
     private Translation readTranslation(String tenantId, String principalId, MediaDevDubSupport.Output output) {
         JsonNode document = support.readDocument(tenantId, principalId, output.artifact());
+        return parseTranslation(document, output);
+    }
+
+    /** Bind the decoded document to its registered language, text and clock before revision or dubbing. */
+    static Translation parseTranslation(JsonNode document, MediaDevDubSupport.Output output) {
         if (!DOCUMENT_SCHEMA.equals(document.path("schema").asString(""))) {
-            throw new MediaDevSpeechRuntime.SpeechRefusedException(422, "SOURCE_DOCUMENT_INVALID",
-                    "the artifact is not a translated transcript document");
+            throw invalidDocument();
         }
+        Map<String, Object> metadata = output.artifact().metadata();
+        String sourceLanguage = document.path("sourceLanguage").asString("");
+        String targetLanguage = document.path("targetLanguage").asString("");
+        if (!sourceLanguage.matches("[a-z]{2,3}") || !targetLanguage.matches("[a-z]{2,3}")
+                || sourceLanguage.equals(targetLanguage) || !sourceLanguage.equals(metadata.get("sourceLanguage"))
+                || !targetLanguage.equals(metadata.get("targetLanguage"))
+                || !(metadata.get("requestId") instanceof String requestId) || requestId.isBlank()
+                || !requestId.equals(document.path("requestId").asString(""))
+                || !document.path("segments").isArray()) throw invalidDocument();
+        Object clock = metadata.get("sourceClock");
+        if (clock == null ? !document.path("sourceClock").isMissingNode()
+                : !MediaDevDubSupport.JSON.readTree(MediaDevDubSupport.JSON.writeValueAsBytes(clock))
+                        .equals(document.path("sourceClock"))) throw invalidDocument();
         List<Segment> segments = new ArrayList<>();
         Set<String> ids = new java.util.HashSet<>();
         for (JsonNode node : document.path("segments")) {
@@ -596,18 +611,29 @@ final class MediaDevTranslationRuntime {
             long start = node.path("startMillis").asLong(-1);
             long end = node.path("endMillis").asLong(-1);
             String text = node.path("text").asString("");
+            String sourceText = node.path("sourceText").asString("");
             if (id.isEmpty() || !ids.add(id) || start < 0 || end <= start || end > MAX_MILLIS || text.isBlank()
+                    || text.length() > MAX_SEGMENT_CHARS || sourceText.isBlank() || sourceText.length() > MAX_SEGMENT_CHARS
                     || segments.size() >= MAX_SEGMENTS) {
-                throw new MediaDevSpeechRuntime.SpeechRefusedException(422, "SOURCE_DOCUMENT_INVALID",
-                        "the translated transcript document has an invalid segment");
+                throw invalidDocument();
             }
-            segments.add(new Segment(id, start, end, node.path("sourceText").asString(""), text));
+            segments.add(new Segment(id, start, end, sourceText, text));
         }
-        if (segments.isEmpty()) {
-            throw new MediaDevSpeechRuntime.SpeechRefusedException(422, "SOURCE_DOCUMENT_INVALID",
-                    "the translated transcript document has no segments");
+        if (segments.isEmpty() || !(metadata.get("segmentCount") instanceof Number count)
+                || count.doubleValue() != segments.size()
+                || !textDigest(segments.stream().map(Segment::sourceText).toList()).equals(metadata.get("inputTextSha256"))
+                || !textDigest(segments.stream().map(Segment::text).toList()).equals(metadata.get("outputTextSha256"))) {
+            throw invalidDocument();
         }
-        return new Translation(output, document.path("sourceLanguage").asString(""),
-                document.path("targetLanguage").asString(""), segments);
+        return new Translation(output, sourceLanguage, targetLanguage, List.copyOf(segments));
+    }
+
+    private static String textDigest(List<String> text) {
+        return MediaDevProjectRenderRuntime.sha256Hex(String.join("\n", text).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static MediaDevSpeechRuntime.SpeechRefusedException invalidDocument() {
+        return new MediaDevSpeechRuntime.SpeechRefusedException(422, "SOURCE_DOCUMENT_INVALID",
+                "the translated transcript does not match its registered lineage");
     }
 }
