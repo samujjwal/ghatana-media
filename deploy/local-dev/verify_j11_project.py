@@ -12,7 +12,7 @@ import subprocess
 
 import stack
 
-PHASES = ("upload", "register", "verify-source", "project", "track", "edit", "cancel", "reopen", "attach", "apply", "undo", "verify")
+PHASES = ("upload", "requalify", "register", "verify-source", "project", "track", "edit", "cancel", "reopen", "attach", "apply", "undo", "verify")
 
 
 def run(state, username, phase):
@@ -26,7 +26,7 @@ def run(state, username, phase):
     if "source" in saved:
         env.update(MEDIA_J11_SOURCE_ID=saved["source"]["artifactId"],
                    MEDIA_J11_SOURCE_VERSION=saved["source"]["artifactVersionId"])
-    stack._installed_owner_environment(state, env, "J11", prepare=phase in {"upload", "register", "verify-source"})
+    stack._installed_owner_environment(state, env, "J11", prepare=phase in {"upload", "requalify", "register", "verify-source"})
     stack._configure_render_tool_environment(env)
     env["MEDIA_J11_REGISTRAR_SECRET_FILE"] = str(state / "secrets/media-license-source-registrar-client-secret")
     if "track" in saved:
@@ -42,7 +42,7 @@ def run(state, username, phase):
     source_script = "apps/media-experience-explorer/test/prepare-j11-project-source.mjs"
     tracked_script = "apps/media-experience-explorer/test/dev-installed-tracked-edit.mjs"
     project_script = "apps/media-experience-explorer/test/dev-installed-j11-project.mjs"
-    scripts = {"upload": [source_script, "--upload"], "register": [source_script, "--register"],
+    scripts = {"upload": [source_script, "--upload"], "requalify": [source_script, "--requalify"], "register": [source_script, "--register"],
                "verify-source": [source_script, "--verify"],
                "project": ["apps/media-experience-explorer/test/prepare-j11-project.mjs"],
                "track": [tracked_script, "--track"], "edit": [tracked_script, "--edit"],
@@ -50,7 +50,7 @@ def run(state, username, phase):
                "attach": [project_script, "--attach"],
                "apply": [project_script, "--apply"], "undo": [project_script, "--undo"],
                "verify": [project_script, "--verify"]}
-    required = {"register": ("source",), "verify-source": ("source",), "project": ("source", "verified-source"),
+    required = {"requalify": ("source",), "register": ("source",), "verify-source": ("source",), "project": ("source", "verified-source"),
                 "track": ("source", "verified-source"), "edit": ("source", "track"), "cancel": ("source", "track"),
                 "reopen": ("source", "track", "edit"), "attach": ("source", "project", "edit"),
                 "apply": ("source", "project", "attach", "edit"),
@@ -63,10 +63,10 @@ def run(state, username, phase):
     value = json.loads(result.stdout)
     if phase == "upload":
         saved["source"] = value
-    elif phase == "verify-source":
+    elif phase in {"requalify", "verify-source"}:
         if value != saved["source"]:
             raise stack.StackError("verified source differs from the recorded upload")
-        saved["verified-source"] = value
+        saved["requalify" if phase == "requalify" else "verified-source"] = value
     elif phase not in {"reopen", "verify"}:
         saved[phase] = value
     stack._write_private(path, json.dumps(saved, sort_keys=True) + "\n")

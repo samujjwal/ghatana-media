@@ -48,7 +48,7 @@ async function run() {
     const session = await call(path, 'POST', { tenantId: owner.tenant, principalId: process.env.MEDIA_J11_PRINCIPAL,
       fileName: 'j11-project-tracked.mp4', contentType: 'video/mp4', expectedSizeBytes: bytes.length,
       expectedSha256: digest, classification: 'INTERNAL',
-      retention: process.argv[2] === '--requalify' ? 'PT1H' : 'P30D', metadata: {},
+      retention: process.argv[2] === '--requalify' ? 'P7D' : 'P30D', metadata: {},
     }, 201, { 'Idempotency-Key': process.argv[2] === '--requalify' ? key + '-requalification' : key });
     const upload = path + '/' + encodeURIComponent(session.uploadId);
     assert.equal(session.expectedSha256, digest);
@@ -64,6 +64,11 @@ async function run() {
       + encodeURIComponent(artifactId) + '/metadata');
     assert.equal(metadata.artifactId, artifactId);
     artifactVersionId = metadata.artifactVersionId;
+    if (process.argv[2] === '--requalify') {
+      // A fresh scan must preserve the previously bound immutable source identity.
+      assert.equal(artifactId, process.env.MEDIA_J11_SOURCE_ID);
+      assert.equal(artifactVersionId, process.env.MEDIA_J11_SOURCE_VERSION);
+    }
   }
   assert.ok(artifactId && artifactVersionId);
   const query = new URLSearchParams({ versionId: artifactVersionId, version: 'sha256:' + digest });
