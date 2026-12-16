@@ -861,7 +861,9 @@ public final class MediaDevGroundedAnswerRuntime {
             throw new GroundedRegistrationFailedException(
                     new IllegalStateException("registered artifact digest does not match produced bytes"));
         }
-        return new GroundedResult(registered.artifact(), lineage, document, registered.replayed(), resolution);
+        // This path owns a new ledger claim. An idempotent upload may reuse an artifact after an
+        // interrupted earlier attempt, but only the ledger's replay branch replays the request.
+        return new GroundedResult(registered.artifact(), lineage, document, false, resolution);
     }
 
     private static void requireContext(MediaDevProjectRenderRuntime.RegistrationContext context,

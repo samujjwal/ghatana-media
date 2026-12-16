@@ -288,6 +288,27 @@ class MediaDevGroundedAnswerTest {
     // ---------------- through the HTTP host ----------------
 
     @Test
+    void anIdempotentArtifactRegistrationDoesNotReplayANewLedgerClaim() throws Exception {
+        Fixture f = new Fixture(Verdict.ADMITTED);
+        try {
+            f.forceRegistrationReplay.set(true);
+            HttpResponse<byte[]> created = f.ask("registration-recovery", false);
+            assertThat(created.statusCode()).as(new String(created.body())).isEqualTo(201);
+            assertThat(map(created)).containsEntry("replayed", false);
+            int answerCalls = f.children.answerCalls.get();
+
+            HttpResponse<byte[]> replay = f.ask("registration-recovery", false);
+            assertThat(replay.statusCode()).as(new String(replay.body())).isEqualTo(200);
+            assertThat(map(replay)).containsEntry("replayed", true)
+                    .containsEntry("outputId", map(created).get("outputId"));
+            assertThat(f.children.answerCalls.get()).isEqualTo(answerCalls);
+            assertThat(f.registrations.get()).isEqualTo(1);
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
     void groundedAnswerRegistersValidatedCitationsReadsBackAndReplays() throws Exception {
         Fixture f = new Fixture(Verdict.ADMITTED);
         try {
@@ -1054,6 +1075,7 @@ class MediaDevGroundedAnswerTest {
         final AtomicInteger registrations = new AtomicInteger();
         final AtomicInteger frameIndexCalls = new AtomicInteger();
         final java.util.concurrent.atomic.AtomicBoolean failRegistration = new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicBoolean forceRegistrationReplay = new java.util.concurrent.atomic.AtomicBoolean();
         final AtomicReference<String> question = new AtomicReference<>("What does the speaker say and what is on screen?");
         final AtomicReference<Path> stagedSourceFile = new AtomicReference<>();
         final AtomicReference<byte[]> observedSourceBytes = new AtomicReference<>();
@@ -1096,7 +1118,9 @@ class MediaDevGroundedAnswerTest {
             MediaDevProjectRenderRuntime.OutputRegistrar counting = (context, upload, key, bytes) -> {
                 var result = registrar.register(context, upload, key, bytes);
                 if (result.replayed()) registrations.decrementAndGet();
-                return result;
+                return forceRegistrationReplay.get()
+                        ? new MediaDevProjectRenderRuntime.Registered(result.artifact(), true, result.receipt())
+                        : result;
             };
             var grounded = new MediaDevGroundedAnswerRuntime(runtime, probe, children, resolver(), counting);
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
