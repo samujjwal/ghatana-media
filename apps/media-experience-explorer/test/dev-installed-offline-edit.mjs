@@ -305,13 +305,17 @@ try {
     }, 0n);
     const names = ['j23-' + run + '-a', 'j23-' + run + '-b', 'j23-' + run + '-c'];
     async function draftClip(name, position) {
-      step = 'inspect authorized clip source';
+      step = 'inspect authorized clip source ' + position;
       const live = page.locator('#timeline-workspace-root').getByRole('region', { name: 'Offline drafts', exact: true });
       await live.waitFor();
       await live.locator('#offline-draft-form select').first().selectOption(clipTarget.timeline);
       await live.locator('#offline-draft-form select').nth(1).selectOption('putClip');
       await live.getByLabel('Source artifact id').fill(clipTarget.source);
+      const inspection = page.waitForResponse(response => response.request().method() === 'GET'
+        && new URL(response.url()).pathname.endsWith('/source-artifacts/' + encodeURIComponent(clipTarget.source) + '/metadata'));
       await live.getByRole('button', { name: 'Inspect source' }).click();
+      const inspected = await inspection;
+      if (inspected.status() !== 200) throw new Error('Source inspection returned HTTP ' + inspected.status());
       await live.getByText(clipTarget.version, { exact: true }).waitFor();
       await live.getByText(pinnedSource.sha256, { exact: true }).waitFor();
       const trackSelect = live.locator('#offline-draft-form fieldset select');

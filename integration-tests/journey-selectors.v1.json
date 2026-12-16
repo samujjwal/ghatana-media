@@ -1259,7 +1259,7 @@
     {
       "id": "J-23",
       "taskId": "media.dev.outcome-offline-conflict-reconnect",
-      "taskState": "OPEN",
+      "taskState": "VERIFIED",
       "runnable": true,
       "selectorCount": 2,
       "classes": [

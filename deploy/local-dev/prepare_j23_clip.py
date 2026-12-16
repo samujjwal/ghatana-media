@@ -124,6 +124,11 @@ def prepare(state, shared, username, *, refresh=False, restart=False):
         actual = mounted.stdout.decode().split()
         if mounted.returncode != 0 or not actual or actual[0] != private_env["MEDIA_POLICY_SNAPSHOT_SHA256"]:
             stack.recreate_media_target(state, shared)
+            # The newly installed runtime may enforce format admission that the
+            # previous process did not. Check the exact source on the new host
+            # before the browser attempts a project edit.
+            stack._run(["node", "apps/media-experience-explorer/test/prepare-j23-clip-source.mjs", "--ensure-source-format"],
+                       cwd=stack.MEDIA_ROOT, env=env, timeout=180)
     else:
         print("J-23 licensed clip and exact policy prepared. Restart Media before the clip check.")
 
