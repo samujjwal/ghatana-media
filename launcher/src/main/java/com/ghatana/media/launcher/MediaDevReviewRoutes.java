@@ -465,10 +465,12 @@ final class MediaDevReviewRoutes {
             view.put("recordedAs", (idpVerified ? "IDP_VERIFIED_REVIEWER_"
                     : assignedReviewer ? "DEV_ASSIGNED_REVIEWER_" : "DEV_ONLY_") + decision.decision().name());
             view.put("identityAssurance", idpVerified ? "OIDC_VERIFIED" : "NOT_IDP_VERIFIED");
-            view.put("identityBackedHumanDecision", idpVerified);
+            // OIDC authenticates a subject, which may also be a workload identity.
+            // No trusted human-attestation contract is present in this route.
+            view.put("identityBackedHumanDecision", false);
             if (idpVerified) {
-                view.put("identityNote", "The configured identity provider verified who this reviewer is; the "
-                        + "decision is still not an approval and authorizes no delivery or publication");
+                view.put("identityNote", "The configured identity provider verified the reviewer subject, "
+                        + "not a human decision; this is not an approval and authorizes no delivery or publication");
             }
             if (assignedReviewer) {
                 String[] parts = record.authorityVersion().split(":");

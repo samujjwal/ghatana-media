@@ -233,7 +233,7 @@ class MediaDevReviewHttpTest {
         Map<String, Object> record = object(((List<?>) view.get("records")).get(0));
         assertThat(record).containsEntry("recordedAs", "IDP_VERIFIED_REVIEWER_ACCEPT")
                 .containsEntry("identityAssurance", "OIDC_VERIFIED")
-                .containsEntry("identityBackedHumanDecision", true)
+                .containsEntry("identityBackedHumanDecision", false)
                 .containsEntry("principalId", oidcPrincipal).containsEntry("scope", "QUALITY");
         assertThat((String) record.get("authorityVersion")).startsWith(MediaDevReviewRuntime.IDP_ASSIGNED_AUTHORITY_PREFIX);
         assertThat((String) record.get("identityNote")).contains("not an approval");

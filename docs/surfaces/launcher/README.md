@@ -1339,8 +1339,9 @@ the request's identity to features via `MediaSecurityFilter.verifiedIdentity(exc
 
 - *Reviewer decisions.* A decision by an assigned reviewer whose request identity was `OIDC_VERIFIED` is recorded under
   authority `idp-verified.assigned-reviewer.v1:<assignmentId>:v<n>:<SCOPE>` and reported as
-  `IDP_VERIFIED_REVIEWER_<DECISION>` with `identityAssurance:"OIDC_VERIFIED"` and `identityBackedHumanDecision:true`.
-  This records **who** decided (principal = issuer + subject) and that the identity provider vouched for them. It does
+  `IDP_VERIFIED_REVIEWER_<DECISION>` with `identityAssurance:"OIDC_VERIFIED"` and `identityBackedHumanDecision:false`.
+  This records **who** decided (principal = issuer + subject) and that the identity provider vouched for the subject.
+  OIDC alone does not establish that the subject is human. It does
   not invent an approval: `establishesApproval` and `humanReviewApproval` stay `false`, nothing authorizes delivery or
   publication, and the assignment, scope, expiry and currentness rules are unchanged. A DEV-issued reviewer remains
   `DEV_ASSIGNED_REVIEWER_*` with `identityAssurance:"NOT_IDP_VERIFIED"`. No schema migration was needed.
