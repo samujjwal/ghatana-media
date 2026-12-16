@@ -359,7 +359,18 @@ the existing launcher network. It starts a separate monitoring project with
 loopback-only API ports. Use `monitor status` to rediscover the URLs after a
 restart and `monitor down` to stop monitoring without deleting retained data.
 Prometheus keeps up to 48 hours or 256 MB of local series. Alertmanager exposes
-local alert state. No external receiver is configured.
+local alert state by default.
+
+Only with operator authorization, provision a private `paging` directory (0700)
+in the selected state directory. Its non-root owner supplies `url` (HTTPS
+webhook without credentials, query or fragment) and `token` (revocable bearer
+credential) as separate 0600 regular files. Use `monitor up-paging` to enable
+delivery or rebind rotated files. This can send real notifications immediately.
+Only critical media-local launcher scrape failures and their resolutions route
+to this receiver. Redirects are disabled. The Alertmanager API becomes internal
+and its notification state persists separately in `paging/data`. Verify receipt
+with the operator. Use `monitor down` then `monitor up` to return to local mode
+before any outage drill.
 
 Run `python3 deploy/local-dev/test-monitoring.py --state-dir "$MEDIA_LOCAL_DEV_HOME"`
 to check the actual scrape, alert delivery and recovery. This deliberately

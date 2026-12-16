@@ -23,6 +23,8 @@ def main(state):
     shared = (stack.MEDIA_ROOT.parent / "ghatana-shared").resolve()
     stack._check_execution_target(state, shared)
     project = stack._load_json(state / "target.json")["composeProject"]
+    if stack._operator_paging(project):
+        raise RuntimeError("outage drill disabled while operator paging is configured")
     network = project + "_default"
 
     def docker(*args):

@@ -1,0 +1,23 @@
+services:
+  alertmanager:
+    labels:
+      media.operator-paging: enabled
+    user: "${MEDIA_PAGING_USER:?private receiver owner required}"
+    # Never expose the alert injection API to other local users.
+    ports: !reset []
+    volumes:
+      - ./alertmanager-paging.yml:/etc/alertmanager/media.yml:ro
+      - type: bind
+        source: ${MEDIA_PAGING_DIR:?}/url
+        target: /run/paging/url
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${MEDIA_PAGING_DIR:?}/token
+        target: /run/paging/token
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${MEDIA_PAGING_DIR:?}/data
+        target: /alertmanager
+        bind: {create_host_path: false}

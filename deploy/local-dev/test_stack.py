@@ -24,6 +24,33 @@ SPEC.loader.exec_module(stack)
 
 
 class LocalStackTest(unittest.TestCase):
+    def test_monitor_operator_paging_keeps_secrets_out_of_compose_environment(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp)
+            directory = state / "paging"
+            stack._write_private(directory / "url", "https://example.invalid/dispatch\n")
+            stack._write_private(directory / "token", "test-only")
+            env = stack._paging_environment(state)
+            self.assertEqual(set(env), {"MEDIA_PAGING_DIR", "MEDIA_PAGING_USER"})
+            self.assertNotIn("test-only", str(env))
+            self.assertNotIn("dispatch", str(env))
+            for invalid in ("http://host", "https://user@host", "https://host?key=test-only",
+                            "https://host#fragment", "https://host:99999", "https://host\nleak"):
+                stack._write_private(directory / "url", invalid)
+                with self.assertRaises(stack.StackError):
+                    stack._paging_environment(state)
+            stack._write_private(directory / "url", "https://example.invalid")
+            stack._write_private(directory / "token", "a\nb")
+            with self.assertRaises(stack.StackError):
+                stack._paging_environment(state)
+            (directory / "token").chmod(0o644)
+            with self.assertRaisesRegex(stack.StackError, "permissions"):
+                stack._paging_environment(state)
+            (directory / "token").unlink()
+            (directory / "token").symlink_to(directory / "url")
+            with self.assertRaisesRegex(stack.StackError, "unsafe"):
+                stack._paging_environment(state)
+
     def test_monitor_refuses_drift_or_ambiguous_launcher_before_starting(self):
         target = {"composeProject": "media-test", "databaseSystemIdentifier": "one"}
         with (mock.patch.object(stack, "_load_json", return_value=target),

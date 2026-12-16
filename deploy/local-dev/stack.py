@@ -4255,6 +4255,41 @@ def status_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
         _verify_di_container(state, shared_root, _di_image_id(_load_json(state / "target.json")["composeProject"]))
 
 
+def _paging_environment(state: pathlib.Path) -> dict[str, str]:
+    directory = state / "paging"
+    data = directory / "data"
+    for folder in (directory, data):
+        if folder == data:
+            folder.mkdir(mode=0o700, exist_ok=True)
+        if (folder.is_symlink() or not folder.is_dir() or folder.stat().st_uid != os.getuid()
+                or folder.stat().st_mode & 0o077 or os.getuid() == 0):
+            raise StackError("operator paging requires a private non-root directory")
+
+    def field(name):
+        path = directory / name
+        raw = _read_private(path, max_bytes=4096)
+        if path.stat().st_uid != os.getuid() or not raw.isascii():
+            raise StackError("invalid operator paging input")
+        return raw.decode("ascii").removesuffix("\n")
+
+    url = field("url")
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        valid = (url.startswith("https://") and parsed.hostname and parsed.port != 0
+                 and not re.search(r"[\x00-\x20\x7f@?#\\]", url))
+    except ValueError:
+        valid = False
+    if not valid or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", field("token")):
+        raise StackError("invalid operator paging endpoint or credential")
+    return {"MEDIA_PAGING_DIR": str(directory.resolve()),
+            "MEDIA_PAGING_USER": f"{os.getuid()}:{os.getgid()}"}
+
+
+def _operator_paging(project: str) -> bool:
+    return bool(_run(["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + project + "-monitor",
+                      "--filter", "label=media.operator-paging=enabled"]).stdout.strip())
+
+
 def monitor_target(state: pathlib.Path, shared: pathlib.Path, action: str) -> None:
     target = _load_json(state / "target.json")
     project = target["composeProject"]
@@ -4265,14 +4300,31 @@ def monitor_target(state: pathlib.Path, shared: pathlib.Path, action: str) -> No
     if action == "down":
         _run(command + ["down"], env=env, capture=False)
         return
-    if action == "up":
+    if action in ("up", "up-paging"):
         if _database_identity(state, shared) != target.get("databaseSystemIdentifier"):
             raise StackError("monitoring target database changed")
         media = _compose(state, shared, ["ps", "--quiet", "media"]).stdout.decode().strip()
         if not re.fullmatch(r"[0-9a-f]{64}", media):
             raise StackError("monitoring needs one installed Media launcher")
+        if action == "up-paging":
+            env.update(_paging_environment(state))
+            command.extend(["-f", str(COMPOSE_FILE.with_name("compose.monitoring-paging.yml"))])
+            # Rebind atomically replaced credential files on rotation.
+            _run(command + ["up", "-d", "--no-build", "--force-recreate", "alertmanager"],
+                 env=env, capture=False)
+        elif _operator_paging(project):
+            raise StackError("stop operator paging with monitor down before selecting local alerts")
         _run(command + ["up", "-d", "--no-build"], env=env, capture=False)
     for service, port in (("prometheus", "9090"), ("alertmanager", "9093")):
+        if service == "alertmanager" and _operator_paging(project):
+            deadline = time.monotonic() + 60
+            while _run(command + ["exec", "-T", service, "amtool", "--alertmanager.url=http://localhost:9093",
+                                  "alert", "query"], env=env, check=False, timeout=10).returncode:
+                if time.monotonic() >= deadline:
+                    raise StackError("internal Alertmanager API unavailable")
+                time.sleep(1)
+            print("alertmanager operator paging configured, API internal only")
+            continue
         address = _run(command + ["port", service, port], env=env).stdout.decode().strip()
         if not re.fullmatch(r"127[.]0[.]0[.]1:[0-9]+", address):
             raise StackError("monitoring API must bind loopback only")
@@ -4287,7 +4339,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--shared-root", type=pathlib.Path, default=default_shared)
     sub = p.add_subparsers(dest="command", required=True)
     monitor = sub.add_parser("monitor", help="manage the local launcher scrape and alert receiver")
-    monitor.add_argument("action", choices=("up", "status", "down"))
+    monitor.add_argument("action", choices=("up", "up-paging", "status", "down"))
     managed = sub.add_parser("gradle", help="Run a managed build in the composite workspace (offline by default)")
     managed.add_argument("operation", choices=GRADLE_OPERATIONS)
     managed.add_argument("--online", action="store_true",
