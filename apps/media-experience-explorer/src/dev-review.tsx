@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { createDevReviewClient, DevReviewHostError, requireDevReviewDecisionReadback, type DevReviewClient, type DevReviewResponse } from "./dev-review-client";
+import { createDevReviewClient, devReviewConfirmationKey, DevReviewHostError, requireDevReviewDecisionReadback, type DevReviewClient, type DevReviewResponse } from "./dev-review-client";
 import { configureDevOidcConnection } from "./dev-oidc-connection";
 import type { OidcSession } from "./oidc-login";
 
@@ -48,7 +48,7 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
   const [error, setError] = useState<DevReviewHostError | null>(null);
   const [busy, setBusy] = useState(false);
   const pending = useRef(0);
-  const shownCase = useRef<{ id: string; subject: string } | null>(null);
+  const shownCase = useRef<{ id: string; subject: string; revision: number; currentness: string } | null>(null);
   const observation = useRef(0);
   const decisionAttempt = useRef<{ key: string; requestId: string } | null>(null);
   const [message, setMessage] = useState("");
@@ -62,11 +62,16 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
   const [decision, setDecision] = useState("ACCEPT");
   const [scope, setScope] = useState("APPROVAL");
   const [reason, setReason] = useState("");
-  const [confirmed, setConfirmed] = useState(false);
+  const [confirmedFor, setConfirmedFor] = useState<string | null>(null);
   const [reviewerId, setReviewerId] = useState("");
   const [scopes, setScopes] = useState<string[]>(["QUALITY", "APPROVAL"]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const confirmationKey = kase && principal ? devReviewConfirmationKey({
+    caseId: kase.reviewCaseId, subjectReference: kase.subject.reference, expectedCaseRevision: kase.caseRevision,
+    currentness: kase.currentness, principalId: principal, decision, scope, reason,
+  }) : null;
+  const confirmed = confirmationKey !== null && confirmedFor === confirmationKey;
 
   useEffect(() => () => { if (videoUrl) URL.revokeObjectURL(videoUrl); }, [videoUrl]);
   useEffect(() => { if (kase) titleRef.current?.focus(); }, [kase]);
@@ -96,7 +101,9 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
       if (sequence !== observation.current) return;
       const message = verifyReadback?.(response) ?? `Opened the review of version ${found.lineage?.versionNumber ?? 1}.`;
       if (shownCase.current?.id !== caseId) { setVideoUrl(null); setPlayback(""); }
-      shownCase.current = { id: caseId, subject: found.subject.reference };
+      if (!previous || previous.id !== caseId || previous.subject !== found.subject.reference
+        || previous.revision !== found.caseRevision || previous.currentness !== found.currentness) setConfirmedFor(null);
+      shownCase.current = { id: caseId, subject: found.subject.reference, revision: found.caseRevision, currentness: found.currentness };
       setCase(found);
       setLineage(versions.lineageId ? versions : null);
       setMessage(message);
@@ -118,6 +125,7 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
       const found = (await client.getLineage(lineageIdInput.trim())).body;
       if (sequence !== observation.current) return;
       shownCase.current = null;
+      setConfirmedFor(null);
       setVideoUrl(null); setPlayback("");
       setLineage(found);
       setCase(null);
@@ -300,15 +308,15 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
 
           <form onSubmit={(event) => void decide(event)} aria-label="Record a decision">
             <div className="review-field"><label htmlFor="review-decision">Decision</label>
-              <select id="review-decision" value={decision} onChange={(event) => setDecision(event.target.value)}>
+              <select id="review-decision" value={decision} onChange={(event) => { setDecision(event.target.value); setConfirmedFor(null); }}>
                 {["ACCEPT", "REQUEST_CHANGES", "REJECT", "DEFER"].map((value) => <option key={value} value={value}>{value}</option>)}</select></div>
             <div className="review-field"><label htmlFor="review-scope">Scope</label>
-              <select id="review-scope" value={scope} onChange={(event) => setScope(event.target.value)}>
+              <select id="review-scope" value={scope} onChange={(event) => { setScope(event.target.value); setConfirmedFor(null); }}>
                 {["APPROVAL", "QUALITY", "RIGHTS", "PROVENANCE"].map((value) => <option key={value} value={value}>{value}</option>)}</select></div>
             <div className="review-field"><label htmlFor="review-reason">Reason</label>
-              <textarea id="review-reason" required rows={2} value={reason} onChange={(event) => setReason(event.target.value)} /></div>
+              <textarea id="review-reason" required rows={2} value={reason} onChange={(event) => { setReason(event.target.value); setConfirmedFor(null); }} /></div>
             <div className="review-field"><label htmlFor="review-confirm">I confirm this decision is for this exact version only</label>
-              <input id="review-confirm" type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /></div>
+              <input id="review-confirm" type="checkbox" checked={confirmed} onChange={(event) => setConfirmedFor(event.target.checked ? confirmationKey : null)} /></div>
             <button type="submit" disabled={busy}>Record decision</button>
           </form>
 

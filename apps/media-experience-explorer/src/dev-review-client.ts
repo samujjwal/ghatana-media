@@ -20,6 +20,12 @@ export interface DevReviewDecisionAttempt {
   readonly reason: string;
 }
 
+/** A confirmation belongs to the displayed subject, revision, identity and exact decision intent. */
+export function devReviewConfirmationKey(intent: Omit<DevReviewDecisionAttempt, "requestId"> & { readonly currentness: string }): string {
+  return JSON.stringify([intent.caseId, intent.subjectReference, intent.expectedCaseRevision, intent.principalId,
+    intent.currentness, intent.decision, intent.scope, intent.reason]);
+}
+
 /** Bind the append receipt and independently read record to the submitted, exact review subject. */
 export function requireDevReviewDecisionReadback(
   response: DevReviewResponse, readback: DevReviewResponse, expected: DevReviewDecisionAttempt,

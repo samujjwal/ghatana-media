@@ -102,6 +102,23 @@ test("decision success requires an exact immutable subject, append receipt and d
   assert.match(source, /await loadCase\(intent\.caseId, intent\.subjectReference, \(readback\) => \{\s*requireDevReviewDecisionReadback/u);
 });
 
+test("review confirmation is scoped to the exact case, subject, revision and decision intent", async () => {
+  const adapter = stripTypeScriptTypes(await read("src/dev-review-client.ts"), { mode: "transform" });
+  const { devReviewConfirmationKey } = await import(`data:text/javascript,${encodeURIComponent(adapter)}`);
+  const intent = { caseId: "case-one", subjectReference: "artifact_version:asset@v1", expectedCaseRevision: 2,
+    principalId: "reviewer", currentness: "CURRENT", decision: "ACCEPT", scope: "APPROVAL", reason: "Reviewed" };
+  const key = devReviewConfirmationKey(intent);
+  assert.equal(devReviewConfirmationKey({ ...intent }), key);
+  for (const change of [{ caseId: "case-two" }, { subjectReference: "artifact_version:asset@v2" },
+    { expectedCaseRevision: 3 }, { principalId: "other" }, { currentness: "STALE" },
+    { decision: "REJECT" }, { scope: "QUALITY" }, { reason: "Changed" }]) {
+    assert.notEqual(devReviewConfirmationKey({ ...intent, ...change }), key);
+  }
+  const source = await read("src/dev-review.tsx");
+  assert.match(source, /previous\.revision !== found\.caseRevision[\s\S]*?setConfirmedFor\(null\)/u);
+  assert.match(source, /setConfirmedFor\(event\.target\.checked \? confirmationKey : null\)/u);
+});
+
 
 test("a review mutation receiving a server failure remains ambiguous without an automatic retry", async () => {
   const adapter = stripTypeScriptTypes(await read("src/dev-review-client.ts"), { mode: "transform" });
