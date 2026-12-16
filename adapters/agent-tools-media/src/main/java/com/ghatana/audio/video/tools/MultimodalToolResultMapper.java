@@ -23,10 +23,12 @@ final class MultimodalToolResultMapper {
             "media.operation.capability.media-multimodal-analyze-cross-modal";
     private final MediaProcessingRuntimePort owner;
     private final SourceGroundedCrossModalResultReader reader;
+    private final MultimodalArtifactResolver resolver;
 
     MultimodalToolResultMapper(MediaProcessingRuntimePort owner, int maxResultBytes) {
         this.owner = Objects.requireNonNull(owner, "owner");
         this.reader = new SourceGroundedCrossModalResultReader(owner, maxResultBytes);
+        this.resolver = new MultimodalArtifactResolver(owner);
     }
 
     Optional<Map<String, Object>> completed(ToolExecutionEnvelope envelope, AuthenticatedPrincipal actor,
@@ -39,10 +41,12 @@ final class MultimodalToolResultMapper {
                 || !envelope.tenantId().equals(actor.tenantId()) || requestFingerprint == null
                 || !requestFingerprint.matches("sha256:[a-f0-9]{64}")) return Optional.empty();
         try {
-            var binding = MultimodalCanonicalRequestAdapter.map(envelope, envelope.input()).binding();
+            var mapped = MultimodalCanonicalRequestAdapter.map(envelope, envelope.input());
+            var binding = mapped.binding();
             if (!source.artifactId().equals(binding.getSourceArtifactId())
                     || !source.versionId().equals(binding.getSourceVersionId())
-                    || !dimensions.equals(Set.copyOf(binding.getAnalysisRequest().getDimensionsList()))) {
+                    || !dimensions.equals(Set.copyOf(binding.getAnalysisRequest().getDimensionsList()))
+                    || resolver.resolve(actor, mapped).isEmpty()) {
                 return Optional.empty();
             }
             var job = owner.job(actor.tenantId(), actor.principalId(), jobId).orElseThrow();
