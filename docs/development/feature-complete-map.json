@@ -10,8 +10,8 @@
   },
   "intent": "Features and tests only; no gtool or evidence/closure",
   "recordedSummary": {
-    "VERIFIED": 61,
-    "OPEN": 41,
+    "VERIFIED": 62,
+    "OPEN": 40,
     "OPTIONAL_DEFERRED_NO_CORE_BLOCKER": 1
   },
   "areas": [
@@ -196,7 +196,6 @@
       ],
       "taskIds": [
         "media.dev.vision-model-and-geometry",
-        "media.dev.vision-document-intelligence",
         "media.dev.multimodal-child-orchestration",
         "media.dev.multimodal-grounding-and-quality",
         "media.dev.load-and-quality-profiles",
@@ -450,7 +449,6 @@
       "source": "libs/audio-video-client",
       "behavior": "Published ESM/CJS SDK, real CLI, capture adapters, narration/captions and actual decoded recording",
       "openTaskIds": [
-        "media.dev.vision-document-intelligence",
         "media.dev.grpc-source-capture",
         "media.dev.camera-source-capture",
         "media.dev.recorder-mux-and-final-artifact"
@@ -761,7 +759,6 @@
       "behavior": "Real OCI Vision detector/tracker and DI-only scene OCR with authenticated frame source",
       "openTaskIds": [
         "media.dev.vision-model-and-geometry",
-        "media.dev.vision-document-intelligence",
         "media.dev.tracked-region-reversible-edits"
       ],
       "areas": [
@@ -861,8 +858,7 @@
       "source": null,
       "behavior": "Verified frame/ROI/PTS -> detector/DI OCR -> source-grounded child fusion",
       "openTaskIds": [
-        "media.dev.multimodal-child-orchestration",
-        "media.dev.vision-document-intelligence"
+        "media.dev.multimodal-child-orchestration"
       ],
       "areas": [
         "vision-multimodal"
@@ -1058,9 +1054,7 @@
       "type": "logical",
       "source": null,
       "behavior": "Shared public identity, DI-only OCR, optional Data Cloud",
-      "openTaskIds": [
-        "media.dev.vision-document-intelligence"
-      ],
+      "openTaskIds": [],
       "areas": [
         "vision-multimodal"
       ],

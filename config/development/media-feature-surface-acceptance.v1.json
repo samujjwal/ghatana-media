@@ -17,7 +17,7 @@
     "otherImplementationUnits": 11,
     "pdp0CapabilityLeaves": 469,
     "productJourneys": 30,
-    "actualHttpRoutes": 38,
+    "actualHttpRoutes": 41,
     "actualGrpcRpcs": 45,
     "namedPdp1Http": 31,
     "namedPdp1Grpc": 43
@@ -251,7 +251,6 @@
         "creative-preview"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.vision-document-intelligence",
         "media.dev.grpc-source-capture",
         "media.dev.camera-source-capture",
         "media.dev.recorder-mux-and-final-artifact"
@@ -757,7 +756,6 @@
       ],
       "relatedOpenTaskIds": [
         "media.dev.vision-model-and-geometry",
-        "media.dev.vision-document-intelligence",
         "media.dev.tracked-region-reversible-edits"
       ],
       "applicablePdpSourceRoots": [
@@ -933,8 +931,7 @@
         "vision-multimodal"
       ],
       "relatedOpenTaskIds": [
-        "media.dev.multimodal-child-orchestration",
-        "media.dev.vision-document-intelligence"
+        "media.dev.multimodal-child-orchestration"
       ],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
@@ -1295,9 +1292,7 @@
       "deliveryAreas": [
         "vision-multimodal"
       ],
-      "relatedOpenTaskIds": [
-        "media.dev.vision-document-intelligence"
-      ],
+      "relatedOpenTaskIds": [],
       "applicablePdpSourceRoots": [
         ".product-experience/pdp-0-product-truth",
         ".product-experience/pdp-1-domain-data",

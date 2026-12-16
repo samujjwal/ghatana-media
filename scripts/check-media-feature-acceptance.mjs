@@ -80,11 +80,12 @@ export function validateAcceptance(config,roster,delivery,capabilities,overlay=n
  return issues;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
- const errors=validateAcceptance(json("config/development/media-feature-surface-acceptance.v1.json"),
+ const config=json("config/development/media-feature-surface-acceptance.v1.json");
+ const errors=validateAcceptance(config,
   json("docs/implementation/MEDIA-SURFACE-ROSTER-RECONCILIATION.v1.json").roster,
   json("docs/development/surface-delivery.json"),
   json("docs/development/capability-implementation-crosswalk.v1.json"),
   json("docs/development/feature-complete-map.json"));
  if(errors.length){console.error(errors.join("\n"));process.exitCode=1}
- else console.log("MEDIA_FEATURE_ACCEPTANCE_OK canonical=56 support=11 journeys=30 capabilities=469 HTTP=38 gRPC=45");
+ else console.log(`MEDIA_FEATURE_ACCEPTANCE_OK canonical=56 support=11 journeys=30 capabilities=469 HTTP=${config.census.actualHttpRoutes} gRPC=${config.census.actualGrpcRpcs}`);
 }

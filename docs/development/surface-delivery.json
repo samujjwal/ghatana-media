@@ -24,8 +24,8 @@
   },
   "counts": {
     "tasks": 103,
-    "verified": 61,
-    "open": 41,
+    "verified": 62,
+    "open": 40,
     "optional": 1,
     "surfaces": 56,
     "journeys": 30,
@@ -449,7 +449,6 @@
       ],
       "taskIds": [
         "media.dev.vision-model-and-geometry",
-        "media.dev.vision-document-intelligence",
         "media.dev.multimodal-child-orchestration",
         "media.dev.multimodal-grounding-and-quality",
         "media.dev.load-and-quality-profiles",
@@ -812,7 +811,6 @@
       "sourcePath": "libs/audio-video-client",
       "disposition": "PHYSICAL",
       "openTaskIds": [
-        "media.dev.vision-document-intelligence",
         "media.dev.grpc-source-capture",
         "media.dev.camera-source-capture",
         "media.dev.recorder-mux-and-final-artifact"
@@ -1133,7 +1131,6 @@
       "disposition": "PHYSICAL",
       "openTaskIds": [
         "media.dev.vision-model-and-geometry",
-        "media.dev.vision-document-intelligence",
         "media.dev.tracked-region-reversible-edits"
       ],
       "areas": [
@@ -1245,8 +1242,7 @@
       "sourcePath": null,
       "disposition": "SEMANTIC_COMPOSITION",
       "openTaskIds": [
-        "media.dev.multimodal-child-orchestration",
-        "media.dev.vision-document-intelligence"
+        "media.dev.multimodal-child-orchestration"
       ],
       "areas": [
         "vision-multimodal"
@@ -1432,9 +1428,7 @@
       "type": "logical",
       "sourcePath": null,
       "disposition": "HOST_DEPENDENT",
-      "openTaskIds": [
-        "media.dev.vision-document-intelligence"
-      ],
+      "openTaskIds": [],
       "areas": [
         "vision-multimodal"
       ],

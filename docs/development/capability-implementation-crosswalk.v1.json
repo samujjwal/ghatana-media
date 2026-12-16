@@ -2327,7 +2327,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.vision-document-intelligence"
       ],
       "evidenceRefs": [
         "libs/audio-video-client/src/scene-text-adapter.ts",
@@ -2351,7 +2352,8 @@
       ],
       "verifiedTaskRefs": [
         "media.dev.domain-contract-parity",
-        "media.dev.rights-and-policy"
+        "media.dev.rights-and-policy",
+        "media.dev.vision-document-intelligence"
       ],
       "evidenceRefs": [
         "libs/audio-video-client/src/scene-text-adapter.ts",
