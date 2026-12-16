@@ -457,6 +457,8 @@ export function VoiceProductionWorkflow({
                     They do not bind an operation-specific purpose and are not a legal determination or production authorization.
                   </p>
                   <DevRightsSection
+                    key={JSON.stringify([exactSourceVersionRef.tenantId, exactSourceVersionRef.artifactId,
+                      exactSourceVersionRef.versionId, sourceRightsPort.principalId ?? null])}
                     outputs={sourceRightsPort}
                     locked={sourceRightsLocked}
                     artifact={{

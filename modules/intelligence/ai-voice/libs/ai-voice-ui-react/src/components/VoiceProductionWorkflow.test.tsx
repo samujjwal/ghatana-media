@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DevRightsPort } from "@audio-video/ui/screens";
 import { TrainingProgress } from "./TrainingProgress";
@@ -498,6 +498,32 @@ describe("VoiceProductionWorkflow", () => {
     expect(html).toContain("User assertion recorded; authority unverified");
     expect(html).toContain("This checkbox records a user assertion for review.");
     expect(html).toContain("does not verify current voice rights or consent");
+  });
+
+  it.each(["version", "tenant", "principal"] as const)("discards a late rights read when the %s changes", async (changed) => {
+    let rejectOld!: (error: Error) => void;
+    const oldRead = new Promise<never>((_resolve, reject) => { rejectOld = reject; });
+    const list = vi.fn().mockReturnValueOnce(oldRead)
+      .mockImplementation(async (artifactId: string, versionId: string) => emptyRightsListing(artifactId, versionId));
+    const port = {
+      principalId: "uploader-a", listRightsAttestations: list, createRightsAttestation: vi.fn(),
+      getRightsAttestation: vi.fn(), confirmRightsAttestation: vi.fn(), revokeRightsAttestation: vi.fn(),
+    };
+    const initial = { tenantId: "tenant-a", artifactId: "source-a", versionId: "version-a" };
+    const next = { ...initial, ...(changed === "version" ? { versionId: "version-b" } : {}),
+      ...(changed === "tenant" ? { tenantId: "tenant-b" } : {}) };
+    const nextPort = changed === "principal" ? { ...port, principalId: "uploader-b" } : port;
+    const props = { projectName: "Voice", currentStep: "capture" as const, consent: { rightsAttested: false },
+      capabilities: activeCapabilities };
+    const { rerender, container } = render(<VoiceProductionWorkflow {...props}
+      source={{ fileName: "source.wav", artifactVersionRef: initial }} sourceRightsPort={port} />);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    rerender(<VoiceProductionWorkflow {...props} source={{ fileName: "source.wav", artifactVersionRef: next }} sourceRightsPort={nextPort} />);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(container.querySelector("[data-admission]")).not.toBeNull());
+    await act(async () => { rejectOld(new Error("Old source read failed")); });
+    expect(container.querySelector("[data-admission]")).not.toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("reads DEV_ONLY voice consent for the exact selected source version and keeps the human decision explicit", async () => {
