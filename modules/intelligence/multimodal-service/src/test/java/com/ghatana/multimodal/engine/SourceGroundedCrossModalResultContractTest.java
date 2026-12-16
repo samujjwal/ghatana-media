@@ -126,6 +126,42 @@ class SourceGroundedCrossModalResultContractTest {
     }
 
     @Test
+    void rejectsContradictoryResultAndChildDispositions() {
+        for (String disposition : List.of("UNKNOWN", "ABSTAINED")) {
+            Map<String, Object> content = reportedContent();
+            content.put("resultDisposition", disposition);
+            content.put("reasonRefs", List.of("reason.unresolved"));
+            assertThatThrownBy(() -> SourceGroundedCrossModalResultValidator.validate(
+                    validPointer(), content, REQUESTED_DIMENSIONS))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("disposition")
+                    .hasMessageContaining("reported claims require a REPORTED result");
+        }
+
+        Map<String, Object> noReportedClaim = reportedContent();
+        Map<String, Object> claim = firstClaim(noReportedClaim);
+        claim.put("disposition", "UNKNOWN");
+        Map<String, Object> uncertainty = (Map<String, Object>) claim.get("uncertainty");
+        uncertainty.put("disposition", "UNKNOWN");
+        uncertainty.put("reasonRefs", List.of("reason.unresolved"));
+        assertThatThrownBy(() -> SourceGroundedCrossModalResultValidator.validate(
+                validPointer(), noReportedClaim, REQUESTED_DIMENSIONS))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("at least one reported claim");
+    }
+
+    @Test
+    void rejectsDuplicateClaimIdentitiesEvenWhenEachClaimIsValid() {
+        Map<String, Object> content = reportedContent();
+        ((List<Object>) content.get("claims")).add(firstClaim(content));
+        assertThatThrownBy(() -> SourceGroundedCrossModalResultValidator.validate(
+                validPointer(), content, REQUESTED_DIMENSIONS))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("claimRef")
+                .hasMessageContaining("unique");
+    }
+
+    @Test
     void requiresReportedResultsToHaveClaimsBoundToTheExactDimensionSet() {
         Map<String, Object> emptyReported = reportedContent();
         ((List<Object>) emptyReported.get("claims")).clear();

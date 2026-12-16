@@ -217,9 +217,20 @@ public final class SourceGroundedCrossModalResultValidator {
         List<?> rawClaims = array(content.get("claims"), 0, 512, "content.claims");
         List<String> reasonRefs = stringArray(content.get("reasonRefs"), 0, 64, "content.reasonRefs");
         List<Claim> claims = new ArrayList<>(rawClaims.size());
+        Set<String> claimRefs = new LinkedHashSet<>();
+        boolean hasReportedClaim = false;
         for (int index = 0; index < rawClaims.size(); index++) {
             String path = "content.claims[" + index + "]";
             Claim claim = parseClaim(rawClaims.get(index), requestedDimensions, path);
+            if (!claimRefs.add(claim.claimRef())) {
+                throw invalid(path + ".claimRef", "must be unique within the result");
+            }
+            if (claim.disposition() == ClaimDisposition.REPORTED) {
+                if (disposition != ResultDisposition.REPORTED) {
+                    throw invalid(path + ".disposition", "reported claims require a REPORTED result");
+                }
+                hasReportedClaim = true;
+            }
             for (var entry : claim.dimensionEvidence().entrySet()) {
                 if (!sourceRefs.contains(entry.getValue().sourceRef())) {
                     throw invalid(path + ".dimensionEvidence." + entry.getKey() + ".sourceRef",
@@ -228,8 +239,8 @@ public final class SourceGroundedCrossModalResultValidator {
             }
             claims.add(claim);
         }
-        if (disposition == ResultDisposition.REPORTED && claims.isEmpty()) {
-            throw invalid("content.claims", "REPORTED result requires at least one claim");
+        if (disposition == ResultDisposition.REPORTED && !hasReportedClaim) {
+            throw invalid("content.claims", "REPORTED result requires at least one reported claim");
         }
         if (disposition != ResultDisposition.REPORTED && reasonRefs.isEmpty()) {
             throw invalid("content.reasonRefs", disposition + " result requires at least one reason reference");
