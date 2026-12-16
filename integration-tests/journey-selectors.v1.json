@@ -1347,7 +1347,7 @@
     {
       "id": "J-26",
       "taskId": "media.dev.outcome-retention-and-erasure",
-      "taskState": "OPEN",
+      "taskState": "VERIFIED",
       "runnable": true,
       "selectorCount": 2,
       "classes": [
