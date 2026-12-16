@@ -1,7 +1,9 @@
 import { DevProviderCatalogHostError } from "@audio-video/ui/screens";
 import type { DevProviderCatalogPort, DevProviderCatalogHostResponse } from "@audio-video/ui/screens";
 
-const CATALOG_READ_TIMEOUT_MS = 5_000;
+// The host allows 12 seconds per refresh and up to 25 seconds waiting for an existing refresh.
+// Leave room for the response so a valid busy or timed-out observation can reach the panel.
+const CATALOG_READ_TIMEOUT_MS = 40_000;
 
 /**
  * Loopback fetch adapter for the DEV_ONLY provider catalog. The token is read from page memory per call and never
