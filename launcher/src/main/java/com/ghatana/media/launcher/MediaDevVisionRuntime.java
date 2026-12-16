@@ -266,13 +266,18 @@ public final class MediaDevVisionRuntime {
 
     public VisionResult analyze(MediaDevProjectRenderRuntime.RegistrationContext context,
                                 String tenantId, String principalId, AnalyzeRequest request) {
+        return analyze(context, tenantId, principalId, request, false);
+    }
+
+    VisionResult analyze(MediaDevProjectRenderRuntime.RegistrationContext context,
+                         String tenantId, String principalId, AnalyzeRequest request, boolean replayOnly) {
         Objects.requireNonNull(request, "request");
         requireContext(context, tenantId, principalId, request.requestId());
         context.authorize(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE);
         LocalVisionEngine.requireNoOcrTask(request.tasks());
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "vision_analyze", tenantId,
                 () -> execute(context, tenantId, principalId, request.requestId(), request.artifactId(),
-                        request.artifactVersionId(), request.frameTimeMs(), KIND_ANALYSIS, request.tasks(), null));
+                        request.artifactVersionId(), request.frameTimeMs(), KIND_ANALYSIS, request.tasks(), null, replayOnly));
     }
 
     public VisionResult ask(String tenantId, String principalId, AskRequest request) {
@@ -287,13 +292,13 @@ public final class MediaDevVisionRuntime {
         context.authorize(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "vision_ask", tenantId,
                 () -> execute(context, tenantId, principalId, request.requestId(), request.artifactId(),
-                        request.artifactVersionId(), request.frameTimeMs(), KIND_QUESTION, null, request.question()));
+                        request.artifactVersionId(), request.frameTimeMs(), KIND_QUESTION, null, request.question(), false));
     }
 
     private VisionResult execute(MediaDevProjectRenderRuntime.RegistrationContext context,
                                  String tenantId, String principalId, String requestId, String artifactId,
                                  String versionId, long frameTimeMs, String kind, Set<String> tasks,
-                                 String question) {
+                                 String question, boolean replayOnly) {
         context.authorize(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE);
         LocalVisionEngine.requireNoOcrTask(tasks);
         MediaArtifact source = runtime.artifact(tenantId, principalId, artifactId)
@@ -313,6 +318,8 @@ public final class MediaDevVisionRuntime {
         }
         MediaDevRequestLedger shared = ledger;
         if (shared == null) {
+            if (replayOnly) throw new MediaDevRequestLedger.LedgerRefusedException(503, "REQUEST_REPLAY_UNAVAILABLE",
+                    "The request ledger is unavailable", Map.of());
             return produce(context, tenantId, principalId, requestId, source, resolution, frameTimeMs, kind, tasks, question);
         }
         // Rights were re-checked above on every call (a revoked source refuses even a replay). The ledger maps the
@@ -322,18 +329,22 @@ public final class MediaDevVisionRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.vision." + kind + ".v1", source.artifactId(),
                 source.versionId(), source.sha256(), frameTimeMs,
                 tasks == null ? "" : String.join(",", new java.util.TreeSet<>(tasks)), question);
-        return shared.run(tenantId, principalId, lane, requestId, fingerprint,
+        java.util.function.Function<List<com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef>, VisionResult> replay =
                 outputs -> {
                     var ref = outputs.getFirst();
                     return reopen(tenantId, principalId, ref.artifactId())
                             .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                             .map(found -> new VisionResult(found.artifact(), found.lineage(), true, admitted))
                             .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
-                },
+                };
+        var mismatch = (java.util.function.Supplier<VisionRequestReusedException>) () ->
+                new VisionRequestReusedException(new IllegalArgumentException("requestId used with a different request"));
+        if (replayOnly) return shared.replayOnly(tenantId, principalId, lane, requestId, fingerprint, replay, mismatch);
+        return shared.run(tenantId, principalId, lane, requestId, fingerprint, replay,
                 () -> produce(context, tenantId, principalId, requestId, source, admitted, frameTimeMs, kind, tasks, question),
                 result -> List.of(new com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef("result",
                         result.artifact().artifactId(), result.artifact().versionId())),
-                () -> new VisionRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
+                mismatch);
     }
 
     private VisionResult produce(MediaDevProjectRenderRuntime.RegistrationContext context,

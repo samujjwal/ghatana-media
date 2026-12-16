@@ -63,7 +63,9 @@ final class MediaDevSpeechRoutes {
     void handle(HttpExchange exchange, String path, String method, String tenantId, String principalId,
                 int maxBody, MediaDevCreativeOutputRoutes.Responder out) throws IOException {
         try {
-            dispatch(exchange, path, method, tenantId, principalId, maxBody, out);
+            boolean replayOnly = (TRANSCRIPTIONS + "/replay").equals(path) || (SYNTHESES + "/replay").equals(path);
+            if (replayOnly) path = path.substring(0, path.length() - "/replay".length());
+            dispatch(exchange, path, method, tenantId, principalId, maxBody, out, replayOnly);
         } catch (MediaDevRenderAdmission.CapacityExhaustedException failure) {
             out.error(exchange, 429, MediaDevRenderAdmission.CAPACITY_CODE,
                     "DEV_ONLY speech capacity is exhausted; retry the same requestId after the Retry-After delay",
@@ -94,7 +96,7 @@ final class MediaDevSpeechRoutes {
     }
 
     private void dispatch(HttpExchange exchange, String path, String method, String tenantId, String principalId,
-                          int maxBody, MediaDevCreativeOutputRoutes.Responder out) throws IOException {
+                          int maxBody, MediaDevCreativeOutputRoutes.Responder out, boolean replayOnly) throws IOException {
         if (CAPABILITIES.equals(path)) {
             if (!"GET".equals(method)) { notAllowed(exchange, "GET", out); return; }
             out.json(exchange, 200, speech.capabilities());
@@ -123,7 +125,7 @@ final class MediaDevSpeechRoutes {
                 var result = speech.transcribe(context, tenantId, principalId, new MediaDevSpeechRuntime.TranscribeRequest(
                         requestId, artifactId,
                         artifactVersionId,
-                        body.get("language") == null ? null : string(body.get("language"), "language")));
+                        body.get("language") == null ? null : string(body.get("language"), "language")), replayOnly);
                 Map<String, Object> view = new LinkedHashMap<>();
                 view.put("schema", MediaDevSpeechRuntime.SCHEMA);
                 view.put("transcript", outputView(result.transcript()));
@@ -163,7 +165,7 @@ final class MediaDevSpeechRoutes {
                         throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
                     }
                 }
-                var result = speech.synthesize(context, tenantId, principalId, request);
+                var result = speech.synthesize(context, tenantId, principalId, request, replayOnly);
                 Map<String, Object> view = outputView(result);
                 view.put("schema", MediaDevSpeechRuntime.SCHEMA);
                 view.put("scope", "DEV_ONLY");

@@ -171,7 +171,7 @@ public final class MediaLauncherDelegate {
         // the blocking call is surfaced as a checked exception (an ambiguous dispatch).
         return Promise.ofBlocking(BLOCKING, () -> {
             try {
-                return dispatch(envelope, grant, token, call, start);
+                return dispatch(envelope, grant, token, call, start, false);
             } catch (RuntimeException unexpected) {
                 throw new IOException("MEDIA_LAUNCHER_RESPONSE_UNUSABLE", unexpected);
             }
@@ -212,7 +212,7 @@ public final class MediaLauncherDelegate {
         switch (state) {
             case "COMPLETED":
                 // The launcher holds exactly one registered output for this request id; fetch it by replay.
-                return Optional.of(dispatch(envelope, grant, token, call, start));
+                return Optional.of(dispatch(envelope, grant, token, call, start, true));
             case "RELEASED":
                 return Optional.of(ToolExecutionResult.failed(envelope.invocationId(),
                         new ToolExecutionFailure(ToolExecutionFailure.Kind.UNAVAILABLE,
@@ -246,7 +246,7 @@ public final class MediaLauncherDelegate {
         } catch (IOException | RuntimeException unavailable) {
             throw new IOException(CREDENTIAL_UNAVAILABLE);
         }
-        ToolExecutionResult replayed = dispatch(envelope, grant, token, call, start);
+        ToolExecutionResult replayed = dispatch(envelope, grant, token, call, start, true);
         return replayed.status() == com.ghatana.agent.framework.tools.ToolExecutionStatus.SUCCESS
                 ? Optional.empty() : Optional.of(replayed);
     }
@@ -284,11 +284,11 @@ public final class MediaLauncherDelegate {
     }
 
     private ToolExecutionResult dispatch(ToolExecutionEnvelope envelope, MediaDelegationGrant grant, String token,
-                                         Call call, Instant start) throws IOException, InterruptedException {
+                                         Call call, Instant start, boolean replayOnly) throws IOException, InterruptedException {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("requestId", requestId(envelope));
         body.putAll(call.body());
-        HttpResponse<String> response = send(grant, token, "POST", call.operation().path(),
+        HttpResponse<String> response = send(grant, token, "POST", call.operation().path() + (replayOnly ? "/replay" : ""),
                 JSON.writeValueAsString(body));
         int status = response.statusCode();
         Instant end = Instant.now();
@@ -296,6 +296,9 @@ public final class MediaLauncherDelegate {
         String id = envelope.invocationId();
         if (status == 200 || status == 201) {
             JsonNode view = JSON.readTree(response.body());
+            if (replayOnly && (status != 200 || !view.path("replayed").asBoolean(false))) {
+                throw new IOException("MEDIA_LAUNCHER_REPLAY_UNCONFIRMED");
+            }
             Map<String, Object> output = new LinkedHashMap<>(call.outputMapper().apply(view));
             validateOutput(call.operation(), output);
             output.put("operation", call.operation().lane());
@@ -306,6 +309,9 @@ public final class MediaLauncherDelegate {
                     id, end, took);
         }
         String code = errorCode(response.body());
+        if (replayOnly && (status == 404 || status >= 500 || status == 409 || status == 410)) {
+            throw new IOException("MEDIA_LAUNCHER_REPLAY_UNAVAILABLE");
+        }
         if (status == 403 || status == 404 || status == 401) {
             // Launcher permission, tenant-isolation or rights/consent refusal: nothing was dispatched or registered.
             return ToolExecutionResult.denied(id, "MEDIA_" + code, end);

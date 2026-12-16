@@ -65,7 +65,9 @@ final class MediaDevVisionRoutes {
     void handle(HttpExchange exchange, String path, String method, String tenantId, String principalId,
                 int maxBody, MediaDevCreativeOutputRoutes.Responder out) throws IOException {
         try {
-            dispatch(exchange, path, method, tenantId, principalId, maxBody, out);
+            boolean replayOnly = (ANALYSES + "/replay").equals(path) || (TRACKS + "/replay").equals(path);
+            if (replayOnly) path = path.substring(0, path.length() - "/replay".length());
+            dispatch(exchange, path, method, tenantId, principalId, maxBody, out, replayOnly);
         } catch (MediaDevRenderAdmission.CapacityExhaustedException failure) {
             out.error(exchange, 429, MediaDevRenderAdmission.CAPACITY_CODE,
                     "DEV_ONLY vision capacity is exhausted; retry the same requestId after the Retry-After delay",
@@ -124,7 +126,7 @@ final class MediaDevVisionRoutes {
     }
 
     private void dispatch(HttpExchange exchange, String path, String method, String tenantId, String principalId,
-                          int maxBody, MediaDevCreativeOutputRoutes.Responder out) throws IOException {
+                          int maxBody, MediaDevCreativeOutputRoutes.Responder out, boolean replayOnly) throws IOException {
         if (STATUS.equals(path)) {
             if (!"GET".equals(method)) { notAllowed(exchange, "GET", out); return; }
             out.json(exchange, 200, vision.status());
@@ -172,7 +174,7 @@ final class MediaDevVisionRoutes {
                         body.containsKey("maxMissedFrames")
                                 ? (int) boundedInteger(body.get("maxMissedFrames"), "maxMissedFrames") : 1);
                 var context = sourceWorkspace(exchange, tenantId, principalId, requestId, artifactId, artifactVersionId);
-                result = tracking.track(context, tenantId, principalId, request);
+                result = tracking.track(context, tenantId, principalId, request, replayOnly);
             } else {
                 // The ROI is structurally validated here, before any source lookup, rights call or byte read.
                 if (!(body.get("roi") instanceof Map<?, ?> roiMap)
@@ -228,7 +230,7 @@ final class MediaDevVisionRoutes {
                     : new MediaDevVisionRuntime.AskRequest(requestId, artifactId, artifactVersionId,
                             string(body.get("question"), "question"), frameTimeMs);
             var context = sourceWorkspace(exchange, tenantId, principalId, requestId, artifactId, artifactVersionId);
-            var result = analysis ? vision.analyze(context, tenantId, principalId, analyzeRequest)
+            var result = analysis ? vision.analyze(context, tenantId, principalId, analyzeRequest, replayOnly)
                     : vision.ask(context, tenantId, principalId, askRequest);
             out.json(exchange, result.replayed() ? 200 : 201, view(result));
             return;

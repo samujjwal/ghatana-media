@@ -186,15 +186,21 @@ public final class MediaDevVisionTrackingRuntime {
 
     public MediaDevVisionRuntime.VisionResult track(MediaDevProjectRenderRuntime.RegistrationContext context,
                                                     String tenantId, String principalId, TrackRequest request) {
+        return track(context, tenantId, principalId, request, false);
+    }
+
+    MediaDevVisionRuntime.VisionResult track(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                              String tenantId, String principalId, TrackRequest request, boolean replayOnly) {
         Objects.requireNonNull(request, "request");
         requireContext(context, tenantId, principalId, request.requestId());
         context.authorize(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "vision_track", tenantId,
-                () -> executeTrack(context, tenantId, principalId, request));
+                () -> executeTrack(context, tenantId, principalId, request, replayOnly));
     }
 
     private MediaDevVisionRuntime.VisionResult executeTrack(MediaDevProjectRenderRuntime.RegistrationContext context,
-                                                            String tenantId, String principalId, TrackRequest request) {
+                                                            String tenantId, String principalId, TrackRequest request,
+                                                            boolean replayOnly) {
         context.authorize(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE);
         MediaArtifact source = source(tenantId, principalId, request.artifactId(), request.artifactVersionId());
         Resolution resolution = admit(tenantId, source);
@@ -211,6 +217,10 @@ public final class MediaDevVisionTrackingRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.vision.track.v1", source.artifactId(),
                 source.versionId(), source.sha256(), request.maxFrames(), request.strideFrames(),
                 request.minIou(), request.maxMissedFrames());
+        if (replayOnly) return ledger.replayOnly(tenantId, principalId, LANE_TRACK, request.requestId(), fingerprint,
+                outputs -> replay(tenantId, principalId, outputs, resolution, LANE_TRACK),
+                () -> new MediaDevVisionRuntime.VisionRequestReusedException(
+                        new IllegalArgumentException("requestId used with a different request")));
         return ledger.run(tenantId, principalId, LANE_TRACK, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, outputs, resolution, LANE_TRACK),
                 () -> produceTrack(context, tenantId, principalId, request, source, resolution),

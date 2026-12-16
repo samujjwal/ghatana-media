@@ -57,6 +57,30 @@ class MediaDevRequestLedgerTest {
     }
 
     @Test
+    void replayOnlyNeverClaimsMissingPrunedOrUnfinishedRequests() {
+        InMemoryMediaRequestLedger store = new InMemoryMediaRequestLedger();
+        MediaDevRequestLedger ledger = new MediaDevRequestLedger(store, Duration.ofMinutes(1), Duration.ZERO, false);
+        AtomicInteger runs = new AtomicInteger();
+        String fp = MediaDevRequestLedger.fingerprint("v1", "a");
+        java.util.function.Supplier<String> replay = () -> ledger.replayOnly("t", "p", LANE, "req-1", fp,
+                outputs -> outputs.getFirst().artifactId(), Reused::new);
+        assertThatThrownBy(replay::get).isInstanceOf(MediaDevRequestLedger.LedgerRefusedException.class);
+        assertThat(store.find(new Key("t", "p", LANE, "req-1"))).isEmpty();
+        store.claim(new Key("t", "p", LANE, "req-1"), fp, "owner", Duration.ofMinutes(1));
+        assertThatThrownBy(replay::get).isInstanceOf(MediaDevRequestLedger.LedgerRefusedException.class);
+        store.release(new Key("t", "p", LANE, "req-1"), 1, "failed");
+        assertThatThrownBy(replay::get).isInstanceOf(MediaDevRequestLedger.LedgerRefusedException.class);
+        assertThat(run(ledger, fp, runs, "original")).isEqualTo("original");
+        assertThat(replay.get()).isEqualTo("original");
+        assertThatThrownBy(() -> ledger.replayOnly("t", "p", LANE, "req-1", "other",
+                outputs -> "wrong", Reused::new)).isInstanceOf(Reused.class);
+        assertThat(store.pruneTerminal(Instant.now().plusSeconds(60), 100)).isEqualTo(1);
+        assertThatThrownBy(replay::get).isInstanceOf(MediaDevRequestLedger.LedgerRefusedException.class);
+        assertThat(store.find(new Key("t", "p", LANE, "req-1"))).isEmpty();
+        assertThat(runs.get()).isEqualTo(1);
+    }
+
+    @Test
     void outputReplayRequiresTheExactOpaqueVersionId() {
         String digest = "a".repeat(64);
         MediaArtifact artifact = new MediaArtifact("t", "p", "artifact-1", "av1_current",

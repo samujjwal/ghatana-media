@@ -465,16 +465,21 @@ public final class MediaDevSpeechRuntime {
 
     public TranscriptionResult transcribe(MediaDevProjectRenderRuntime.RegistrationContext context,
                                           String tenantId, String principalId, TranscribeRequest request) {
+        return transcribe(context, tenantId, principalId, request, false);
+    }
+
+    TranscriptionResult transcribe(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                   String tenantId, String principalId, TranscribeRequest request, boolean replayOnly) {
         Objects.requireNonNull(request, "request");
         requireContext(context, tenantId, principalId, request.requestId());
         context.authorize(MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "speech_transcribe", tenantId,
-                () -> transcribeAdmitted(context, tenantId, principalId, request));
+                () -> transcribeAdmitted(context, tenantId, principalId, request, replayOnly));
     }
 
     private TranscriptionResult transcribeAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
                                                    String tenantId, String principalId,
-                                                   TranscribeRequest request) {
+                                                   TranscribeRequest request, boolean replayOnly) {
         context.authorize(MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE);
         LocalWhisperCppRunner runner = stt == null ? null : stt.runner();
         if (runner == null) {
@@ -502,6 +507,9 @@ public final class MediaDevSpeechRuntime {
         // requestId to its registered outputs and runs the (nondeterministic) recognizer at most once per request.
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.speech.transcribe.v1", source.artifactId(),
                 source.versionId(), source.sha256(), request.language());
+        if (replayOnly) return ledger.replayOnly(tenantId, principalId, LANE_TRANSCRIBE, request.requestId(),
+                fingerprint, outputs -> replayTranscription(tenantId, principalId, outputs, source),
+                () -> new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
         return ledger.run(tenantId, principalId, LANE_TRANSCRIBE, request.requestId(), fingerprint,
                 outputs -> replayTranscription(tenantId, principalId, outputs, source),
                 () -> produceTranscription(context, tenantId, principalId, request, runner, source, rights),
@@ -907,15 +915,21 @@ public final class MediaDevSpeechRuntime {
 
     public SpeechOutput synthesize(MediaDevProjectRenderRuntime.RegistrationContext context,
                                    String tenantId, String principalId, SynthesizeRequest request) {
+        return synthesize(context, tenantId, principalId, request, false);
+    }
+
+    SpeechOutput synthesize(MediaDevProjectRenderRuntime.RegistrationContext context,
+                            String tenantId, String principalId, SynthesizeRequest request, boolean replayOnly) {
         Objects.requireNonNull(request, "request");
         requireContext(context, tenantId, principalId, request.requestId());
         context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "speech_synthesize", tenantId,
-                () -> synthesizeAdmitted(context, tenantId, principalId, request));
+                () -> synthesizeAdmitted(context, tenantId, principalId, request, replayOnly));
     }
 
     private SpeechOutput synthesizeAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
-                                            String tenantId, String principalId, SynthesizeRequest request) {
+                                            String tenantId, String principalId, SynthesizeRequest request,
+                                            boolean replayOnly) {
         context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
         LocalKokoroSynthesizer synthesizer = tts == null ? null : tts.synthesizer();
         if (synthesizer == null) {
@@ -950,6 +964,9 @@ public final class MediaDevSpeechRuntime {
                 + "\u0000" + request.speakingRate() + "\u0000" + request.text()).getBytes(StandardCharsets.UTF_8));
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.speech.synthesize.v1", request.voice(),
                 request.locale(), request.speakingRate(), request.text());
+        if (replayOnly) return ledger.replayOnly(tenantId, principalId, LANE_SYNTHESIZE, request.requestId(),
+                fingerprint, outputs -> replaySynthesis(tenantId, principalId, request, outputs),
+                () -> new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
         return ledger.run(tenantId, principalId, LANE_SYNTHESIZE, request.requestId(), fingerprint,
                 outputs -> replaySynthesis(tenantId, principalId, request, outputs),
                 () -> produceSynthesis(context, tenantId, principalId, request, synthesizer, rights,

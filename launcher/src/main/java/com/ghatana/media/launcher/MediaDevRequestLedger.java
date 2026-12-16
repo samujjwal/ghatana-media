@@ -353,6 +353,23 @@ final class MediaDevRequestLedger implements AutoCloseable {
      * Runs one request through the ledger. {@code outputs} must name every registered artifact of a produced
      * result; {@code replay} rebuilds the result from those registered artifacts.
      */
+    /** Read an existing completion without ever claiming or producing work. */
+    <T> T replayOnly(String tenantId, String principalId, String lane, String requestId, String fingerprint,
+                     Function<List<OutputRef>, T> replay, Supplier<? extends RuntimeException> mismatch) {
+        var entry = find(tenantId, principalId, lane, requestId).orElseThrow(() ->
+                new LedgerRefusedException(503, "REQUEST_REPLAY_UNAVAILABLE",
+                        "The completed request is no longer available for replay", Map.of("lane", lane)));
+        if (entry.state() == com.ghatana.media.runtime.MediaRequestLedgerContracts.State.ERASED) {
+            throw new LedgerRefusedException(410, "OUTPUT_ERASED", "The output was erased", Map.of("lane", lane));
+        }
+        if (!entry.fingerprint().equals(fingerprint)) throw mismatch.get();
+        if (entry.state() != com.ghatana.media.runtime.MediaRequestLedgerContracts.State.COMPLETED) {
+            throw new LedgerRefusedException(503, "REQUEST_REPLAY_UNAVAILABLE",
+                    "The request has no completed output to replay", Map.of("lane", lane));
+        }
+        return replay.apply(entry.outputs());
+    }
+
     <T> T run(String tenantId, String principalId, String lane, String requestId, String fingerprint,
               Function<List<OutputRef>, T> replay, Supplier<T> produce, Function<T, List<OutputRef>> outputs,
               Supplier<? extends RuntimeException> mismatch) {
