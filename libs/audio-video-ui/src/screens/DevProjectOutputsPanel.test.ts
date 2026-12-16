@@ -192,11 +192,30 @@ describe("DevProjectOutputsPanel render", () => {
       storyboardPlanSemanticVersion: binding.semanticVersion, storyboardGapPolicy: binding.gapPolicy,
       storyboardShots: [{ ...binding.shotBindings[0], authoredSceneOrder: 0, authoredShotOrder: 0 }] } };
     const port = fakePort({ requestRender: vi.fn(() => ok(201, boundBody)) });
-    mount(port, { storyboardPlan, timelineSnapshot });
+    const view = mount(port, { storyboardPlan, timelineSnapshot });
 
     const renderButton = screen.getByRole("button", { name: "Render saved storyboard" }) as HTMLButtonElement;
     expect(renderButton.disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText(/Scene scene-1 · shot shot-1 timeline clip/u), { target: { value: "clip-1" } });
+    expect((screen.getByLabelText(/Scene scene-1 · shot shot-1 timeline clip/u) as HTMLSelectElement).value).toBe("clip-1");
+    const confirm = screen.getByLabelText(/I confirm this exact authored shot-to-clip mapping/u) as HTMLInputElement;
+    fireEvent.click(confirm);
+    expect(renderButton.disabled).toBe(false);
+    const changedSnapshot: DevTimelineSnapshot = { ...timelineSnapshot, graph: { ...timelineSnapshot.graph,
+      clips: [{ ...timelineSnapshot.graph.clips[0]!, clipId: "clip-2" }] } };
+    const panelProps = { outputs: port as unknown as DevProjectOutputsPort, project, revision, timelineId: "main",
+      clipCount: 1, locked: false, newRequestId: nextId, storyboardPlan };
+    view.rerender(React.createElement(DevProjectOutputsPanel, { ...panelProps, timelineSnapshot: changedSnapshot }));
+    expect(renderButton.disabled).toBe(true);
+    view.rerender(React.createElement(DevProjectOutputsPanel, { ...panelProps, timelineSnapshot }));
+    expect((screen.getByLabelText(/I confirm this exact authored shot-to-clip mapping/u) as HTMLInputElement).checked).toBe(false);
+    expect(renderButton.disabled).toBe(true);
+    view.rerender(React.createElement(DevProjectOutputsPanel, { ...panelProps, timelineSnapshot: {
+      ...timelineSnapshot, graph: { ...timelineSnapshot.graph,
+        clips: [...timelineSnapshot.graph.clips, changedSnapshot.graph.clips[0]!] },
+    } }));
+    expect((screen.getByLabelText(/Scene scene-1 · shot shot-1 timeline clip/u) as HTMLSelectElement).value).toBe("");
+    expect((screen.getByLabelText(/I confirm this exact authored shot-to-clip mapping/u) as HTMLInputElement).disabled).toBe(true);
+    view.rerender(React.createElement(DevProjectOutputsPanel, { ...panelProps, timelineSnapshot }));
     fireEvent.click(screen.getByLabelText(/I confirm this exact authored shot-to-clip mapping/u));
     expect(renderButton.disabled).toBe(false);
     fireEvent.click(renderButton);

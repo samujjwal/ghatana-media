@@ -168,7 +168,7 @@ export function DevProjectOutputsPanel({ outputs, project, revision, timelineId,
   const renderAttempt = React.useRef<Attempt | null>(null);
   const [knownRenderId, setKnownRenderId] = React.useState("");
   const [storyboardClipSelections, setStoryboardClipSelections] = React.useState<Readonly<Record<string, string>>>({});
-  const [storyboardBindingConfirmed, setStoryboardBindingConfirmed] = React.useState(false);
+  const [confirmedStoryboardBinding, setConfirmedStoryboardBinding] = React.useState<string | null>(null);
 
   const [reviewBusy, setReviewBusy] = React.useState(false);
   const isHead = project.headRevisionId === revision.revisionId;
@@ -183,10 +183,10 @@ export function DevProjectOutputsPanel({ outputs, project, revision, timelineId,
   const renderEnabled = !locked && !busy && renderBlock === null;
 
   const storyboardPlanKey = storyboardPlan
-    ? `${storyboardPlan.scenePlanId}@${storyboardPlan.semanticVersion}|${storyboardPlan.projectRevisionId}|${storyboardPlan.timelineId}|${storyboardPlan.timelineSemanticVersionId}` : "";
+    ? JSON.stringify([project.tenantId, project.projectId, revision.revisionId, storyboardPlan]) : "";
   React.useEffect(() => {
     setStoryboardClipSelections({});
-    setStoryboardBindingConfirmed(false);
+    setConfirmedStoryboardBinding(null);
   }, [storyboardPlanKey]);
   const storyboardShots = storyboardPlan?.scenes.flatMap((scene) => scene.shots.map((shot) => ({
     sceneId: scene.sceneId, shotId: shot.shotId, exactSources: shot.exactSources,
@@ -196,8 +196,16 @@ export function DevProjectOutputsPanel({ outputs, project, revision, timelineId,
     && storyboardPlan.timelineId === timelineId
     && storyboardPlan.timelineSemanticVersionId === timelineSnapshot.semanticVersionId);
   const storyboardCandidates = storyboardShots.map((shot) => matchingStoryboardClips(shot, timelineSnapshot));
+  // Suggest a clip only when it is the sole candidate for this shot and no other shot can use it.
+  const candidateUses = new Map<string, number>();
+  for (const candidates of storyboardCandidates) {
+    for (const candidate of candidates) candidateUses.set(candidate.clipId, (candidateUses.get(candidate.clipId) ?? 0) + 1);
+  }
   const storyboardBindingRows = storyboardShots.map((shot, index) => ({
-    sceneId: shot.sceneId, shotId: shot.shotId, clipId: storyboardClipSelections[`${shot.sceneId}\u0000${shot.shotId}`] ?? "",
+    sceneId: shot.sceneId, shotId: shot.shotId,
+    clipId: storyboardClipSelections[`${shot.sceneId}\u0000${shot.shotId}`]
+      ?? (storyboardCandidates[index]?.length === 1 && candidateUses.get(storyboardCandidates[index]![0]!.clipId) === 1
+        ? storyboardCandidates[index]![0]!.clipId : ""),
     layerOrder: index,
   }));
   const selectedStoryboardClips = storyboardBindingRows.map((row) => row.clipId).filter(Boolean);
@@ -210,6 +218,10 @@ export function DevProjectOutputsPanel({ outputs, project, revision, timelineId,
     ? { scenePlanId: storyboardPlan.scenePlanId, semanticVersion: storyboardPlan.semanticVersion,
       gapPolicy: "BLACK" as const, shotBindings: storyboardBindingRows }
     : null;
+  const storyboardConfirmationKey = storyboardRenderBinding
+    ? JSON.stringify([project.tenantId, project.projectId, revision.revisionId, storyboardPlanKey, storyboardRenderBinding]) : null;
+  const storyboardBindingConfirmed = storyboardConfirmationKey !== null && confirmedStoryboardBinding === storyboardConfirmationKey;
+  React.useEffect(() => { setConfirmedStoryboardBinding(null); }, [storyboardConfirmationKey]);
   let storyboardRenderBlock: string | null = null;
   if (!storyboardPlan) storyboardRenderBlock = "Save an exact storyboard edition for the current project revision before rendering it.";
   else if (!storyboardPlanMatchesCurrent) storyboardRenderBlock = "The saved ScenePlan does not bind this exact project revision, selected timeline and timeline version. Save a new exact edition before rendering.";
@@ -339,16 +351,17 @@ export function DevProjectOutputsPanel({ outputs, project, revision, timelineId,
         <p>Plan <code>{storyboardPlan.scenePlanId}@{storyboardPlan.semanticVersion}</code> · project revision <code>{storyboardPlan.projectRevisionId}</code> · timeline <code>{storyboardPlan.timelineId}@{storyboardPlan.timelineSemanticVersionId}</code>.</p>
         <p>This persisted ScenePlan preview uses the existing DEV_ONLY GIF renderer; the output format selector above does not apply to this action.</p>
         <p>Gap policy: BLACK. The Media host re-reads this exact persisted plan, timeline and source versions before rendering. Rights and review remain separate; this DEV_ONLY preview does not establish authorization or human approval.</p>
+        <p>Unique source matches are suggested. Choose clips for ambiguous matches and confirm the complete mapping before rendering.</p>
         {storyboardShots.map((shot, index) => {
           const key = `${shot.sceneId}\u0000${shot.shotId}`;
           const candidates = storyboardCandidates[index] ?? [];
           return <div key={key}>
             <label htmlFor={`storyboard-shot-clip-${index}`}>Scene <code>{shot.sceneId}</code> · shot <code>{shot.shotId}</code> timeline clip</label>
-            <select id={`storyboard-shot-clip-${index}`} value={storyboardClipSelections[key] ?? ""}
+            <select id={`storyboard-shot-clip-${index}`} value={storyboardBindingRows[index]?.clipId ?? ""}
               onChange={(event) => {
                 const clipId = event.currentTarget.value;
                 setStoryboardClipSelections((current) => ({ ...current, [key]: clipId }));
-                setStoryboardBindingConfirmed(false);
+                setConfirmedStoryboardBinding(null);
               }} disabled={locked || busy || !storyboardPlanMatchesCurrent}>
               <option value="">Choose an exact source-matching clip</option>
               {candidates.map((clip) => <option key={clip.clipId} value={clip.clipId}>
@@ -359,7 +372,7 @@ export function DevProjectOutputsPanel({ outputs, project, revision, timelineId,
           </div>;
         })}
         <label><input type="checkbox" checked={storyboardBindingConfirmed}
-          onChange={(event) => setStoryboardBindingConfirmed(event.currentTarget.checked)}
+          onChange={(event) => setConfirmedStoryboardBinding(event.currentTarget.checked ? storyboardConfirmationKey : null)}
           disabled={locked || busy || !storyboardMappingComplete || !storyboardPlanMatchesCurrent} />
           I confirm this exact authored shot-to-clip mapping for a DEV_ONLY preview. This does not grant source rights.</label>
         {storyboardRenderBlock && <p id="storyboard-render-blocked" role="status">{storyboardRenderBlock}</p>}
