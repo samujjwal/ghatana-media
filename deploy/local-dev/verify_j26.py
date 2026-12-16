@@ -14,6 +14,7 @@ import time
 import uuid
 
 import stack
+import j26_speech
 
 
 def require(ok, reason):
@@ -83,7 +84,7 @@ def check_restore_candidate(current, candidate):
     return "METADATA_COMPATIBLE"
 
 
-def run(state, username, provider_sha256=None):
+def run(state, username, provider_sha256=None, speech_spool=False):
     env = dict(os.environ, MEDIA_J26_OWNER_USERNAME=username)
     stack._installed_owner_environment(state, env, "J26")
     settings = stack._env_values(state)
@@ -103,6 +104,12 @@ def run(state, username, provider_sha256=None):
     print("Verified installed issuer, workspace and launcher. Starting disposable stores.", flush=True)
     with contextlib.ExitStack() as cleanup:
         overlay = provider_mount(installed, provider_sha256, cleanup)
+        speech_env = {}
+        if speech_spool:
+            speech_mounts, speech_env = j26_speech.runtime_mounts()
+            cleanup.enter_context(j26_speech.temporary_scope(state, username))
+            overlay.extend(speech_mounts)
+            env["MEDIA_J26_SPEECH_SPOOL"] = "true"
         # Freeze only the catalog's hash-bound evidence for the disposable app.
         # The product registrar remains a separately authenticated workload.
         registrar = stack._ensure_product_license_registrar_identity(state, settings)
@@ -208,6 +215,7 @@ def run(state, username, provider_sha256=None):
         for key in ("MEDIA_LIFECYCLE_FEED_TOKEN_KEY", "MEDIA_LIFECYCLE_REDACTION_KEY"):
             private[key] = secrets.token_urlsafe(48)
             private[key + "_REFERENCE"] = "secret:env:" + key
+        private.update(speech_env)
         app = create(run_id + "-app", installed_image, shared, private,
                      ["--user", f"{os.getuid()}:{os.getgid()}", "-p", "127.0.0.1::8090",
                       "-v", f"{installed}:/opt/media:ro", *overlay,
@@ -244,7 +252,8 @@ def run(state, username, provider_sha256=None):
         def step(phase, expect, **fields):
             child.stdin.write(json.dumps(dict(phase=phase, port=port(), container=app, **fields)) + "\n")
             child.stdin.flush()
-            require(select.select([child.stdout], [], [], 100)[0], "owner operation timed out")
+            timeout = 240 if phase == "speech-create" else 100
+            require(select.select([child.stdout], [], [], timeout)[0], "owner operation timed out")
             line = child.stdout.readline(2048)
             require(line, "owner operation stopped")
             reply = json.loads(line)
@@ -399,6 +408,24 @@ def run(state, username, provider_sha256=None):
         require({row[1] for row in stale_tree["artifacts"]} == tree_ids
                 and check_restore_candidate(tree_journal, stale_tree) == "MISSING_TOMBSTONE",
                 "pre-tree-erasure restore was not blocked")
+        if speech_spool:
+            speech = step("speech-create", "speech-created")
+            require(re.fullmatch(r"[0-9a-f-]{36}", speech["artifactId"])
+                    and re.fullmatch(r"j26-speech-[0-9a-f-]{36}", speech["requestId"])
+                    and re.fullmatch(r"[0-9a-f]{64}", speech["sha256"]), "invalid speech identity")
+            key = hashlib.sha256(("media-local\0" + env["MEDIA_J26_PRINCIPAL"] + "\0" + speech["requestId"]).encode()).hexdigest()
+            path = "/tmp/speech/" + key
+            require(docker("exec", app, "sha256sum", path + ".wav").split()[0] == speech["sha256"],
+                    "speech spool bytes differ from the registered artifact")
+            metadata = json.loads(docker("exec", app, "cat", path + ".json"))
+            require(metadata["wavSha256"] == speech["sha256"] and metadata["lineage"]["requestId"] == speech["requestId"],
+                    "speech spool metadata differs from the registered request")
+            step("speech-erase", "speech-erased")
+            docker("exec", app, "test", "!", "-e", path + ".wav")
+            docker("exec", app, "test", "!", "-e", path + ".json")
+            require(sql("SELECT count(*) FROM media_artifacts;") == "0" and not versions(),
+                    "speech artifact or object survived erasure")
+            print("Confirmed stock speech spool bytes and exact absence after durable erasure.", flush=True)
         child.stdin.close()
         require(child.wait(10) == 0 and not versions(), "license revocation verification failed")
         print("J-26 isolated owner erasure passed. OIDC verified, version inventory empty, "

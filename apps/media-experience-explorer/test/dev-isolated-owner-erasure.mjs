@@ -1,4 +1,4 @@
-// Only run through verify_j26.py. Inputs are generated noise and a pinned CC0 reference.
+// Only run through verify_j26.py. Inputs are generated noise, a pinned CC0 reference and optional stock speech.
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -37,7 +37,7 @@ async function run() {
     step = method + ' ' + path.split('/').slice(0, 4).join('/');
     const binary = Buffer.isBuffer(body);
     const r = await fetch('http://127.0.0.1:' + target.port + path, {
-      method, redirect: 'error', signal: AbortSignal.timeout(30000),
+      method, redirect: 'error', signal: AbortSignal.timeout(path === '/dev/v1/speech/syntheses' ? 210000 : 30000),
       headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant,
         'Content-Type': binary ? 'application/octet-stream' : 'application/json', ...extra },
       body: binary ? body : JSON.stringify(body),
@@ -234,6 +234,48 @@ async function run() {
   const erasedDerivative = await call('/dev/v1/artifacts/' + derivative.artifactId + '/content', 'GET', undefined, 410);
   assert.equal(erasedDerivative.error.code, 'ARTIFACT_ERASED');
   send({ phase: 'license-erased' });
+  if (env.MEDIA_J26_SPEECH_SPOOL !== 'true') return;
+  assert.equal((await signal('speech-create')).port, target.port);
+  // This is authored test text and a bundled stock voice. No voice reference or consent is asserted.
+  const requestId = 'j26-speech-' + randomUUID();
+  const synthesisRequest = { requestId, text: 'The isolated speech spool is ready for verification.',
+    voice: 'af_heart', locale: 'en-US', speakingRate: 1.0 };
+  const synth = await call('/dev/v1/speech/syntheses', 'POST', synthesisRequest, 201);
+  assert.equal(synth.lineage.kind, 'LOCAL_TTS_AUDIO');
+  assert.equal(synth.lineage.requestId, requestId);
+  assert.equal(synth.lineage.voice, 'af_heart');
+  assert.equal(synth.lineage.inputTextSha256, createHash('sha256').update(synthesisRequest.text).digest('hex'));
+  assert.equal(synth.lineage.audio.voiceCloning, 'NOT_SUPPORTED');
+  const audio = synth.artifact;
+  const replay = await call('/dev/v1/speech/syntheses', 'POST', synthesisRequest);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.artifact.artifactId, audio.artifactId);
+  const query = new URLSearchParams({ versionId: audio.artifactVersionId, version: 'sha256:' + audio.sha256 });
+  const response = await fetch('http://127.0.0.1:' + target.port + '/dev/v1/artifacts/'
+    + encodeURIComponent(audio.artifactId) + '/content?' + query, {
+    headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant,
+      Range: 'bytes=0-' + (audio.sizeBytes - 1) }, signal: AbortSignal.timeout(30000),
+  });
+  assert.equal(response.status, 206);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  assert.equal(bytes.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(bytes.toString('ascii', 8, 12), 'WAVE');
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), audio.sha256);
+  const spoolKey = createHash('sha256').update(['media-local', principalId, requestId].join('\0')).digest('hex');
+  send({ phase: 'speech-created', artifactId: audio.artifactId, sha256: audio.sha256, requestId });
+  assert.equal((await signal('speech-erase')).port, target.port);
+  const erase = { artifactId: audio.artifactId, erasureId: 'erase-' + requestId, confirm: true, expectedArtifactCount: 1 };
+  const speechReceipt = await call('/dev/v1/erasures', 'POST', erase, 201);
+  assert.equal(speechReceipt.phase, 'COMPLETED');
+  assert.equal(speechReceipt.requestedBy, principalId);
+  assert.ok(speechReceipt.items.some(item => item.kind === 'LOCAL_SPOOL_ENTRY' && item.digests.includes(audio.sha256)));
+  assert.ok(speechReceipt.items.some(item => item.kind === 'SPEECH_SPOOL_ABSENCE' && item.digests.includes(spoolKey)));
+  assert.deepEqual(await call('/dev/v1/erasures/' + erase.erasureId), speechReceipt);
+  assert.deepEqual(await call('/dev/v1/erasures', 'POST', erase, 201), speechReceipt);
+  const erased = await call('/dev/v1/artifacts/' + audio.artifactId + '/content', 'GET', undefined, 410);
+  assert.equal(erased.error.code, 'ARTIFACT_ERASED');
+  bytes.fill(0);
+  send({ phase: 'speech-erased' });
 }
 try {
   await run();

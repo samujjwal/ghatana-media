@@ -4733,6 +4733,8 @@ def parser() -> argparse.ArgumentParser:
     j26 = sub.add_parser("verify-j26-owner", help="erase one generated file in disposable stores via installed PKCE")
     j26.add_argument("--owner-username", required=True)
     j26.add_argument("--provider-sha256", help="use only this digest of the locally built PostgreSQL provider")
+    j26.add_argument("--speech-spool", action="store_true",
+                     help="also verify stock Kokoro spool erasure using a temporary target-bound scope")
     worker = sub.add_parser("frame-worker", help="serve isolated exact-frame extraction for the local DEV launcher")
     worker.add_argument("--image", required=True)
     sub.add_parser("prepare-a6-source", help="prepare the licensed nonhuman OCR source without issuing policy")
@@ -4795,7 +4797,10 @@ def main(argv: list[str] | None = None) -> int:
             _check_execution_target(state, shared_root)
             import verify_j26
             try:
-                verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256)
+                if args.speech_spool:
+                    verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256, speech_spool=True)
+                else:
+                    verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256)
             except verify_j26.stack.StackError as error:
                 raise StackError(str(error)) from error
         elif args.command in {"prepare-j28-source", "verify-j28-source", "verify-j28-installed"}:
