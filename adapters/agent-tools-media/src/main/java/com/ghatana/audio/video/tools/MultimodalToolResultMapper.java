@@ -39,6 +39,12 @@ final class MultimodalToolResultMapper {
                 || !envelope.tenantId().equals(actor.tenantId()) || requestFingerprint == null
                 || !requestFingerprint.matches("sha256:[a-f0-9]{64}")) return Optional.empty();
         try {
+            var binding = MultimodalCanonicalRequestAdapter.map(envelope, envelope.input()).binding();
+            if (!source.artifactId().equals(binding.getSourceArtifactId())
+                    || !source.versionId().equals(binding.getSourceVersionId())
+                    || !dimensions.equals(Set.copyOf(binding.getAnalysisRequest().getDimensionsList()))) {
+                return Optional.empty();
+            }
             var job = owner.job(actor.tenantId(), actor.principalId(), jobId).orElseThrow();
             String requestId = MediaToolJobBridge.requestIdFor(envelope.invocationId());
             if (!jobId.equals(job.jobId()) || !actor.tenantId().equals(job.tenantId())

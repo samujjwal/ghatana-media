@@ -31,7 +31,14 @@ class MultimodalToolResultMapperTest {
         String outputVersion = "av1_result";
         var source = new MediaArtifactVersionReference("source", sourceVersion);
         var envelope = new ToolExecutionEnvelope("invocation", MultimodalInferenceToolHandler.TOOL_ID,
-                "1.0", "agent", "release", "tenant", ToolActionClass.READ, "1.0", Map.of(), now);
+                "1.0", "agent", "release", "tenant", ToolActionClass.CALL_EXTERNAL, "1.0",
+                Map.of("input1", Map.of("artifactType", "authorized-media-artifacts",
+                                "payload", Map.of("artifactId", "source", "versionId", sourceVersion)),
+                        "input2", Map.of("artifactType", "analysis-request", "payload", Map.of(
+                                "dimensions", List.of("dim.stt", "dim.vision"), "criteria", Map.of(
+                                        "subjectRefs", List.of("subject-1"), "analysisMethodRef", "method-1",
+                                        "profileRef", "profile-1", "configurationDigest", "sha256:" + "a".repeat(64),
+                                        "purposeRef", "purpose-1")))), now);
         String fingerprint = "sha256:" + "a".repeat(64);
         String operation = "media.operation.capability.media-multimodal-analyze-cross-modal";
         String request = MediaToolJobBridge.requestIdFor(envelope.invocationId());
