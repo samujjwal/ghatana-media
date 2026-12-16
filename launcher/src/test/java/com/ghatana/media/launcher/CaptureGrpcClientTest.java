@@ -104,10 +104,23 @@ class CaptureGrpcClientTest {
         assertThatThrownBy(() -> audio.readBatch(AUDIO, admitted, 1, 2)).isInstanceOf(IllegalStateException.class);
     }
 
+    @Test void changedFrameOrUnsealedEndCannotConfirmPreviouslyReadBytes() {
+        var audio = client.audio("workspace");
+        var admitted = audio.readback(AUDIO, -1, 5);
+        audio.readBatch(AUDIO, admitted, 1, 2);
+        assertThat(audio.readback(AUDIO, 17, 5).authorization()).isEqualTo(GrpcAudioSourceCapture.Authorization.AUTHORIZED);
+        reader.changedFrame = true;
+        assertThatThrownBy(() -> audio.readback(AUDIO, 17, 5)).isInstanceOf(IllegalStateException.class);
+        reader.changedFrame = false;
+        assertThat(audio.readback(AUDIO, 18, 6).authorization()).isEqualTo(GrpcAudioSourceCapture.Authorization.AUTHORIZED);
+        reader.unsealed = true;
+        assertThatThrownBy(() -> audio.readback(AUDIO, 18, 6)).isInstanceOf(IllegalStateException.class);
+    }
+
     private static final class Reader extends CaptureSourceGrpc.CaptureSourceImplBase {
         private Position request;
         private BatchRequest batch;
-        private boolean wrongWorkspace, shift, incomplete, extra, omitVideo;
+        private boolean wrongWorkspace, shift, incomplete, extra, omitVideo, changedFrame, unsealed;
         private Decision.Status status = Decision.Status.AUTHORIZED;
 
         private Position echo(Position p) {
@@ -119,7 +132,17 @@ class CaptureGrpcClientTest {
         @Override public void readback(Position p, StreamObserver<Decision> response) {
             request = p;
             var result = Decision.newBuilder().setStatus(status);
-            if (status == Decision.Status.AUTHORIZED) result.setAuthorizedPosition(echo(p));
+            if (status == Decision.Status.AUTHORIZED) {
+                result.setAuthorizedPosition(echo(p));
+                if (p.getSequence() == 5) {
+                    boolean video = p.getScope().getKind() == Scope.Kind.VIDEO;
+                    var pts = video ? com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTime.known(
+                            60, 1, 90000, p.getScope().getClockEpoch()) : null;
+                    String hash = MediaDevProjectRenderRuntime.sha256Hex(changedFrame ? new byte[]{9, 4} : new byte[]{3, 4});
+                    result.setEndOfStream(false).setFrameFingerprint(
+                            CaptureGrpcProvider.fingerprint(hash, 126, video ? true : null, pts));
+                } else if (!unsealed) result.setEndOfStream(true);
+            }
             response.onNext(result.build());
             response.onCompleted();
         }

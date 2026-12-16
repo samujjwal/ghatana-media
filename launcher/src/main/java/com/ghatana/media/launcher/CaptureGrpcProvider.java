@@ -201,7 +201,18 @@ public final class CaptureGrpcProvider {
 
         @Override public void readback(Position p, StreamObserver<Decision> out) {
             try {
-                out.onNext(lookup(p, false).decision());
+                Lookup lookup = lookup(p, false);
+                var decision = lookup.decision().toBuilder();
+                if (lookup.source() != null) {
+                    Source source = lookup.source();
+                    int index = Math.toIntExact(p.getSequence() - source.scope().getSequenceStart());
+                    if (index < source.frames().size()) {
+                        decision.setFrameFingerprint(proof(source, p.getSequence()).fingerprint()).setEndOfStream(false);
+                    } else if (source.sealed()) {
+                        decision.setEndOfStream(true);
+                    }
+                }
+                out.onNext(decision.build());
                 out.onCompleted();
             } catch (RuntimeException failure) {
                 out.onError(Status.UNAVAILABLE.asRuntimeException());

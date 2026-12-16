@@ -33,6 +33,9 @@ message Decision {
   enum Status { UNKNOWN = 0; AUTHORIZED = 1; DENIED = 2; REVOKED = 3; }
   Status status = 1;
   Position authorized_position = 2; // present only on AUTHORIZED
+  // Exact payload and timing fingerprint, or an explicit sealed end at this position.
+  optional string frame_fingerprint = 3;
+  optional bool end_of_stream = 4;
 }
 message BatchRequest {
   Position start = 1;

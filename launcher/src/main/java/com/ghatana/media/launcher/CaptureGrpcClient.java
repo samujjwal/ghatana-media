@@ -9,6 +9,7 @@ import com.ghatana.media.capture.v1.Position;
 import com.ghatana.media.capture.v1.Scope;
 import com.ghatana.video.streaming.GrpcVideoSourceCapture;
 import com.ghatana.video.streaming.VideoFrameTimebase;
+import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTime;
 import io.grpc.Context;
 import io.grpc.Grpc;
 import io.grpc.ManagedChannel;
@@ -22,6 +23,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.util.Set;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -93,6 +95,7 @@ public final class CaptureGrpcClient implements AutoCloseable {
 
     GrpcAudioSourceCapture.AuthenticatedGrpcSource audio(String workspace, Long expectedSequence) {
         return new GrpcAudioSourceCapture.AuthenticatedGrpcSource() {
+            private final Proofs proofs = new Proofs();
             private Scope scope(GrpcAudioSourceCapture.Request r) {
                 return Scope.newBuilder().setKind(Scope.Kind.AUDIO).setWorkspace(workspace)
                         .setTenant(r.tenantId()).setPrincipal(r.principalId()).setSession(r.streamId())
@@ -102,7 +105,9 @@ public final class CaptureGrpcClient implements AutoCloseable {
 
             @Override public GrpcAudioSourceCapture.Readback readback(
                     GrpcAudioSourceCapture.Request r, long cursor, long sequence) {
-                var decision = authorize(position(scope(r), cursor, sequence));
+                var position = position(scope(r), cursor, sequence);
+                var decision = authorize(position);
+                proofs.verify(position, decision);
                 var status = GrpcAudioSourceCapture.Authorization.valueOf(decision.getStatus().name());
                 if (status != GrpcAudioSourceCapture.Authorization.AUTHORIZED) {
                     return new GrpcAudioSourceCapture.Readback(status, null, Math.max(cursor, 0), sequence);
@@ -119,13 +124,16 @@ public final class CaptureGrpcClient implements AutoCloseable {
                 require(expectedSequence == null || admitted.mediaSequence() == expectedSequence);
                 var start = position(scope(r), admitted.sourceCursor(), admitted.mediaSequence());
                 var frames = new ArrayList<GrpcAudioSourceCapture.SourceFrame>();
+                proofs.begin();
                 boolean eos = read(start, maxFrames, maxBytes, f -> {
                     require(!f.hasVideo());
+                    proofs.frame(f);
                     var p = f.getPosition();
                     return new GrpcAudioSourceCapture.SourceFrame(r.sourceVersion(), p.getCursor(),
                             Math.toIntExact(p.getSequence()), f.getTransportMillis(), f.getPayload().toByteArray(),
                             r.streamId(), r.sourceRef(), r.sequenceStart(), r.clockDomainRef());
                 }, frames);
+                proofs.finish(start, frames.size(), eos);
                 return new GrpcAudioSourceCapture.Batch(frames, eos);
             }
         };
@@ -137,6 +145,7 @@ public final class CaptureGrpcClient implements AutoCloseable {
 
     GrpcVideoSourceCapture.AuthenticatedGrpcSource video(String workspace, Long expectedSequence) {
         return new GrpcVideoSourceCapture.AuthenticatedGrpcSource() {
+            private final Proofs proofs = new Proofs();
             private Scope scope(GrpcVideoSourceCapture.Request r) {
                 return Scope.newBuilder().setKind(Scope.Kind.VIDEO).setWorkspace(workspace)
                         .setTenant(r.tenantId()).setPrincipal(r.principalId()).setSession(r.streamId())
@@ -146,7 +155,9 @@ public final class CaptureGrpcClient implements AutoCloseable {
 
             @Override public GrpcVideoSourceCapture.Readback readback(
                     GrpcVideoSourceCapture.Request r, long cursor, long sequence) {
-                var decision = authorize(position(scope(r), cursor, sequence));
+                var position = position(scope(r), cursor, sequence);
+                var decision = authorize(position);
+                proofs.verify(position, decision);
                 var status = GrpcVideoSourceCapture.Authorization.valueOf(decision.getStatus().name());
                 return status == GrpcVideoSourceCapture.Authorization.AUTHORIZED
                         ? new GrpcVideoSourceCapture.Readback(status, r.sourceVersion(),
@@ -161,7 +172,9 @@ public final class CaptureGrpcClient implements AutoCloseable {
                 require(expectedSequence == null || admitted.mediaSequence() == expectedSequence);
                 var start = position(scope(r), admitted.sourceCursor(), admitted.mediaSequence());
                 var frames = new ArrayList<GrpcVideoSourceCapture.SourceFrame>();
+                proofs.begin();
                 boolean eos = read(start, maxFrames, maxBytes, f -> {
+                    proofs.frame(f);
                     var p = f.getPosition();
                     var v = f.getVideo();
                     require(v.hasTicks() && v.hasKeyFrame());
@@ -171,6 +184,7 @@ public final class CaptureGrpcClient implements AutoCloseable {
                             Math.toIntExact(p.getSequence()), v.getKeyFrame(), f.getTransportMillis(),
                             pts, f.getPayload().toByteArray());
                 }, frames);
+                proofs.finish(start, frames.size(), eos);
                 return new GrpcVideoSourceCapture.Batch(frames, eos);
             }
         };
@@ -182,6 +196,43 @@ public final class CaptureGrpcClient implements AutoCloseable {
         return p.build();
     }
 
+    /** Bind every offered frame and EOS to the exact source observation returned in the batch. */
+    static final class Proofs {
+        private record At(long cursor, long sequence) { }
+        private record Proof(String fingerprint, boolean end) { }
+        private final HashMap<At, Proof> expected = new HashMap<>();
+        private boolean started;
+
+        synchronized void begin() { expected.clear(); started = true; }
+
+        synchronized void frame(CapturedFrame frame) {
+            var position = frame.getPosition();
+            var video = frame.hasVideo() ? frame.getVideo() : null;
+            require(video == null || video.hasTicks() && video.hasKeyFrame()
+                    && video.getNumerator() > 0 && video.getDenominator() > 0);
+            SourcePresentationTime pts = video == null ? null : SourcePresentationTime.known(video.getTicks(),
+                    video.getNumerator(), video.getDenominator(), position.getScope().getClockEpoch());
+            String fingerprint = CaptureGrpcProvider.fingerprint(
+                    MediaDevProjectRenderRuntime.sha256Hex(frame.getPayload().toByteArray()), frame.getTransportMillis(),
+                    video == null ? null : video.getKeyFrame(), pts);
+            require(expected.put(new At(position.getCursor(), position.getSequence()), new Proof(fingerprint, false)) == null);
+        }
+
+        synchronized void finish(Position start, int count, boolean eos) {
+            if (eos) require(expected.put(new At(Math.addExact(start.getCursor(), count),
+                    Math.addExact(start.getSequence(), count)), new Proof(null, true)) == null);
+        }
+
+        synchronized void verify(Position position, Decision decision) {
+            if (decision.getStatus() != Decision.Status.AUTHORIZED || !started) return;
+            require(position.hasCursor());
+            Proof proof = expected.get(new At(position.getCursor(), position.getSequence()));
+            require(proof != null && decision.hasEndOfStream() && decision.getEndOfStream() == proof.end());
+            require(proof.end() ? !decision.hasFrameFingerprint()
+                    : decision.hasFrameFingerprint() && proof.fingerprint().equals(decision.getFrameFingerprint()));
+        }
+    }
+
     private Decision authorize(Position requested) {
         var decision = stub().withMaxInboundMessageSize(16384).readback(requested);
         if (decision.getStatus() == Decision.Status.AUTHORIZED) {
@@ -189,8 +240,11 @@ public final class CaptureGrpcClient implements AutoCloseable {
             require(p.hasCursor() && p.getCursor() >= 0 && p.getCursor() < Long.MAX_VALUE
                     && requested.toBuilder().setCursor(p.getCursor()).build().equals(p)
                     && (!requested.hasCursor() || requested.getCursor() == p.getCursor()));
+            require(!decision.hasFrameFingerprint() || decision.hasEndOfStream() && !decision.getEndOfStream()
+                    && decision.getFrameFingerprint().matches("[a-f0-9]{64}"));
         } else {
-            require(!decision.hasAuthorizedPosition() && decision.getStatus() != Decision.Status.UNRECOGNIZED);
+            require(!decision.hasAuthorizedPosition() && !decision.hasFrameFingerprint() && !decision.hasEndOfStream()
+                    && decision.getStatus() != Decision.Status.UNRECOGNIZED);
         }
         return decision;
     }
@@ -216,6 +270,8 @@ public final class CaptureGrpcClient implements AutoCloseable {
                     var p = frame.getPosition();
                     require(frames.size() < maxFrames && p.hasSequence() && p.hasCursor()
                             && p.getScope().equals(start.getScope()) && frame.hasTransportMillis()
+                            && p.getSequence() == Math.addExact(start.getSequence(), frames.size())
+                            && p.getCursor() == Math.addExact(start.getCursor(), frames.size())
                             && frame.getPayload().size() <= remaining);
                     remaining -= frame.getPayload().size();
                     frames.add(decode.apply(frame));

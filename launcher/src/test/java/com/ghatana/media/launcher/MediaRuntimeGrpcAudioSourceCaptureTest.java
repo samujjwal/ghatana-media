@@ -190,6 +190,44 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
     }
 
     @Test
+    void changedPendingFrameAndUnsealedEosCannotCommitAcknowledgements(@TempDir Path dir) throws Exception {
+        issueTestIdentities(dir);
+        for (boolean changeAtEos : List.of(false, true)) {
+            var provider = new LocalAudioProvider();
+            try (var runtime = runtime(dir, provider)) {
+                var opened = openCanonical(runtime, provider);
+                String id = opened.session().sessionId();
+                runtime.connectStream("tenant-capture", id, opened.connectionToken());
+                var scope = scope(id, Scope.Kind.AUDIO);
+                byte[] data = {1, 2};
+                Path file = Files.write(dir.resolve("source.pcm"), data);
+                var segment = segment(0, data, null);
+                var sealed = new CaptureGrpcProvider.Source(scope, 17, file, List.of(segment), true);
+                var changed = changeAtEos
+                        ? new CaptureGrpcProvider.Source(scope, 17, file, List.of(segment), false)
+                        : new CaptureGrpcProvider.Source(scope, 17, file, List.of(segment(0, new byte[]{9, 2}, null)), true);
+                var access = new AtomicReference<>(new CaptureGrpcProvider.Access(Decision.Status.AUTHORIZED, sealed));
+                var server = CaptureGrpcProvider.start(0, dir.resolve("client.pem"), dir.resolve("server.pem"),
+                        dir.resolve("server.key"), runtime, (peer, request) -> access.get());
+                try {
+                    provider.onAccept = () -> {
+                        if (provider.calls() == (changeAtEos ? 2 : 1)) {
+                            access.set(new CaptureGrpcProvider.Access(Decision.Status.AUTHORIZED, changed));
+                        }
+                    };
+                    runtime.configureGrpcCapture(captureEnvironment(dir, server.getPort(), scope));
+                    var result = runtime.captureAudioSource("tenant-capture", "principal-capture", id, opened.connectionToken());
+                    assertThat(result.disposition()).as(result.toString()).isEqualTo(GrpcAudioSourceCapture.Disposition.OUTCOME_UNKNOWN);
+                    var current = runtime.stream("tenant-capture", id).orElseThrow();
+                    assertThat(current.lastSequence()).isEqualTo(changeAtEos ? 8 : 7);
+                    assertThat(current.inFlightSequence()).isEqualTo(changeAtEos ? 9L : 8L);
+                    assertThat(provider.calls()).isEqualTo(changeAtEos ? 2 : 1);
+                } finally { server.shutdownNow(); }
+            }
+        }
+    }
+
+    @Test
     void liveAppendPreservesBatchBoundaryAndRejectsPrefixRollbackOrReconnect(@TempDir Path dir) throws Exception {
         issueTestIdentities(dir);
         var provider = new LocalAudioProvider();
@@ -281,7 +319,7 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
                 assertThat(initial.sourceCursor()).isEqualTo(17);
                 assertThat(reader.readBatch(request, initial, 2, 2).frames()).singleElement()
                         .satisfies(f -> assertThat(f.payload()).containsExactly(1, 2));
-                assertThat(reader.readback(request, -1, 8)).isEqualTo(initial);
+                assertThat(reader.readback(request, 17, 8)).isEqualTo(initial);
                 assertThat(reader.readback(request, 18, 9).authorization())
                         .isEqualTo(GrpcAudioSourceCapture.Authorization.DENIED);
                 provider.backpressure = true;
