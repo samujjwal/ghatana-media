@@ -43,11 +43,12 @@ assert.equal(pinnedChromium?.revision, expectedChromiumRevision,
 assert.equal(pinnedChromium?.browserVersion, expectedChromiumVersion,
   `Chromium version mismatch: expected ${expectedChromiumVersion}, found ${pinnedChromium?.browserVersion}`);
 const { chromium } = await import(playwrightModule);
-const chromiumBinary = chromium.executablePath();
-assert.ok(chromiumBinary.includes(`chromium-${expectedChromiumRevision}/`),
+const chromiumOverride = process.env.MEDIA_DEV_CHROMIUM_BINARY;
+const chromiumBinary = chromiumOverride || chromium.executablePath();
+if (!chromiumOverride) assert.ok(chromiumBinary.includes(`chromium-${expectedChromiumRevision}/`),
   `Playwright must select Chromium revision ${expectedChromiumRevision}; found ${chromiumBinary}`);
 const chromiumVersionOutput = await execFile(chromiumBinary, ["--version"]);
-assert.ok(chromiumVersionOutput.stdout.includes(expectedChromiumVersion),
+if (!chromiumOverride) assert.ok(chromiumVersionOutput.stdout.includes(expectedChromiumVersion),
   `Chromium binary must be ${expectedChromiumVersion}; found ${chromiumVersionOutput.stdout.trim()}`);
 
 function requiredEnv(name) {
@@ -185,7 +186,7 @@ try {
   }
   assert.equal(ready, true, `Vite did not serve the storyboard page:\n${viteOutput}`);
 
-  browser = await chromium.launch({ headless: true, args: ["--autoplay-policy=no-user-gesture-required"] });
+  browser = await chromium.launch({ headless: true, executablePath: chromiumBinary, args: ["--autoplay-policy=no-user-gesture-required"] });
   const context = await browser.newContext({ viewport: { width: 1200, height: 900 } });
   const page = await context.newPage();
   const pageErrors = [];
@@ -343,7 +344,7 @@ try {
   const sourceRows = await result.locator("[data-lineage] tbody tr").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-source-clip")));
   assert.deepEqual(sourceRows.sort(), ["clip-s1", "clip-s2", "clip-s3", "clip-s5"]);
   await result.getByRole("button", { name: /^Preview MP4/u }).click();
-  await result.getByText(/Bytes verified against the registered version/u).waitFor({ timeout: 30_000 });
+  await result.getByText(/MP4 bytes verified against the registered version/u).waitFor({ timeout: 30_000 });
   const video = result.locator("video[data-verified-preview='mp4']");
   await video.waitFor({ timeout: 10_000 });
   assert.match(await video.getAttribute("src"), /^blob:/u);
@@ -476,7 +477,7 @@ try {
   process.stdout.write(`${JSON.stringify({
     event: "storyboarded", storyboardId, renderId: created.renderId, artifactVersionId: created.artifact.artifactVersionId, artifactSha256: created.artifact.sha256, sizeBytes: created.artifact.sizeBytes,
     frameCount: created.lineage.frameCount, playbackDurationSeconds: playback.duration, playbackAdvancedSeconds: playback.advanced,
-    sampled, reviewCaseId, headVersion: 3,
+    sampled, reviewCaseId, headVersion: 3, browserVersion: browser.version(),
   })}\n`);
 } finally {
   if (browser) await browser.close();

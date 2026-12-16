@@ -27,9 +27,8 @@ import java.util.concurrent.TimeUnit;
 
 import static com.ghatana.media.integration.MediaDevCompositeSupport.*;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.JSON;
-import static com.ghatana.media.integration.MediaDevLiveFixtures.issueDevToken;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.sha256;
-import static com.ghatana.media.integration.MediaDevStoryboardSupport.storyboardRenderRows;
+import com.ghatana.media.integration.MediaDevStoryboardFaultIT.StoryboardOidcHost;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 
@@ -52,7 +51,7 @@ class MediaDevExplorerStoryboardLiveIT {
 
     @Test
     void explorerWritesABriefEditsRendersReviewsAndSeesTheReviewGoStale() throws Exception {
-        try (Host host = Host.start(POSTGRES, LOCALSTACK, MediaDevStoryboardJourneyIT.withEnv(Map.of()))) {
+        try (StoryboardOidcHost host = StoryboardOidcHost.start(POSTGRES, LOCALSTACK, MediaDevStoryboardJourneyIT.withEnv(Map.of()))) {
             Media media = generate(host.work.resolve("gen"));
             String a = host.upload("a.mp4", "video/mp4", media.videoA());
             String b = host.upload("b.mp4", "video/mp4", media.videoB());
@@ -71,7 +70,7 @@ class MediaDevExplorerStoryboardLiveIT {
             builder.directory(repoRoot.toFile());
             builder.redirectError(ProcessBuilder.Redirect.appendTo(host.log.toFile()));
             Map<String, String> env = builder.environment();
-            env.put("MEDIA_DEV_STORYBOARD_OIDC_TEST_ACCESS_TOKEN", issueDevToken(host.tenant, host.owner));
+            env.put("MEDIA_DEV_STORYBOARD_OIDC_TEST_ACCESS_TOKEN", host.token);
             env.put("MEDIA_DEV_STORYBOARD_SOURCES", JSON.writeValueAsString(sources));
             env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(host.port));
             env.put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
@@ -86,7 +85,7 @@ class MediaDevExplorerStoryboardLiveIT {
                     reader.setDaemon(true);
                     reader.start();
                     String line = lineTask.get(900, TimeUnit.SECONDS);
-                    assertThat(line).as("browser event; log=" + Files.readString(host.log)).isNotNull();
+                    assertThat(line).as("browser event; inspect the isolated test log at %s", host.log).isNotNull();
                     event = JSON.readTree(line);
                 }
                 assertThat(browser.waitFor(60, TimeUnit.SECONDS)).isTrue();
@@ -101,8 +100,8 @@ class MediaDevExplorerStoryboardLiveIT {
             String id = event.path("storyboardId").asString();
 
             // independent readback of what the UI produced
-            assertThat(storyboardRenderRows(host, id, 2)).as("exactly one registered render of version 2").isEqualTo(1);
-            assertThat(storyboardRenderRows(host, id, 3)).isZero();
+            assertThat(MediaDevStoryboardSupport.storyboardRenderRows(host.postgres, host.tenant, host.principal, id, 2)).as("exactly one registered render of version 2").isEqualTo(1);
+            assertThat(MediaDevStoryboardSupport.storyboardRenderRows(host.postgres, host.tenant, host.principal, id, 3)).isZero();
             byte[] bytes = host.artifactBytes(event.path("renderId").asString());
             assertThat(sha256(bytes)).isEqualTo(event.path("artifactSha256").asString());
             Path mp4 = host.work.resolve("ui-storyboard.mp4");
@@ -130,22 +129,22 @@ class MediaDevExplorerStoryboardLiveIT {
                     .isEqualTo("STALE");
             HttpRequest reviewContent = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + host.port
                             + "/dev/v1/reviews/" + reviewCase + "/content"))
-                    .header("Authorization", "Bearer " + host.ownerToken())
+                    .header("Authorization", "Bearer " + host.token)
                     .header("X-Tenant-Id", host.tenant)
                     .timeout(Duration.ofSeconds(20))
                     .GET().build();
             HttpResponse<byte[]> reviewed = HttpClient.newHttpClient().send(reviewContent, HttpResponse.BodyHandlers.ofByteArray());
             assertThat(reviewed.statusCode()).isEqualTo(200);
             assertThat(reviewed.body()).as("the historical review still plays the exact version-2 render").isEqualTo(bytes);
-            assertThat(storyboardRenderRows(host, id, 2)).isEqualTo(1);
-            assertThat(storyboardRenderRows(host, id, 3)).isZero();
-            assertThat(host.workDirectories()).as("no work directory left behind").isEmpty();
-            host.passed = true;
+            assertThat(MediaDevStoryboardSupport.storyboardRenderRows(host.postgres, host.tenant, host.principal, id, 2)).isEqualTo(1);
+            assertThat(MediaDevStoryboardSupport.storyboardRenderRows(host.postgres, host.tenant, host.principal, id, 3)).isZero();
+            assertThat(host.storage.workDirectories()).as("no work directory left behind").isEmpty();
+            host.markPassed();
         }
     }
 
-    private static Map<String, String> ref(Host host, String artifactId) throws Exception {
-        return Map.of("id", artifactId, "version", MediaDevStoryboardSupport.version(host, host.owner, artifactId));
+    private static Map<String, String> ref(StoryboardOidcHost host, String artifactId) throws Exception {
+        return Map.of("id", artifactId, "version", MediaDevStoryboardSupport.version(host.storage, host.principal, artifactId));
     }
 
     private static Path findMediaRepoRoot() {

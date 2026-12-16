@@ -174,14 +174,19 @@ final class MediaDevStoryboardSupport {
 
     /** Durable composite renders of the owner whose lineage names this storyboard version. */
     static int storyboardRenderRows(Host host, String storyboardId, int version) throws Exception {
-        try (var connection = DriverManager.getConnection(host.postgres.getJdbcUrl(), host.postgres.getUsername(),
-                host.postgres.getPassword());
+        return storyboardRenderRows(host.postgres, host.tenant, host.owner, storyboardId, version);
+    }
+
+    static int storyboardRenderRows(org.testcontainers.containers.PostgreSQLContainer<?> postgres, String tenant,
+            String principal, String storyboardId, int version) throws Exception {
+        try (var connection = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(),
+                postgres.getPassword());
              var statement = connection.prepareStatement("SELECT count(*) FROM media_artifacts WHERE tenant_id=? AND principal_id=? "
                      + "AND metadata_json LIKE ? "
                      + "AND metadata_json::jsonb -> 'annotations' ->> 'storyboardId' = ? "
                      + "AND metadata_json::jsonb -> 'annotations' ->> 'storyboardVersion' = ?")) {
-            statement.setString(1, host.tenant);
-            statement.setString(2, host.owner);
+            statement.setString(1, tenant);
+            statement.setString(2, principal);
             statement.setString(3, "%media.dev.composite-render.v1%");
             statement.setString(4, storyboardId);
             statement.setString(5, Integer.toString(version));
