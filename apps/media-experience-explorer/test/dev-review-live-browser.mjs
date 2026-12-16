@@ -333,7 +333,7 @@ try {
   assert.equal(recoveredReceipt.caseRevision, committedReceipt.caseRevision);
   const acceptedRow = await expectRow(reviewerPage, 1, "ACCEPT_CURRENT", true);
   assert.equal(await acceptedRow.getAttribute("data-accepted-for-head"), "true");
-  assert.ok((await reviewerPage.locator("[data-latest-status]").textContent()).includes("DEV_ASSIGNED_REVIEWER_ACCEPT_CURRENT"));
+  assert.ok((await reviewerPage.locator("[data-latest-status]").textContent()).includes("IDP_VERIFIED_REVIEWER_ACCEPT_CURRENT"));
   assert.equal(await reviewerPage.locator("[data-decisions] tbody tr[data-decision='ACCEPT'][data-currentness='CURRENT']").count(), 1);
   emit({ event: "approved", caseId1, mediaWidth: media1.width, playbackAdvancedSeconds: playback });
 

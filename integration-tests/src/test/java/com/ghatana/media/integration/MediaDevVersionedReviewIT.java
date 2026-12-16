@@ -74,10 +74,6 @@ class MediaDevVersionedReviewIT {
         assumeTrue(ffmpeg() != null && ffprobe() != null, "FFmpeg/FFprobe tool paths are required");
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-vreview-" + run;
-        String uploader = "test-principal-uploader-" + run;
-        String reviewer = "test-principal-reviewer-" + run;
-        String intruder = "test-principal-intruder-" + run;
-        String confirmer = "test-principal-confirmer-" + run;
         String bucket = "media-dev-vreview-" + run.substring(0, 12);
         String schema = "media_dev_vreview_" + run.substring(0, 12);
         int port;
@@ -88,6 +84,9 @@ class MediaDevVersionedReviewIT {
         Path log = Files.createTempFile("media-dev-vreview-process-", ".log");
         Process launcher = null;
         boolean passed = false;
+        MediaDevReviewIdentities identities = new MediaDevReviewIdentities(POSTGRES, services, tenant, run);
+        String uploader = identities.uploader, reviewer = identities.reviewer;
+        String intruder = identities.intruder, confirmer = identities.confirmer;
         try {
             try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
             installDescriptors(services);
@@ -105,15 +104,17 @@ class MediaDevVersionedReviewIT {
             environment.put("MEDIA_DELIVERY_DEV_DESTINATION_DIR", destination.toString());
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
+            identities.configure(environment);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
+            identities.selectWorkspace(port);
             Api api = new Api(port, tenant);
             String exportPerms = "media:delivery:dev:export";
-            String uploaderToken = issueDevToken(tenant, uploader, exportPerms, "media:delivery:dev:read");
-            String reviewerToken = issueDevToken(tenant, reviewer);
-            String intruderToken = issueDevToken(tenant, intruder);
-            String confirmerToken = issueDevToken(tenant, confirmer);
-            String foreignToken = issueDevToken(tenant + "-other", reviewer);
+            String uploaderToken = identities.token(uploader, exportPerms, "media:delivery:dev:read");
+            String reviewerToken = identities.token(reviewer);
+            String intruderToken = identities.token(intruder);
+            String confirmerToken = identities.token(confirmer);
+            String foreignToken = identities.tokenForTenant(tenant + "-other", reviewer);
 
             // ================= 1. two real MP4 revisions of the same source =================
             byte[] mp4v1 = mp4(work, "v1.mp4", "testsrc2=size=320x240:rate=12:duration=3", 440);
@@ -224,7 +225,7 @@ class MediaDevVersionedReviewIT {
 
             JsonNode view1 = api.get(reviewerToken, "/dev/v1/reviews/" + caseId1, 200);
             assertThat(view1.path("role").asString()).isEqualTo("REVIEWER");
-            assertThat(view1.path("reviewState").path("status").asString()).isEqualTo("DEV_ASSIGNED_REVIEWER_ACCEPT_CURRENT");
+            assertThat(view1.path("reviewState").path("status").asString()).isEqualTo("IDP_VERIFIED_REVIEWER_ACCEPT_CURRENT");
             assertThat(view1.path("reviewState").path("humanReviewApproval").asBoolean()).isFalse();
             int timeCoded = 0;
             for (JsonNode record : view1.path("records")) {
@@ -269,7 +270,7 @@ class MediaDevVersionedReviewIT {
             assertThat(reviewerLineage.path("versions").get(1).path("state").asString()).isEqualTo("NOT_ASSIGNED");
             JsonNode staleView = api.get(reviewerToken, "/dev/v1/reviews/" + caseId1, 200);
             assertThat(staleView.path("currentness").asString()).isEqualTo("STALE");
-            assertThat(staleView.path("reviewState").path("status").asString()).isEqualTo("DEV_ASSIGNED_REVIEWER_ACCEPT_STALE");
+            assertThat(staleView.path("reviewState").path("status").asString()).isEqualTo("IDP_VERIFIED_REVIEWER_ACCEPT_STALE");
             assertThat(staleView.path("lineage").path("superseded").asBoolean()).isTrue();
             // a decision on the superseded version is a typed 409 and records nothing
             HttpResponse<String> late = api.sendJson(reviewerToken, "POST", "/dev/v1/reviews/" + caseId1 + "/decisions",
@@ -408,8 +409,9 @@ class MediaDevVersionedReviewIT {
             assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            uploaderToken = issueDevToken(tenant, uploader, exportPerms, "media:delivery:dev:read");
-            reviewerToken = issueDevToken(tenant, reviewer);
+            identities.selectWorkspace(port);
+            uploaderToken = identities.token(uploader, exportPerms, "media:delivery:dev:read");
+            reviewerToken = identities.token(reviewer);
             assertThat(readback(api, uploaderToken, reviewerToken, lineage, caseId1, caseId2))
                     .as("review state, comments, decisions and per-version approval state survive SIGKILL unchanged")
                     .isEqualTo(before);
@@ -446,6 +448,7 @@ class MediaDevVersionedReviewIT {
             passed = true;
         } finally {
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            identities.close();
             dropSchema(POSTGRES, schema);
             deleteBucket(LOCALSTACK, bucket);
             if (passed) Files.deleteIfExists(log); else System.err.println("versioned review IT log retained at " + log);
@@ -466,9 +469,6 @@ class MediaDevVersionedReviewIT {
         assumeTrue(ffmpeg() != null && ffprobe() != null, "FFmpeg/FFprobe tool paths are required");
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-vrevive-" + run;
-        String uploader = "test-principal-uploader-" + run;
-        String reviewer = "test-principal-reviewer-" + run;
-        String confirmer = "test-principal-confirmer-" + run;
         String bucket = "media-dev-vrevive-" + run.substring(0, 12);
         String schema = "media_dev_vrevive_" + run.substring(0, 12);
         int port;
@@ -479,6 +479,8 @@ class MediaDevVersionedReviewIT {
         Path log = Files.createTempFile("media-dev-vrevive-process-", ".log");
         Process launcher = null;
         boolean passed = false;
+        MediaDevReviewIdentities identities = new MediaDevReviewIdentities(POSTGRES, services, tenant, run);
+        String uploader = identities.uploader, reviewer = identities.reviewer, confirmer = identities.confirmer;
         try {
             try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
             installDescriptors(services);
@@ -496,13 +498,15 @@ class MediaDevVersionedReviewIT {
             environment.put("MEDIA_DELIVERY_DEV_DESTINATION_DIR", destination.toString());
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
+            identities.configure(environment);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
+            identities.selectWorkspace(port);
             Api api = new Api(port, tenant);
             String exportPerms = "media:delivery:dev:export";
-            String uploaderToken = issueDevToken(tenant, uploader, exportPerms, "media:delivery:dev:read");
-            String reviewerToken = issueDevToken(tenant, reviewer);
-            String confirmerToken = issueDevToken(tenant, confirmer);
+            String uploaderToken = identities.token(uploader, exportPerms, "media:delivery:dev:read");
+            String reviewerToken = identities.token(reviewer);
+            String confirmerToken = identities.token(confirmer);
 
             byte[] mp4v1 = mp4(work, "v1.mp4", "testsrc2=size=320x240:rate=12:duration=3", 440);
             byte[] mp4v2 = mp4(work, "v2.mp4", "smptebars=size=320x240:rate=12:duration=3", 660);
@@ -558,7 +562,7 @@ class MediaDevVersionedReviewIT {
             JsonNode reviewerView = api.get(reviewerToken, "/dev/v1/reviews/" + caseId1, 200);
             assertThat(reviewerView.path("currentness").asString()).isEqualTo("CURRENT");
             assertThat(reviewerView.path("reviewState").path("status").asString())
-                    .isEqualTo("DEV_ASSIGNED_REVIEWER_ACCEPT_CURRENT");
+                    .isEqualTo("IDP_VERIFIED_REVIEWER_ACCEPT_CURRENT");
             assertThat(reviewerView.path("lineage").path("headChangedBy").asString()).isEqualTo("ERASURE");
 
             // export admission follows the revived, current ACCEPT of the exact v1 bytes
@@ -573,8 +577,9 @@ class MediaDevVersionedReviewIT {
             assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            uploaderToken = issueDevToken(tenant, uploader, exportPerms, "media:delivery:dev:read");
-            reviewerToken = issueDevToken(tenant, reviewer);
+            identities.selectWorkspace(port);
+            uploaderToken = identities.token(uploader, exportPerms, "media:delivery:dev:read");
+            reviewerToken = identities.token(reviewer);
             assertThat(api.get(uploaderToken, "/dev/v1/review-lineages/" + lineage, 200))
                     .as("the lineage read after restart is identical").isEqualTo(revived);
             assertThat(stable(api.get(reviewerToken, "/dev/v1/reviews/" + caseId1, 200)))
@@ -583,6 +588,7 @@ class MediaDevVersionedReviewIT {
             passed = true;
         } finally {
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            identities.close();
             dropSchema(POSTGRES, schema);
             deleteBucket(LOCALSTACK, bucket);
             if (passed) Files.deleteIfExists(log); else System.err.println("head-erasure revival IT log retained at " + log);

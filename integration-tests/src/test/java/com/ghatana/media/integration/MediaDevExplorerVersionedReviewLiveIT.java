@@ -56,9 +56,6 @@ class MediaDevExplorerVersionedReviewLiveIT {
         Path repoRoot = findMediaRepoRoot();
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-explorer-vreview-" + run;
-        String uploader = "test-principal-uploader-" + run;
-        String reviewer = "test-principal-reviewer-" + run;
-        String confirmer = "test-principal-confirmer-" + run;
         String bucket = "media-dev-ui-vreview-" + run.substring(0, 12);
         String schema = "media_dev_ui_vreview_" + run.substring(0, 12);
         int port;
@@ -70,6 +67,8 @@ class MediaDevExplorerVersionedReviewLiveIT {
         Process launcher = null;
         Process browser = null;
         boolean passed = false;
+        MediaDevReviewIdentities identities = new MediaDevReviewIdentities(POSTGRES, services, tenant, run);
+        String uploader = identities.uploader, reviewer = identities.reviewer, confirmer = identities.confirmer;
         try {
             try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
             installDescriptors(services);
@@ -86,13 +85,15 @@ class MediaDevExplorerVersionedReviewLiveIT {
             environment.put("MEDIA_DELIVERY_DEV_DESTINATION_DIR", destination.toString());
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
+            identities.configure(environment);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
+            identities.selectWorkspace(port);
 
             byte[] mp4v1 = mp4(work, "v1.mp4", "testsrc2=size=320x240:rate=12:duration=3", 440);
             byte[] mp4v2 = mp4(work, "v2.mp4", "smptebars=size=320x240:rate=12:duration=3", 660);
             String lineage = "ui-review-" + run;
-            String uploaderApiToken = issueDevToken(tenant, uploader, "media:delivery:dev:export", "media:delivery:dev:read");
+            String uploaderApiToken = identities.token(uploader, "media:delivery:dev:export", "media:delivery:dev:read");
             String id1 = upload(port, tenant, uploader, uploaderApiToken, run + "-v1", "cut-v1.mp4", "video/mp4", mp4v1);
             String id2 = upload(port, tenant, uploader, uploaderApiToken, run + "-v2", "cut-v2.mp4", "video/mp4", mp4v2);
             var storedV1 = storedArtifact(POSTGRES, tenant, uploader, id1);
@@ -112,8 +113,8 @@ class MediaDevExplorerVersionedReviewLiveIT {
             builder.directory(repoRoot.toFile());
             builder.redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()));
             Map<String, String> env = builder.environment();
-            env.put("MEDIA_DEV_REVIEW_UPLOADER_TOKEN", issueDevToken(tenant, uploader));
-            env.put("MEDIA_DEV_REVIEW_REVIEWER_TOKEN", issueDevToken(tenant, reviewer));
+            env.put("MEDIA_DEV_REVIEW_UPLOADER_TOKEN", identities.token(uploader));
+            env.put("MEDIA_DEV_REVIEW_REVIEWER_TOKEN", identities.token(reviewer));
             env.put("MEDIA_DEV_REVIEW_REVIEWER_PRINCIPAL", reviewer);
             env.put("MEDIA_DEV_REVIEW_LINEAGE_ID", lineage);
             env.put("MEDIA_DEV_REVIEW_V1_SHA256", sha256(mp4v1));
@@ -133,6 +134,7 @@ class MediaDevExplorerVersionedReviewLiveIT {
                 assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
                 launcher = startLauncher(classpath, environment, log);
                 awaitReady(launcher, port);
+                identities.selectWorkspace(port);
                 input.write("HOST-RESTARTED\n");
                 input.flush();
                 approved = readEvent(browser, output, "approved", log, 600);
@@ -152,11 +154,11 @@ class MediaDevExplorerVersionedReviewLiveIT {
             // ---- independent readback of what the two browsers did ----
             String caseId1 = approved.path("caseId1").asString();
             String caseId2 = last.path("caseId2").asString();
-            String uploaderToken = issueDevToken(tenant, uploader, "media:delivery:dev:export", "media:delivery:dev:read");
-            String reviewerToken = issueDevToken(tenant, reviewer);
+            String uploaderToken = identities.token(uploader, "media:delivery:dev:export", "media:delivery:dev:read");
+            String reviewerToken = identities.token(reviewer);
             JsonNode case1 = get(port, tenant, reviewerToken, "/dev/v1/reviews/" + caseId1, 200);
             assertThat(case1.path("currentness").asString()).isEqualTo("STALE");
-            assertThat(case1.path("reviewState").path("status").asString()).isEqualTo("DEV_ASSIGNED_REVIEWER_ACCEPT_STALE");
+            assertThat(case1.path("reviewState").path("status").asString()).isEqualTo("IDP_VERIFIED_REVIEWER_ACCEPT_STALE");
             long comments = 0;
             for (JsonNode record : case1.path("records")) {
                 if ("COMMENT".equals(record.path("kind").asString())) {
@@ -179,7 +181,7 @@ class MediaDevExplorerVersionedReviewLiveIT {
                 String attestation = post(port, tenant, uploaderToken, "/dev/v1/rights/attestations", Map.of("artifactId", artifact[0],
                         "artifactVersionId", artifact[1], "statementKind", "MEDIA_RIGHTS", "scopes", List.of("EXTERNAL_DELIVERY"),
                         "basis", "TEST: synthetic media generated by the test"), 201).path("attestationId").asString();
-                HttpResponse<String> confirmed = send(port, tenant, issueDevToken(tenant, confirmer), "POST",
+                HttpResponse<String> confirmed = send(port, tenant, identities.token(confirmer), "POST",
                         "/dev/v1/rights/attestations/" + attestation + "/confirm", "{}");
                 assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(200);
             }
@@ -197,6 +199,7 @@ class MediaDevExplorerVersionedReviewLiveIT {
         } finally {
             if (browser != null && browser.isAlive()) stopProcessTree(browser);
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            identities.close();
             dropSchema(POSTGRES, schema);
             deleteBucket(LOCALSTACK, bucket);
             deleteTree(services);
