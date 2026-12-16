@@ -70,12 +70,14 @@ public final class MediaToolMultimodalBridge {
             var mapped = MultimodalCanonicalRequestAdapter.map(envelope, input);
             var source = sources.resolve(actor, mapped);
             if (source.isEmpty()) return unavailable(envelope, start);
-            var selected = authority.resolve(actor, source.orElseThrow(), mapped.binding());
-            if (selected.isEmpty()) return unavailable(envelope, start);
             final com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest request;
             try {
+                // These operations only resolve and validate the plan. An unavailable authority
+                // here has no dispatch to reconcile and must remain a pre-dispatch refusal.
+                var selected = authority.resolve(actor, source.orElseThrow(), mapped.binding());
+                if (selected == null || selected.isEmpty()) return unavailable(envelope, start);
                 request = planner.prepareExistingCrossModal(mapped.binding(), actor, selected.orElseThrow());
-            } catch (IllegalArgumentException invalidPlan) {
+            } catch (RuntimeException unavailableOrInvalidPlan) {
                 return unavailable(envelope, start);
             }
             final ProcessingJob submitted;

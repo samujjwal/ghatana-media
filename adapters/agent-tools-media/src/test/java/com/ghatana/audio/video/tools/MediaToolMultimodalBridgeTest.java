@@ -106,6 +106,13 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
         verify(runtime, never()).submit(any(), any(), anyString(), anyString());
     }
 
+    @Test void unavailablePlanAuthorityIsRefusedBeforeSubmission() {
+        when(runtime.artifact("tenant", "owner", "source")).thenReturn(Optional.of(source));
+        when(authority.resolve(eq(actor), eq(source), any())).thenThrow(new IllegalStateException("unavailable"));
+        assertThat(call().status()).isEqualTo(ToolExecutionStatus.FAILED);
+        verify(runtime, never()).submit(any(), any(), anyString(), anyString());
+    }
+
     @Test void mismatchedSourceVersionAndRevokedReplayFailClosed() {
         when(runtime.artifact("tenant", "owner", "source"))
                 .thenReturn(Optional.of(artifact("source", "av1_other", Map.of())));
