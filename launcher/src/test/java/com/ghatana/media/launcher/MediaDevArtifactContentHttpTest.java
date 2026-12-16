@@ -146,6 +146,8 @@ class MediaDevArtifactContentHttpTest {
         Path root = Files.createTempDirectory("media-dev-content-workload-");
         var artifactStore = new LocalMediaRuntimeSupport.FileArtifactStore(root);
         MediaJobStore jobStore = mock(MediaJobStore.class);
+        org.mockito.Mockito.doCallRealMethod().when(jobStore)
+                .workloadDelegationBinding(any(String.class), any(String.class), anyInt());
         AtomicReference<ProcessingJob> completed = new AtomicReference<>();
         when(jobStore.ready()).thenReturn(true);
         when(jobStore.durable()).thenReturn(false);

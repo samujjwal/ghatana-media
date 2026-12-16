@@ -3910,6 +3910,22 @@ public final class MediaRuntimeContracts {
         default Optional<String> workloadDelegationReference(String tenantId, String jobId, int attemptNumber) {
             return Optional.empty();
         }
+        record WorkloadDelegationBinding(String delegationRef, String workspaceId) {
+            public WorkloadDelegationBinding {
+                if (delegationRef == null || delegationRef.isBlank() || workspaceId == null || workspaceId.isBlank()) {
+                    throw new IllegalArgumentException("Complete workload delegation binding is required");
+                }
+            }
+        }
+        /** Reads the exact attempt reference and immutable workspace together when supported by the store. */
+        default Optional<WorkloadDelegationBinding> workloadDelegationBinding(
+                String tenantId, String jobId, int attemptNumber) {
+            if (attemptNumber < 1) throw new IllegalArgumentException("attemptNumber must be positive");
+            return workloadDelegationReference(tenantId, jobId, attemptNumber)
+                    .filter(ref -> !ref.isBlank())
+                    .flatMap(ref -> lifecycleWorkspaceId(tenantId, jobId).filter(workspace -> !workspace.isBlank())
+                            .map(workspace -> new WorkloadDelegationBinding(ref, workspace)));
+        }
         /** Persists the same opaque reference idempotently; a changed ref for the tuple must fail. */
         default void persistWorkloadDelegationReference(
                 String tenantId, String jobId, int attemptNumber, String delegationRef) {

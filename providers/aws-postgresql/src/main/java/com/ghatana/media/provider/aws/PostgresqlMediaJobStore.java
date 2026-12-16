@@ -6560,6 +6560,32 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     }
 
     @Override
+    public Optional<WorkloadDelegationBinding> workloadDelegationBinding(
+            String tenantId, String jobId, int attemptNumber) {
+        ensureOpen();
+        if (attemptNumber < 1) throw new IllegalArgumentException("attemptNumber must be positive");
+        try (Connection connection = state.connection();
+             PreparedStatement query = connection.prepareStatement("""
+                     SELECT d.delegation_ref, j.workspace_id
+                     FROM media_job_workload_delegation_refs d
+                     JOIN media_processing_jobs j ON j.tenant_id=d.tenant_id AND j.job_id=d.job_id
+                     WHERE d.tenant_id=? AND d.job_id=? AND d.attempt_number=?
+                     """)) {
+            query.setString(1, tenantId);
+            query.setString(2, jobId);
+            query.setInt(3, attemptNumber);
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next()) return Optional.empty();
+                String ref = row.getString("delegation_ref"), workspace = row.getString("workspace_id");
+                if (ref == null || ref.isBlank() || workspace == null || workspace.isBlank()) return Optional.empty();
+                return Optional.of(new WorkloadDelegationBinding(ref, workspace));
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("read Media workload delegation binding", failure);
+        }
+    }
+
+    @Override
     public void persistWorkloadDelegationReference(
             String tenantId, String jobId, int attemptNumber, String delegationRef) {
         ensureOpen();

@@ -6420,10 +6420,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         if (attempt < 1 || !jobStore.supportsWorkloadDelegationReferences()) {
             throw new WorkloadDelegationUnavailableException();
         }
-        String ref = jobStore.workloadDelegationReference(job.tenantId(), job.jobId(), attempt).orElse(null);
-        if (ref == null) throw new WorkloadDelegationUnavailableException();
-        String workspaceId = jobStore.lifecycleWorkspaceId(job.tenantId(), job.jobId()).orElse(null);
-        if (workspaceId == null || workspaceId.isBlank()) throw new WorkloadDelegationUnavailableException();
+        var binding = jobStore.workloadDelegationBinding(job.tenantId(), job.jobId(), attempt)
+                .orElseThrow(WorkloadDelegationUnavailableException::new);
+        String ref = binding.delegationRef();
+        String workspaceId = binding.workspaceId();
         WorkloadDelegationOperation operation = workloadDelegationOperation(job);
         WorkloadDelegationGateway.ResolveRequest request = new WorkloadDelegationGateway.ResolveRequest(
                 job.tenantId(), job.principalId(), workspaceId,

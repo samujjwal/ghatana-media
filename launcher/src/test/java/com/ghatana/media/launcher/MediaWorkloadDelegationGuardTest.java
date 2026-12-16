@@ -55,6 +55,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -67,9 +68,31 @@ class MediaWorkloadDelegationGuardTest {
     private static final String OPERATION_REF = "media.operation.job.submit.v1";
     private static final String OPERATION_SCOPE = "media.operation-slice.submit-job.v1";
 
+    private static MediaJobStore workloadStore() {
+        MediaJobStore store = mock(MediaJobStore.class);
+        doCallRealMethod().when(store).workloadDelegationBinding(anyString(), anyString(), anyInt());
+        return store;
+    }
+
+    @Test
+    void defaultDelegationBindingRequiresBothExactScopedReads() {
+        MediaJobStore store = workloadStore();
+        when(store.workloadDelegationReference(TENANT, "job-a", 1)).thenReturn(Optional.of(REF));
+        when(store.lifecycleWorkspaceId(TENANT, "job-a")).thenReturn(Optional.of("workspace-a"));
+        assertThat(store.workloadDelegationBinding(TENANT, "job-a", 1))
+                .contains(new MediaJobStore.WorkloadDelegationBinding(REF, "workspace-a"));
+        assertThat(store.workloadDelegationBinding("other-tenant", "job-a", 1)).isEmpty();
+        assertThat(store.workloadDelegationBinding(TENANT, "other-job", 1)).isEmpty();
+        assertThat(store.workloadDelegationBinding(TENANT, "job-a", 2)).isEmpty();
+        assertThatThrownBy(() -> store.workloadDelegationBinding(TENANT, "job-a", 0))
+                .isInstanceOf(IllegalArgumentException.class);
+        when(store.lifecycleWorkspaceId(TENANT, "job-a")).thenReturn(Optional.of(" "));
+        assertThat(store.workloadDelegationBinding(TENANT, "job-a", 1)).isEmpty();
+    }
+
     @Test
     void missingUserBearerOrWorkspaceRefusesBeforePersistingAJob() throws Exception {
-        MediaJobStore store = mock(MediaJobStore.class);
+        MediaJobStore store = workloadStore();
         when(store.recoverableAfter(anyInt(), any())).thenReturn(List.of());
         MediaRuntime runtime = runtime(Path.of(System.getProperty("java.io.tmpdir"),
                 "media-workload-missing-context-" + System.nanoTime()), store,
@@ -106,7 +129,7 @@ class MediaWorkloadDelegationGuardTest {
         MediaArtifactStore observedArtifacts = revokeAfterOutputChunk(
                 localArtifacts, revoked, outputUploadId, outputCompletions);
 
-        MediaJobStore store = mock(MediaJobStore.class);
+        MediaJobStore store = workloadStore();
         AtomicReference<ProcessingJob> currentJob = new AtomicReference<>();
         AtomicReference<ProcessingAttempt> currentAttempt = new AtomicReference<>();
         AtomicReference<ProviderAttemptObservation> successfulObservation = new AtomicReference<>();
@@ -316,7 +339,7 @@ class MediaWorkloadDelegationGuardTest {
                 TENANT, PRINCIPAL, "artifact-workload-disclosure", JobType.TEXT_TO_SPEECH,
                 "local-tts", JobStatus.COMPLETED, now.minusSeconds(20), now.minusSeconds(19), now,
                 Map.of("providerOutput", "private-result"), "", 3, "", "a".repeat(64));
-        MediaJobStore store = mock(MediaJobStore.class);
+        MediaJobStore store = workloadStore();
         when(store.recoverableAfter(anyInt(), any())).thenReturn(List.of());
         when(store.find(TENANT, completed.jobId())).thenReturn(Optional.of(completed));
         when(store.list(TENANT, 20)).thenReturn(List.of(completed));
@@ -350,7 +373,7 @@ class MediaWorkloadDelegationGuardTest {
         ProcessingAttempt attempt = new ProcessingAttempt(TENANT, running.jobId(), running.requestId(),
                 1, 1, running.requestFingerprint(), "local-tts", "provider-operation", "provider-receipt",
                 AttemptFinality.UNKNOWN, "", "", null);
-        MediaJobStore store = mock(MediaJobStore.class);
+        MediaJobStore store = workloadStore();
         AtomicInteger recoveryPasses = new AtomicInteger();
         when(store.recoverableAfter(anyInt(), any())).thenAnswer(ignored ->
                 recoveryPasses.getAndIncrement() == 0 ? List.of(running) : List.of());
@@ -442,7 +465,7 @@ class MediaWorkloadDelegationGuardTest {
                         "media.operation.capability.media-multimodal-observe-source-grounded", 1L));
 
         for (ProcessingJob job : jobs) {
-            MediaJobStore store = mock(MediaJobStore.class);
+            MediaJobStore store = workloadStore();
             when(store.recoverableAfter(anyInt(), any())).thenReturn(List.of());
             when(store.find(TENANT, job.jobId())).thenReturn(Optional.of(job));
             when(store.supportsWorkloadDelegationReferences()).thenReturn(true);
@@ -513,7 +536,7 @@ class MediaWorkloadDelegationGuardTest {
                     JobStatus.COMPLETED, now.minusSeconds(20), now.minusSeconds(19), now,
                     Map.of(), "", 3, "", "b".repeat(64),
                     "media.operation.capability." + operationName, 1L);
-            MediaJobStore store = mock(MediaJobStore.class);
+            MediaJobStore store = workloadStore();
             when(store.recoverableAfter(anyInt(), any())).thenReturn(List.of());
             when(store.find(TENANT, job.jobId())).thenReturn(Optional.of(job));
             when(store.supportsWorkloadDelegationReferences()).thenReturn(true);
@@ -546,7 +569,7 @@ class MediaWorkloadDelegationGuardTest {
                     jobType == JobType.VISION ? "vision-local" : "multimodal-local",
                     JobStatus.COMPLETED, now.minusSeconds(20), now.minusSeconds(19), now,
                     Map.of(), "", 3, "", "c".repeat(64), operationRef, 2L);
-            MediaJobStore store = mock(MediaJobStore.class);
+            MediaJobStore store = workloadStore();
             when(store.recoverableAfter(anyInt(), any())).thenReturn(List.of());
             when(store.find(TENANT, job.jobId())).thenReturn(Optional.of(job));
             when(store.supportsWorkloadDelegationReferences()).thenReturn(true);
@@ -575,7 +598,7 @@ class MediaWorkloadDelegationGuardTest {
         ProcessingAttempt attempt = new ProcessingAttempt(TENANT, running.jobId(), running.requestId(),
                 1, 1, running.requestFingerprint(), "local-tts", "provider-operation", "provider-receipt",
                 AttemptFinality.UNKNOWN, "", "", null);
-        MediaJobStore store = mock(MediaJobStore.class);
+        MediaJobStore store = workloadStore();
         when(store.recoverableAfter(anyInt(), any())).thenReturn(List.of());
         when(store.findProcessingAttempt(TENANT, running.jobId(), 1)).thenReturn(Optional.of(attempt));
         when(store.supportsWorkloadDelegationReferences()).thenReturn(true);

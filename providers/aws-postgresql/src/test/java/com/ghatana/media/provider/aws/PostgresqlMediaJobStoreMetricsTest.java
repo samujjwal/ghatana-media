@@ -118,6 +118,14 @@ class PostgresqlMediaJobStoreMetricsTest {
             initial.persistWorkloadDelegationReference(tenant, jobId, 1, delegationRef);
             initial.persistWorkloadDelegationReference(tenant, jobId, 1, delegationRef);
             assertThat(initial.workloadDelegationReference(tenant, jobId, 1)).contains(delegationRef);
+            assertThat(initial.workloadDelegationBinding(tenant, jobId, 1)).contains(
+                    new com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore.WorkloadDelegationBinding(
+                            delegationRef, workspaceId));
+            assertThat(initial.workloadDelegationBinding("other-tenant", jobId, 1)).isEmpty();
+            assertThat(initial.workloadDelegationBinding(tenant, "other-job", 1)).isEmpty();
+            assertThat(initial.workloadDelegationBinding(tenant, jobId, 2)).isEmpty();
+            assertThatThrownBy(() -> initial.workloadDelegationBinding(tenant, jobId, 0))
+                    .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> initial.persistWorkloadDelegationReference(
                     tenant, jobId, 1, "different-delegation-reference-" + suffix))
                     .isInstanceOf(IllegalStateException.class)
