@@ -154,7 +154,7 @@ public final class AudioVideoToolHandlerFactory {
             public Promise<ToolExecutionResult> handleWithSubmissionContext(
                     ToolExecutionEnvelope envelope, ToolContract contract, AuthenticatedPrincipal authenticated,
                     MediaJobSubmissionContext context) {
-                if (jobBridge == null || context == null) {
+                if ((jobBridge == null && launcherDelegate == null) || context == null) {
                     return Promise.ofException(new IllegalStateException(
                             "MEDIA_JOB_SUBMISSION_CONTEXT_UNSUPPORTED"));
                 }

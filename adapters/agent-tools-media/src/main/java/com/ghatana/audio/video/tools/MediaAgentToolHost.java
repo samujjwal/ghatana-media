@@ -25,8 +25,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>The supplied {@link ToolExecutor} remains the Tools-owned runtime and retains its configured policy,
  * approval and monitoring behavior. This host registers the four existing Media handlers and gives each call
- * host-derived principal, workspace and user bearer context. The factory is bound to the canonical Media job
- * bridge; no direct launcher or provider path is installed here. Current Media rights, profile, provider and
+ * host-derived principal, workspace and user bearer context. The factory uses either the canonical Media job
+ * bridge or the explicitly grant-scoped launcher delegate. Current Media rights, profile, provider and
  * workload-delegation checks remain in the Media runtime.
  *
  * <p>The caller must supply the canonical {@link ToolContract}s from its trusted tool catalog. Contracts are
@@ -81,11 +81,39 @@ public final class MediaAgentToolHost {
             MediaToolExecutionBinder executionBinder,
             MediaToolJobBridge jobBridge,
             Map<String, ToolContract> canonicalContracts) {
+        this(toolRuntime, new AudioVideoToolHandlerFactory(
+                Objects.requireNonNull(executionBinder, "executionBinder"),
+                Objects.requireNonNull(jobBridge, "jobBridge")), canonicalContracts);
+    }
+
+    /**
+     * Composes the grant-scoped launcher path with the same Tools policy and invocation boundary.
+     * The delegate supplies live-grant authorization, read-only UNKNOWN reconciliation and replay
+     * revalidation. Its credential source must resolve the authenticated user's own credential.
+     */
+    public MediaAgentToolHost(
+            ToolExecutor toolRuntime,
+            MediaToolExecutionBinder.InvocationLedger ledger,
+            MediaToolExecutionBinder.MediaJobReadback jobReadback,
+            MediaLauncherDelegate launcherDelegate,
+            Map<String, ToolContract> canonicalContracts) {
+        this(toolRuntime, delegatedFactory(ledger, jobReadback, launcherDelegate), canonicalContracts);
+    }
+
+    private static AudioVideoToolHandlerFactory delegatedFactory(
+            MediaToolExecutionBinder.InvocationLedger ledger,
+            MediaToolExecutionBinder.MediaJobReadback jobReadback,
+            MediaLauncherDelegate launcherDelegate) {
+        Objects.requireNonNull(launcherDelegate, "launcherDelegate");
+        var binder = new MediaToolExecutionBinder(ledger, jobReadback, launcherDelegate.replayAuthorizer(),
+                launcherDelegate.reconciler(), launcherDelegate.revalidator());
+        return new AudioVideoToolHandlerFactory(binder, launcherDelegate);
+    }
+
+    private MediaAgentToolHost(ToolExecutor toolRuntime, AudioVideoToolHandlerFactory factory,
+            Map<String, ToolContract> canonicalContracts) {
         this.toolRuntime = Objects.requireNonNull(toolRuntime, "toolRuntime");
         this.contracts = contracts(canonicalContracts);
-        AudioVideoToolHandlerFactory factory = new AudioVideoToolHandlerFactory(
-                Objects.requireNonNull(executionBinder, "executionBinder"),
-                Objects.requireNonNull(jobBridge, "jobBridge"));
 
         var registered = new java.util.LinkedHashMap<String, AudioVideoToolHandlerFactory.AuthenticatedToolHandler>();
         for (String toolId : TOOL_IDS) {
@@ -171,7 +199,14 @@ public final class MediaAgentToolHost {
         }
         Instant started = Instant.now();
         return handler.handleWithSubmissionContext(
-                context.envelope, context.contract, context.authenticated, context.submission).map(result -> {
+                context.envelope, context.contract, context.authenticated, context.submission)
+                .then(result -> Promise.of(result), failure -> {
+                    if (failure instanceof MediaToolExecutionBinder.InvocationReplayDeniedException) {
+                        return Promise.of(ToolExecutionResult.denied(envelope.invocationId(),
+                                "MEDIA_TOOL_INVOCATION_REPLAY_DENIED", Instant.now()));
+                    }
+                    return Promise.ofException(failure);
+                }).map(result -> {
                     // A durable replay retains the original result in the ledger. Tools validates
                     // completion against this invocation's start, so report the time at which
                     // this host observed the replay while preserving its exact outcome and output.

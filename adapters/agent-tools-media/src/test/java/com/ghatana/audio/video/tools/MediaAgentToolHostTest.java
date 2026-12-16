@@ -121,6 +121,71 @@ final class MediaAgentToolHostTest extends EventloopTestBase {
     protected boolean breakOnFatalError() { return false; }
 
     @Test
+    void delegatedHostUsesLiveGrantForDispatchAndReplay(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        lenient().when(monitor.record(any(), any(), any(), any(), anyLong(), anyBoolean()))
+                .thenReturn(Promise.complete());
+        lenient().when(policyEngine.evaluateTyped(any(), any()))
+                .thenReturn(Promise.of(new ToolPolicyDecision.Allowed("tool.execution")));
+        lenient().when(approvalGateway.requiresApproval(any(), any(), any())).thenReturn(Promise.of(false));
+
+        var seen = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var authorization = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            seen.add(exchange.getRequestMethod() + " " + path);
+            authorization.add(exchange.getRequestHeaders().getFirst("Authorization"));
+            exchange.getRequestBody().readAllBytes();
+            String body = "{\"text\":\"hello\",\"cueCount\":1,\"replayed\":" + path.endsWith("/replay")
+                    + ",\"transcript\":{\"artifact\":{\"artifactId\":\"t1\",\"artifactVersionId\":\"v1\"}}"
+                    + ",\"captions\":{\"artifact\":{\"artifactId\":\"c1\",\"artifactVersionId\":\"v1\"}}}";
+            byte[] bytes = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(path.endsWith("/replay") ? 200 : 201, bytes.length);
+            try (var output = exchange.getResponseBody()) { output.write(bytes); }
+            exchange.close();
+        });
+        server.start();
+        try (DefaultToolExecutor tools = new DefaultToolExecutor(approvalGateway, monitor, policyEngine,
+                null, new SimpleMeterRegistry())) {
+            Instant now = Instant.now();
+            var grants = new FileMediaDelegationGrantStore(directory.resolve("grants"));
+            grants.issue(new MediaDelegationGrant("grant-host", TENANT, PRINCIPAL, AGENT,
+                    AudioVideoToolHandlerFactory.TOOL_ID_STT, Set.of("speech.transcribe"), Set.of("audio-source"),
+                    now.minusSeconds(60), now.plusSeconds(3600), null));
+            var delegate = new MediaLauncherDelegate(java.net.URI.create("http://127.0.0.1:" + server.getAddress().getPort()),
+                    grants, (grant, principal) -> "test-user-credential", java.time.Clock.systemUTC(),
+                    java.time.Duration.ofSeconds(10));
+            var ledger = new TestLedger();
+            var host = new MediaAgentToolHost(tools, ledger, (principal, tenant, invocation) -> Optional.empty(),
+                    delegate, contracts());
+            var principal = new AuthenticatedPrincipal(TENANT, PRINCIPAL, now);
+            var context = new MediaJobSubmissionContext("workspace-agent-host", "test-user-credential");
+            var envelope = envelope(AudioVideoToolHandlerFactory.TOOL_ID_STT,
+                    Map.of("audioSource", Map.of("mediaArtifactId", "audio-source"),
+                            "sourceArtifactVersion", "av1-fixture-exact-version"));
+
+            var first = runPromise(() -> host.execute(envelope, principal, context));
+            var replay = runPromise(() -> host.execute(envelope, principal, context));
+            assertThat(first.status()).as("%s", first.failure()).isEqualTo(ToolExecutionStatus.SUCCESS);
+            assertThat(replay.status()).as("%s", replay.failure()).isEqualTo(ToolExecutionStatus.SUCCESS);
+            assertThat(seen).containsExactly("POST /dev/v1/speech/transcriptions",
+                    "POST /dev/v1/speech/transcriptions/replay");
+            assertThat(authorization).containsOnly("Bearer test-user-credential");
+
+            grants.revoke("grant-host", Instant.now());
+            var refused = runPromise(() -> host.execute(envelope, principal, context));
+            assertThat(refused.status()).isEqualTo(ToolExecutionStatus.DENIED);
+            assertThat(refused.failure().code()).isEqualTo("MEDIA_TOOL_INVOCATION_REPLAY_DENIED");
+            assertThat(seen).hasSize(2);
+            assertThat(ledger.find(envelope.invocationId())).hasValueSatisfying(action ->
+                    assertThat(action.outcome()).isEqualTo(MediaToolExecutionBinder.LogicalOutcome.SUCCESS));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void registersAllFourThroughToolsRuntimeAndPreservesHostContextWhileMultimodalStaysClosed() {
         lenient().when(monitor.record(any(), any(), any(), any(), anyLong(), anyBoolean()))
                 .thenReturn(Promise.complete());
