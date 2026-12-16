@@ -165,6 +165,29 @@ async function run() {
     && a.contentSha256 === referenceSha && a.licenseProvenance?.catalogEntryId === catalogId);
   assert.ok(grant);
   assert.equal(rights.processingAdmissionByPurpose['audio.restore'].verdict, 'ADMITTED');
+  // Create a real, licensed derivative through the canonical audio runtime.
+  const restoreRequest = { requestId: 'j26-restore-' + randomUUID(), artifactId: licensed.artifactId,
+    artifactVersionId: versionId, operations: { normalize: { targetLufs: -16 } } };
+  const restored = await call('/dev/v1/audio/restorations', 'POST', restoreRequest, 201);
+  assert.equal(restored.lineage.source.artifactId, licensed.artifactId);
+  assert.equal(restored.lineage.source.artifactVersionId, versionId);
+  const derivative = restored.artifact;
+  assert.notEqual(derivative.artifactId, licensed.artifactId);
+  const repeated = await call('/dev/v1/audio/restorations', 'POST', restoreRequest);
+  assert.equal(repeated.artifact.artifactId, derivative.artifactId);
+  assert.equal(repeated.replayed, true);
+  const contentQuery = new URLSearchParams({ versionId: derivative.artifactVersionId,
+    version: 'sha256:' + derivative.sha256 });
+  const content = await fetch('http://127.0.0.1:' + target.port + '/dev/v1/artifacts/'
+    + encodeURIComponent(derivative.artifactId) + '/content?' + contentQuery, {
+    headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant,
+      Range: 'bytes=0-' + (derivative.sizeBytes - 1) }, signal: AbortSignal.timeout(30000),
+  });
+  assert.equal(content.status, 206);
+  assert.equal(createHash('sha256').update(Buffer.from(await content.arrayBuffer())).digest('hex'), derivative.sha256);
+  send({ phase: 'license-derived', artifactId: licensed.artifactId, derivativeId: derivative.artifactId,
+    derivativeSha256: derivative.sha256 });
+  assert.equal((await signal('confirm-derived')).port, target.port);
   step = 'product registrar authentication';
   const secret = readFileSync(env.MEDIA_J26_REGISTRAR_SECRET_FILE, 'utf8').trim();
   const auth = await fetch(issuer + '/protocol/openid-connect/token', {
@@ -189,12 +212,27 @@ async function run() {
   assert.equal((await signal('confirm-license-erasure')).port, target.port);
   const licensedPlan = await call('/dev/v1/erasure-plans/' + licensed.artifactId);
   assert.equal(licensedPlan.erasable, true);
+  assert.equal(licensedPlan.artifactCount, 2);
+  assert.deepEqual(new Set(licensedPlan.artifacts.map(a => a.artifactId)),
+    new Set([licensed.artifactId, derivative.artifactId]));
+  const childHold = await call(holds, 'POST', { artifactId: derivative.artifactId,
+    requestId: 'child-hold-' + licenseKey, reason: 'TEST isolated derivative hold' }, 201);
+  const blocked = await call('/dev/v1/erasures', 'POST', {
+    artifactId: licensed.artifactId, erasureId: licenseKey, confirm: true, expectedArtifactCount: 2,
+  }, 409);
+  assert.equal(blocked.error.code, 'LEGAL_HOLD_ACTIVE');
+  assert.ok(blocked.error.details.holdIds.includes(childHold.holdId));
+  const released = await call(holds + '/' + encodeURIComponent(childHold.holdId) + '/release', 'POST',
+    { reason: 'TEST isolated derivative hold completed' });
+  assert.equal(released.state, 'RELEASED');
   const licensedReceipt = await call('/dev/v1/erasures', 'POST', {
-    artifactId: licensed.artifactId, erasureId: licenseKey, confirm: true, expectedArtifactCount: 1,
+    artifactId: licensed.artifactId, erasureId: licenseKey, confirm: true, expectedArtifactCount: 2,
   }, 201);
   assert.equal(licensedReceipt.phase, 'COMPLETED');
   const erasedLicense = await call('/dev/v1/artifacts/' + licensed.artifactId + '/content', 'GET', undefined, 410);
   assert.equal(erasedLicense.error.code, 'ARTIFACT_ERASED');
+  const erasedDerivative = await call('/dev/v1/artifacts/' + derivative.artifactId + '/content', 'GET', undefined, 410);
+  assert.equal(erasedDerivative.error.code, 'ARTIFACT_ERASED');
   send({ phase: 'license-erased' });
 }
 try {

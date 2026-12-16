@@ -98,6 +98,10 @@ final class MediaDevAudioRoutes {
                             + "Retry the same requestId", Map.of("outcome", "UNKNOWN", "reason", failure.reason()));
         } catch (MediaDevRequestLedger.LedgerRefusedException failure) {
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
+        } catch (MediaDevRequestLedger.OutcomeUnknownException failure) {
+            out.error(exchange, 503, "AUDIO_RESTORATION_OUTCOME_UNKNOWN",
+                    "The output may have been registered. Reconcile using the same requestId.",
+                    Map.of("outcome", "UNKNOWN", "retrySameRequestId", true));
         } catch (MediaDevAudioRestorationRuntime.AudioRequestReusedException failure) {
             out.error(exchange, 409, "AUDIO_REQUEST_ID_REUSED",
                     "requestId was already used with a different audio request", Map.of());

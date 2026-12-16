@@ -108,6 +108,10 @@ def run(state, username, provider_sha256=None):
         registrar = stack._ensure_product_license_registrar_identity(state, settings)
         registrar_secret = state / "secrets/media-product-license-registrar-client-secret"
         stack._read_private(registrar_secret, max_bytes=4096)
+        source_registrar = stack._ensure_license_registrar_identity(state, settings)
+        source_ingester = stack._ensure_license_ingester_identity(state, settings)
+        source_registrar_secret = state / "secrets/media-license-source-registrar-client-secret"
+        stack._read_private(source_registrar_secret, max_bytes=4096)
         evidence = pathlib.Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
         catalog_path = stack.MEDIA_ROOT / "config/development/verified-source-license-catalog.json"
         catalog = json.loads(catalog_path.read_text())
@@ -172,6 +176,7 @@ def run(state, username, provider_sha256=None):
                        MEDIA_OIDC_CLOCK_SKEW_SECONDS="0", AUTH_GATEWAY_URL=settings["MEDIA_SHARED_HTTPS_URL"],
                        MEDIA_DEV_ERASURE_ENABLED="true", MEDIA_DEV_ERASURE_REQUIRE_OIDC="true",
                        MEDIA_DEV_SPEECH_SPOOL_DIR="/tmp/speech", MEDIA_HTTP_PORT="8090",
+                       MEDIA_DEV_RENDER_FFMPEG="/usr/bin/ffmpeg", MEDIA_DEV_RENDER_FFPROBE="/usr/bin/ffprobe",
                        MEDIA_POSTGRES_JDBC_URL=jdbc, MEDIA_POSTGRES_USER="postgres",
                        MEDIA_POSTGRES_PASSWORD_REFERENCE="secret:env:MEDIA_DB_PASSWORD", MEDIA_DB_PASSWORD=password,
                        MEDIA_POSTGRES_DRIVER="org.postgresql.Driver", MEDIA_POSTGRES_POOL_SIZE="4",
@@ -190,7 +195,14 @@ def run(state, username, provider_sha256=None):
                        MEDIA_LICENSE_REGISTRAR_TOKEN_URL=f"https://shared-https:9443/realms/{stack.REALM}/protocol/openid-connect/token",
                        MEDIA_LICENSE_REGISTRAR_CLIENT_SECRET_FILE="/run/secrets/media-product-license-registrar-client-secret",
                        MEDIA_LICENSE_SOURCE_CATALOG_FILE="/run/media/license-evidence/catalog.json",
-                       MEDIA_LICENSE_EVIDENCE_ROOT="/run/media/license-evidence")
+                       MEDIA_LICENSE_EVIDENCE_ROOT="/run/media/license-evidence",
+                       MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT=source_registrar,
+                       MEDIA_DEV_LICENSE_INPUT_SUBJECT=source_ingester,
+                       MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_ID=stack.LICENSE_REGISTRAR_CLIENT,
+                       MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_SECRET_FILE="/run/secrets/media-license-source-registrar-client-secret",
+                       MEDIA_DEV_LICENSE_REGISTRAR_TOKEN_URL=f"https://shared-https:9443/realms/{stack.REALM}/protocol/openid-connect/token",
+                       MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE="/run/media/license-evidence/catalog.json",
+                       MEDIA_DEV_LICENSE_EVIDENCE_ROOT="/run/media/license-evidence")
         env["MEDIA_J26_REGISTRAR_SECRET_FILE"] = str(registrar_secret)
         env["MEDIA_J26_LICENSE_SOURCE"] = str(stack.MEDIA_ROOT / "examples/media-reference-pack/j07-licensed-kenney-v1/clean-reference.wav")
         for key in ("MEDIA_LIFECYCLE_FEED_TOKEN_KEY", "MEDIA_LIFECYCLE_REDACTION_KEY"):
@@ -201,6 +213,7 @@ def run(state, username, provider_sha256=None):
                       "-v", f"{installed}:/opt/media:ro", *overlay,
                       "-v", f"{evidence}:/run/media/license-evidence:ro",
                       "-v", f"{registrar_secret}:/run/secrets/media-product-license-registrar-client-secret:ro",
+                      "-v", f"{source_registrar_secret}:/run/secrets/media-license-source-registrar-client-secret:ro",
                       "-v", f"{state}/certs/trust.p12:/run/media/trust.p12:ro",
                       "--entrypoint", "/bin/sh"], "-ec",
                      f"socat TCP-LISTEN:15432,bind=127.0.0.1,reuseaddr,fork TCP:{db_name}:5432 & "
@@ -341,8 +354,51 @@ def run(state, username, provider_sha256=None):
                                   "AND artifact_id='" + uploaded["artifactId"] + "';"))
         require(licensed["principal_id"] == env["MEDIA_J26_PRINCIPAL"]
                 and licensed["sha256"] == uploaded["sha256"], "licensed artifact owner mismatch")
-        step("license-version", "license-revoked", version=licensed["version_id"])
+        try:
+            derived = step("license-version", "license-derived", version=licensed["version_id"])
+        except stack.StackError:
+            # Report only counts and purpose, never media bytes, credentials or request payloads.
+            inventory = json.loads(sql("SELECT json_agg(json_build_object('purpose', "
+                                       "metadata_json::jsonb->>'purpose', 'count', n)) FROM "
+                                       "(SELECT metadata_json, count(*) n FROM media_artifacts "
+                                       "GROUP BY metadata_json) grouped;"))
+            print("Derivative failure database inventory:", inventory, flush=True)
+            raise
+        require(derived["artifactId"] == uploaded["artifactId"]
+                and re.fullmatch(r"[0-9a-f-]{36}", derived["derivativeId"])
+                and re.fullmatch(r"[0-9a-f]{64}", derived["derivativeSha256"]), "invalid derivative binding")
+        tree_ids = {uploaded["artifactId"], derived["derivativeId"]}
+        require(len(tree_ids) == 2, "duplicate derivative identity")
+        tree_rows = json.loads(sql("SELECT json_agg(json_build_object('id',artifact_id,'sha',sha256)) "
+                                   "FROM media_artifacts;"))
+        require({row["id"]: row["sha"] for row in tree_rows} == {
+            uploaded["artifactId"]: uploaded["sha256"], derived["derivativeId"]: derived["derivativeSha256"]},
+            "unexpected derivative database inventory")
+        tree_objects = versions()
+        object_digests = set()
+        for obj in tree_objects:
+            digest = docker("exec", s3, "python", "-c",
+                            "import boto3,hashlib,sys; "
+                            "s=boto3.client('s3',endpoint_url='http://127.0.0.1:4566',region_name='us-east-1',"
+                            "aws_access_key_id='test',aws_secret_access_key='test'); "
+                            "r=s.get_object(Bucket=sys.argv[1],Key=sys.argv[2],VersionId=sys.argv[3]); "
+                            "print(hashlib.sha256(r['Body'].read()).hexdigest())", bucket, obj["Key"], obj["VersionId"])
+            object_digests.add(digest)
+        require(object_digests == {uploaded["sha256"], derived["derivativeSha256"]},
+                "unexpected derivative object inventory")
+        snapshot("before_tree_erasure")
+        step("confirm-derived", "license-revoked")
         step("confirm-license-erasure", "license-erased")
+        require(not versions(), "derivative object versions survived erasure")
+        clean_tree = json.loads(sql(restore_inventory))
+        require(clean_tree["artifacts"] == [] and not any(
+            row[1] in tree_ids for row in clean_tree["copies"]), "derivative database copies survived erasure")
+        tree_journal = clean_tree["journal"]
+        require(tree_ids.issubset({row[1] for row in tree_journal}), "missing derivative tombstone")
+        stale_tree = restore("before_tree_erasure")
+        require({row[1] for row in stale_tree["artifacts"]} == tree_ids
+                and check_restore_candidate(tree_journal, stale_tree) == "MISSING_TOMBSTONE",
+                "pre-tree-erasure restore was not blocked")
         child.stdin.close()
         require(child.wait(10) == 0 and not versions(), "license revocation verification failed")
         print("J-26 isolated owner erasure passed. OIDC verified, version inventory empty, "
