@@ -14,6 +14,8 @@ let status = '';
 let server, context, profile;
 const env = process.env;
 const clipMode = process.argv.includes('--source-clip');
+const executablePath = process.env.MEDIA_DEV_CHROMIUM_EXECUTABLE;
+const browserOptions = { headless: true, ...(executablePath ? { executablePath } : {}) };
 const run = env.MEDIA_J23_RUN_ID ?? randomUUID();
 const entry = 'http://127.0.0.1:4178/dev-project-timeline.html';
 try {
@@ -53,7 +55,7 @@ try {
   const sent = [];
   let page, drafts;
   async function openProfile(offline) {
-    context = await chromium.launchPersistentContext(profile, { headless: true, offline });
+    context = await chromium.launchPersistentContext(profile, { ...browserOptions, offline });
     page = context.pages()[0] ?? await context.newPage();
     page.setDefaultTimeout(15000);
     drafts = page.getByRole('region', { name: 'Offline drafts', exact: true });
@@ -66,7 +68,7 @@ try {
     await page.goto(entry, { waitUntil: 'domcontentloaded' });
   }
   async function verifyFreshProfile() {
-    const fresh = await chromium.launch({ headless: true });
+    const fresh = await chromium.launch(browserOptions);
     try {
       const isolated = await fresh.newPage();
       await isolated.goto(entry);

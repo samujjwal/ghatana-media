@@ -363,6 +363,8 @@ class LocalStackTest(unittest.TestCase):
 
     def test_compose_ignores_inherited_receiver_settings(self):
         injected = {name: "" for name in stack.DELIVERY_RECEIVER_ENV_DEFAULTS}
+        injected.update({"MEDIA_POLICY_SNAPSHOT_HOST_PATH": "/tmp/untrusted-policy",
+                         "MEDIA_POLICY_SNAPSHOT_SHA256": "0" * 64})
         with mock.patch.dict(os.environ, injected, clear=False):
             effective = stack._compose_process_environment()
         self.assertTrue(set(injected).isdisjoint(effective))

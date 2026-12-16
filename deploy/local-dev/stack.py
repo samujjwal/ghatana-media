@@ -501,6 +501,8 @@ def _compose_process_environment() -> dict[str, str]:
         "MEDIA_DEV_LICENSE_INPUT_TOKEN_URL",
         "MEDIA_LICENSE_REGISTRAR_SUBJECT",
         "MEDIA_LICENSE_REGISTRAR_TOKEN_URL",
+        "MEDIA_POLICY_SNAPSHOT_HOST_PATH",
+        "MEDIA_POLICY_SNAPSHOT_SHA256",
     ):
         env.pop(name, None)
     # Receiver identity and credentials are provisioned only in this target's

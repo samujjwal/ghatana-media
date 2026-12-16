@@ -512,3 +512,8 @@ the current source and license records from the bound database, retains the
 existing Shared policy rules, and writes a new private snapshot. The original
 snapshot is preserved. Activate it through the managed Media restart. Processing
 workers have no access to this provisioning path or policy files.
+
+For the generated J-06 source, `grounded_policy.py --state-dir <target>
+--owner-username <owner> <artifact> <version>` similarly verifies the current
+licensed source and its workspace before adding the exact local PaddleOCR rule.
+It preserves existing rules and requires a managed Media restart to take effect.

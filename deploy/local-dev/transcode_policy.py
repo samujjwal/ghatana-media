@@ -64,18 +64,10 @@ def make_snapshot(original, source, binding, catalog):
             "rules": [*rules, rule]}
 
 
-def provision(state, shared, artifact, version):
-    stack._check_execution_target(state, shared, pin=True)
+def load_source(state, shared, artifact, version):
     if not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", artifact) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,255}", version):
         raise stack.StackError("invalid exact source identity")
-    env = stack._env_values(state)
-    snapshot = stack._owner_policy_snapshot_configuration(env)
-    if snapshot is None:
-        raise stack.StackError("an existing deployment policy snapshot is required")
     target = stack._load_json(state / "target.json")
-    binding = stack._load_json(state / "secrets/transcode-submitter-binding.json")
-    if binding.get("targetBindingRef") != target.get("targetBindingRef"):
-        raise stack.StackError("transcode identity belongs to another target")
     query = f"""
       SELECT json_build_object('tenant',s.tenant_id,'artifact',s.artifact_id,'version',s.source_version,
         'sha256',s.source_sha256,'principal',s.principal_id,'workspace',s.source_workspace_id,
@@ -96,12 +88,12 @@ def provision(state, shared, artifact, version):
     """
     raw = stack._psql(state, shared, target["mediaDatabase"], query).decode().strip()
     try:
-        source = json.loads(raw)
+        return json.loads(raw)
     except (TypeError, ValueError) as error:
         raise stack.StackError("the exact licensed source was not found") from error
-    catalog = json.loads((stack.MEDIA_ROOT / "config/development/verified-source-license-catalog.json").read_text())
-    original = stack._load_json(Path(snapshot[0]))
-    result = make_snapshot(original, source, binding, catalog)
+
+
+def install_snapshot(state, env, result):
     content = (json.dumps(result, indent=2, sort_keys=True) + "\n").encode()
     sha = hashlib.sha256(content).hexdigest()
     path = state / "secrets" / ("media-dev-policy-" + sha + ".json")
@@ -113,6 +105,23 @@ def provision(state, shared, artifact, version):
     env.update(MEDIA_POLICY_SNAPSHOT_HOST_PATH=str(path), MEDIA_POLICY_SNAPSHOT_SHA256=sha)
     stack._owner_policy_snapshot_configuration(env)
     stack._save_env(state, env)
+
+
+def provision(state, shared, artifact, version):
+    stack._check_execution_target(state, shared, pin=True)
+    env = stack._env_values(state)
+    snapshot = stack._owner_policy_snapshot_configuration(env)
+    if snapshot is None:
+        raise stack.StackError("an existing deployment policy snapshot is required")
+    target = stack._load_json(state / "target.json")
+    binding = stack._load_json(state / "secrets/transcode-submitter-binding.json")
+    if binding.get("targetBindingRef") != target.get("targetBindingRef"):
+        raise stack.StackError("transcode identity belongs to another target")
+    source = load_source(state, shared, artifact, version)
+    catalog = json.loads((stack.MEDIA_ROOT / "config/development/verified-source-license-catalog.json").read_text())
+    original = stack._load_json(Path(snapshot[0]))
+    result = make_snapshot(original, source, binding, catalog)
+    install_snapshot(state, env, result)
     print("Exact local transcode policy provisioned. Restart Media to activate it.")
 
 
