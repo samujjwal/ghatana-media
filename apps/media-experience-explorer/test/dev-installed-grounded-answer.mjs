@@ -20,7 +20,7 @@ function validateDocument(document, source, request, frames) {
   assert.equal(document.answerModel.id, 'Qwen/Qwen2.5-VL-7B-Instruct');
   assert.equal(document.answerModel.executionProfile,
     bbb ? process.env.MEDIA_A6_EXPECTED_QWEN_PROFILE : process.env.MEDIA_J06_EXPECTED_QWEN_PROFILE);
-  assert.equal(document.answerModel.generationContract, 'grounded-claims-v3');
+  assert.equal(document.answerModel.generationContract, bbb ? 'grounded-claims-v3' : 'grounded-claims-v4');
   assert.equal(document.evidenceCompleteness, 'COMPLETE');
   for (const name of ['artifactId', 'artifactVersionId', 'sha256']) assert.equal(document.source[name], source[name]);
   assert.deepEqual(document.children.map(child => child.kind).sort(), ['DOCUMENT_INTELLIGENCE', 'STT', 'VISION']);

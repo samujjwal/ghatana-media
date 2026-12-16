@@ -26,7 +26,7 @@ function fixture() {
 
 test('revised J06 prompt uses a new stable namespace while A6 retains its identity', () => {
   const digest = createHash('sha256').update('input:v1:' + source.sha256).digest('hex');
-  assert.equal(groundedRequestId(false, source), 'j06-cited-v5-' + digest);
+  assert.equal(groundedRequestId(false, source), 'j06-cited-v6-' + digest);
   assert.equal(groundedRequestId(true, source), 'a6-cited-v3-' + digest);
   assert.notEqual(groundedRequestId(false, { ...source, artifactVersionId: 'v2' }), groundedRequestId(false, source));
 });
