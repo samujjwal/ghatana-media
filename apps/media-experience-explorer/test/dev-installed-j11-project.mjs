@@ -73,7 +73,11 @@ try {
       assert.equal(denied.status, 401);
       // Discard the first acknowledgement, then reconcile the exact committed head and replay.
       const first = await request(lineage + '/project-apply', 'POST', command);
-      assert.equal(first.status, 200); await first.body?.cancel();
+      if (first.status !== 200) {
+        const error = await first.json().catch(() => ({}));
+        throw new Error('HTTP ' + first.status + ' ' + (error.error?.code ?? ''));
+      }
+      await first.body?.cancel();
       const applied = await current();
       assert.equal(applied.revision.parentRevisionId, previousRevisionId);
       assert.notDeepEqual(applied.clip.source, original);
