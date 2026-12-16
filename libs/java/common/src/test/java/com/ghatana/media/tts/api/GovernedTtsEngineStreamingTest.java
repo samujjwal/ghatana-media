@@ -28,6 +28,34 @@ class GovernedTtsEngineStreamingTest {
             22_050, 1, 16, AudioFormat.PCM);
 
     @Test
+    void cancellationCannotRelabelAnAlreadyTerminalSession() {
+        for (boolean failed : new boolean[]{false, true}) {
+            var completion = new CompletableFuture<Void>();
+            if (failed) completion.completeExceptionally(new IllegalStateException("provider failed"));
+            else completion.complete(null);
+            var cancelled = new AtomicBoolean();
+            var cleanup = new AtomicBoolean();
+            var session = TtsStreamingSession.create(cancelled, completion, () -> cleanup.set(true));
+            assertThat(session.cancel()).isFalse();
+            assertThat(session.isCancelled()).isFalse();
+            assertThat(cleanup).isFalse();
+            assertThat(completion.isCancelled()).isFalse();
+        }
+    }
+
+    @Test
+    void cancellationWinsOnlyOnceAndRemainsVisibleWhenCleanupFails() {
+        var completion = new CompletableFuture<Void>();
+        var session = TtsStreamingSession.create(new AtomicBoolean(), completion,
+                () -> { throw new IllegalStateException("cleanup failed"); });
+        assertThatThrownBy(session::cancel).hasMessage("cleanup failed");
+        assertThat(completion).isCancelled();
+        assertThat(session.isCancelled()).isTrue();
+        assertThat(session.cancel()).isFalse();
+        assertThat(completion.complete(null)).isFalse();
+    }
+
+    @Test
     void relaysProviderChunksBeforeProviderCompletion() throws Exception {
         TtsEngine delegate = mock(TtsEngine.class);
         CompletableFuture<Void> providerCompletion = new CompletableFuture<>();

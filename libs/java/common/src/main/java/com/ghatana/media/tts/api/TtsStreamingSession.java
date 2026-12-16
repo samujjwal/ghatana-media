@@ -41,12 +41,18 @@ public interface TtsStreamingSession extends AutoCloseable {
         return new TtsStreamingSession() {
             @Override
             public boolean cancel() {
+                if (completion.isDone()) return false;
                 if (!cancelled.compareAndSet(false, true)) return false;
-                try {
-                    cancelAction.run();
-                } finally {
-                    completion.cancel(false);
+                // The provider may complete between the check and this call.
+                // The future decides which terminal outcome won. Never cancel
+                // an already completed provider or relabel success as cancelled.
+                if (!completion.cancel(false)) {
+                    cancelled.set(false);
+                    return false;
                 }
+                // This requests cleanup. A cancelled future does not prove the
+                // provider has stopped, and cleanup failures remain visible.
+                cancelAction.run();
                 return true;
             }
 
