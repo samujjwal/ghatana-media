@@ -189,6 +189,7 @@ public final class MediaDevCaptionRuntime {
             throw new CaptionRefusedException(422, "CAPTION_BASE_NOT_SUPPORTED",
                     "the caption version has no recorded source audio to authorize against");
         }
+        Map<String, Object> transcript = requireExactTranscript(tenantId, principalId, baseLineage, source);
         String rightsEvidence = requireRights(tenantId, source);
 
         List<MediaDevWebVtt.Cue> parentCues = parse(readExact(tenantId, principalId, base));
@@ -219,6 +220,8 @@ public final class MediaDevCaptionRuntime {
             machine.put("sha256", base.sha256());
         }
         lineage.put("machineVersion", machine);
+        lineage.put("transcript", transcript);
+        lineage.put("transcriptArtifactId", transcript.get("artifactId"));
         Object priorNumber = baseLineage.get("correctionNumber");
         lineage.put("correctionNumber", (priorNumber instanceof Number number ? number.intValue() : 0) + 1);
         lineage.put("correctedByPrincipalId", principalId);
@@ -370,6 +373,32 @@ public final class MediaDevCaptionRuntime {
         };
     }
 
+    /** A caption may be edited only against the immutable transcript from which it was rendered. */
+    private Map<String, Object> requireExactTranscript(String tenantId, String principalId,
+                                                        Map<String, Object> lineage, Map<String, Object> source) {
+        Map<String, Object> reference = map(lineage.get("transcript"));
+        if (reference == null || !(reference.get("artifactId") instanceof String id) || id.isBlank()
+                || !id.equals(lineage.get("transcriptArtifactId"))
+                || !(reference.get("artifactVersionId") instanceof String version) || version.isBlank()
+                || !(reference.get("sha256") instanceof String digest) || !digest.matches("[0-9a-f]{64}")) {
+            throw new CaptionRefusedException(422, "CAPTION_TRANSCRIPT_NOT_BOUND",
+                    "the caption has no complete exact transcript reference");
+        }
+        MediaArtifact transcript = runtime.artifact(tenantId, principalId, id).orElse(null);
+        if (transcript == null || !version.equals(transcript.versionId()) || !digest.equals(transcript.sha256())
+                || !"application/json".equals(transcript.contentType())
+                || !MediaDevSpeechRuntime.SCHEMA.equals(transcript.metadata().get("speechSchema"))
+                || !MediaDevSpeechRuntime.KIND_TRANSCRIPT.equals(transcript.metadata().get("kind"))
+                || !source.equals(transcript.metadata().get("source"))
+                || !Objects.equals(lineage.get("language"), transcript.metadata().get("language"))
+                || MediaDevSpeechRuntime.KIND_CAPTIONS.equals(lineage.get("kind"))
+                   && !Objects.equals(lineage.get("requestId"), transcript.metadata().get("requestId"))) {
+            throw new CaptionRefusedException(422, "CAPTION_TRANSCRIPT_MISMATCH",
+                    "the caption's exact transcript is unavailable or does not match its source");
+        }
+        return Map.of("artifactId", id, "artifactVersionId", version, "sha256", digest);
+    }
+
     private static CaptionRefusedException denied(String code) {
         return new CaptionRefusedException(403, code,
                 "source rights and consent do not admit this caption correction; nothing was registered",
@@ -388,7 +417,7 @@ public final class MediaDevCaptionRuntime {
     static Map<String, Object> lineageOf(MediaArtifact artifact) {
         Map<String, Object> lineage = new LinkedHashMap<>();
         for (String key : List.of("speechSchema", "captionSchema", "scope", "kind", "requestId", "engine", "source",
-                "language", "model", "runtime", "rightsDecision", "cueCount", "transcriptArtifactId", "parent",
+                "language", "model", "runtime", "rightsDecision", "cueCount", "transcriptArtifactId", "transcript", "parent",
                 "machineVersion", "correctionNumber", "correctedByPrincipalId", "edit", "note")) {
             if (artifact.metadata().containsKey(key)) lineage.put(key, artifact.metadata().get(key));
         }

@@ -158,6 +158,27 @@ class MediaDevCaptionCorrectionHttpTest {
     }
 
     @Test
+    void incompleteOrMismatchedTranscriptBindingRefusesCorrection() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-caption-transcript-");
+        MediaRuntime runtime = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
+        HttpServer server = server(runtime);
+        try {
+            for (String binding : List.of("missing", "wrong-digest")) {
+                MediaArtifact machine = machineCaption(runtime,
+                        MACHINE_VTT.replace("And so my fellow Americans", "Fixture " + binding), binding);
+                HttpResponse<String> response = correct(base(server), OWNER, "corr-" + binding,
+                        machine.artifactId(), machine.versionId(), cues(0, 2000, "edited", 2000, 4500, "caption"));
+                assertCode(response, 422, binding.equals("missing")
+                        ? "CAPTION_TRANSCRIPT_NOT_BOUND" : "CAPTION_TRANSCRIPT_MISMATCH");
+            }
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void revocationWhileCorrectionIsStagedPreventsPublication() throws Exception {
         Path root = Files.createTempDirectory("media-dev-caption-commit-");
         MediaRuntime runtime = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
@@ -282,9 +303,14 @@ class MediaDevCaptionCorrectionHttpTest {
     }
 
     private MediaArtifact machineCaption(MediaRuntime runtime, String vtt) throws Exception {
+        return machineCaption(runtime, vtt, "valid");
+    }
+
+    private MediaArtifact machineCaption(MediaRuntime runtime, String vtt, String binding) throws Exception {
         // One silent 16-bit PCM sample at 8 kHz is sufficient for this exact source-identity fixture.
         byte[] pcm = HexFormat.of().parseHex(
                 "524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000");
+        pcm[44] = (byte) binding.hashCode();
         MediaArtifact source = upload(runtime, "captions-source.wav", "audio/wav", pcm, Map.of());
         sourceAudio.set(source);
         Map<String, Object> metadata = new LinkedHashMap<>();
@@ -297,6 +323,16 @@ class MediaDevCaptionCorrectionHttpTest {
                 "sha256", source.sha256(), "contentType", source.contentType()));
         metadata.put("rightsDecision", "rights-attestation:att-1");
         metadata.put("cueCount", 2);
+        Map<String, Object> transcriptMetadata = new LinkedHashMap<>(metadata);
+        transcriptMetadata.put("kind", MediaDevSpeechRuntime.KIND_TRANSCRIPT);
+        MediaArtifact transcript = upload(runtime, "transcript.json", "application/json",
+                ("{\"text\":\"fixture transcript " + binding + "\"}").getBytes(StandardCharsets.UTF_8), transcriptMetadata);
+        metadata.put("transcriptArtifactId", transcript.artifactId());
+        if (!binding.equals("missing")) {
+            metadata.put("transcript", Map.of("artifactId", transcript.artifactId(),
+                    "artifactVersionId", transcript.versionId(), "sha256",
+                    binding.equals("wrong-digest") ? "0".repeat(64) : transcript.sha256()));
+        }
         return upload(runtime, "captions.vtt", "text/vtt", vtt.getBytes(StandardCharsets.UTF_8), metadata);
     }
 

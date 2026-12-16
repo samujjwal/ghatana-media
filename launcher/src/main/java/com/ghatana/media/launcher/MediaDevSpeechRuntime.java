@@ -74,7 +74,7 @@ public final class MediaDevSpeechRuntime {
     private static final Set<String> WAV_TYPES = Set.of("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave");
     private static final List<String> LINEAGE_KEYS = List.of("speechSchema", "scope", "kind", "requestId", "engine",
             "source", "language", "locale", "model", "runtime", "rightsDecision", "voice", "speakingRate", "inputTextSha256",
-            "inputTextChars", "audio", "cueCount", "transcriptArtifactId", "cacheSourceAuthorization", "note");
+            "inputTextChars", "audio", "cueCount", "transcriptArtifactId", "transcript", "cacheSourceAuthorization", "note");
 
     /** Which speech operation a rights decision is requested for. */
     public enum Operation { SPEECH_TO_TEXT, TEXT_TO_SPEECH }
@@ -888,6 +888,8 @@ public final class MediaDevSpeechRuntime {
         captionLineage.put("kind", KIND_CAPTIONS);
         captionLineage.put("cueCount", cues.size());
         captionLineage.put("transcriptArtifactId", transcript.artifact().artifactId());
+        captionLineage.put("transcript", Map.of("artifactId", transcript.artifact().artifactId(),
+                "artifactVersionId", transcript.artifact().versionId(), "sha256", transcript.artifact().sha256()));
         captionLineage.put("note", "Derived WebVTT rendering of recognizer segments (times relative to the start of the "
                 + "decoded audio); not reviewed, not a caption authority, and not source-clock bound.");
         SpeechOutput captions = register(context, MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE,

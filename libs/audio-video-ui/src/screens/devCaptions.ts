@@ -56,6 +56,8 @@ export interface DevCaptionVersion {
   readonly sourceArtifactId: string | null;
   /** Exact audio version used for transcription, when the host supplied a complete reference. */
   readonly sourceAudio: RegisteredArtifact | null;
+  /** Exact transcript used to render the original machine caption. */
+  readonly transcript: { readonly artifactId: string; readonly artifactVersionId: string; readonly sha256: string } | null;
   readonly review: DevCaptionReview;
   readonly replayed: boolean;
 }
@@ -136,6 +138,10 @@ export function parseCaptionVersion(body: unknown, correction?: DevCaptionCorrec
   const edit = lineage.edit === undefined ? null : record(lineage.edit, "lineage.edit");
   const num = (value: unknown): number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
   const source = lineage.source === undefined ? null : record(lineage.source, "lineage.source");
+  const transcriptRef = ref(lineage.transcript, "lineage.transcript");
+  const transcriptDigest = transcriptRef ? text(record(lineage.transcript, "lineage.transcript").sha256, "lineage.transcript.sha256") : null;
+  if (transcriptRef && (!transcriptDigest || !SHA256.test(transcriptDigest)
+    || lineage.transcriptArtifactId !== transcriptRef.artifactId)) throw invalid("lineage.transcript binding");
   let sourceAudio: RegisteredArtifact | null = null;
   if (source && (source.artifactVersionId !== undefined || source.sha256 !== undefined || source.contentType !== undefined)) {
     const artifactId = text(source.artifactId, "lineage.source.artifactId");
@@ -157,6 +163,7 @@ export function parseCaptionVersion(body: unknown, correction?: DevCaptionCorrec
     edit: edit ? { textChanged: num(edit.textChanged), timingChanged: num(edit.timingChanged), added: num(edit.added), removed: num(edit.removed) } : null,
     sourceArtifactId: source && typeof source.artifactId === "string" ? source.artifactId : null,
     sourceAudio,
+    transcript: transcriptRef && transcriptDigest ? { ...transcriptRef, sha256: transcriptDigest } : null,
     review: {
       available: reviewAvailable,
       reviewCaseId,

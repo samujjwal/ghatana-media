@@ -59,7 +59,7 @@ export function CaptionCorrectionEditor({ captions, locked = false, initialCapti
 
   const validation = React.useMemo(() => validateDraft(draft), [draft]);
   const changed = base !== null && !sameCues(draftToCues(draft), base.cues);
-  const canSave = base !== null && !disabled && changed && validation.summary.length === 0;
+  const canSave = base !== null && base.transcript !== null && !disabled && changed && validation.summary.length === 0;
 
   const adopt = React.useCallback((view: DevCaptionVersion): void => {
     const rows = draftFrom(view.cues);
@@ -115,8 +115,9 @@ export function CaptionCorrectionEditor({ captions, locked = false, initialCapti
       if (view.kind !== "LOCAL_CAPTION_USER_CORRECTED" || view.parent?.artifactId !== base.captionId
         || view.parent.artifactVersionId !== base.artifactVersionId || view.captionId === base.captionId
         || JSON.stringify(view.sourceAudio) !== JSON.stringify(base.sourceAudio)
+        || JSON.stringify(view.transcript) !== JSON.stringify(base.transcript)
         || view.sourceArtifactId !== base.sourceArtifactId) {
-        throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "The saved version does not retain the edited version's parent and source audio.");
+        throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "The saved version does not retain the edited version's parent, transcript and source audio.");
       }
       if ((response.status === 200) !== view.replayed) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Status and replay flag disagree.");
       unresolvedAttempts.current.delete(fingerprint);
@@ -182,6 +183,8 @@ export function CaptionCorrectionEditor({ captions, locked = false, initialCapti
         <dt>Content version</dt><dd><code id="caption-content-version">{base.artifactVersionId}</code></dd>
         {base.sourceAudio && <><dt>Source audio</dt><dd><code>{base.sourceAudio.artifactId}@{base.sourceAudio.artifactVersionId}</code>
           {" "}SHA-256 <code>{base.sourceAudio.sha256}</code></dd></>}
+        {base.transcript && <><dt>Source transcript</dt><dd><code>{base.transcript.artifactId}@{base.transcript.artifactVersionId}</code>
+          {" "}SHA-256 <code>{base.transcript.sha256}</code></dd></>}
         {base.parent && <><dt>Edited from</dt><dd><code id="caption-parent">{base.parent.artifactId}</code></dd></>}
         {base.machineVersion && <><dt>Machine caption</dt><dd><code id="caption-machine">{base.machineVersion.artifactId}</code></dd></>}
         {base.correctedByPrincipalId && <><dt>Corrected by</dt><dd><code id="caption-corrector">{base.correctedByPrincipalId}</code> (a DEV_ONLY principal, not a verified human)</dd></>}
@@ -192,6 +195,7 @@ export function CaptionCorrectionEditor({ captions, locked = false, initialCapti
             ? `Not accepted for use${base.review.latestDecision && base.review.latestDecision !== "NONE" ? ` (latest decision ${base.review.latestDecision}, ${String(base.review.currentness).toLowerCase()})` : ""}. An assigned reviewer must accept this exact version before it can be used in a render.`
             : "The review lane is not enabled on this host."}</dd>
       </dl>
+      {!base.transcript && <p role="note">This legacy caption has no exact transcript binding and cannot be corrected.</p>}
       <form id="caption-edit-form" onSubmit={(event) => { event.preventDefault(); void save(); }} aria-describedby="caption-keys">
         <p id="caption-keys" className="caption-hint">Keyboard: Tab between fields; Alt+ArrowUp or Alt+ArrowDown moves between cue texts; Ctrl+Enter (Cmd+Enter) saves.</p>
         {validation.summary.length > 0 && <ul id="caption-validation" className="caption-error" aria-label="Problems to fix before saving">
