@@ -1,5 +1,9 @@
 package com.ghatana.media.provider.aws;
 
+import com.ghatana.media.production.timeline.ProjectSceneGraphBinding;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts;
+
 import static com.ghatana.media.runtime.MediaProjectTimelineContracts.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -42,6 +46,65 @@ import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 @ResourceLock("MediaAwsPostgresqlRuntimeState")
 class PostgresqlStoryboardPlanAuthorityTest {
     private static final Actor OWNER = new Actor("tenant-storyboard", "principal-storyboard");
+
+    @Test
+    void bindsOnlyCurrentOwnedTimelineSourcesAndPreservesThePriorRevision() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            ProjectFixture created = fixture.createProject(OWNER, "graph-bind-project");
+            String project = created.project().projectId();
+            var source = new MediaProjectTimelineContracts.SourceVersion("artifact-1", "version-1");
+            var storyZero = new MediaProjectTimelineContracts.RationalTime(0, 1000, 1,
+                    MediaProjectTimelineContracts.Clock.STORY);
+            var duration = new MediaProjectTimelineContracts.RationalTime(1000, 1000, 1,
+                    MediaProjectTimelineContracts.Clock.STORY);
+            var sourceZero = new MediaProjectTimelineContracts.RationalTime(0, 1000, 1,
+                    MediaProjectTimelineContracts.Clock.SOURCE_PRESENTATION);
+            var sourceEnd = new MediaProjectTimelineContracts.RationalTime(1000, 1000, 1,
+                    MediaProjectTimelineContracts.Clock.SOURCE_PRESENTATION);
+            var clip = new MediaProjectTimelineContracts.Clip("clip-1", "scene-1", "track-1", source,
+                    sourceZero, sourceEnd, storyZero, duration);
+            var base = fixture.timelineEngine.edit(OWNER, project, "timeline-storyboard", created.revision().revisionId(),
+                    List.of(new ProjectTimelineEngine.AddScene(new MediaProjectTimelineContracts.Scene("scene-1", 0)),
+                            new ProjectTimelineEngine.AddTrack(new MediaProjectTimelineContracts.Track("track-1", "scene-1",
+                                    MediaProjectTimelineContracts.TrackKind.VIDEO, 0)), new ProjectTimelineEngine.PutClip(clip)),
+                    "graph-bind-timeline");
+            var graph = new ProjectSceneGraphBinding.GraphDraft("graph-1", "v1", new byte[] {1, 2, 3}, List.of(source));
+            var request = new ProjectSceneGraphBinding.Request(project, base.revisionId(), "timeline-storyboard",
+                    "graph-bind-request", List.of(graph));
+
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> fixture.projects.bind(
+                    new Actor("other-tenant", OWNER.principalId()), request, (a, p, s) -> true))
+                    .isInstanceOf(MediaProjectTimelineContracts.ProjectNotFoundException.class);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> fixture.projects.bind(
+                    new Actor(OWNER.tenantId(), "other-principal"), request, (a, p, s) -> true))
+                    .isInstanceOf(MediaProjectTimelineContracts.ProjectAccessDeniedException.class);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> fixture.projects.bind(OWNER, request, (a, p, s) -> false))
+                    .isInstanceOf(SecurityException.class);
+            var missing = new ProjectSceneGraphBinding.Request(project, base.revisionId(), "timeline-storyboard",
+                    "graph-bind-missing", List.of(new ProjectSceneGraphBinding.GraphDraft("graph-2", "v1", new byte[] {4},
+                    List.of(new MediaProjectTimelineContracts.SourceVersion("artifact-2", "version-2")))));
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> fixture.projects.bind(OWNER, missing, (a, p, s) -> true))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThat(fixture.sqlLong("SELECT count(*) FROM media_scene_graph_versions")).isZero();
+            assertThat(fixture.sqlLong("SELECT count(*) FROM media_project_revision_asset_memberships")).isZero();
+
+            var next = fixture.projects.bind(OWNER, request, (a, p, s) -> a.equals(OWNER) && p.equals(project) && s.equals(source));
+            assertThat(next.parentRevisionId()).isEqualTo(base.revisionId());
+            assertThat(next.timelines()).isEqualTo(base.timelines());
+            assertThat(fixture.projects.bind(OWNER, request, (a, p, s) -> false)).isEqualTo(next);
+            assertThat(fixture.sqlLong("SELECT count(*) FROM media_project_revision_asset_memberships WHERE revision_id='"
+                    + base.revisionId() + "'")).isZero();
+            assertThat(fixture.sqlLong("SELECT count(*) FROM media_project_revision_asset_version_refs WHERE revision_id='"
+                    + next.revisionId() + "'")).isEqualTo(1);
+            var resolution = fixture.projects.resolveCandidate(OWNER, new StoryboardSceneGraphResolver.CandidateRequest(
+                    project, next.revisionId(), List.of(new StoryboardSceneGraphResolver.SceneGraphSelector(project, "graph-1", "v1"))));
+            assertThat(resolution.resolution()).isEqualTo(StoryboardSceneGraphResolver.Resolution.RESOLVED_EXACT);
+            var stale = new ProjectSceneGraphBinding.Request(project, base.revisionId(), "timeline-storyboard",
+                    "graph-bind-stale", List.of(graph));
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> fixture.projects.bind(OWNER, stale, (a, p, s) -> true))
+                    .isInstanceOf(MediaProjectTimelineContracts.RevisionConflictException.class);
+        }
+    }
 
     @Test
     void resolvesOnlyTheExactOrderedSceneGraphsAndKeepsRightsReviewAndRenderUnadmitted() throws Exception {

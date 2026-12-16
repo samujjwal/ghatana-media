@@ -58,6 +58,7 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectListResult
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.CanonicalProjectListContext;
 import com.ghatana.media.runtime.internal.MediaWorkspaceSelectionStore;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddScene;
+import com.ghatana.media.production.timeline.ProjectSceneGraphBinding;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddTrack;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.Edit;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.RemoveScene;
@@ -156,6 +157,7 @@ public final class MediaHttpHandler implements HttpHandler {
     private MediaDevSpatialRoutes devSpatial;
     private MediaDevAnimationRoutes devAnimation;
     private MediaDevReferenceSceneRoutes devReferenceScenes;
+    private MediaDevReferenceSceneRuntime devReferenceSceneRuntime;
     private MediaDevRigRoutes devRig;
     private MediaDevSimulationRoutes devSimulation;
     private MediaDevQualityRoutes devQuality;
@@ -778,6 +780,7 @@ public final class MediaHttpHandler implements HttpHandler {
 
     /** Installs the optional DEV_ONLY rights-checked reference-conditioned scene routes (J-10). */
     MediaHttpHandler withDevReferenceScenes(MediaDevReferenceSceneRuntime referenceScenes) {
+        this.devReferenceSceneRuntime = referenceScenes;
         this.devReferenceScenes = referenceScenes == null ? null
                 : new MediaDevReferenceSceneRoutes(referenceScenes, runtime, this::simulationRegistrationContext);
         return this;
@@ -1817,6 +1820,54 @@ public final class MediaHttpHandler implements HttpHandler {
                         "initialRevision", devRevisionView(created.initialRevision()),
                         "createdNow", created.createdNow(),
                         "scope", "DEV_ONLY"));
+                return;
+            }
+            Matcher graphBinding = Pattern.compile("^/dev/v1/projects/([^/]+)/scene-graphs/bindings$").matcher(path);
+            if (graphBinding.matches()) {
+                if (!"POST".equals(method)) { methodNotAllowed(exchange, "POST"); return; }
+                rejectQuery(exchange);
+                if (exchange.getRemoteAddress().getAddress() == null
+                        || !exchange.getRemoteAddress().getAddress().isLoopbackAddress()
+                        || !MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")) {
+                    error(exchange, 403, "ACCESS_DENIED", "Local artifact read authority is required", Map.of());
+                    return;
+                }
+                String projectId = decodePathSegment(graphBinding.group(1));
+                Project project = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                        projectId, MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
+                Map<String, Object> body = mapper.readValue(boundedBody(exchange, runtime.config().maximumBodyBytes()),
+                        new TypeReference<>() { });
+                if (body == null) throw new IllegalArgumentException("SceneGraph binding request is required");
+                requireExactKeys(body, Set.of("expectedHeadRevisionId", "timelineId", "requestId", "graphs"),
+                        "SceneGraph binding request");
+                String head = requiredString(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId");
+                String timelineId = requiredString(body.get("timelineId"), "timelineId");
+                if (devReferenceSceneRuntime == null) throw new IllegalStateException("reference scene authority unavailable");
+                var request = new ProjectSceneGraphBinding.Request(projectId, head, timelineId,
+                        requiredString(body.get("requestId"), "requestId"),
+                        sceneGraphDrafts(body.get("graphs"), tenantId, principalId, project.workspaceId()));
+                Revision base = devProjectTimeline.revision(tenantId, principalId, projectId, head);
+                var result = devProjectTimeline.bindSceneGraphs(tenantId, principalId, request, (actor, id, source) -> {
+                    for (TimelineSnapshot snapshot : base.timelines()) {
+                        List<Clip> matching = snapshot.graph().clips().stream().filter(clip -> clip.source().equals(source)).toList();
+                        if (!matching.isEmpty()) {
+                            requireCurrentTimelineSources(exchange, tenantId, principalId, project, head, base, snapshot,
+                                    matching.stream());
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+                var candidate = devProjectTimeline.resolveStoryboardCandidate(tenantId, principalId,
+                        new com.ghatana.media.production.timeline.StoryboardSceneGraphResolver.CandidateRequest(
+                                projectId, result.revisionId(), request.graphs().stream().map(graph ->
+                                new com.ghatana.media.production.timeline.StoryboardSceneGraphResolver.SceneGraphSelector(
+                                        projectId, graph.sceneGraphId(), graph.semanticVersion())).toList()));
+                if (candidate.resolution() != com.ghatana.media.production.timeline.StoryboardSceneGraphResolver.Resolution.RESOLVED_EXACT) {
+                    error(exchange, 503, "SCENE_GRAPH_READBACK_UNAVAILABLE", "Exact SceneGraph readback is unavailable", Map.of());
+                    return;
+                }
+                json(exchange, 201, Map.of("revision", devRevisionView(result), "sceneGraphs", candidate.sceneGraphs(), "scope", "DEV_ONLY"));
                 return;
             }
             Matcher projectSourceMetadata = Pattern.compile(
@@ -5044,6 +5095,31 @@ public final class MediaHttpHandler implements HttpHandler {
         return view;
     }
 
+
+    private List<ProjectSceneGraphBinding.GraphDraft> sceneGraphDrafts(Object raw, String tenant, String principal,
+                                                                     String workspace) {
+        if (!(raw instanceof List<?> graphs) || graphs.isEmpty() || graphs.size() > 256) {
+            throw new IllegalArgumentException("graphs must contain 1-256 entries");
+        }
+        return graphs.stream().map(value -> {
+            Map<String, Object> graph = stringMap(value, "scene graph");
+            requireExactKeys(graph, Set.of("sceneGraphId", "semanticVersion", "content", "sources"), "scene graph");
+            Map<String, Object> content = stringMap(graph.get("content"), "scene graph content");
+            if (!(graph.get("sources") instanceof List<?> sources) || sources.isEmpty() || sources.size() > 256) {
+                throw new IllegalArgumentException("scene graph sources must contain 1-256 entries");
+            }
+            List<SourceVersion> exact = sources.stream().map(rawSource -> {
+                Map<String, Object> source = stringMap(rawSource, "scene graph source");
+                requireExactKeys(source, Set.of("artifactId", "versionId"), "scene graph source");
+                return new SourceVersion(requiredString(source.get("artifactId"), "artifactId"),
+                        requiredString(source.get("versionId"), "versionId"));
+            }).toList();
+            devReferenceSceneRuntime.validateProjectGraph(tenant, principal, workspace, content, exact);
+            return new ProjectSceneGraphBinding.GraphDraft(requiredString(graph.get("sceneGraphId"), "sceneGraphId"),
+                    requiredString(graph.get("semanticVersion"), "semanticVersion"),
+                    MediaJobRequestFingerprint.canonicalJson(content).getBytes(java.nio.charset.StandardCharsets.UTF_8), exact);
+        }).toList();
+    }
 
     private static List<Edit> toTimelineEdits(Object rawEdits) {
         if (!(rawEdits instanceof List<?> edits) || edits.isEmpty() || edits.size() > 10_000) {

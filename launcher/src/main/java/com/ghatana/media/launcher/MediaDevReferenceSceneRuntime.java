@@ -1,5 +1,7 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+
 import com.ghatana.media.launcher.MediaDevReferenceSceneImaging.Raster;
 import com.ghatana.media.launcher.MediaDevReferenceSceneImaging.Rect;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
@@ -148,6 +150,88 @@ final class MediaDevReferenceSceneRuntime {
                         new RefSceneRefusedException(404, "REFERENCE_SET_NOT_FOUND", "The reference set is unavailable", Map.of()));
         resolveUsed(tenant, principal, spec, set);
         return run;
+    }
+
+    /** Validates the authored graph against the immutable run, video and candidate-bound observation. */
+    void validateProjectGraph(String tenant, String principal, String workspace, Map<String, Object> content,
+                              List<com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion> sources) {
+        if (!"media.dev.reference-scene-graph.v1".equals(content.get("schema"))
+                || !content.keySet().equals(Set.of("schema", "runId", "sceneIndex", "generator", "candidate",
+                        "observation", "source", "sceneArtifact", "placed"))
+                || !(content.get("runId") instanceof String runId)
+                || !(content.get("sceneIndex") instanceof Number index)
+                || !(content.get("candidate") instanceof Map<?, ?> candidateRef)
+                || !(content.get("observation") instanceof Map<?, ?> observationRef)
+                || !(content.get("source") instanceof Map<?, ?> sourceRef)
+                || !(content.get("sceneArtifact") instanceof Map<?, ?> sceneRef)) {
+            throw new IllegalArgumentException("exact reference-scene graph provenance is required");
+        }
+        int sceneIndex = index.intValue();
+        if (sceneIndex < 0 || sceneIndex != index.doubleValue()) throw new IllegalArgumentException("invalid scene index");
+        Set<String> refKeys = Set.of("artifactId", "artifactVersionId");
+        if (!candidateRef.keySet().equals(refKeys) || !observationRef.keySet().equals(refKeys)
+                || !sourceRef.keySet().equals(refKeys) || !sceneRef.keySet().equals(refKeys)) {
+            throw new IllegalArgumentException("graph references must contain only exact artifact identities");
+        }
+        Run run = currentVideoRun(tenant, principal, runId);
+        if (sceneIndex >= run.scenes().size() || !Objects.equals(content.get("generator"), run.document().get("generator"))) {
+            throw new IllegalArgumentException("scene graph does not match the exact authored run");
+        }
+        MediaArtifact video = exactGraphArtifact(tenant, principal, candidateRef);
+        MediaArtifact observation = exactGraphArtifact(tenant, principal, observationRef);
+        MediaArtifact scene = run.scenes().get(sceneIndex);
+        for (MediaArtifact artifact : List.of(run.manifest(), video, observation, scene)) {
+            if (!workspace.equals(runtime.artifactWorkspaceId(tenant, principal, artifact.artifactId(),
+                    artifact.versionId()).orElse(null))) {
+                throw new IllegalArgumentException("graph provenance belongs to another workspace");
+            }
+        }
+        Map<String, Object> sceneDoc = castGraphMap(((List<?>) run.document().get("scenes")).get(sceneIndex));
+        if (!VIDEO_SCHEMA.equals(video.metadata().get("schema")) || !"CANDIDATE_VIDEO".equals(video.metadata().get("kind"))
+                || !referenceArtifactRef(run.manifest()).equals(video.metadata().get("run"))
+                || !run.scenes().stream().map(MediaDevReferenceSceneRuntime::referenceArtifactRef).toList()
+                        .equals(video.metadata().get("scenes"))
+                || !OBSERVATION_SCHEMA.equals(observation.metadata().get("schema"))
+                || !"CONTINUITY_PASSED".equals(observation.metadata().get("outcome"))
+                || !referenceArtifactRef(video).equals(observation.metadata().get("candidate"))
+                || !referenceArtifactRef(run.manifest()).equals(observation.metadata().get("run"))
+                || !Objects.equals(sceneDoc.get("placed"), content.get("placed"))
+                || !matchesGraphRef(sceneRef, scene) || !(run.document().get("references") instanceof List<?> refs)
+                || refs.stream().noneMatch(ref -> ref instanceof Map<?, ?> map && matchesGraphRef(sourceRef, map))) {
+            throw new IllegalArgumentException("candidate or continuity provenance does not match the exact run");
+        }
+        var expected = List.of(graphSource(video), graphSource(scene), graphSource(sourceRef));
+        if (!expected.equals(sources)) throw new IllegalArgumentException("graph asset sources do not match provenance");
+    }
+
+    private MediaArtifact exactGraphArtifact(String tenant, String principal, Map<?, ?> ref) {
+        var source = graphSource(ref);
+        return runtime.artifact(tenant, principal, new MediaArtifactVersionReference(source.artifactId(), source.artifactVersionId()))
+                .orElseThrow(() -> new IllegalArgumentException("exact graph artifact is unavailable"));
+    }
+
+    private static com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion graphSource(MediaArtifact artifact) {
+        return new com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion(artifact.artifactId(), artifact.versionId());
+    }
+
+    private static com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion graphSource(Map<?, ?> ref) {
+        if (!(ref.get("artifactId") instanceof String id) || !(ref.get("artifactVersionId") instanceof String version)) {
+            throw new IllegalArgumentException("exact graph artifact version is required");
+        }
+        return new com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion(id, version);
+    }
+
+    private static boolean matchesGraphRef(Map<?, ?> ref, MediaArtifact artifact) {
+        return graphSource(ref).equals(graphSource(artifact));
+    }
+
+    private static boolean matchesGraphRef(Map<?, ?> first, Map<?, ?> second) {
+        return graphSource(first).equals(graphSource(second));
+    }
+
+    @SuppressWarnings("unchecked") private static Map<String, Object> castGraphMap(Object value) {
+        if (!(value instanceof Map<?, ?>)) throw new IllegalArgumentException("invalid graph scene document");
+        return (Map<String, Object>) value;
     }
 
     private List<byte[]> videoScenes(String tenant, String principal, Run run) {

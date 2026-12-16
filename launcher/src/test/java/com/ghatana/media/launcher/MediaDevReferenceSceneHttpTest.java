@@ -7,6 +7,7 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolv
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -239,6 +240,35 @@ class MediaDevReferenceSceneHttpTest {
                     .containsEntry("artifactVersionId", candidate.get("artifactVersionId"))
                     .containsEntry("sha256", candidate.get("sha256"));
             assertThat(object(document.get("metrics"))).containsEntry("frameCount", 24).containsEntry("passed", true);
+            var run = object(read(runResponse.body()).get("manifest"));
+            var scene = object(((List<?>) run.get("scenes")).getFirst());
+            var observation = object(read(observed.body()).get("artifact"));
+            var sceneRef = object(scene.get("artifact"));
+            var candidateRef = Map.of("artifactId", candidateId, "artifactVersionId", candidate.get("artifactVersionId"));
+            var observationRef = Map.of("artifactId", observation.get("artifactId"),
+                    "artifactVersionId", observation.get("artifactVersionId"));
+            var sourceRef = Map.of("artifactId", source.artifactId(), "artifactVersionId", source.versionId());
+            var exactSources = List.of(new SourceVersion(candidateId, (String) candidate.get("artifactVersionId")),
+                    new SourceVersion((String) sceneRef.get("artifactId"), (String) sceneRef.get("artifactVersionId")),
+                    new SourceVersion(source.artifactId(), source.versionId()));
+            Map<String, Object> graph = new LinkedHashMap<>(Map.of("schema", "media.dev.reference-scene-graph.v1",
+                    "runId", runId, "sceneIndex", 0, "generator", run.get("generator"), "candidate", candidateRef,
+                    "observation", observationRef, "source", sourceRef, "sceneArtifact", Map.of(
+                            "artifactId", sceneRef.get("artifactId"), "artifactVersionId", sceneRef.get("artifactVersionId")),
+                    "placed", scene.get("placed")));
+            String workspace = MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, OWNER);
+            scenes.validateProjectGraph(TENANT, OWNER, workspace, graph, exactSources);
+            var mismatched = new LinkedHashMap<>(graph);
+            mismatched.put("observation", candidateRef);
+            assertThatThrownBy(() -> scenes.validateProjectGraph(TENANT, OWNER, workspace, mismatched, exactSources))
+                    .isInstanceOf(IllegalArgumentException.class);
+            mismatched.put("observation", observationRef);
+            mismatched.put("placed", List.of());
+            assertThatThrownBy(() -> scenes.validateProjectGraph(TENANT, OWNER, workspace, mismatched, exactSources))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> scenes.validateProjectGraph(TENANT, OWNER, workspace, graph,
+                    List.of(exactSources.get(1), exactSources.get(0), exactSources.get(2))))
+                    .isInstanceOf(IllegalArgumentException.class);
             assertThat(send(base, "POST", continuity, request, OWNER, PERMISSIONS).statusCode()).isEqualTo(200);
             revokedIds.add(source.artifactId());
             assertThat(send(base, "POST", path, body, OWNER, PERMISSIONS).statusCode()).isEqualTo(403);

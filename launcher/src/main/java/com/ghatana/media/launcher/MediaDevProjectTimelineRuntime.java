@@ -1,5 +1,7 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.media.production.timeline.ProjectSceneGraphBinding;
+
 import com.ghatana.media.production.timeline.ProjectTimelineEngine;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.Edit;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.CurrentRegisteredCreditAuthority;
@@ -260,6 +262,17 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
     }
 
     boolean editReceiptEnabled() { return editReceiptEnabled; }
+
+    Revision bindSceneGraphs(String tenantId, String principalId, ProjectSceneGraphBinding.Request request,
+                             ProjectSceneGraphBinding.CurrentSourceAuthority rights) {
+        ensureOpen();
+        Actor actor = actor(tenantId, principalId);
+        requireDevWorkspaceOwner(actor, request.projectId());
+        if (!(store instanceof ProjectSceneGraphBinding.Authority authority)) {
+            throw new IllegalStateException("project SceneGraph owner is unavailable");
+        }
+        return authority.bind(actor, request, rights);
+    }
 
     Revision readEditReceipt(String tenantId, String principalId, String projectId, String timelineId,
                              String expectedHeadRevisionId, List<Edit> edits, String requestId) {

@@ -17,6 +17,7 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
 import com.ghatana.media.runtime.ManagedProjectTimelineStore;
 import com.ghatana.media.production.timeline.StoryboardSceneGraphResolver;
 import com.ghatana.media.production.timeline.StoryboardPlanner;
+import com.ghatana.media.production.timeline.ProjectSceneGraphBinding;
 import tools.jackson.core.type.TypeReference;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -37,7 +38,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class PostgresqlProjectTimelineStore
         implements ManagedProjectTimelineStore, StoryboardSceneGraphResolver.Authority,
         StoryboardSceneGraphResolver.CandidateAuthority, StoryboardPlanner.ScenePlanAuthority,
-        StoryboardPlanner.ScenePlanReadAuthority, StoryboardPlanner.ScenePlanReplayReadAuthority {
+        StoryboardPlanner.ScenePlanReadAuthority, StoryboardPlanner.ScenePlanReplayReadAuthority,
+        ProjectSceneGraphBinding.Authority {
     private static final String PROJECT_LIST_OPERATION = "media.operation-slice.list-projects";
     private static final int PROJECT_LIST_PAGE_SIZE = 50;
     private static final int PROJECT_LIST_MAX_SNAPSHOT_ROWS = 5_000;
@@ -49,6 +51,12 @@ public final class PostgresqlProjectTimelineStore
     private final AtomicBoolean closed = new AtomicBoolean();
 
     public PostgresqlProjectTimelineStore() { this(MediaAwsPostgresqlRuntimeState.acquire()); }
+
+    @Override public Revision bind(Actor actor, ProjectSceneGraphBinding.Request request,
+                                   ProjectSceneGraphBinding.CurrentSourceAuthority rights) {
+        ensureOpen();
+        return new PostgresqlProjectSceneGraphBinding(state, this).bind(actor, request, rights);
+    }
 
     PostgresqlProjectTimelineStore(ProjectTimelinePersistenceState state) {
         this.state = Objects.requireNonNull(state, "state");
@@ -629,7 +637,7 @@ public final class PostgresqlProjectTimelineStore
         }
     }
 
-    private Revision replayCommand(Connection connection, Actor actor, String projectId, String canonicalOperationRef,
+    Revision replayCommand(Connection connection, Actor actor, String projectId, String canonicalOperationRef,
                                    String requestId, String requestFingerprint) throws SQLException {
         try (PreparedStatement select = connection.prepareStatement("""
                 SELECT request_fingerprint,project_id,revision_id FROM media_timeline_command_receipts
@@ -687,7 +695,7 @@ public final class PostgresqlProjectTimelineStore
         } catch (SQLException failure) { throw new IllegalStateException("project create replay failed", failure); }
     }
 
-    private Project ownedProject(Connection connection, Actor actor, String projectId) throws SQLException {
+    Project ownedProject(Connection connection, Actor actor, String projectId) throws SQLException {
         Objects.requireNonNull(actor, "actor");
         try (PreparedStatement select = connection.prepareStatement("""
                 SELECT workspace_id,owner_principal_id,title,head_revision_id FROM media_timeline_projects
@@ -703,7 +711,7 @@ public final class PostgresqlProjectTimelineStore
         }
     }
 
-    private Revision readRevision(Connection connection, String tenantId, String projectId, String revisionId)
+    Revision readRevision(Connection connection, String tenantId, String projectId, String revisionId)
             throws SQLException {
         try (PreparedStatement select = connection.prepareStatement("""
                 SELECT parent_revision_id,timeline_snapshots::text FROM media_timeline_revisions
@@ -731,7 +739,7 @@ public final class PostgresqlProjectTimelineStore
         }
     }
 
-    private void insertRevision(Connection connection, Revision revision) throws SQLException {
+    void insertRevision(Connection connection, Revision revision) throws SQLException {
         try (PreparedStatement insert = connection.prepareStatement("""
                 INSERT INTO media_timeline_revisions
                   (tenant_id,project_id,revision_id,parent_revision_id,timeline_snapshots)

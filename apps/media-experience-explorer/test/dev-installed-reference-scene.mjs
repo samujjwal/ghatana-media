@@ -123,6 +123,67 @@ print(minimum)`;
     assert.equal((await call(continuityPath, 'POST', { requestId: key + '-continuity' })).artifact.artifactId, observation.artifact.artifactId);
     return { candidate: video.artifact, observation: observation.artifact };
   }
+  if (process.argv[2] === '--bind-project') {
+    const binding = JSON.parse(readFileSync(env.MEDIA_J10_BINDING_FILE, 'utf8'));
+    assert.equal(binding.bindingRevision, 2);
+    const result = await call(base + '/runs/' + encodeURIComponent(binding.runId));
+    assert.equal(result.manifestArtifact.artifactId, binding.runId);
+    assert.equal(result.manifest.references[0].artifactId, binding.sourceId);
+    assert.equal(result.manifest.references[0].artifactVersionId, binding.sourceVersion);
+    const key = 'j10-' + sha(env.MEDIA_J10_WORKSPACE + ':' + digest);
+    const created = await call('/dev/v1/projects', 'POST', {
+      selectedAuthorizedWorkspaceId: env.MEDIA_J10_WORKSPACE, title: 'J-10 licensed reference', requestId: key,
+    }, [200, 201]);
+    const projectId = created.project.projectId;
+    const projectPath = '/dev/v1/projects/' + encodeURIComponent(projectId);
+    const timelineId = 'reference-timeline';
+    const { revision: timeline } = await call(projectPath + '/timelines', 'POST', {
+      expectedHeadRevisionId: created.initialRevision.revisionId, timelineId, requestId: key + '-timeline',
+    }, 201);
+    const source = (artifactId, artifactVersionId) => ({ artifactId, artifactVersionId });
+    const original = source(binding.sourceId, binding.sourceVersion);
+    const candidate = source(binding.candidate.artifactId, binding.candidate.artifactVersionId);
+    const scenes = result.manifest.scenes;
+    const time = (ticks, clock) => ({ ticks: String(ticks), rateNumerator: '1000', rateDenominator: '1', clock });
+    const edits = [];
+    for (const [i, scene] of scenes.entries()) {
+      const sceneId = 'scene-' + i;
+      edits.push({ type: 'addScene', sceneId, order: i });
+      const assets = [candidate, source(scene.artifact.artifactId, scene.artifact.artifactVersionId), original];
+      for (const [layer, asset] of assets.entries()) {
+        const trackId = 'track-' + i + '-' + layer;
+        edits.push({ type: 'addTrack', trackId, sceneId, trackKind: 'VIDEO', order: layer });
+        const sourceStart = layer === 0 ? i * 1000 : 0;
+        edits.push({ type: 'putClip', clip: { clipId: 'clip-' + i + '-' + layer, sceneId, trackId, source: asset,
+          sourceIn: time(sourceStart, 'SOURCE_PRESENTATION'), sourceOut: time(sourceStart + 1000, 'SOURCE_PRESENTATION'),
+          storyStart: time(i * 1000, 'STORY'), storyDuration: time(1000, 'STORY') } });
+      }
+    }
+    const { revision: edited } = await call(projectPath + '/timelines/' + timelineId + '/edits', 'POST', {
+      expectedHeadRevisionId: timeline.revisionId, requestId: key + '-timeline-edit', edits,
+    }, 201);
+    const graphs = scenes.map((scene, i) => ({ sceneGraphId: 'reference-graph-' + i, semanticVersion: 'v1',
+      content: { schema: 'media.dev.reference-scene-graph.v1', runId: binding.runId, sceneIndex: i,
+        generator: result.manifest.generator, candidate,
+        observation: source(binding.observation.artifactId, binding.observation.artifactVersionId),
+        source: original, sceneArtifact: source(scene.artifact.artifactId, scene.artifact.artifactVersionId),
+        placed: scene.placed },
+      sources: [candidate, source(scene.artifact.artifactId, scene.artifact.artifactVersionId), original]
+        .map(s => ({ artifactId: s.artifactId, versionId: s.artifactVersionId })) }));
+    const request = { expectedHeadRevisionId: edited.revisionId, timelineId, requestId: key + '-graph-bind', graphs };
+    const saved = await call(projectPath + '/scene-graphs/bindings', 'POST', request, 201);
+    assert.equal(saved.revision.parentRevisionId, edited.revisionId);
+    assert.equal(saved.sceneGraphs.length, graphs.length);
+    for (const [i, graph] of saved.sceneGraphs.entries()) {
+      assert.equal(graph.sceneGraphRef.sceneGraphId, graphs[i].sceneGraphId);
+      assert.equal(graph.assetVersionRefs.length, 3);
+    }
+    const replay = await call(projectPath + '/scene-graphs/bindings', 'POST', request, 201);
+    assert.deepEqual(replay, saved);
+    console.log(JSON.stringify({ projectId, revisionId: saved.revision.revisionId, timelineId,
+      sceneGraphs: saved.sceneGraphs.map(g => g.sceneGraphRef), candidate: binding.candidate.artifactId }));
+    return;
+  }
   if (process.argv[2] === '--readback') {
     const binding = JSON.parse(readFileSync(env.MEDIA_J10_BINDING_FILE, 'utf8'));
     assert.equal(binding.bindingRevision, 2);
