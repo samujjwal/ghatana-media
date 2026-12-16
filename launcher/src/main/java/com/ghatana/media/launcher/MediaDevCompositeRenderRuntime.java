@@ -13,6 +13,7 @@ import com.ghatana.media.production.timeline.ProjectTimelineEngine.CurrentRegist
 import com.ghatana.media.production.rendering.RecorderToolchainMeasurement;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts;
 import com.ghatana.media.runtime.MediaTimebase;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.CurrentRightsReadback;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.RenderPurposeBinding;
@@ -174,7 +175,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
     private record Resolved(Clip clip, TrackKind kind, MediaArtifact artifact) { }
 
     private record PreparedRender(Revision revision, TimelineSnapshot timeline, Planned planned,
-                                  List<Resolved> sources, String requestFingerprint) {
+                                  List<Resolved> sources, String requestFingerprint, String sourcePurpose) {
         private PreparedRender {
             sources = List.copyOf(sources);
         }
@@ -794,6 +795,15 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
     }
 
     Result render(MediaDevProjectRenderRuntime.RegistrationContext context, Request request) {
+        return render(context, request, "");
+    }
+
+    /** Storyboard source use is checked for its exact server-owned render purpose at every boundary. */
+    Result renderStoryboard(MediaDevProjectRenderRuntime.RegistrationContext context, Request request) {
+        return render(context, request, MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE);
+    }
+
+    private Result render(MediaDevProjectRenderRuntime.RegistrationContext context, Request request, String purpose) {
         Objects.requireNonNull(request, "request");
         MediaDevDubSupport.requireContext(context, context == null ? "" : context.tenantId(),
                 context == null ? "" : context.principalId(), request.requestId());
@@ -802,14 +812,14 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         io.micrometer.core.instrument.Timer.Sample renderSample = runtime.startWorkflowStage();
         try {
             return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_RENDER, "composite", context.tenantId(),
-                    () -> renderAdmitted(context, request));
+                    () -> renderAdmitted(context, request, purpose));
         } finally {
             runtime.stopWorkflowStage(renderSample,
                     com.ghatana.audiovideo.observability.MediaWorkflowMetrics.Stage.RENDER);
         }
     }
 
-    private Result renderAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context, Request request) {
+    private Result renderAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context, Request request, String purpose) {
         context.authorize(MediaSharedWorkspaceMembership.PROJECT_RENDER_SCOPE);
         context.authorize(MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);
         String tenantId = context.tenantId();
@@ -819,7 +829,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
             throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
                     "composite project workspace differs from its server-resolved context");
         }
-        PreparedRender prepared = prepare(tenantId, principalId, request);
+        PreparedRender prepared = prepare(tenantId, principalId, request, false, purpose);
         return ledger.run(tenantId, principalId, LANE, request.requestId(), prepared.requestFingerprint(),
                 outputs -> replay(context, tenantId, principalId, request.requestId(), prepared, outputs),
                 () -> produce(context, tenantId, principalId, request, prepared),
@@ -1086,7 +1096,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         for (Track track : timeline.graph().tracks()) sourceTracks.put(track.trackId(), track);
         List<Resolved> exactSources = resolve(tenantId, principalId, timeline, sourceTracks);
         requireRecorderCaptionBindings(authenticated, tenantId, principalId, exactSources, ownerRequest, snapshot);
-        PreparedRender prepared = new PreparedRender(revision, timeline, seedPlan, exactSources, "");
+        PreparedRender prepared = new PreparedRender(revision, timeline, seedPlan, exactSources, "", "");
         validateOwnerRendererRequest(ownerRequest, snapshot, prepared);
         List<RenderSourceArtifactVersionRef> exactRefs = exactSourceVersionRefs(
                 tenantId, prepared.sources());
@@ -1774,6 +1784,11 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
 
     private PreparedRender prepare(String tenantId, String principalId, Request request,
                                    boolean canonicalFinalPlayableProfile) {
+        return prepare(tenantId, principalId, request, canonicalFinalPlayableProfile, "");
+    }
+
+    private PreparedRender prepare(String tenantId, String principalId, Request request,
+                                   boolean canonicalFinalPlayableProfile, String purpose) {
         Revision revision = projects.revision(tenantId, principalId, request.projectId(), request.revisionId());
         TimelineSnapshot timeline = revision.timelines().stream()
                 .filter(snapshot -> snapshot.timelineId().equals(request.timelineId())).findFirst()
@@ -1785,7 +1800,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         }
         Planned planned = preparePlan(request, timeline, canonicalFinalPlayableProfile,
                 canonicalFinalPlayableProfile ? MediaCanonicalRecorderRenderPlanResolver.PROFILE_ID : null);
-        return prepareResolved(tenantId, principalId, request, revision, timeline, planned, "");
+        return prepareResolved(tenantId, principalId, request, revision, timeline, planned, purpose);
     }
 
     private Planned preparePlan(Request request, TimelineSnapshot timeline,
@@ -1814,12 +1829,13 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 request.spec().overlays(), request.spec().gains(), request.maxOutputBytes(),
                 request.spec().audioPeakPolicy().name(), request.spec().truePeakCeilingDbtp()));
         if (!request.annotations().isEmpty()) fingerprintParts.add("annotations=" + request.annotations());
+        if (!purpose.isEmpty()) fingerprintParts.add("sourcePurpose=" + purpose);
         for (Resolved source : sources) {
             fingerprintParts.add(source.clip().clipId() + "|" + source.artifact().artifactId() + "|"
                     + source.artifact().versionId() + "|" + source.artifact().sha256());
         }
         String fingerprint = MediaDevRequestLedger.fingerprint(SCHEMA, fingerprintParts.toArray());
-        return new PreparedRender(revision, timeline, planned, sources, fingerprint);
+        return new PreparedRender(revision, timeline, planned, sources, fingerprint, purpose);
     }
 
     private List<String> currentSourceUseEvidence(
@@ -1897,7 +1913,8 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         context.authorize(MediaSharedWorkspaceMembership.PROJECT_RENDER_SCOPE);
         try (VerifiedRenderOutput output = produceVerifiedOutput(tenantId, principalId, request, prepared)) {
             byte[] bytes = Files.readAllBytes(output.file());
-            List<String> currentEvidence = currentSourceUseEvidence(tenantId, principalId, prepared.sources(), true, "");
+            List<String> currentEvidence = currentSourceUseEvidence(
+                    tenantId, principalId, prepared.sources(), true, prepared.sourcePurpose());
             context.authorize(MediaSharedWorkspaceMembership.PROJECT_RENDER_SCOPE);
             return register(context, tenantId, principalId, request, prepared.revision(), prepared.timeline(), prepared.planned(),
                     prepared.sources(), currentEvidence, output.built, output.verification, bytes, output.cueCount);

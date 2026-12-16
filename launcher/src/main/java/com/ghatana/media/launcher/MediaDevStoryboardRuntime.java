@@ -876,7 +876,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                 captions == null ? CaptionMode.NONE : CaptionMode.MUX, Color.NEUTRAL, List.of(), List.of());
         String compositeRequestId = innerRequestId(id, number);
         var compositeContext = MediaDevDubSupport.requestContext(context, compositeRequestId);
-        var result = composite.render(compositeContext, new MediaDevCompositeRenderRuntime.Request(
+        var result = composite.renderStoryboard(compositeContext, new MediaDevCompositeRenderRuntime.Request(
                 compositeRequestId, projectId, revision.revisionId(), TIMELINE, spec,
                 composite.config().maxOutputBytes(), annotations));
         return new Rendered(version, result.artifact(), result.lineage(), result.replayed());

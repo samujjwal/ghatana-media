@@ -374,6 +374,66 @@ class MediaDevStoryboardFaultIT {
     }
 
     @Test
+    void rendersAndReviewsExactStoryboardFromLicensedNonhumanVideoWithoutOwnerStatement() throws Exception {
+        try (StoryboardOidcHost host = StoryboardOidcHost.start(POSTGRES, LOCALSTACK,
+                licensedStoryboardEnvironment())) {
+            Path sourceFile = mediaRepositoryRoot().resolve("examples/media-reference-pack/j16-generated-stock-v2/source.mp4");
+            byte[] sourceBytes = Files.readAllBytes(sourceFile);
+            String sourceDigest = "139e3052ed399f692c16ce539cf42ddd01f5cc44c3c34d81eae8fbcbf914f96e";
+            assertThat(sha256(sourceBytes)).isEqualTo(sourceDigest);
+            String sourceId = host.upload("licensed-title-card.mp4", "video/mp4", sourceBytes);
+            String sourceVersion = version(host, host.principal, sourceId);
+            Map<String, Object> plan = board(List.of(scene("scene-main", "Title card", null,
+                    shot("first", 1000, asset(host, sourceId, sourceVersion, 0)),
+                    shot("second", 1000, asset(host, sourceId, sourceVersion, 1000)))), null);
+            String id = "licensed-storyboard";
+            host.ownerPost(BASE, create(id, plan), 201);
+            HttpResponse<String> denied = host.owner("POST", BASE + "/" + id + "/renders", render("render-denied", 1));
+            assertThat(denied.statusCode()).as(denied.body()).isEqualTo(403);
+            assertThat(storyboardRenderRows(host, id, 1)).isZero();
+
+            JsonNode registration = host.licenseRegistrarPost("/dev/v1/rights/license-registrations", Map.of(
+                    "catalogEntryId", "media-verified-generated-j16-stock-video-project-v2",
+                    "artifactId", sourceId, "artifactVersionId", sourceVersion), 201);
+            assertThat(registration.path("origin").asString()).isEqualTo("VERIFIED_LICENSE");
+            assertThat(registration.path("contentSha256").asString()).isEqualTo(sourceDigest);
+            assertThat(registration.path("licenseProvenance").path("licenseId").asString()).isEqualTo("CC0-1.0");
+            assertThat(host.ownerGet(BASE + "/" + id + "/readiness", 200).path("renderable").asBoolean()).isTrue();
+
+            JsonNode rendered = host.ownerPost(BASE + "/" + id + "/renders", render("render-licensed", 1), 201);
+            String renderId = rendered.path("renderId").asString();
+            byte[] bytes = host.artifactBytes(renderId);
+            assertThat(sha256(bytes)).isEqualTo(rendered.path("artifact").path("sha256").asString());
+            Path output = host.work.resolve("licensed-storyboard.mp4");
+            Files.write(output, bytes);
+            assertThat(probe(output).path("streams").get(0).path("nb_read_frames").asString()).isEqualTo("50");
+            assertThat(rendered.path("lineage").path("sources")).hasSize(2);
+            for (JsonNode source : rendered.path("lineage").path("sources")) {
+                assertThat(source.path("artifactId").asString()).isEqualTo(sourceId);
+                assertThat(source.path("artifactVersionId").asString()).isEqualTo(sourceVersion);
+            }
+            JsonNode handoff = host.ownerPost(BASE + "/" + id + "/versions/1/review", Map.of(), 201);
+            String caseId = handoff.path("review").path("reviewCaseId").asString();
+            assertThat(handoff.path("renderId").asString()).isEqualTo(renderId);
+            long revision = MediaDevStoryboardSupport.caseRevision(host.storage, caseId, true);
+            host.ownerPost("/dev/v1/reviews/" + caseId + "/assignments",
+                    assignment("assign-licensed", revision, host.other), 201);
+            long assignedRevision = MediaDevStoryboardSupport.caseRevision(host.storage, caseId, false);
+            HttpResponse<String> decision = host.other("POST", "/dev/v1/reviews/" + caseId + "/decisions",
+                    decision("review-licensed", assignedRevision, "ACCEPT", "QUALITY"));
+            assertThat(decision.statusCode()).as(decision.body()).isEqualTo(201);
+            assertThat(JSON.readTree(decision.body()).path("establishesApproval").asBoolean()).isFalse();
+            host.restart();
+            JsonNode readback = host.ownerGet(BASE + "/" + id + "/versions/1/review", 200);
+            assertThat(readback.path("renderId").asString()).isEqualTo(renderId);
+            assertThat(readback.path("review").path("reviewCaseId").asString()).isEqualTo(caseId);
+            assertThat(readback.path("review").path("acceptedByAssignedReviewer").asBoolean()).isTrue();
+            assertThat(host.artifactBytes(renderId)).isEqualTo(bytes);
+            host.markPassed();
+        }
+    }
+
+    @Test
     void persistedScenePlanRendersFromPostgresAfterLauncherRestart() throws Exception {
         try (StoryboardOidcHost host = StoryboardOidcHost.start(POSTGRES, LOCALSTACK,
                 licensedStoryboardEnvironment())) {
