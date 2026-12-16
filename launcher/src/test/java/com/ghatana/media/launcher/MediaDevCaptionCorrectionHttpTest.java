@@ -152,9 +152,59 @@ class MediaDevCaptionCorrectionHttpTest {
             assertThat(object(secondLineage.get("machineVersion"))).containsEntry("artifactId", machine.artifactId());
             assertThat(object(object(secondLineage.get("edit")))).containsEntry("timingChanged", 1)
                     .containsEntry("textChanged", 0);
+            String secondId = (String) read(second.body()).get("captionId");
+            HttpResponse<String> secondRead = send(base, "GET", "/dev/v1/captions/" + secondId, null, OWNER, PERMISSIONS);
+            assertThat(secondRead.statusCode()).as(secondRead.body()).isEqualTo(200);
+            assertThat(object(object(read(secondRead.body()).get("lineage")).get("parent")))
+                    .containsEntry("artifactId", correctedId).containsEntry("artifactVersionId", corrected.versionId())
+                    .containsEntry("sha256", corrected.sha256());
         } finally {
             server.stop(0);
             runtime.close();
+        }
+    }
+
+    @Test
+    void correctedReadbackAfterRestartRequiresExactParentAndCurrentRights() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-caption-reopen-");
+        MediaRuntime first = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
+        HttpServer initial = server(first);
+        String correctedId;
+        String brokenId;
+        try {
+            MediaArtifact machine = machineCaption(first, MACHINE_VTT);
+            HttpResponse<String> result = correct(base(initial), OWNER, "restart-correction", machine.artifactId(),
+                    machine.versionId(), cues(0, 2000, "Corrected first", 2000, 4500, "Corrected second"));
+            assertThat(result.statusCode()).as(result.body()).isEqualTo(201);
+            correctedId = (String) read(result.body()).get("captionId");
+            MediaArtifact corrected = first.artifact(TENANT, OWNER, correctedId).orElseThrow();
+            Map<String, Object> broken = new LinkedHashMap<>(corrected.metadata());
+            Map<String, Object> parent = new LinkedHashMap<>(object(broken.get("parent")));
+            parent.put("sha256", "0".repeat(64));
+            broken.put("parent", parent);
+            brokenId = upload(first, "broken.vtt", "text/vtt",
+                    MACHINE_VTT.replace("And so my fellow Americans", "Broken parent fixture")
+                            .getBytes(StandardCharsets.UTF_8), broken).artifactId();
+        } finally {
+            initial.stop(0);
+            first.close();
+        }
+        MediaRuntime reopened = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
+        HttpServer server = server(reopened);
+        try {
+            HttpResponse<String> valid = send(base(server), "GET", "/dev/v1/captions/" + correctedId, null, OWNER, PERMISSIONS);
+            assertThat(valid.statusCode()).as(valid.body()).isEqualTo(200);
+            assertThat(object(read(valid.body()).get("lineage"))).containsKey("parent");
+            assertCode(send(base(server), "GET", "/dev/v1/captions/" + brokenId, null, OWNER, PERMISSIONS),
+                    422, "CAPTION_PARENT_MISMATCH");
+            verdict.set(Verdict.REVOKED);
+            assertCode(send(base(server), "GET", "/dev/v1/captions/" + correctedId, null, OWNER, PERMISSIONS),
+                    403, "RIGHTS_DECISION_REVOKED");
+        } finally {
+            server.stop(0);
+            reopened.close();
         }
     }
 

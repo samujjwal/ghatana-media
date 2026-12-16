@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
@@ -138,6 +139,16 @@ public final class MediaDevCaptionRuntime {
                 .filter(MediaDevCaptionRuntime::isCaptionVersion);
         if (found.isEmpty()) return Optional.empty();
         MediaArtifact artifact = found.get();
+        if (KIND_CORRECTED.equals(artifact.metadata().get("kind"))) {
+            Map<String, Object> lineage = lineageOf(artifact);
+            Map<String, Object> source = map(lineage.get("source"));
+            if (source == null) throw invalidParent();
+            requireExactTranscript(tenantId, principalId, lineage, source);
+            requireExactParent(tenantId, principalId, lineage, source);
+            // Disclosure and ledger replay must both honor current source rights, including
+            // after restart. A persisted correction is not a current rights decision.
+            requireRights(tenantId, source);
+        }
         List<MediaDevWebVtt.Cue> cues = parse(readExact(tenantId, principalId, artifact));
         return Optional.of(new CaptionVersion(artifact, lineageOf(artifact), cues, true));
     }
@@ -385,7 +396,8 @@ public final class MediaDevCaptionRuntime {
             throw new CaptionRefusedException(422, "CAPTION_TRANSCRIPT_NOT_BOUND",
                     "the caption has no complete exact transcript reference");
         }
-        MediaArtifact transcript = runtime.artifact(tenantId, principalId, id).orElse(null);
+        MediaArtifact transcript = runtime.artifact(tenantId, principalId,
+                new MediaArtifactVersionReference(id, version)).orElse(null);
         if (transcript == null || !version.equals(transcript.versionId()) || !digest.equals(transcript.sha256())
                 || !"application/json".equals(transcript.contentType())
                 || !MediaDevSpeechRuntime.SCHEMA.equals(transcript.metadata().get("speechSchema"))
@@ -398,6 +410,36 @@ public final class MediaDevCaptionRuntime {
                     "the caption's exact transcript is unavailable or does not match its source");
         }
         return Map.of("artifactId", id, "artifactVersionId", version, "sha256", digest);
+    }
+
+    /** Verify the immediate immutable parent and its shared source/transcript bindings on readback. */
+    private void requireExactParent(String tenantId, String principalId, Map<String, Object> lineage,
+                                    Map<String, Object> source) {
+        Map<String, Object> ref = map(lineage.get("parent"));
+        if (ref == null || !(ref.get("artifactId") instanceof String id) || id.isBlank()
+                || !(ref.get("artifactVersionId") instanceof String version) || version.isBlank()
+                || !(ref.get("sha256") instanceof String digest) || !digest.matches("[0-9a-f]{64}")) {
+            throw invalidParent();
+        }
+        MediaArtifact parent = runtime.artifact(tenantId, principalId,
+                new MediaArtifactVersionReference(id, version)).orElseThrow(MediaDevCaptionRuntime::invalidParent);
+        Map<String, Object> parentLineage = lineageOf(parent);
+        Object parentKind = parentLineage.get("kind");
+        Map<String, Object> machine = map(lineage.get("machineVersion"));
+        Map<String, Object> expectedMachine = KIND_CORRECTED.equals(parentKind)
+                ? map(parentLineage.get("machineVersion"))
+                : Map.of("artifactId", id, "artifactVersionId", version, "sha256", digest);
+        if (!isCaptionVersion(parent) || !digest.equals(parent.sha256()) || !Objects.equals(ref.get("kind"), parentKind)
+                || !source.equals(parentLineage.get("source"))
+                || !Objects.equals(lineage.get("transcript"), parentLineage.get("transcript"))
+                || machine == null || !machine.equals(expectedMachine)) {
+            throw invalidParent();
+        }
+    }
+
+    private static CaptionRefusedException invalidParent() {
+        return new CaptionRefusedException(422, "CAPTION_PARENT_MISMATCH",
+                "the caption's exact parent or source lineage is unavailable or inconsistent");
     }
 
     private static CaptionRefusedException denied(String code) {
