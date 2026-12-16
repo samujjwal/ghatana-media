@@ -11,6 +11,16 @@ Image attribution
 
 Images use [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/). CVDF resized and re-encoded the distributed images. The pack makes no further image changes. Bounding-box annotations are from Google LLC's [Open Images](https://storage.googleapis.com/openimages/web/factsfigures_v7.html), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The selected rows are transcribed into normalized boxes in the manifest.
 
+`license-admission.json` binds three images to their individual Flickr license and creator metadata, distributed bytes, annotation rows and explicit human-verified Person-negative labels. The fourth image has no explicit Person-negative label and is excluded from the catalog. The three catalog entries permit local `vision.analyze` processing only. These entries do not qualify the model or establish absence of every possible human depiction.
+
+Verify the frozen evidence offline or refresh it from the pinned upstream metadata and individual publisher pages.
+
+```sh
+python3 scripts/qualification/open_images_license.py
+python3 scripts/qualification/open_images_license.py --refresh-upstream
+python3 -m unittest discover -s scripts/qualification -p test_open_images_license.py
+```
+
 Run the pinned local CPU model with the existing vision runtime.
 
 ```sh

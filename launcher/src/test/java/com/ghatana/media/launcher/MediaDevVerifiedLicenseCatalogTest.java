@@ -44,6 +44,25 @@ class MediaDevVerifiedLicenseCatalogTest {
     }
 
     @Test
+    void openImagesEntriesAreBoundToExactImagesAndOnlyVisionAnalysis() throws Exception {
+        Path repository = mediaRepositoryRoot();
+        var catalog = MediaDevVerifiedLicenseCatalog.load(Map.of(MediaDevVerifiedLicenseCatalog.FILE_ENV,
+                repository.resolve("config/development/verified-source-license-catalog.json").toString()));
+        Path pack = repository.resolve("examples/media-reference-pack/open-images-vision-pilot-v1");
+        for (String imageId : List.of("00a36f96e31731c4", "02d3d8579d152a67", "06070528d72660ea")) {
+            var entry = catalog.entry("open-images-vision-" + imageId);
+            assertThat(entry.preparedArtifactSha256()).isEqualTo(sha256(Files.readAllBytes(pack.resolve(imageId + ".jpg"))));
+            assertThat(entry.licenseId()).isEqualTo("CC-BY-2.0");
+            assertThat(entry.licenseVersion()).isEqualTo("2.0");
+            assertThat(entry.requiresHumanConsent()).isFalse();
+            assertThat(entry.allowedProcessingPurposes()).containsExactly(
+                    MediaSourceAuthorizationContracts.VISION_ANALYSIS_PURPOSE);
+            assertThat(entry.requiredAttribution()).contains("CC BY 2.0", "CC BY 4.0", entry.sourceOwner());
+        }
+        assertThat(catalog.entry("open-images-vision-097d056ffa82fced")).isNull();
+    }
+
+    @Test
     void verifiesMountedEvidenceBytesAndRejectsDigestMismatchOrMissingEvidence() throws Exception {
         Path evidenceRoot = tempDir.resolve("evidence-root");
         Path evidenceFile = evidenceRoot.resolve("licenses/publisher-license.txt");
@@ -212,6 +231,8 @@ class MediaDevVerifiedLicenseCatalogTest {
                 .replace("\"licenseVersion\":\"1.0\"", "\"licenseVersion\":\"3.0\"");
 
         assertInvalid(byWithoutAttribution);
+        assertInvalid(byWithoutAttribution.replace("\"CC-BY-3.0\"", "\"CC-BY-2.0\"")
+                .replace("\"licenseVersion\":\"3.0\"", "\"licenseVersion\":\"2.0\""));
     }
 
     @Test

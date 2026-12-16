@@ -11,6 +11,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MediaSourceRightsAdministrationTest {
     @Test
+    void visionLicenseMapsOnlyTheAnalysisOperationAndPurpose() {
+        var pairs = MediaSourceRightsAdministration.licensedSourceUsePairs(Set.of(
+                MediaSourceAuthorizationContracts.VISION_ANALYSIS_PURPOSE, "vision.ask"));
+        assertThat(pairs).containsExactly(new MediaSourceRightsAdministration.OperationPurposePair(
+                MediaRuntimeContracts.JobType.VISION.name(), MediaSourceAuthorizationContracts.VISION_ANALYSIS_PURPOSE));
+        assertThat(MediaSourceRightsAdministration.licensedRetentions(pairs))
+                .containsExactly(ProviderDataRetention.NONE);
+        assertThat(MediaSourceRightsAdministration.licensedSourceUsePairs(Set.of("vision.ask"))).isEmpty();
+    }
+
+    @Test
     void transcriptionLicenseMapsOnlyTheSpeechOperationWithNoRetention() {
         var pairs = MediaSourceRightsAdministration.licensedSourceUsePairs(Set.of(
                 MediaSourceAuthorizationContracts.TRANSCRIPTION_PURPOSE, "unknown"));

@@ -56,6 +56,7 @@ final class MediaDevVerifiedLicenseCatalog {
     private static final Map<String, LicensePolicy> SUPPORTED_LICENSES = Map.of(
             "CC0-1.0", new LicensePolicy(Set.of("1.0"), false),
             "PDM-1.0", new LicensePolicy(Set.of("1.0"), false),
+            "CC-BY-2.0", new LicensePolicy(Set.of("2.0"), true),
             "CC-BY-3.0", new LicensePolicy(Set.of("3.0", "3.0 Unported"), true),
             "CC-BY-4.0", new LicensePolicy(Set.of("4.0", "4.0 International"), true));
     private static final ObjectMapper MAPPER = JsonMapper.builder(JsonFactory.builder()

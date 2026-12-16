@@ -86,6 +86,7 @@ public final class MediaSourceAuthorizationContracts {
     public static final String GROUNDED_ANSWER_OPERATION = MediaRuntimeContracts.JobType.VISION.name();
     public static final String GROUNDED_ANSWER_PURPOSE = "grounded-answer";
     public static final String TRANSCRIPTION_PURPOSE = "transcription";
+    public static final String VISION_ANALYSIS_PURPOSE = "vision.analyze";
 
     public enum Status { ALLOWED, DENIED, REVOKED, STALE, UNAVAILABLE }
 

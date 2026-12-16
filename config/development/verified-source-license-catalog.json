@@ -955,62 +955,62 @@
       "preparationManifestRef": "repo:examples/media-reference-pack/j03-generated-stock-v1/manifest.json",
       "preparationManifestSha256": "8a4835f98b790ac7f4d2407cebb132c0ca70dd4e80a8d4dfb4755da71c02d8d1"
     },
-      {
-        "allowedProcessingPurposes": [
-          "transcription",
-          "media.dev.translation.translate.v1",
-          "media.dev.translation.revise.v1",
-          "media.dev.dub.create.v1",
-          "media.dev.dub.mux.v1"
-        ],
-        "catalogVersion": "1.0",
-        "expiresAt": "2099-12-31T23:59:59Z",
-        "id": "media-verified-generated-j16-stock-speech-v1",
-        "requiresHumanConsent": false,
-        "licenseId": "CC0-1.0",
-        "licenseVersion": "1.0",
-        "preparedArtifactSha256": "1ce6942625a39df70e2663907111cc661a542127fa86a67abfd55a888e7d5fbe",
-        "publisher": "Ghatana Media",
-        "requiredAttribution": "Silence-padded derivative of synthetic Kokoro-82M stock voice af_heart (Apache-2.0); no human performance or voice cloning is claimed.",
-        "scope": "PROCESSING",
-        "sourceOwner": "Ghatana Media development generator",
-        "sourceUrl": "https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j16-generated-stock-v1/manifest.json",
-        "upstreamAssetSha256": "aea012f53ab165d87e08096474a906fd623b861ee167ec7a1fb2ecd96b401c2f",
-        "upstreamFileSha256s": [
-          "1ce6942625a39df70e2663907111cc661a542127fa86a67abfd55a888e7d5fbe",
-          "cd905ed7fc2bc476a85ea5411f822014ded4bb341fe9b7a4668d0eaaa109132b"
-        ],
-        "verificationEvidenceRef": "repo:examples/media-reference-pack/j18-generated-creative-v1/LICENSE.txt",
-        "verificationEvidenceSha256": "0643dec2ca523ec17043cdde584aebec4a90d3b842959dfb61a4e2b9adb26510",
-        "preparationManifestRef": "repo:examples/media-reference-pack/j16-generated-stock-v1/manifest.json",
-        "preparationManifestSha256": "aea012f53ab165d87e08096474a906fd623b861ee167ec7a1fb2ecd96b401c2f"
-      },
-      {
-        "allowedProcessingPurposes": [
-          "media.dev.dub.mux.v1"
-        ],
-        "catalogVersion": "1.0",
-        "expiresAt": "2099-12-31T23:59:59Z",
-        "id": "media-verified-generated-j16-stock-video-v1",
-        "requiresHumanConsent": false,
-        "licenseId": "CC0-1.0",
-        "licenseVersion": "1.0",
-        "preparedArtifactSha256": "4908a1ba6a1546c065f34952ccff21151fd06ad64799014f8e13c22505a891f1",
-        "publisher": "Ghatana Media",
-        "requiredAttribution": "Programmatically authored title card with synthetic Kokoro-82M stock voice af_heart (Apache-2.0); no human performance or voice cloning is claimed.",
-        "scope": "PROCESSING",
-        "sourceOwner": "Ghatana Media development generator",
-        "sourceUrl": "https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j16-generated-stock-v1/manifest.json",
-        "upstreamAssetSha256": "aea012f53ab165d87e08096474a906fd623b861ee167ec7a1fb2ecd96b401c2f",
-        "upstreamFileSha256s": [
-          "4908a1ba6a1546c065f34952ccff21151fd06ad64799014f8e13c22505a891f1",
-          "cd905ed7fc2bc476a85ea5411f822014ded4bb341fe9b7a4668d0eaaa109132b"
-        ],
-        "verificationEvidenceRef": "repo:examples/media-reference-pack/j18-generated-creative-v1/LICENSE.txt",
-        "verificationEvidenceSha256": "0643dec2ca523ec17043cdde584aebec4a90d3b842959dfb61a4e2b9adb26510",
-        "preparationManifestRef": "repo:examples/media-reference-pack/j16-generated-stock-v1/manifest.json",
-        "preparationManifestSha256": "aea012f53ab165d87e08096474a906fd623b861ee167ec7a1fb2ecd96b401c2f"
-      },
+    {
+      "allowedProcessingPurposes": [
+        "transcription",
+        "media.dev.translation.translate.v1",
+        "media.dev.translation.revise.v1",
+        "media.dev.dub.create.v1",
+        "media.dev.dub.mux.v1"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "media-verified-generated-j16-stock-speech-v1",
+      "requiresHumanConsent": false,
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "1ce6942625a39df70e2663907111cc661a542127fa86a67abfd55a888e7d5fbe",
+      "publisher": "Ghatana Media",
+      "requiredAttribution": "Silence-padded derivative of synthetic Kokoro-82M stock voice af_heart (Apache-2.0); no human performance or voice cloning is claimed.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Ghatana Media development generator",
+      "sourceUrl": "https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j16-generated-stock-v1/manifest.json",
+      "upstreamAssetSha256": "aea012f53ab165d87e08096474a906fd623b861ee167ec7a1fb2ecd96b401c2f",
+      "upstreamFileSha256s": [
+        "1ce6942625a39df70e2663907111cc661a542127fa86a67abfd55a888e7d5fbe",
+        "cd905ed7fc2bc476a85ea5411f822014ded4bb341fe9b7a4668d0eaaa109132b"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j18-generated-creative-v1/LICENSE.txt",
+      "verificationEvidenceSha256": "0643dec2ca523ec17043cdde584aebec4a90d3b842959dfb61a4e2b9adb26510",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j16-generated-stock-v1/manifest.json",
+      "preparationManifestSha256": "aea012f53ab165d87e08096474a906fd623b861ee167ec7a1fb2ecd96b401c2f"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "media.dev.dub.mux.v1"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "media-verified-generated-j16-stock-video-v1",
+      "requiresHumanConsent": false,
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "4908a1ba6a1546c065f34952ccff21151fd06ad64799014f8e13c22505a891f1",
+      "publisher": "Ghatana Media",
+      "requiredAttribution": "Programmatically authored title card with synthetic Kokoro-82M stock voice af_heart (Apache-2.0); no human performance or voice cloning is claimed.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Ghatana Media development generator",
+      "sourceUrl": "https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j16-generated-stock-v1/manifest.json",
+      "upstreamAssetSha256": "aea012f53ab165d87e08096474a906fd623b861ee167ec7a1fb2ecd96b401c2f",
+      "upstreamFileSha256s": [
+        "4908a1ba6a1546c065f34952ccff21151fd06ad64799014f8e13c22505a891f1",
+        "cd905ed7fc2bc476a85ea5411f822014ded4bb341fe9b7a4668d0eaaa109132b"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j18-generated-creative-v1/LICENSE.txt",
+      "verificationEvidenceSha256": "0643dec2ca523ec17043cdde584aebec4a90d3b842959dfb61a4e2b9adb26510",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j16-generated-stock-v1/manifest.json",
+      "preparationManifestSha256": "aea012f53ab165d87e08096474a906fd623b861ee167ec7a1fb2ecd96b401c2f"
+    },
     {
       "allowedProcessingPurposes": [
         "media.dev.dub.mux.v1"
@@ -1096,6 +1096,81 @@
       "verificationEvidenceSha256": "0643dec2ca523ec17043cdde584aebec4a90d3b842959dfb61a4e2b9adb26510",
       "preparationManifestRef": "repo:examples/media-reference-pack/j16-generated-stock-v2/manifest.json",
       "preparationManifestSha256": "e11991b7be43ee22dc69730d68a494daa5da88f26e15fc8e35760dfaf2089071"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "vision.analyze"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "open-images-vision-00a36f96e31731c4",
+      "requiresHumanConsent": false,
+      "licenseId": "CC-BY-2.0",
+      "licenseVersion": "2.0",
+      "preparedArtifactSha256": "c87a0134a53af87739cc60bcf6cec966e7fc475f3d3ae9032095299dbe8a8124",
+      "publisher": "Flickr / Open Images CVDF distribution",
+      "requiredAttribution": "Untitled by Johan Larsson, https://www.flickr.com/photos/johanl/8289365270; CC BY 2.0 https://creativecommons.org/licenses/by/2.0/; Open Images CVDF validation JPEG resized and re-encoded by the distributor. No further image changes. Annotations: Google LLC, Open Images V7, CC BY 4.0 https://creativecommons.org/licenses/by/4.0/.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Johan Larsson",
+      "sourceUrl": "https://www.flickr.com/photos/johanl/8289365270",
+      "upstreamAssetSha256": "c87a0134a53af87739cc60bcf6cec966e7fc475f3d3ae9032095299dbe8a8124",
+      "upstreamFileSha256s": [
+        "c87a0134a53af87739cc60bcf6cec966e7fc475f3d3ae9032095299dbe8a8124"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/open-images-vision-pilot-v1/license-admission.json",
+      "verificationEvidenceSha256": "86971076f4bbd58f9c06d19090b0862f502b000c3245f52ad7ce659dc7b5a68a",
+      "preparationManifestRef": "repo:examples/media-reference-pack/open-images-vision-pilot-v1/manifest.json",
+      "preparationManifestSha256": "a12923ad74d81b4ee12624b68f351b6cd80bf561e08a97cb852f42b1a7449791"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "vision.analyze"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "open-images-vision-02d3d8579d152a67",
+      "requiresHumanConsent": false,
+      "licenseId": "CC-BY-2.0",
+      "licenseVersion": "2.0",
+      "preparedArtifactSha256": "a505f22c298a41dc21a0a69c4ec44850aba21eea9cdfa1c47f125b779cbd2a66",
+      "publisher": "Flickr / Open Images CVDF distribution",
+      "requiredAttribution": "Charles and Ray Eames Exhitbit by Tracy Hunter, https://www.flickr.com/photos/tracyhunter/21478594763; CC BY 2.0 https://creativecommons.org/licenses/by/2.0/; Open Images CVDF validation JPEG resized and re-encoded by the distributor. No further image changes. Annotations: Google LLC, Open Images V7, CC BY 4.0 https://creativecommons.org/licenses/by/4.0/.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Tracy Hunter",
+      "sourceUrl": "https://www.flickr.com/photos/tracyhunter/21478594763",
+      "upstreamAssetSha256": "a505f22c298a41dc21a0a69c4ec44850aba21eea9cdfa1c47f125b779cbd2a66",
+      "upstreamFileSha256s": [
+        "a505f22c298a41dc21a0a69c4ec44850aba21eea9cdfa1c47f125b779cbd2a66"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/open-images-vision-pilot-v1/license-admission.json",
+      "verificationEvidenceSha256": "86971076f4bbd58f9c06d19090b0862f502b000c3245f52ad7ce659dc7b5a68a",
+      "preparationManifestRef": "repo:examples/media-reference-pack/open-images-vision-pilot-v1/manifest.json",
+      "preparationManifestSha256": "a12923ad74d81b4ee12624b68f351b6cd80bf561e08a97cb852f42b1a7449791"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "vision.analyze"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "open-images-vision-06070528d72660ea",
+      "requiresHumanConsent": false,
+      "licenseId": "CC-BY-2.0",
+      "licenseVersion": "2.0",
+      "preparedArtifactSha256": "b2cda07b459dd7d172d27d5dc2adb800c3583246ebb0e710c2d239f1b1789488",
+      "publisher": "Flickr / Open Images CVDF distribution",
+      "requiredAttribution": "new summertime ride by mazaletel, https://www.flickr.com/photos/meg-z/5708252159; CC BY 2.0 https://creativecommons.org/licenses/by/2.0/; Open Images CVDF validation JPEG resized and re-encoded by the distributor. No further image changes. Annotations: Google LLC, Open Images V7, CC BY 4.0 https://creativecommons.org/licenses/by/4.0/.",
+      "scope": "PROCESSING",
+      "sourceOwner": "mazaletel",
+      "sourceUrl": "https://www.flickr.com/photos/meg-z/5708252159",
+      "upstreamAssetSha256": "b2cda07b459dd7d172d27d5dc2adb800c3583246ebb0e710c2d239f1b1789488",
+      "upstreamFileSha256s": [
+        "b2cda07b459dd7d172d27d5dc2adb800c3583246ebb0e710c2d239f1b1789488"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/open-images-vision-pilot-v1/license-admission.json",
+      "verificationEvidenceSha256": "86971076f4bbd58f9c06d19090b0862f502b000c3245f52ad7ce659dc7b5a68a",
+      "preparationManifestRef": "repo:examples/media-reference-pack/open-images-vision-pilot-v1/manifest.json",
+      "preparationManifestSha256": "a12923ad74d81b4ee12624b68f351b6cd80bf561e08a97cb852f42b1a7449791"
     }
   ],
   "schemaVersion": 2

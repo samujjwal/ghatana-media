@@ -8,6 +8,7 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import tools.jackson.databind.ObjectMapper;
@@ -205,7 +206,7 @@ public final class MediaDevVisionRuntime {
 
     private volatile MediaDevVisionTrackingRuntime tracking;
     private volatile MediaDevRequestLedger ledger;
-    static final String LANE_ANALYZE = "vision.analyze";
+    static final String LANE_ANALYZE = MediaSourceAuthorizationContracts.VISION_ANALYSIS_PURPOSE;
     static final String LANE_ASK = "vision.ask";
 
     /**
@@ -307,7 +308,8 @@ public final class MediaDevVisionRuntime {
         Resolution resolution;
         try {
             resolution = rights.resolve(new ResolutionRequest(tenantId, source.artifactId(), source.versionId(),
-                    source.sha256(), Scope.PROCESSING));
+                    source.sha256(), Scope.PROCESSING, KIND_ANALYSIS.equals(kind)
+                            ? MediaSourceAuthorizationContracts.VISION_ANALYSIS_PURPOSE : ""));
         } catch (RuntimeException failure) {
             resolution = Resolution.unavailable(rights.resolverId());
         }

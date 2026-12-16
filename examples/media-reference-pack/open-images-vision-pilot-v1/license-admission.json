@@ -1,0 +1,90 @@
+{
+  "schemaVersion": "ghatana.media.open-images-license-admission.v1",
+  "manifestSha256": "a12923ad74d81b4ee12624b68f351b6cd80bf561e08a97cb852f42b1a7449791",
+  "annotationSource": {
+    "boxesUrl": "https://storage.googleapis.com/openimages/v5/validation-annotations-bbox.csv",
+    "boxesSha256": "d8bbd59410af14835d7733165a7bb8a3f0213981b22dd5077b0b9f7878991ff2",
+    "classNamesUrl": "https://storage.googleapis.com/openimages/v7/oidv7-class-descriptions-boxable.csv",
+    "classNamesSha256": "1839e0e7e84130ae281f7f67413768601b031581c0c42e7fc17527b8e2a99aa9",
+    "imageMetadataUrl": "https://storage.googleapis.com/openimages/2018_04/validation/validation-images-with-rotation.csv",
+    "imageMetadataSha256": "ed93a0e121fe345effdfc7359b848dbc64a1ff6778c8c73563157cb500b33a17",
+    "license": "CC-BY-4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+    "attribution": "Google LLC, Open Images Dataset V7; validation bounding boxes (V5 file linked by V7 download page)",
+    "humanLabelsUrl": "https://storage.googleapis.com/openimages/v5/validation-annotations-human-imagelabels-boxable.csv",
+    "humanLabelsSha256": "d5ff236d3cdbba36dac1ee6f7fdf9a26934205cbec5b933b0872722e2b6d3417"
+  },
+  "records": [
+    {
+      "imageId": "00a36f96e31731c4",
+      "sha256": "c87a0134a53af87739cc60bcf6cec966e7fc475f3d3ae9032095299dbe8a8124",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/00a36f96e31731c4.jpg",
+      "originalPage": "https://www.flickr.com/photos/johanl/8289365270",
+      "originalUrl": "https://farm5.staticflickr.com/8207/8289365270_38b682a286_o.jpg",
+      "originalMd5Base64": "oV46UNOerwuV08DNwz+HUw==",
+      "author": "Johan Larsson",
+      "title": "Untitled",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Johan Larsson",
+        "creatorUrl": "https://www.flickr.com/photos/johanl",
+        "canonicalPage": "https://www.flickr.com/photos/johanl/8289365270",
+        "pageSha256": "006625f87da97e0da2ae5976eeb9eaefca1c537310debc2e89f54eab12123b5d"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/04dr76w",
+      "boxesSha256": "a95700107a3c60479a13de1f816e62dbae7fff437fedb4d335edefd8cf2ac362"
+    },
+    {
+      "imageId": "02d3d8579d152a67",
+      "sha256": "a505f22c298a41dc21a0a69c4ec44850aba21eea9cdfa1c47f125b779cbd2a66",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/02d3d8579d152a67.jpg",
+      "originalPage": "https://www.flickr.com/photos/tracyhunter/21478594763",
+      "originalUrl": "https://farm8.staticflickr.com/695/21478594763_5ed4b819be_o.jpg",
+      "originalMd5Base64": "kOmnXPqUfxUYslKEBqI1yA==",
+      "author": "Tracy Hunter",
+      "title": "Charles and Ray Eames Exhitbit",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Tracy Hunter",
+        "creatorUrl": "https://www.flickr.com/photos/tracyhunter",
+        "canonicalPage": "https://www.flickr.com/photos/tracyhunter/21478594763",
+        "pageSha256": "a1e967a37c1b4129efdbd2fcc3b3f85e8cdeb89b977602a77f6dbda22b0ab3f9"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/01mzpv",
+      "boxesSha256": "f7d1e6b4cfa55ea3f047b70f078dd321cfd0f23266806550fe458753117b35c1"
+    },
+    {
+      "imageId": "06070528d72660ea",
+      "sha256": "b2cda07b459dd7d172d27d5dc2adb800c3583246ebb0e710c2d239f1b1789488",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/06070528d72660ea.jpg",
+      "originalPage": "https://www.flickr.com/photos/meg-z/5708252159",
+      "originalUrl": "https://c3.staticflickr.com/4/3555/5708252159_5c27082938_o.jpg",
+      "originalMd5Base64": "tgQgstZToiqX8kgUk9G8Tg==",
+      "author": "mazaletel",
+      "title": "new summertime ride",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "mazaletel",
+        "creatorUrl": "https://www.flickr.com/photos/meg-z",
+        "canonicalPage": "https://www.flickr.com/photos/meg-z/5708252159",
+        "pageSha256": "e53707612612b4f3afa146b1e22ca3e35fa09b09529b57f39ee6c8e7fd0df251"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/0199g",
+      "boxesSha256": "2086f0ef74b7d3d44622b20b8a027d0ac7b8c2035a5a31510b3d7aebab697a7c"
+    }
+  ],
+  "excluded": [
+    {
+      "imageId": "097d056ffa82fced",
+      "reason": "NO_EXPLICIT_VERIFIED_PERSON_NEGATIVE"
+    }
+  ],
+  "scope": "LOCAL_VISION_EVALUATION_ONLY",
+  "qualification": "NOT_QUALIFIED"
+}

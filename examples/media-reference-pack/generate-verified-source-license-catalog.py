@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import sys
 
 
 ROOT = Path(__file__).resolve().parent
@@ -688,10 +689,35 @@ def j16_generated_entries() -> list[dict[str, object]]:
     return [*result, *project_entries]
 
 
+def open_images_entries() -> list[dict[str, object]]:
+    sys.path.insert(0, str(REPO / 'scripts/qualification'))
+    import open_images_license
+    pack = open_images_license.PACK
+    evidence_path = pack / 'license-admission.json'
+    evidence = open_images_license.verify_local(pack)
+    result = []
+    for image in evidence['records']:
+        attribution = (f"{image['title']} by {image['author']}, {image['originalPage']}; "
+                       "CC BY 2.0 https://creativecommons.org/licenses/by/2.0/; "
+                       "Open Images CVDF validation JPEG resized and re-encoded by the distributor. "
+                       "No further image changes. Annotations: Google LLC, Open Images V7, CC BY 4.0 "
+                       "https://creativecommons.org/licenses/by/4.0/.")
+        result.append(entry(
+            preparation_manifest=pack / 'manifest.json', entry_id='open-images-vision-' + image['imageId'],
+            source_owner=image['author'], publisher='Flickr / Open Images CVDF distribution',
+            license_id='CC-BY-2.0', license_version='2.0', source_url=image['originalPage'],
+            source_asset_sha=image['sha256'], source_file_shas=[image['sha256']], archive_sha='',
+            prepared_sha=image['sha256'], evidence_ref='repo:' + evidence_path.relative_to(REPO).as_posix(),
+            evidence_sha=sha256(evidence_path), purposes=['vision.analyze'], required_attribution=attribution,
+            requires_human_consent=False,
+        ))
+    return result
+
+
 def main() -> None:
     entries = [*j07_entries(), *j17_entries(), *j18_entries(), *j19_entries(), *j08_entries(),
                *frame_entries(), *j06_entries(), *j06_generated_entries(), *j11_generated_entries(), *j11_project_entries(), *j28_generated_entries(),
-               *j18_generated_entries(), *j03_generated_entry(), *j16_generated_entries()]
+               *j18_generated_entries(), *j03_generated_entry(), *j16_generated_entries(), *open_images_entries()]
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(json.dumps({"entries": entries, "schemaVersion": 2}, indent=2, ensure_ascii=False) + "\n",
                       encoding="utf-8")
