@@ -453,6 +453,35 @@ class CrossModalFusionEngineTest {
     }
 
     @Test
+    void sourceBoundFusionRejectsAmbiguousClockAndReplaysExactEvidence() {
+        var region = region("source-v1", 10, 20);
+        var exact = sourceTime(100, 1, 1000);
+        // These round to the same millisecond, but their rational instants differ.
+        var nearby = sourceTime(1001, 1, 10000);
+        assertThat(exact.toMilliseconds()).isEqualTo(nearby.toMilliseconds());
+        var ambiguous = engine.fuseAudioVisual(makeAudio(DIM, .8), makeVisual(DIM, .2),
+                region, region, exact, nearby);
+        assertThat(ambiguous.fusion()).isEmpty();
+        assertThat(ambiguous.abstentionReason()).isEqualTo("SYNC_UNDETERMINED");
+        var unknown = com.ghatana.audio.video.multimodal.engine.MediaClockTimestamp.unknown("missing clock");
+        assertThat(engine.fuseAudioVisual(makeAudio(DIM, .8), makeVisual(DIM, .2),
+                region, region, exact, unknown).abstentionReason()).isEqualTo("SYNC_UNDETERMINED");
+        assertThat(engine.fuseAudioVisual(makeAudio(DIM, .8), makeVisual(DIM, .2),
+                region, region("source-v1", 11, 20), exact, exact).abstentionReason())
+                .isEqualTo("SOURCE_FRAME_OR_REGION_MISMATCH");
+
+        var first = engine.fuseAudioVisual(makeAudio(DIM, .8), makeVisual(DIM, .2),
+                region, region, exact, sourceTime(50, 1, 500)).fusion().orElseThrow();
+        var replay = engine.fuseAudioVisual(makeAudio(DIM, .8), makeVisual(DIM, .2),
+                region, region, exact, sourceTime(50, 1, 500)).fusion().orElseThrow();
+        assertThat(replay.fusedEmbeddings()).containsExactly(first.fusedEmbeddings());
+        assertThat(replay.confidenceProvenance()).isEqualTo(first.confidenceProvenance());
+        assertThat(replay.modalityWeights()).isEqualTo(first.modalityWeights());
+        assertThat(replay.fusionConfidence()).isEqualTo(first.fusionConfidence());
+        assertThat(replay.confidenceDisposition()).isEqualTo(ConfidenceDisposition.HEURISTIC_UNCALIBRATED);
+    }
+
+    @Test
     @DisplayName("mismatched coordinate spaces are rejected")
     void mismatchedEmbeddingSpacesRejected() {
         assertThatThrownBy(() -> engine.fuseAudioVisual(

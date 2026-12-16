@@ -74,6 +74,11 @@ public final class SourceGroundedCrossModalQualityEvaluator {
         if (!Set.copyOf(content.sourceRefs()).equals(gold.sourceRefs())) {
             throw new IllegalArgumentException("result and gold must bind the same source versions");
         }
+        // An abstained result can contain no claims. Retain the request's dimensions so
+        // even that result cannot be scored against a different evaluation task.
+        if (!result.requestedDimensions().equals(gold.dimensions())) {
+            throw new IllegalArgumentException("result and gold must bind the same requested dimensions");
+        }
         Set<Observation> predicted = new HashSet<>();
         Set<String> claimIds = new HashSet<>();
         int unreported = 0;

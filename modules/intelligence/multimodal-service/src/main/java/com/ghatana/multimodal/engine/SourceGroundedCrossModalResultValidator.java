@@ -54,7 +54,8 @@ public final class SourceGroundedCrossModalResultValidator {
     }
 
     static ValidatedArtifact validate(ArtifactPointer pointer, Map<?, ?> content, Set<String> requestedDimensions) {
-        return new ValidatedArtifact(pointer, validateContent(content, requestedDimensions));
+        Set<String> dimensions = copyRequestedDimensions(requestedDimensions);
+        return new ValidatedArtifact(pointer, validateContent(content, dimensions), dimensions);
     }
 
     /** Validate bytes before registration without fabricating a not-yet-issued output pointer. */
@@ -66,14 +67,17 @@ public final class SourceGroundedCrossModalResultValidator {
     public static final class ValidatedArtifact {
         private final ArtifactPointer pointer;
         private final ResultContent content;
+        private final Set<String> requestedDimensions;
 
-        private ValidatedArtifact(ArtifactPointer pointer, ResultContent content) {
+        private ValidatedArtifact(ArtifactPointer pointer, ResultContent content, Set<String> requestedDimensions) {
             this.pointer = Objects.requireNonNull(pointer, "pointer");
             this.content = Objects.requireNonNull(content, "content");
+            this.requestedDimensions = copyRequestedDimensions(requestedDimensions);
         }
 
         public ArtifactPointer pointer() { return pointer; }
         public ResultContent content() { return content; }
+        public Set<String> requestedDimensions() { return requestedDimensions; }
     }
 
     /** Immutable value DTO; only {@link ValidatedArtifact} represents validator-issued validation. */
