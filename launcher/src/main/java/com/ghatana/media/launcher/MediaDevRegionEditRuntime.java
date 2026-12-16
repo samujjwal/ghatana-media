@@ -544,6 +544,9 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
                     "the head is the original video; there is no edit to undo", Map.of("headVersion", head.versionNumber()));
         }
         Version target = rows.get(effective.parentVersionNumber() - 1);
+        // The restored version can differ from the current head. Its own current rights must
+        // admit the undo before the ledger can make it the head again.
+        requireVersionProcessing(tenantId, principalId, target, PURPOSE_UNDO);
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("kind", "UNDO");
         detail.put("undoes", effective.versionNumber());
@@ -575,6 +578,15 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
     }
 
     private Outcome outcomeOf(String tenantId, String principalId, Version version, boolean replayed) {
+        if (replayed) {
+            String purpose = version.kind() == Kind.UNDO ? PURPOSE_UNDO : PURPOSE_EDIT;
+            requireVersionProcessing(tenantId, principalId, version, purpose);
+            if (version.kind() == Kind.EDIT) {
+                MediaArtifact manifest = exact(tenantId, principalId, version.manifestArtifactId(),
+                        version.manifestArtifactVersionId());
+                requireProcessing(tenantId, principalId, manifest, purpose);
+            }
+        }
         Map<String, Object> manifest = null;
         if (version.kind() == Kind.EDIT) {
             MediaArtifact artifact = exact(tenantId, principalId, version.manifestArtifactId(),
@@ -582,6 +594,14 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
             manifest = readManifest(tenantId, principalId, artifact);
         }
         return new Outcome(version, manifest, replayed);
+    }
+
+    private void requireVersionProcessing(String tenantId, String principalId, Version version, String purpose) {
+        MediaArtifact artifact = exact(tenantId, principalId, version.artifactId(), version.artifactVersionId());
+        if (!artifact.sha256().equals(version.contentSha256()) || artifact.sizeBytes() != version.sizeBytes()) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
+        requireProcessing(tenantId, principalId, artifact, purpose);
     }
 
     private Map<String, Object> readManifest(String tenantId, String principalId, MediaArtifact manifest) {
