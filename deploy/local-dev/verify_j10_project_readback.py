@@ -56,7 +56,7 @@ def validate(binding, candidate, observed):
                 "graph asset membership differs")
 
 
-def run(state, username):
+def run(state, username, faults=False):
     import os
     env = dict(os.environ, MEDIA_J10_OWNER_USERNAME=username)
     stack._installed_owner_environment(state, env, "J10")
@@ -98,6 +98,14 @@ def run(state, username):
                         cwd=stack.MEDIA_ROOT, env=env, timeout=600, check=False)
     require(result.returncode == 0, "candidate or continuity API readback failed")
     require(json.loads(result.stdout) == candidate, "candidate binding changed")
+    if faults:
+        result = stack._run(["node", "apps/media-experience-explorer/test/dev-installed-reference-scene.mjs", "--faults-project"],
+                            cwd=stack.MEDIA_ROOT, env=env, timeout=600, check=False)
+        require(result.returncode == 0, "bounded fault checks failed")
+        outcome = json.loads(result.stdout)
+        require(outcome.get("runId") == candidate["runId"]
+                and all(outcome.get(k) is True for k in ("replay", "conflict", "missingReference",
+                                                        "continuityFailure", "modelUnavailable")), "fault result differs")
     print("J-10 exact project graph, asset membership, candidate and continuity read back.")
 
 
@@ -105,5 +113,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--owner-username", required=True)
+    parser.add_argument("--faults", action="store_true", help="also run bounded fault checks on the existing candidate")
     args = parser.parse_args()
-    run(args.state_dir.resolve(strict=True), args.owner_username)
+    run(args.state_dir.resolve(strict=True), args.owner_username, args.faults)
