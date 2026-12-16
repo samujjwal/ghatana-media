@@ -414,6 +414,9 @@ class MediaDevCompositeRenderHttpTest {
                     () -> true, () -> currentRightsReadback(claim, snapshot), () -> { }, actor)) {
                 assertThat(rendered.verification()).containsEntry("profileProbePassed", true);
                 assertThat(Files.size(rendered.file())).isPositive();
+                assertThat(rendered.captionCompanion()).isPresent();
+                assertThat(new String(rendered.captionCompanionBytes(), StandardCharsets.UTF_8))
+                        .startsWith("WEBVTT").contains("A white rabbit pauses", "An orange animal reaches");
             }
         } finally {
             deleteTree(root);
