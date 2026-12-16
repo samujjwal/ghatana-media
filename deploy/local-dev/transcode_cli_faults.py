@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import time
 
 import transcode_target as t
@@ -86,7 +87,7 @@ def hold(state, shared):
     pin = t.digest(t.canonical(selection))
     plan = {"schemaVersion": "media.dev.batch.v1", "items": [
         {"id": "fault-" + str(i), "command": "job submit", "options": {
-            "artifact": facts["artifactId"], "request-id": "transcode-j24-fault-" + pin[7:] + "-" + str(i),
+            "artifact": facts["artifactId"], "request-id": "transcode-j24-" + pin[7:] + "-fault-" + str(i),
             "job-type": "TRANSCODE", "await-finality-ms": 1000}} for i in (1, 2)]}
     plan_pin = t.digest(t.canonical(plan))
     prepare_package(state)
@@ -112,7 +113,9 @@ def hold(state, shared):
     try:
         report = json.loads(result.stdout)
     except (ValueError, TypeError) as exc:
-        raise stack.StackError("fault batch outcome unknown; retain gate and reconcile original request") from exc
+        try: code = json.loads(result.stderr).get("code", "UNCLASSIFIED")
+        except (ValueError, TypeError): code = "UNCLASSIFIED"
+        raise stack.StackError("fault batch outcome unknown (" + str(code) + "); reconcile original request") from exc
     write(report_path, report)
     rows = report.get("items", [])
     if (report.get("planFingerprint") != plan_pin or len(rows) != 2 or rows[0].get("status") != "OUTCOME_UNKNOWN"
@@ -146,6 +149,33 @@ def hold(state, shared):
     return job_id
 
 
+def reset_undispatched(state, shared):
+    """Archive a rejected local plan only when the exact requests never reached Media."""
+    stack._check_execution_target(state, shared)
+    intent = stack._load_json(state / "transcode-j24-fault-intent.json")
+    plan = stack._load_json(state / "transcode-j24-fault-plan.json")
+    facts = stack._load_json(state / "transcode-source.json")
+    gate = state / "transcode-spool/fault-gates"
+    reached = gate / ("reached-before-effect-" + facts["sha256"][:16])
+    hold_path = gate / ("hold-before-effect-" + facts["sha256"][:16])
+    if (reached.exists() or not hold_path.exists() or (state / "transcode-j24-fault-report.json").exists()
+            or intent.get("planFingerprint") != t.digest(t.canonical(plan))):
+        raise stack.StackError("fault plan is not proven undispatched")
+    ids = [item["options"]["request-id"] for item in plan["items"]]
+    if len(ids) != 2 or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", i) for i in ids):
+        raise stack.StackError("fault request identities are invalid")
+    query = ("SELECT count(*) FROM media_processing_jobs WHERE tenant_id='media-local' AND request_id IN ("
+             + ",".join(t.sql_text(i) for i in ids) + ");")
+    if stack._psql(state, shared, t.database_name(state), query).decode().strip() != "0":
+        raise stack.StackError("fault requests reached Media; reconcile instead of resetting")
+    names = ("transcode-j24-fault-intent.json", "transcode-j24-fault-plan.json", "transcode-j24-fault-binding.json")
+    archive = state / ("transcode-j24-rejected-" + intent["planFingerprint"][7:] + ".json")
+    write(archive, {name: stack._load_json(state / name) for name in names})
+    for name in names: (state / name).unlink()
+    hold_path.unlink()
+    return "undispatched plan archived"
+
+
 def inspect_after_restart(state, shared):
     stack._check_execution_target(state, shared)
     containers = stack._verify_installed_dispatch(state, shared)
@@ -172,10 +202,11 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--state", type=pathlib.Path, required=True)
     p.add_argument("--shared", type=pathlib.Path, required=True)
-    p.add_argument("action", choices=("hold", "inspect-after-restart"))
+    p.add_argument("action", choices=("hold", "reset-undispatched", "inspect-after-restart"))
     args = p.parse_args()
     try:
-        result = (hold if args.action == "hold" else inspect_after_restart)(args.state.resolve(strict=True), args.shared.resolve(strict=True))
+        action = {"hold": hold, "reset-undispatched": reset_undispatched, "inspect-after-restart": inspect_after_restart}[args.action]
+        result = action(args.state.resolve(strict=True), args.shared.resolve(strict=True))
         print("Verified J24 fault job: " + result)
     except (stack.StackError, OSError, ValueError, KeyError) as failure:
         raise SystemExit("J24 fault verification failed: " + str(failure)) from failure
