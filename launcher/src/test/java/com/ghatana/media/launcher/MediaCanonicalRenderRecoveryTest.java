@@ -87,6 +87,16 @@ class MediaCanonicalRenderRecoveryTest {
     }
 
     @Test
+    void preDispatchRefusalRetainsOnlyBoundedTypedCodes() {
+        assertThat(MediaRuntime.canonicalRenderPreDispatchRefusal(new IllegalStateException(
+                new MediaDevSpeechRuntime.SpeechRefusedException(422, "COMPOSITE_AUDIO_CLIPS", "private detail"))))
+                .isEqualTo("COMPOSITE_AUDIO_CLIPS");
+        assertThat(MediaRuntime.canonicalRenderPreDispatchRefusal(
+                new MediaDevSpeechRuntime.SpeechRefusedException(422, "untrusted detail", "private detail"))).isNull();
+        assertThat(MediaRuntime.canonicalRenderPreDispatchRefusal(new IllegalStateException("unknown"))).isNull();
+    }
+
+    @Test
     void startupRecoveryPreservesAcceptedCanonicalRenderWithSnapshotAndNoAttempt() throws Exception {
         try (Scenario scenario = new Scenario(tempDir.resolve("startup"), true)) {
             // This row has a complete immutable submit-render snapshot, a stable request index,

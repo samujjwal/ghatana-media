@@ -4948,6 +4948,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (preDispatchWorkloadFailure != null) {
                 return markRenderPreDispatchNoEffect(current, attempt, lease, preDispatchWorkloadFailure);
             }
+            String preDispatchRefusal = !renderEncoderDispatched.get()
+                    ? canonicalRenderPreDispatchRefusal(ambiguous) : null;
+            if (preDispatchRefusal != null) {
+                // The durable attempt fence must still prove the encoder was never dispatched.
+                return markRenderPreDispatchNoEffect(current, attempt, lease, preDispatchRefusal);
+            }
             return markRenderOutcomeUnknown(current, attempt, lease, ambiguous);
         } finally {
             jobStore.release(lease);
@@ -4961,6 +4967,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (current instanceof WorkloadDelegationConflictException) return "WORKLOAD_DELEGATION_CONFLICT";
             if (current instanceof WorkloadDelegationUnavailableException) {
                 return "WORKLOAD_DELEGATION_UNAVAILABLE_BEFORE_DISPATCH";
+            }
+        }
+        return null;
+    }
+
+    static String canonicalRenderPreDispatchRefusal(Throwable failure) {
+        for (Throwable current = failure; current != null && current.getCause() != current;
+             current = current.getCause()) {
+            if (current instanceof MediaDevSpeechRuntime.SpeechRefusedException refused
+                    && refused.status() >= 400 && refused.status() <= 599
+                    && refused.code() != null && refused.code().matches("[A-Z][A-Z0-9_]{0,63}")) {
+                return refused.code();
             }
         }
         return null;
