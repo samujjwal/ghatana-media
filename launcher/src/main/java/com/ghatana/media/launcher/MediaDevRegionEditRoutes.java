@@ -175,12 +175,23 @@ final class MediaDevRegionEditRoutes {
             requireKeys(command, restore
                     ? Set.of("projectId", "timelineId", "clipId", "version", "previousRevisionId", "applyRevisionId")
                     : Set.of("projectId", "timelineId", "clipId", "version", "previousRevisionId"), Set.of(), "project edit");
-            var selection = edits.projectSelection(tenantId, principalId, pathSegment(project.group(1)),
-                    integer(command.get("version"), "$.version"));
-            out.json(exchange, 200, projectHost.commitRegionSelection(exchange, tenantId, principalId, selection,
-                    string(command.get("projectId"), "$.projectId"), string(command.get("timelineId"), "$.timelineId"),
-                    string(command.get("clipId"), "$.clipId"), string(command.get("previousRevisionId"), "$.previousRevisionId"),
-                    restore ? string(command.get("applyRevisionId"), "$.applyRevisionId") : null));
+            final MediaDevRegionEditRuntime.ProjectSelection selection;
+            try {
+                selection = edits.projectSelection(tenantId, principalId, pathSegment(project.group(1)),
+                        integer(command.get("version"), "$.version"));
+            } catch (MediaDevProjectRenderRuntime.SourceVersionUnavailableException unavailable) {
+                log.warn("MEDIA_REGION_PROJECT_SOURCE_UNAVAILABLE stage=selection");
+                throw unavailable;
+            }
+            try {
+                out.json(exchange, 200, projectHost.commitRegionSelection(exchange, tenantId, principalId, selection,
+                        string(command.get("projectId"), "$.projectId"), string(command.get("timelineId"), "$.timelineId"),
+                        string(command.get("clipId"), "$.clipId"), string(command.get("previousRevisionId"), "$.previousRevisionId"),
+                        restore ? string(command.get("applyRevisionId"), "$.applyRevisionId") : null));
+            } catch (MediaDevProjectRenderRuntime.SourceVersionUnavailableException unavailable) {
+                log.warn("MEDIA_REGION_PROJECT_SOURCE_UNAVAILABLE stage=commit");
+                throw unavailable;
+            }
             return;
         }
         Matcher cancel = CANCEL.matcher(path);
