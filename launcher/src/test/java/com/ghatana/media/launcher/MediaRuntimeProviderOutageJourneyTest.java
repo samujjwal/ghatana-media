@@ -98,10 +98,11 @@ class MediaRuntimeProviderOutageJourneyTest {
             runtime.appendChunk("tenant-j27", "principal-j27", upload.uploadId(), 0, source);
             var artifact = runtime.completeUpload("tenant-j27", "principal-j27", upload.uploadId());
 
-            var accepted = runtime.submit(new ProcessingJobRequest("j27-request", "tenant-j27", "principal-j27",
-                    "j27-correlation", artifact.artifactId(), JobType.VISION, "", Map.of()),
-                    new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
-                            "tenant-j27", "principal-j27", Instant.now()));
+            var request = new ProcessingJobRequest("j27-request", "tenant-j27", "principal-j27",
+                    "j27-correlation", artifact.artifactId(), JobType.VISION, "", Map.of());
+            var actor = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                    "tenant-j27", "principal-j27", Instant.now());
+            var accepted = runtime.submit(request, actor);
             assertThat(primary.dispatched().await(3, TimeUnit.SECONDS)).isTrue();
 
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
@@ -123,6 +124,9 @@ class MediaRuntimeProviderOutageJourneyTest {
             assertThat(observed.failureCode()).isEqualTo("PROCESSING_OUTCOME_UNKNOWN");
             assertThat(observed.result()).containsEntry("providerOutcome", "UNKNOWN")
                     .doesNotContainKey("caption").doesNotContainKey("result");
+            var replay = runtime.submit(request, actor);
+            assertThat(replay.jobId()).isEqualTo(observed.jobId());
+            assertThat(replay.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
             assertThat(primary.dispatches()).isEqualTo(1);
             assertThat(fallback.dispatches()).isZero();
         } finally {
