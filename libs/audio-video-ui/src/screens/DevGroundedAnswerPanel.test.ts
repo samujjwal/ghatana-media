@@ -108,6 +108,37 @@ describe("grounded answer parsing", () => {
     }
   });
 
+  it("binds evidence to the source clock and exact frame PTS", () => {
+    const transcript = evidence()[0]!;
+    const caption = evidence()[1]!;
+    for (const invalid of [
+      { ...transcript, startMicros: 3_956_999 },
+      { ...transcript, endMicros: 11_957_001 },
+      { ...caption, startMicros: 5_000_001, endMicros: 5_000_001 },
+      { ...caption, frame: { ...frame, timebase: "0/1" } },
+      { ...caption, frame: { ...frame, frameNumber: -1 } },
+      { ...caption, frame: undefined },
+      { ...evidence()[2], box: undefined },
+      { ...transcript, frame },
+    ]) {
+      expect(() => parseGroundedAnswerView(body({ evidence: [invalid], offered: [invalid.evidenceId] })))
+        .toThrow(DevGroundedHostError);
+    }
+  });
+
+  it("uses signed half-away-from-zero rounding for fractional frame microseconds", () => {
+    const fixture = body({ evidence: [{ ...evidence()[1], startMicros: -1, endMicros: -1,
+      frame: { ...frame, ptsTicks: -1, timebase: "1/2000000" } }], offered: ["F0"] }) as {
+        document: { sourceClock: { containerStartMicros: number } };
+      };
+    fixture.document.sourceClock.containerStartMicros = -1;
+    expect(parseGroundedAnswerView(fixture).evidence[0]?.startMicros).toBe(-1);
+    const invalid = fixture as typeof fixture & { document: { evidence: { startMicros: number; endMicros: number }[] } };
+    invalid.document.evidence[0]!.startMicros = 0;
+    invalid.document.evidence[0]!.endMicros = 0;
+    expect(() => parseGroundedAnswerView(invalid)).toThrow(/source PTS/u);
+  });
+
   it("computes player time on the container clock and box percentages from the frame", () => {
     const clock = { containerStartMicros: CONTAINER_START };
     expect(playerSeconds({ startMicros: 5_300_000 }, clock)).toBeCloseTo(5.3, 3);

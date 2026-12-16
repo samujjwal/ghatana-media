@@ -85,6 +85,8 @@ const list = (value: unknown, what: string, max = MAX_ITEMS): readonly unknown[]
 const SHA = /^[0-9a-f]{64}$/u;
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
+/** Match the host's documented source-clock tolerance. */
+const CLOCK_TOLERANCE_MICROS = 1_000_000n;
 const versionId = (value: unknown, what: string): string => {
   const id = text(value, what, 128);
   return OPAQUE_ID.test(id) && !DIGEST_VERSION_ID.test(id) ? id : bad(`${what} must be a bounded opaque artifact version ID.`);
@@ -94,19 +96,37 @@ const sha256 = (value: unknown, what: string): string => {
   return SHA.test(digest) ? digest : bad(`${what} must be 64 lowercase hexadecimal characters.`);
 };
 
-function parseEvidence(raw: unknown): GroundedEvidence {
+/** Convert source video PTS to microseconds with the host's half-away-from-zero rounding. */
+function frameMicros(frame: GroundedFrame): bigint {
+  const match = /^([1-9]\d{0,18})\/([1-9]\d{0,18})$/u.exec(frame.timebase);
+  if (!match) return bad("frame timebase must be a positive rational.");
+  const scaled = BigInt(frame.ptsTicks) * BigInt(match[1]!) * 1_000_000n;
+  const denominator = BigInt(match[2]!);
+  const magnitude = scaled < 0n ? -scaled : scaled;
+  const rounded = magnitude / denominator + (magnitude % denominator * 2n >= denominator ? 1n : 0n);
+  return scaled < 0n ? -rounded : rounded;
+}
+
+function parseEvidence(raw: unknown, clock: { readonly start: number; readonly duration: number }): GroundedEvidence {
   const item = record(raw, "evidence item");
   const kind = text(item.kind, "evidence kind") as GroundedEvidenceKind;
   if (!KINDS.includes(kind)) bad("evidence kind is not recognised.");
   const startMicros = int(item.startMicros, "evidence start");
   const endMicros = int(item.endMicros, "evidence end");
   if (endMicros < startMicros) bad("evidence ends before it starts.");
+  if (BigInt(startMicros) < BigInt(clock.start) - CLOCK_TOLERANCE_MICROS
+    || BigInt(endMicros) > BigInt(clock.start) + BigInt(clock.duration) + CLOCK_TOLERANCE_MICROS) {
+    bad("evidence time is outside the source clock.");
+  }
   let frame: GroundedFrame | null = null;
   if (item.frame !== undefined) {
     const f = record(item.frame, "frame");
     frame = { ptsTicks: int(f.ptsTicks, "frame pts"), timebase: text(f.timebase, "frame timebase", 40), frameNumber: int(f.frameNumber, "frame number"),
       width: int(f.width, "frame width"), height: int(f.height, "frame height") };
-    if (frame.width <= 0 || frame.height <= 0) bad("frame size is not positive.");
+    if (frame.width <= 0 || frame.height <= 0 || frame.frameNumber < 0) bad("frame size or number is invalid.");
+    if (BigInt(startMicros) !== frameMicros(frame) || endMicros !== startMicros) {
+      bad("frame evidence time does not match its source PTS.");
+    }
   }
   let box: GroundedBox | null = null;
   if (item.box !== undefined) {
@@ -117,6 +137,10 @@ function parseEvidence(raw: unknown): GroundedEvidence {
       bad("a box lies outside its frame.");
     }
   }
+  if ((kind === "TRANSCRIPT_SEGMENT" && (frame !== null || box !== null))
+    || (kind !== "TRANSCRIPT_SEGMENT" && frame === null)
+    || ((kind === "FRAME_OBJECT" || kind === "FRAME_TEXT") && (box === null || box.width <= 0 || box.height <= 0))
+    || (kind === "FRAME" && box !== null)) bad("evidence geometry does not match its kind.");
   return { evidenceId: text(item.evidenceId, "evidence id", 80), kind, startMicros, endMicros, frame, box, text: text(item.text, "evidence text"), origin: text(item.origin, "evidence origin", 200) };
 }
 
@@ -149,7 +173,10 @@ export function parseGroundedAnswerView(body: unknown, expected: { readonly outp
     bad("the answer does not match the requested source, question, and request ID.");
   }
   const clock = record(doc.sourceClock, "source clock");
-  const evidence = list(doc.evidence, "evidence").map(parseEvidence);
+  const startMicros = int(clock.containerStartMicros, "container start");
+  const durationMicros = int(clock.containerDurationMicros, "container duration");
+  if (durationMicros <= 0) bad("container duration is not positive.");
+  const evidence = list(doc.evidence, "evidence").map(item => parseEvidence(item, { start: startMicros, duration: durationMicros }));
   const ids = new Set<string>();
   for (const item of evidence) { if (ids.has(item.evidenceId)) bad("duplicate evidence id."); ids.add(item.evidenceId); }
   const offered = new Set<string>();
@@ -189,9 +216,6 @@ export function parseGroundedAnswerView(body: unknown, expected: { readonly outp
   });
   const completeness = text(doc.evidenceCompleteness, "completeness", 20);
   if (completeness !== "COMPLETE" && completeness !== "PARTIAL") bad("completeness is not recognised.");
-  const startMicros = int(clock.containerStartMicros, "container start");
-  const durationMicros = int(clock.containerDurationMicros, "container duration");
-  if (durationMicros <= 0) bad("container duration is not positive.");
   return {
     outputId, replayed: root.replayed === true,
     artifact: { artifactId, artifactVersionId, sha256: artifactSha256,
