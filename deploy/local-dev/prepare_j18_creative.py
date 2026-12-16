@@ -6,9 +6,11 @@ import json
 import os
 from pathlib import Path
 import re
+import time
 
 import stack
 import transcode_policy as snapshots
+import j26_speech
 
 ATTACH_OP = "media.operation-slice.attach-source-asset"
 ATTACH = "media.project.source-asset.attach"
@@ -157,8 +159,28 @@ def render(state, shared, username, mode, argument=None):
     command = ["node", "apps/media-experience-explorer/test/run-j18-creative-render.mjs", mode]
     if argument is not None:
         command.append(argument)
-    result = stack._run(command, cwd=stack.MEDIA_ROOT, env=env, timeout=180)
-    print(result.stdout.decode().strip())
+    if mode != "retry":
+        result = stack._run(command, cwd=stack.MEDIA_ROOT, env=env, timeout=180)
+        print(result.stdout.decode().strip())
+        return
+    # Keep the separately provisioned render scope until the accepted job reaches
+    # publication. The Shared administrator restores the exact baseline on exit.
+    with j26_speech.temporary_scope(state, username, j26_speech.RENDER_SCOPE):
+        result = stack._run(command, cwd=stack.MEDIA_ROOT, env=env, timeout=180)
+        admission = json.loads(result.stdout)
+        if admission.get("outcome") != "REQUEST_ACKNOWLEDGED":
+            raise stack.StackError("J-18 retry was not acknowledged; inspect the saved exact refusal")
+        deadline = time.monotonic() + 600
+        while time.monotonic() < deadline:
+            result = stack._run(command[:2] + ["inspect"], cwd=stack.MEDIA_ROOT, env=env, timeout=180)
+            observation = json.loads(result.stdout)
+            if observation.get("effectFinality") == "PUBLISHED":
+                print(json.dumps(observation, sort_keys=True))
+                return
+            if observation.get("effectFinality") in ("FAILED", "CANCELLED", "NOT_ADMITTED"):
+                raise stack.StackError("J-18 render reached a nonpublished terminal outcome")
+            time.sleep(5)
+        raise stack.StackError("J-18 publication remains unconfirmed; reconcile the saved request before retrying")
 
 
 def main():
