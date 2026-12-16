@@ -67,9 +67,9 @@ async function run() {
     return;
   }
   const sourceRef = { artifactId: binding.artifactId, artifactVersionId: binding.artifactVersionId };
-  // The historical export predates format admission. This distinct, declared initial view
-  // produces a new verifiable output while preserving the original completed request.
-  const key = 'j28-v2-' + sha(env.MEDIA_J28_WORKSPACE + ':' + digest);
+  // V099 retains format verification after upload-session expiry. Bind a new
+  // export to the newly admitted source, preserving the historical result.
+  const key = 'j28-v3-' + sha(env.MEDIA_J28_WORKSPACE + ':' + digest);
   const request = { requestId: key, ...sourceRef,
     declaration: { projection: 'EQUIRECTANGULAR', stereoMode: 'MONO',
       initialView: { yawDegrees: 10, pitchDegrees: 0, rollDegrees: 0 } } };

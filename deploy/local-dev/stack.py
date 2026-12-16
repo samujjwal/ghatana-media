@@ -4968,7 +4968,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command in {"prepare-j28-source", "verify-j28-source", "verify-j28-installed"}:
             env = os.environ.copy()
             _installed_owner_environment(state, env, "J28", prepare=True)
-            binding_path = state / "j28-source-binding.json"
+            binding_path = state / "j28-source-binding-v3.json"
             owner_binding = {"principal": env["MEDIA_J28_PRINCIPAL"], "workspace": env["MEDIA_J28_WORKSPACE"],
                              "target": _load_json(state / "target.json")["targetBindingRef"]}
             command = ["node", "apps/media-experience-explorer/test/prepare-j28-source.mjs"]
@@ -4986,10 +4986,15 @@ def main(argv: list[str] | None = None) -> int:
             # Read its exact binding instead of submitting it as a different registrar.
             _run(command + ["--verify"], cwd=MEDIA_ROOT, env=env, timeout=300)
             if args.command == "prepare-j28-source":
-                _write_private(binding_path, json.dumps({**uploaded, **owner_binding}) + "\n", 0o400)
+                bound = {**uploaded, **owner_binding}
+                if binding_path.exists():
+                    if json.loads(_read_private(binding_path, max_bytes=4096)) != bound:
+                        raise StackError("J-28 source binding changed")
+                else:
+                    _write_private(binding_path, json.dumps(bound) + "\n", 0o400, exclusive=True)
             if args.command == "verify-j28-installed":
                 env["MEDIA_J28_BINDING_FILE"] = str(binding_path)
-                result_path = state / "j28-installed-binding.json"
+                result_path = state / "j28-installed-binding-v3.json"
                 saved = json.loads(_read_private(result_path, max_bytes=16384)) if result_path.exists() else None
                 if saved is not None and any(saved.get(k) != v for k, v in owner_binding.items()):
                     raise StackError("J-28 result does not match the selected owner and target")

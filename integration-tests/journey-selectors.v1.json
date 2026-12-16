@@ -1402,7 +1402,7 @@
     {
       "id": "J-28",
       "taskId": "media.dev.outcome-spatial-interactive-delivery",
-      "taskState": "OPEN",
+      "taskState": "VERIFIED",
       "runnable": true,
       "selectorCount": 5,
       "classes": [

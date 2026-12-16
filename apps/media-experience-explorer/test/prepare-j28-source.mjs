@@ -46,8 +46,8 @@ async function run() {
     const session = await call(path, 'POST', { tenantId: owner.tenant, principalId: process.env.MEDIA_J28_PRINCIPAL,
       fileName: 'j28-sphere.mp4', contentType: 'video/mp4', expectedSizeBytes: bytes.length,
       expectedSha256: digest, classification: 'INTERNAL', retention: 'P7D', metadata: {},
-    // Re-ingest historical uploads through the current format scanner.
-    }, 201, { 'Idempotency-Key': key + '-format-v2' });
+    // Admit a new source after V099 so its format proof survives upload-session retention.
+    }, 201, { 'Idempotency-Key': key + '-format-v3' });
     const upload = path + '/' + encodeURIComponent(session.uploadId);
     assert.equal(session.expectedSha256, digest);
     assert.ok([0, 1].includes(session.nextChunkIndex));

@@ -92,12 +92,20 @@ class MediaDevExplorerDubbingLiveIT {
         boolean passed = false;
         try {
             try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
+            String qwenProfile = System.getenv().getOrDefault("MEDIA_DEV_QWEN_CPU_PROFILE", "nf4");
+            if (!List.of("nf4", "fp32").contains(qwenProfile)) throw new AssertionError("Invalid Qwen CPU profile");
             ProcessBuilder sidecarBuilder = new ProcessBuilder(python.toString(), "-I", sidecarScript.toString(), "--port",
-                    Integer.toString(sidecarPort), "--models-root", models.toString());
+                    Integer.toString(sidecarPort), "--models-root", models.toString(), "--qwen-cpu-profile", qwenProfile);
             sidecarBuilder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(work.resolve("sidecar.log").toFile()));
             sidecarBuilder.environment().clear();
             sidecarBuilder.environment().putAll(Map.of("GHATANA_VISION_SIDECAR_TOKEN", sidecarToken,
                     "HOME", System.getProperty("user.home"), "PATH", "/usr/bin:/bin"));
+            if ("fp32".equals(qwenProfile)) {
+                if (!"48g".equals(System.getenv("MEDIA_DEV_QWEN_MEMORY_LIMIT"))) {
+                    throw new AssertionError("FP32 Qwen requires the explicit 48g development resource profile");
+                }
+                sidecarBuilder.environment().putAll(Map.of("OMP_NUM_THREADS", "6", "MKL_NUM_THREADS", "6"));
+            }
             sidecar = sidecarBuilder.start();
             awaitSidecar(sidecar, sidecarPort, sidecarToken);
 
