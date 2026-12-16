@@ -23,6 +23,7 @@ import zipfile
 
 import stack
 import transcode_target as transcode
+import transcode_cli_faults as faults
 
 PROFILES = {1: (2, 4096, 128, 4096), 16: (4, 8192, 128, 4096), 64: (10, 16384, 256, 4096)}
 # PXD-296 permits 1,000 initiated operations or five minutes at fixed rate.
@@ -684,11 +685,47 @@ def execute(state, shared):
         raise stack.StackError("insufficient private journal capacity")
     # Do not interrupt other journeys when changing the isolated Media container.
     require_idle(state, shared, target)
-    binding, initial = transcode.destination_identity(state, shared, source=True, cancel=True)
-    if binding["principal"] != facts["principalId"] or binding["workspaceId"] != facts["workspaceId"]:
+    # Resolve and read back the base identity before granting the temporary role.
+    binding, initial = transcode.destination_identity(state, shared, source=True)
+    base_roles = set(transcode.DESTINATION_ROLES) | {"media:job:create", "media:job:read", "media:job:reconcile"}
+    if (binding.get("targetBindingRef") != target["targetBindingRef"] or binding["principal"] != facts["principalId"]
+            or binding["workspaceId"] != facts["workspaceId"] or faults.source_media_roles(state, binding) != base_roles):
         raise stack.StackError("capacity source identity differs")
     require_admitted_source(facts, initial)
     archive_recovered_journal(state, target, facts, shared)
+    report = None
+    try:
+        # Set the fence before the call. A lost grant response may still have applied.
+        faults.cancel_role(state, binding, True)
+        if faults.source_media_roles(state, binding) != base_roles | {"media:job:cancel"}:
+            raise stack.StackError("temporary cancellation role readback differs")
+        cancel_binding, cancel_token = transcode.destination_identity(state, shared, source=True, cancel=True)
+        if cancel_binding != binding:
+            raise stack.StackError("capacity cancellation identity changed")
+        report = _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, cancel_token)
+    finally:
+        # Revoke even if the grant or its readback failed. Never repair the base roles here.
+        cleanup_ok = True
+        try:
+            faults.cancel_role(state, binding, False)
+        except Exception:
+            cleanup_ok = False
+        try:
+            cleanup_ok = faults.source_media_roles(state, binding) == base_roles and cleanup_ok
+        except Exception:
+            cleanup_ok = False
+        if report is not None:
+            report["cancelRoleRestored"] = cleanup_ok
+            if not cleanup_ok:
+                report["qualified"] = False
+                report["reason"] = "temporary cancellation role cleanup could not be verified"
+            stack._write_private(state / "capacity-profile-result.json", json.dumps(report, sort_keys=True) + "\n")
+        if not cleanup_ok:
+            raise stack.StackError("temporary cancellation role cleanup could not be verified")
+    return report
+
+
+def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, initial):
     transcode.media_call(initial, "/api/v1/workspace-context", "PUT", {"workspaceId": binding["workspaceId"]}, 204)
     journal = Journal(state / "capacity-profile-journal.jsonl")
     client = LocalHttpClient()
@@ -798,7 +835,6 @@ def execute(state, shared):
                 report["reason"] = "ordinary Media target restoration failed"
         else:
             report["targetRestored"] = False
-        stack._write_private(state / "capacity-profile-result.json", json.dumps(report, sort_keys=True) + "\n")
     return report
 
 

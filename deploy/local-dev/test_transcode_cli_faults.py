@@ -13,6 +13,14 @@ class TranscodeCliFaultTest(unittest.TestCase):
                 faults.cancel_role(pathlib.Path("/unused"), {"subject": "subject", "targetBindingRef": "target"}, True)
             admin.assert_not_called()
 
+    def test_role_readback_rejects_ambiguous_media_roles_without_mutation(self):
+        roles = [{"name": "media:job:read"}, {"name": "media:job:read"}, {"name": "default-roles"}]
+        with patch.object(faults, "_role_mapping", return_value=("admin", "endpoint", roles)), \
+             patch.object(faults.stack, "_api_json") as api:
+            with self.assertRaisesRegex(faults.stack.StackError, "ambiguous"):
+                faults.source_media_roles(pathlib.Path("/unused"), {})
+            api.assert_not_called()
+
     def test_inspection_requires_a_different_media_process(self):
         with patch.object(faults.stack, "_check_execution_target"), \
              patch.object(faults.stack, "_verify_installed_dispatch", return_value={"media": "same"}), \

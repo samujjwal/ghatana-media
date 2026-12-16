@@ -15,8 +15,8 @@ def write(path, value, *, exclusive=True):
     stack._write_private(path, json.dumps(value, sort_keys=True, indent=2) + "\n", exclusive=exclusive)
 
 
-def cancel_role(state, binding, grant):
-    """Temporarily change only the isolated submitter's DEV cancellation role."""
+def _role_mapping(state, binding):
+    """Read the exact target-bound submitter's realm role mapping."""
     target = stack._load_json(state / "target.json")
     saved = stack._load_json(state / "secrets/transcode-submitter-binding.json")
     if saved != binding or binding.get("targetBindingRef") != target["targetBindingRef"]:
@@ -26,6 +26,23 @@ def cancel_role(state, binding, grant):
     status, roles = stack._api_json("GET", endpoint, admin)
     if status != 200 or not isinstance(roles, list):
         raise stack.StackError("cancellation role mapping unavailable")
+    if any(not isinstance(role, dict) or not isinstance(role.get("name"), str) for role in roles):
+        raise stack.StackError("cancellation role mapping is invalid")
+    return admin, endpoint, roles
+
+
+def source_media_roles(state, binding):
+    """Read Media roles without provisioning or modifying the mapping."""
+    _, _, roles = _role_mapping(state, binding)
+    names = [role["name"] for role in roles if role["name"].startswith("media:")]
+    if len(names) != len(set(names)):
+        raise stack.StackError("cancellation role mapping is ambiguous")
+    return set(names)
+
+
+def cancel_role(state, binding, grant):
+    """Temporarily change only the isolated submitter's DEV cancellation role."""
+    admin, endpoint, roles = _role_mapping(state, binding)
     found = [r for r in roles if r.get("name") == "media:job:cancel"]
     if grant and not found:
         role = stack._ensure_local_realm_role(admin, "media:job:cancel", "Media local job cancellation")
