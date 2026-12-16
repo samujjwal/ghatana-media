@@ -74,6 +74,29 @@ class MediaDevAudioRestorationUnitTest {
     }
 
     @Test
+    void missingRightsResolutionFailsClosedBeforeAudioRead() throws Exception {
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        var rights = mock(RightsConsentResolver.class);
+        MediaArtifact source = artifact("source", "a", Map.of());
+        when(runtime.artifact("tenant", "owner", source.artifactId())).thenReturn(Optional.of(source));
+        var metrics = new SimpleMeterRegistry();
+        try {
+            when(runtime.devAdmission()).thenReturn(new MediaDevRenderAdmission(metrics, 1, 1));
+            var audio = new MediaDevAudioRestorationRuntime(runtime, mock(MediaDevProjectRenderRuntime.OutputRegistrar.class),
+                    rights, MediaDevRequestLedger.inMemory(), null, Path.of("/unused-fixture-encoder"), null,
+                    Duration.ofSeconds(2));
+            var request = new RestoreRequest("restore-no-resolution", source.artifactId(), source.versionId(),
+                    new Operations(null, null, null, new MediaDevAudioRestorationRuntime.Normalize(-16)));
+            assertThatThrownBy(() -> audio.restore(registrationContext(request.requestId()), "tenant", "owner", request))
+                    .isInstanceOfSatisfying(AudioRefusedException.class, refused -> {
+                        assertThat(refused.status()).isEqualTo(503);
+                        assertThat(refused.code()).isEqualTo("RIGHTS_AUTHORITY_UNAVAILABLE");
+                    });
+            verify(runtime, never()).copyArtifactContent(any(), any(), any(), any(), any(), anyLong());
+        } finally { metrics.close(); }
+    }
+
+    @Test
     void restoreWithRevokedSourceAndComparisonWithRevokedReferenceReadNoAudioBytes() throws Exception {
         MediaRuntime runtime = mock(MediaRuntime.class);
         var rights = mock(RightsConsentResolver.class);
@@ -620,7 +643,7 @@ class MediaDevAudioRestorationUnitTest {
 
     private static ResolutionRequest rightsRequest(MediaArtifact artifact) {
         return new ResolutionRequest(artifact.tenantId(), artifact.artifactId(), artifact.versionId(),
-                artifact.sha256(), Scope.PROCESSING);
+                artifact.sha256(), Scope.PROCESSING, MediaDevAudioRestorationRuntime.LANE_RESTORE);
     }
 
     private static MediaDevAudioWav.Pcm tone(double hz, double amplitude, int frames) {

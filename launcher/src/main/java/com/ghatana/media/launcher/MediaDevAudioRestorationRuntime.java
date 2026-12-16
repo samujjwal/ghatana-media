@@ -1451,8 +1451,8 @@ public final class MediaDevAudioRestorationRuntime {
     private Resolution requireRightsAdmission(String tenantId, MediaArtifact artifact) {
         Resolution resolution;
         try {
-            resolution = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(), artifact.versionId(),
-                    artifact.sha256(), Scope.PROCESSING, LANE_RESTORE));
+            resolution = Objects.requireNonNull(rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(),
+                    artifact.versionId(), artifact.sha256(), Scope.PROCESSING, LANE_RESTORE)), "rights resolution");
         } catch (RuntimeException unavailable) {
             throw new AudioRefusedException(503, "RIGHTS_AUTHORITY_UNAVAILABLE",
                     "source rights and consent could not be resolved; no output was registered", Map.of("scope", "PROCESSING"));
