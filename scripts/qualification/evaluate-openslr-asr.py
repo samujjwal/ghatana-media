@@ -1,0 +1,267 @@
+"""Bounded, local-only OpenSLR diagnostic for the pinned Whisper Tiny export.
+
+SLR12 test-clean is CC BY 4.0. SLR54 is CC BY-SA 4.0 and is a *training*
+corpus, so the speaker-unique sample is not a publisher-held-out evaluation.
+No claim of model-training disjointness or qualification is made. Source:
+https://www.openslr.org/12/ and https://www.openslr.org/54/ (Kjartansson et al., 2018).
+Audio, transcripts and predictions remain transient. Only aggregate results are emitted.
+"""
+import argparse
+import array
+import hashlib
+import json
+import math
+import os
+from pathlib import Path, PurePosixPath
+import platform
+import re
+import resource
+import statistics
+import subprocess
+import tarfile
+import tempfile
+import time
+import traceback
+import wave
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+MODEL_SHA256 = 'a38bcb31dcd68cf7d9a630e2148ccf0656f95ac87c5bcbc4064a689f383b2059'
+PINS = {
+    'en': {'name': 'test-clean.tar.gz', 'md5': '32fa31d27d2e1cad72775fee3f4849a9',
+           'sha256': '39fde525e59672dc6d1551919b1478f724438a95aa55f874b576be21967e6c23', 'bytes': 346663984,
+           'source': 'https://www.openslr.org/12/', 'license': 'CC-BY-4.0'},
+    'ne': {'name': 'asr_nepali_0.zip', 'md5': '965785fb110788e9b36c16f6b4ced324',
+           'sha256': '6c783a5a731c7a9c2cac678823a2ee7866db1acbad7f9a199bce3bf7a64e22b6', 'bytes': 589002210,
+           'source': 'https://www.openslr.org/54/', 'license': 'CC-BY-SA-4.0'},
+    'neIndex': {'name': 'utt_spk_text.tsv', 'md5': 'da36a9c70a3e7e5d89603c416ed92199',
+                'sha256': '2e4379f4799a280ef71150bce91dc629cc87e89ae344db1ec1575b00c76740fa',
+                'bytes': 10883770, 'source': 'https://www.openslr.org/54/', 'license': 'CC-BY-SA-4.0'},
+}
+CLIPS = 100
+MAX_AUDIO = 16 * 1024 * 1024
+MAX_SECONDS = 60
+
+
+class DiagnosticError(ValueError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise DiagnosticError(message)
+
+
+def digest(path, algorithm='sha256'):
+    require(path.is_file() and not path.is_symlink(), 'input must be a regular non-symlink file')
+    h = hashlib.new(algorithm)
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_source(path, pin):
+    require(path.name == pin['name'] and path.stat().st_size == pin['bytes']
+            and digest(path, 'md5') == pin['md5'] and digest(path) == pin['sha256'], 'source checksum mismatch')
+    return pin['sha256']
+
+
+def select(candidates, source):
+    # Select before inference, with at most three utterances per source speaker.
+    # This does not establish disjointness from model training.
+    ranked = sorted(candidates, key=lambda row: hashlib.sha256(
+        (source + '\0' + row[0]).encode()).digest())
+    selected, speakers, ids = [], {}, set()
+    for row in ranked:
+        clip, speaker, transcript, _ = row
+        require(clip not in ids, 'duplicate source clip')
+        ids.add(clip)
+        if speakers.get(speaker, 0) >= 3 or not transcript.strip() or len(transcript) > 4096:
+            continue
+        speakers[speaker] = speakers.get(speaker, 0) + 1
+        selected.append(row)
+        if len(selected) == CLIPS:
+            break
+    require(len(selected) == CLIPS and len(speakers) >= 34, 'not enough source speakers')
+    return selected
+
+
+def english(path):
+    transcripts, audio = {}, {}
+    with tarfile.open(path, 'r|gz') as archive:
+        for member in archive:
+            name = PurePosixPath(member.name).name
+            if not member.isfile():
+                continue
+            if name.endswith('.trans.txt'):
+                require(member.size <= MAX_AUDIO, 'oversized transcript')
+                for line in archive.extractfile(member).read().decode('utf8').splitlines():
+                    key, _, text = line.partition(' ')
+                    require(key not in transcripts, 'duplicate transcript')
+                    transcripts[key] = text
+            elif re.fullmatch(r'\d+-\d+-\d+\.flac', name):
+                require(member.size <= MAX_AUDIO, 'oversized audio')
+                key = name[:-5]
+                require(key not in audio, 'duplicate audio')
+                audio[key] = member.name
+    rows = [(key, key.split('-')[0], transcripts[key], name)
+            for key, name in audio.items() if key in transcripts]
+    return select(rows, 'openslr12-test-clean')
+
+
+def nepali(path, index):
+    transcripts = {}
+    with index.open(encoding='utf8') as stream:
+        for line in stream:
+            parts = line.rstrip('\r\n').split('\t')
+            require(len(parts) == 3 and parts[0] not in transcripts, 'invalid transcript index')
+            transcripts[parts[0]] = (parts[1], parts[2])
+    with zipfile.ZipFile(path) as archive:
+        rows = []
+        for member in archive.infolist():
+            name = PurePosixPath(member.filename).name
+            if not name.endswith('.flac'):
+                continue
+            key = name[:-5]
+            if key in transcripts:
+                require(member.file_size <= MAX_AUDIO, 'oversized audio')
+                speaker, text = transcripts[key]
+                rows.append((key, speaker, text, member.filename))
+    return select(rows, 'openslr54-shard-0')
+
+
+def run_command(command, **kwargs):
+    subprocess.run(command, check=True, timeout=90, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, **kwargs)
+
+
+def decode_prediction(data):
+    require(len(data) <= 2 * 1024 * 1024, 'model output exceeds size bound')
+    try:
+        result = json.loads(data.decode('utf8', errors='strict'))
+        segments = result['transcription']
+        require(isinstance(segments, list) and all(isinstance(s.get('text'), str) for s in segments),
+                'invalid model output structure')
+        return ' '.join(segment['text'].strip() for segment in segments).strip(), False
+    except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, AttributeError, DiagnosticError):
+        # Invalid output is a model failure, scored as a full deletion rather than
+        # silently repaired or omitted from the denominator.
+        return '', True
+
+
+def infer(source, selected, language, args, work):
+    # Stream the selected FLACs from the verified source, never extract archive paths.
+    wanted = {row[3]: row for row in selected}
+    audio = {}
+    def retain(name, data):
+        require(len(data) <= MAX_AUDIO and sum(map(len, audio.values())) + len(data) <= 64 * 1024 * 1024,
+                'selected audio exceeds memory bound')
+        audio[name] = data
+    if language == 'en':
+        with tarfile.open(source, 'r|gz') as archive:
+            for member in archive:
+                if member.name in wanted:
+                    require(member.isfile() and member.size <= MAX_AUDIO, 'invalid audio member')
+                    retain(member.name, archive.extractfile(member).read(MAX_AUDIO + 1))
+    else:
+        with zipfile.ZipFile(source) as archive:
+            for name in wanted:
+                with archive.open(name) as stream:
+                    retain(name, stream.read(MAX_AUDIO + 1))
+    require(set(audio) == set(wanted), 'selected audio missing')
+    clips, predictions, latency, durations = [], [], [], []
+    invalid_outputs = 0
+    for index, (key, _, reference, name) in enumerate(selected, 1):
+        require(0 < len(audio[name]) <= MAX_AUDIO, 'invalid audio size')
+        flac, wav, output = work / 'input.flac', work / 'input.wav', work / 'result'
+        flac.write_bytes(audio.pop(name))
+        run_command([args.ffmpeg, '-nostdin', '-v', 'error', '-y', '-i', str(flac),
+                     '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', str(wav)])
+        with wave.open(str(wav), 'rb') as pcm:
+            require(pcm.getnchannels() == 1 and pcm.getsampwidth() == 2
+                    and pcm.getframerate() == 16000, 'unexpected PCM format')
+            seconds = pcm.getnframes() / 16000
+            require(0 < seconds <= MAX_SECONDS, 'selected clip outside duration bound')
+            samples = array.array('h', pcm.readframes(pcm.getnframes()))
+            require(any(samples), 'silent source clip')
+        started = time.monotonic()
+        run_command([str(args.whisper_cli), '-ng', '-m', str(args.model), '-f', str(wav), '-l', language,
+                     '-t', '2', '-np', '-oj', '-of', str(output)],
+                    env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C.UTF-8',
+                         'LD_LIBRARY_PATH': str(args.whisper_cli.parent)})
+        latency.append(time.monotonic() - started)
+        durations.append(seconds)
+        result_file = output.with_suffix('.json')
+        require(result_file.stat().st_size <= 2 * 1024 * 1024, 'model output exceeds size bound')
+        text, invalid = decode_prediction(result_file.read_bytes())
+        invalid_outputs += int(invalid)
+        clips.append({'clipId': key, 'transcript': reference})
+        predictions.append({'clipId': key, 'text': text})
+        for file in work.iterdir():
+            file.unlink()
+        if index % 25 == 0:
+            print(f'{language}: {index}/{len(selected)} clips processed', file=__import__('sys').stderr, flush=True)
+    # Reuse the same bounded WER/CER implementation as the existing ASR evaluator.
+    scorer = """import {readFileSync} from 'node:fs';
+const {scoreLocale}=await import(process.argv[1]);
+const {clips,predictions}=JSON.parse(readFileSync(0,'utf8'));
+process.stdout.write(JSON.stringify(scoreLocale(clips,predictions)));"""
+    process = subprocess.run(['node', '--input-type=module', '-e', scorer,
+                              (ROOT / 'scripts/qualification/asr-scoring.mjs').as_uri()],
+                             input=json.dumps({'clips': clips, 'predictions': predictions}), text=True,
+                             capture_output=True, timeout=30, check=True)
+    ordered = sorted(latency)
+    return {**json.loads(process.stdout), 'audioSeconds': round(sum(durations), 3),
+            'invalidModelOutputs': invalid_outputs,
+            'processLatencyP50Seconds': round(statistics.median(ordered), 3),
+            'processLatencyP95Seconds': round(ordered[math.ceil(.95 * len(ordered)) - 1], 3),
+            'processRealTimeFactor': round(sum(latency) / sum(durations), 4),
+            'selectionSha256': hashlib.sha256(('\n'.join(row[0] for row in selected)).encode()).hexdigest(),
+            'pcm': 'MONO_16K_S16_NON_SILENT', 'decoderEot': 'NOT_OBSERVED_BY_CLI'}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('english', 'nepali', 'index', 'model', 'whisper-cli'):
+        parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--whisper-cli-sha256', required=True)
+    parser.add_argument('--ffmpeg', type=Path, default=Path('/usr/bin/ffmpeg'))
+    parser.add_argument('--ffmpeg-sha256', required=True)
+    parser.add_argument('--locale', choices=('en', 'ne', 'both'), default='both')
+    args = parser.parse_args()
+    require(digest(args.model) == MODEL_SHA256, 'model export pin mismatch')
+    require(digest(args.whisper_cli) == args.whisper_cli_sha256
+            and os.access(args.whisper_cli, os.X_OK), 'whisper executable pin mismatch')
+    require(digest(args.ffmpeg) == args.ffmpeg_sha256 and os.access(args.ffmpeg, os.X_OK),
+            'ffmpeg executable pin mismatch')
+    hashes = {locale: verify_source(path, PINS[locale]) for locale, path in
+              [('en', args.english), ('ne', args.nepali), ('neIndex', args.index)]}
+    selections = {'en': english(args.english), 'ne': nepali(args.nepali, args.index)}
+    results = {}
+    with tempfile.TemporaryDirectory(prefix='media-asr-openslr-run-') as directory:
+        for locale, source in [('en', args.english), ('ne', args.nepali)]:
+            if args.locale not in (locale, 'both'):
+                continue
+            results[locale] = infer(source, selections[locale], locale, args, Path(directory))
+    print(json.dumps({'scope': 'DIAGNOSTIC_ONLY_NOT_QUALIFIED', 'samplePolicy': '100_HASH_RANKED_MAX_3_PER_SPEAKER',
+                      'sourceTrainingOverlap': 'UNKNOWN', 'nepaliSplit': 'PUBLISHER_TRAINING_SHARD_0',
+                      'sources': {k: {**v, 'sha256': hashes[k]} for k, v in PINS.items()},
+                      'modelExportSha256': MODEL_SHA256, 'whisperCliSha256': args.whisper_cli_sha256,
+                      'ffmpegSha256': args.ffmpeg_sha256,
+                      'attribution': ['LibriSpeech: Panayotov, Chen, Povey and Khudanpur (2015)',
+                                      'SLR54: Kjartansson, Sarin, Pipatsrisawat, Jansche and Ha (2018)'],
+                      'host': {'os': platform.system(), 'architecture': platform.machine()},
+                      'maxChildRssKiB': resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
+                      'results': results}, ensure_ascii=True, sort_keys=True))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError, subprocess.SubprocessError, KeyError, tarfile.TarError, zipfile.BadZipFile) as failure:
+        # Report only a code location and static validation messages, never input values or paths.
+        frame = traceback.extract_tb(failure.__traceback__)[-1]
+        detail = f': {failure}' if isinstance(failure, DiagnosticError) else ''
+        raise SystemExit(f'OpenSLR diagnostic failed ({type(failure).__name__} at {frame.name}:{frame.lineno}{detail}); '
+                         'input content was not printed.') from None
