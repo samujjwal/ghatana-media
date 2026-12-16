@@ -4596,11 +4596,33 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             throw new IllegalArgumentException(
                     "expired-job recovery may only fail undispatched jobs or mark dispatched jobs unknown");
         }
+        boolean cancelReservedTranscode = expected.status() == JobStatus.ACCEPTED
+                && expected.jobType() == JobType.TRANSCODE
+                && MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(expected.canonicalTargetOperationRef())
+                && Long.valueOf(MediaTranscodeSubmissionSnapshot.OPERATION_VERSION)
+                        .equals(expected.canonicalTargetOperationVersion())
+                && terminal.status() == JobStatus.CANCELLED;
+        if (cancelReservedTranscode && (!sameCancellationRequest(cancellationRequest(expected), cancellationRequest(terminal))
+                || !"NO_DISPATCH_PROVEN".equals(cancellationRequest(terminal).get("providerOutcome"))
+                || !"media.job.cancelled".equals(lifecycleEvent.eventType()))) {
+            throw new IllegalArgumentException("reserved transcode cancellation identity is invalid");
+        }
         ProcessingJob persistable = sanitizeForPersistence(terminal);
         long now = System.currentTimeMillis();
         try (Connection connection = state.connection()) {
             connection.setAutoCommit(false);
             try {
+                if (cancelReservedTranscode) {
+                    // Match the activation lock order. A concurrent activation or delegation must not
+                    // invalidate the no-dispatch proof before the terminal event is committed.
+                    ReservedTranscodeJob locked = lockReservedTranscodeJob(connection, expected);
+                    if (locked.leaseOwner() != null || locked.leaseExpiresAt() != null
+                            && locked.leaseExpiresAt() > now) {
+                        throw new IllegalStateException("reserved transcode cancellation has an active owner");
+                    }
+                    lockUnmarkedTranscodeAttempt(connection, locked);
+                    verifyCancelledTranscodeReservation(connection, locked);
+                }
                 try (PreparedStatement attemptLock = connection.prepareStatement(
                         "SELECT attempt_number,state,execution_kind,fencing_token,request_fingerprint,provider_id,"
                                 + "transcode_reservation IS NOT NULL "
@@ -4612,10 +4634,10 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     attemptLock.setString(2, expected.jobId());
                     try (ResultSet row = attemptLock.executeQuery()) {
                         if (row.next()) {
-                            if (row.getBoolean("unmarked_transcode")) {
+                            if (row.getBoolean("unmarked_transcode") && !cancelReservedTranscode) {
                                 throw new IllegalStateException("Unmarked typed transcode requires owner activation or reclaim");
                             }
-                            if (expected.status() != JobStatus.RUNNING) {
+                            if (expected.status() != JobStatus.RUNNING && !cancelReservedTranscode) {
                                 throw new IllegalStateException("accepted Media job cannot have a provider attempt");
                             }
                             String attemptState = row.getString("state");
@@ -4623,9 +4645,9 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                                     || "NO_EFFECT_PROVEN".equals(attemptState)) {
                                 throw new IllegalStateException("durable provider finality requires exact job reconciliation");
                             }
-                            boolean noEffect = noDispatchChild != null;
+                            boolean noEffect = noDispatchChild != null || cancelReservedTranscode;
                             int attemptNumber = row.getInt("attempt_number");
-                            if (noEffect) {
+                            if (noDispatchChild != null) {
                                 if (!"PROVIDER".equals(row.getString("execution_kind"))
                                         || !expected.providerId().equals(row.getString("provider_id"))) {
                                     throw new IllegalStateException("multimodal parent attempt provider changed");
@@ -4639,7 +4661,10 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                                             + "AND attempt_number=? AND state IN ('DISPATCH_INTENDED','DISPATCHED','OUTCOME_UNKNOWN')")) {
                                 String finality = noEffect ? "NO_EFFECT_PROVEN" : "UNKNOWN";
                                 updateAttempt.setString(1, noEffect ? finality : "OUTCOME_UNKNOWN");
-                                updateAttempt.setString(2, json(Map.of(
+                                updateAttempt.setString(2, json(cancelReservedTranscode ? Map.of(
+                                        "finality", finality, "source", "cancelled-unmarked-transcode",
+                                        "cancellationRequestId", cancellationRequest(expected).get("requestId"),
+                                        "observedAt", now) : Map.of(
                                         "finality", finality, "source", noEffect ? "owner-child-no-dispatch" : "recovery",
                                         "observedAt", now)));
                                 updateAttempt.setLong(3, now);
@@ -4651,7 +4676,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                                     throw new IllegalStateException("Media attempt recovery state changed");
                                 }
                             }
-                        } else if (noDispatchChild != null) {
+                        } else if (noDispatchChild != null || cancelReservedTranscode) {
                             throw new IllegalStateException("multimodal parent attempt is unavailable");
                         }
                     }
@@ -4686,6 +4711,35 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             }
         } catch (SQLException failure) {
             throw databaseFailure("open expired Media reconciliation transaction", failure);
+        }
+    }
+
+    private static void verifyCancelledTranscodeReservation(Connection connection, ReservedTranscodeJob locked)
+            throws SQLException {
+        ProcessingJob job = locked.job();
+        try (PreparedStatement query = connection.prepareStatement("""
+                SELECT a.request_id,a.request_fingerprint,a.provider_id,a.fencing_token,a.execution_kind,
+                       a.transcode_reservation IS NOT NULL AND j.transcode_submission_snapshot IS NOT NULL AS bound,
+                       NOT EXISTS (SELECT 1 FROM media_job_workload_delegation_refs d
+                         WHERE d.tenant_id=a.tenant_id AND d.job_id=a.job_id) AS no_delegation,
+                       NOT EXISTS (SELECT 1 FROM media_processing_attempt_outputs o
+                         WHERE o.tenant_id=a.tenant_id AND o.job_id=a.job_id) AS no_outputs
+                  FROM media_processing_attempts a JOIN media_processing_jobs j USING (tenant_id,job_id)
+                 WHERE a.tenant_id=? AND a.job_id=? AND a.attempt_number=?
+                """)) {
+            query.setString(1, job.tenantId());
+            query.setString(2, job.jobId());
+            query.setInt(3, FIRST_TRANSCODE_ATTEMPT);
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next() || !job.requestId().equals(row.getString("request_id"))
+                        || !job.requestFingerprint().substring("sha256:".length()).equals(row.getString("request_fingerprint"))
+                        || !job.providerId().equals(row.getString("provider_id"))
+                        || locked.fence() != row.getLong("fencing_token")
+                        || !"PROVIDER".equals(row.getString("execution_kind")) || !row.getBoolean("bound")
+                        || !row.getBoolean("no_delegation") || !row.getBoolean("no_outputs")) {
+                    throw new IllegalStateException("exact unstarted transcode cancellation proof is unavailable");
+                }
+            }
         }
     }
 

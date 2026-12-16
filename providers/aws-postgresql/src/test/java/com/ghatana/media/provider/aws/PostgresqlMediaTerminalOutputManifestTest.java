@@ -1630,6 +1630,60 @@ class PostgresqlMediaTerminalOutputManifestTest {
     }
 
     @Test
+    void reconcilesOnlyExactUnstartedReservedTranscodeCancellation() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("reconcile-reserved", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            String tenant = "tenant-" + suffix, principal = "principal-" + suffix;
+            String sourceSha = sha256("source:" + suffix), artifact = "source-" + suffix;
+            String sourceVersion = insertArtifact(tenant, principal, artifact, sourceSha, bucket);
+            ProcessingJob accepted = typedTranscodeJob("job-" + suffix, "request-" + suffix,
+                    tenant, principal, artifact, sourceSha, Instant.now());
+            var snapshot = transcodeSnapshot(accepted, sourceVersion, "private-destination@v1");
+            var reservation = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                    "sha256:" + FINGERPRINT, 1000, 2000, 1, 0, List.of("approval-observation:test"));
+            store.createTranscodeJob(accepted, FINGERPRINT, snapshot, reservation, acceptedEventFor(accepted),
+                    workspaceForTenant(tenant));
+            String cancelId = "cancel-" + suffix;
+            ProcessingJob requestedBase = cancellationReservation(accepted, cancelId);
+            ProcessingJob requested = new ProcessingJob(requestedBase.jobId(), requestedBase.requestId(), tenant,
+                    principal, artifact, JobType.TRANSCODE, requestedBase.providerId(), JobStatus.ACCEPTED,
+                    requestedBase.createdAt(), null, null, requestedBase.result(), requestedBase.failureCode(),
+                    requestedBase.version(), requestedBase.expectedArtifactVersion(), requestedBase.requestFingerprint(),
+                    accepted.canonicalTargetOperationRef(), accepted.canonicalTargetOperationVersion());
+            store.updateWithCancellationRequestIntent(accepted, requested, cancellationIntent(
+                    requested, cancelId, cancellationRequestEventId(requested, cancelId)));
+            ProcessingJob persisted = store.find(tenant, accepted.jobId()).orElseThrow();
+            Map<String, Object> proof = confirmedCancellation(persisted, "NO_DISPATCH_PROVEN");
+            ProcessingJob cancelled = new ProcessingJob(persisted.jobId(), persisted.requestId(), tenant, principal,
+                    artifact, JobType.TRANSCODE, persisted.providerId(), JobStatus.CANCELLED, persisted.createdAt(),
+                    null, Instant.now(), Map.of("cancellationRequest", proof), "CANCELLED", persisted.version() + 1,
+                    persisted.expectedArtifactVersion(), persisted.requestFingerprint(),
+                    persisted.canonicalTargetOperationRef(), persisted.canonicalTargetOperationVersion());
+            Map<String, Object> wrongProof = new HashMap<>(proof);
+            wrongProof.put("requestId", "different-cancellation");
+            ProcessingJob wrong = new ProcessingJob(cancelled.jobId(), cancelled.requestId(), tenant, principal,
+                    artifact, JobType.TRANSCODE, cancelled.providerId(), JobStatus.CANCELLED, cancelled.createdAt(),
+                    null, cancelled.completedAt(), Map.of("cancellationRequest", wrongProof), "CANCELLED",
+                    cancelled.version(), cancelled.expectedArtifactVersion(), cancelled.requestFingerprint(),
+                    cancelled.canonicalTargetOperationRef(), cancelled.canonicalTargetOperationVersion());
+            assertThatThrownBy(() -> store.reconcileExpired(persisted, wrong, terminalEvent(wrong, "media.job.cancelled")))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThat(store.reconcileExpired(persisted, cancelled, terminalEvent(cancelled, "media.job.cancelled"))
+                    .status()).isEqualTo(JobStatus.CANCELLED);
+            assertThat(store.find(tenant, accepted.jobId()).orElseThrow().status()).isEqualTo(JobStatus.CANCELLED);
+            assertThat(store.findProcessingAttempt(tenant, accepted.jobId(), 1)).hasValueSatisfying(attempt -> {
+                assertThat(attempt.finality()).isEqualTo(AttemptFinality.NO_EFFECT_PROVEN);
+                assertThat(attempt.providerOperationId()).isEmpty();
+                assertThat(attempt.providerReceiptId()).isEmpty();
+            });
+            assertThat(countNativeTerminalEvents(tenant, accepted.jobId())).isEqualTo(1);
+        }
+    }
+
+    @Test
     void reservesCanonicalTranscodeAttemptWithAcceptanceWithoutMakingItDispatchable() throws Exception {
         String suffix = UUID.randomUUID().toString().replace("-", "");
         String bucket = bucket("reserved-transcode", suffix);
