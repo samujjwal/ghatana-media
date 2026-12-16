@@ -370,6 +370,51 @@ class MediaDevStructuredCliBatchIT {
                             work, cliPort, tenant, principal, ownerToken, acceptedJobId, acceptedRequest);
                     assertThat(authorizedReadback.path("jobId").asString()).isEqualTo(acceptedJobId);
 
+                    // The packed SDK shares the real host with the packed CLI. A lost SDK acknowledgement
+                    // must retain the exact key, and replay must converge on one durable job and output.
+                    String sdkRequest = "sdk-submit-" + run;
+                    int sdkResponses = forwarder.responses.size();
+                    forwarder.stallResponseAfterForward(request -> request.equals("POST /api/v1/jobs"), Duration.ofSeconds(8));
+                    JsonNode unknown;
+                    try {
+                        unknown = submitThroughInstalledSdk(work, cliPort, tenant, principal, ownerToken,
+                                sourceArtifacts.get(24), sdkRequest, 1500);
+                    } finally {
+                        forwarder.clearFault();
+                    }
+                    assertThat(unknown.path("outcome").asString()).isEqualTo("UNKNOWN");
+                    assertThat(unknown.path("requestKey").asString()).isEqualTo(sdkRequest);
+                    assertThat(List.copyOf(forwarder.responses).subList(sdkResponses, forwarder.responses.size()))
+                            .containsExactly("POST /api/v1/jobs 202");
+                    assertThat(awaitCount("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                            + sdkRequest + "'", tenant, 1)).isEqualTo(1);
+
+                    JsonNode sdkReplay = submitThroughInstalledSdk(work, cliPort, tenant, principal, ownerToken,
+                            sourceArtifacts.get(24), sdkRequest, 10_000);
+                    assertThat(sdkReplay.path("outcome").asString()).isEqualTo("ACKNOWLEDGED");
+                    String sdkJobId = sdkReplay.path("job").path("jobId").asString();
+                    assertThat(sdkJobId).isNotBlank();
+                    Cli crossRead = cliCommand(work, cliPort, tenant, principal, outputReadToken, "job", "get",
+                            "--job", sdkJobId, "--request-id", sdkRequest, "--await-finality-ms", "20000");
+                    assertThat(crossRead.exit()).as(crossRead.toString()).isZero();
+                    JsonNode sdkJob = crossRead.stdoutJson().path("job");
+                    JsonNode sdkItem = JSON.readTree(JSON.writeValueAsString(Map.of("requestId", sdkRequest,
+                            "status", "SUCCESS", "finality", "COMPLETED", "result", Map.of("job", sdkJob))));
+                    assertTerminalOutputReadback(work, cliPort, tenant, principal, outputReadToken, bucket,
+                            sdkItem, sdkRequest, sourceArtifacts.get(24), 24);
+                    assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                            + sdkRequest + "'", tenant)).isEqualTo(1);
+
+                    String sdkDeniedRequest = "sdk-denied-" + run;
+                    JsonNode sdkDenied = submitThroughInstalledSdk(work, cliPort, tenant, principal,
+                            auth.token(List.of("media:job:read")), sourceArtifacts.get(24), sdkDeniedRequest, 10_000);
+                    assertThat(sdkDenied.path("outcome").asString()).isEqualTo("REJECTED");
+                    assertThat(sdkDenied.path("status").asInt()).isEqualTo(403);
+                    // The security filter returns an empty 403, so the SDK preserves its HTTP fallback code.
+                    assertThat(sdkDenied.path("code").asString()).isEqualTo("HTTP_403");
+                    assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                            + sdkDeniedRequest + "'", tenant)).isZero();
+
                 } finally {
                     CLI_OIDC_PREFLIGHT.remove();
                     if (forwarder != null) forwarder.close();
@@ -728,6 +773,34 @@ class MediaDevStructuredCliBatchIT {
         assertThat(audio).isNotNull();
         assertThat(audio.path("codec_name").asString()).isEqualTo("flac");
         assertThat(probe.path("format").path("duration").asDouble()).isPositive();
+    }
+
+    private static JsonNode submitThroughInstalledSdk(Path work, int port, String tenant, String principal, String token,
+            String artifactId, String requestId, int timeoutMs) throws Exception {
+        Cli result = invokeCli(work, List.of("node", "--input-type=module", "--eval", """
+                import { createMediaCanonicalClient } from '@audio-video/client/canonical-operations';
+                import { MediaClientError, MediaOperationAmbiguousError } from '@audio-video/client/http-core';
+                const [port, tenantId, principal, artifactId, requestId, timeout] = process.argv.slice(1);
+                const client = createMediaCanonicalClient({
+                  baseUrl: `http://127.0.0.1:${port}`, tenantId,
+                  defaultHeaders: { "X-Principal-Id": principal },
+                  getAccessToken: () => process.env.GHATANA_MEDIA_BEARER_TOKEN,
+                  requestTimeoutMs: Number(timeout),
+                });
+                try {
+                  const job = await client.submitJob({ requestId, correlationId: `sdk-${requestId}`,
+                    artifactId, jobType: 'TRANSCODE', idempotencyKey: requestId });
+                  console.log(JSON.stringify({ outcome: 'ACKNOWLEDGED', job }));
+                } catch (error) {
+                  if (error instanceof MediaOperationAmbiguousError) {
+                    console.log(JSON.stringify({ outcome: 'UNKNOWN', requestKey: error.requestKey }));
+                  } else if (error instanceof MediaClientError) {
+                    console.log(JSON.stringify({ outcome: 'REJECTED', status: error.statusCode, code: error.detail.code }));
+                  } else { throw error; }
+                }
+                """, Integer.toString(port), tenant, principal, artifactId, requestId, Integer.toString(timeoutMs)), token, timeoutMs);
+        assertThat(result.exit()).as(result.toString()).isZero();
+        return result.stdoutJson();
     }
 
     private static JsonNode readJobThroughInstalledSdk(Path work, int port, String tenant, String principal, String token,
