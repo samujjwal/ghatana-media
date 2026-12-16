@@ -111,7 +111,9 @@ try {
     const actual = timeline.graph.clips;
     if (actual.length) assert.deepEqual(actual, clips);
     return { project: projectId, head: revision.revisionId, timeline: 'timeline-main',
-      timelineVersion: timeline.semanticVersionId, sources: exact, attached: actual.length > 0 };
+      timelineVersion: timeline.semanticVersionId, sources: exact, attached: actual.length > 0,
+      creativeScenario: 'DEV_ONLY_MACHINE_AUTHORED_ALTERNATIVE', ownerAuthored: false,
+      satisfiesPxd299OwnerOverlay: false };
   }
   let binding = await inspect();
   if (mode === '--attach' && !binding.attached) {

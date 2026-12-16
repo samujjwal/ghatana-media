@@ -31,6 +31,9 @@ def make_snapshot(original, sources, owner, project, catalog, provider_version=N
         raise stack.StackError("an existing deployment policy snapshot is required")
     if set(sources) != set(SOURCE_IDS) or set(project.get("sources", {})) != set(SOURCE_IDS):
         raise stack.StackError("the exact six J-18 creative sources are required")
+    if (project.get("creativeScenario") != "DEV_ONLY_MACHINE_AUTHORED_ALTERNATIVE"
+            or project.get("ownerAuthored") is not False or project.get("satisfiesPxd299OwnerOverlay") is not False):
+        raise stack.StackError("the J-18 creative binding must retain machine authorship and DEV-only scope")
     for key in ("project", "head", "timeline", "timelineVersion"):
         if not isinstance(project.get(key), str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", project[key]):
             raise stack.StackError("invalid dedicated J-18 project binding")

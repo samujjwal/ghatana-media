@@ -35,8 +35,23 @@ export async function loadCreativeSources(root = ROOT) {
     json(resolve(licensedDir, "manifest.json")), json(resolve(generatedDir, "manifest.json")),
     json(resolve(root, "config/development/verified-source-license-catalog.json")),
   ]);
+  assert.equal(generated.schemaVersion, "ghatana.media.j18-generated-creative.v1");
+  assert.equal(generated.scope, "DEV_ONLY_MACHINE_AUTHORED_ALTERNATIVE");
   assert.equal(generated.ownerAuthored, false);
   assert.equal(generated.satisfiesPxd299OwnerOverlay, false);
+  assert.equal(generated.generator?.path, "prepare-j18-generated-credit.py");
+  assert.equal(sha256(await readFile(resolve(root, "examples/media-reference-pack", generated.generator.path))),
+    generated.generator.sha256, "Generated creative recipe changed");
+  assert.equal(generated.sourcePack?.path, "examples/media-reference-pack/j18-licensed-v1/prepared/manifest.json");
+  assert.equal(sha256(await readFile(resolve(root, generated.sourcePack.path))), generated.sourcePack.sha256,
+    "Generated creative source pack changed");
+  assert.equal(generated.voice?.modelId, "hexgrad/Kokoro-82M");
+  assert.equal(generated.voice?.revision, "f3ff3571791e39611d31c381e3a41a3af07b4987");
+  assert.equal(generated.voice?.spdxLicense, "Apache-2.0");
+  assert.equal(generated.voice?.voice, "af_heart");
+  assert.equal(generated.voice?.cloning, false);
+  const generatedManifestDigest = sha256(await readFile(resolve(generatedDir, "manifest.json")));
+  const generatedLicenseDigest = sha256(await readFile(resolve(generatedDir, "LICENSE.txt")));
   const roles = {
     videoA: [licensedDir, "video-a.mp4"], videoB: [licensedDir, "video-b.mp4"],
     music: [licensedDir, "music-jingle.wav"], tone: [licensedDir, "digital-tone.wav"],
@@ -49,6 +64,11 @@ export async function loadCreativeSources(root = ROOT) {
     assert.equal(entries.length, 1, `Catalog entry missing or ambiguous for ${role}`);
     const entry = entries[0];
     const manifest = directory === licensedDir ? licensed : generated;
+    if (directory === generatedDir) {
+      assert.equal(entry.preparationManifestSha256, generatedManifestDigest, `Generated manifest differs from catalog for ${role}`);
+      assert.equal(entry.verificationEvidenceSha256, generatedLicenseDigest, `Generated license differs from catalog for ${role}`);
+      assert.equal(entry.licenseId, "CC0-1.0");
+    }
     const files = manifest.files.filter((file) => file.path === filename);
     assert.equal(files.length, 1, `Manifest entry missing or ambiguous for ${role}`);
     assert.equal(entry.scope, "PROCESSING");
@@ -61,6 +81,10 @@ export async function loadCreativeSources(root = ROOT) {
     assert.equal(digest, entry.preparedArtifactSha256, `Catalog digest mismatch for ${role}`);
     const contentType = Object.entries(TYPES).find(([ext]) => filename.endsWith(ext))?.[1];
     assert.ok(contentType);
+    if (directory === generatedDir) {
+      assert.equal(files[0].sizeBytes, bytes.length, `Generated size mismatch for ${role}`);
+      assert.equal(files[0].contentType, contentType, `Generated type mismatch for ${role}`);
+    }
     result[role] = { filename, contentType, bytes, digest, entry };
   }
   return result;
@@ -78,6 +102,8 @@ export function creativeClips(sources) {
   };
   // The canonical profile has exactly two audio clips. The separately licensed tone is registered
   // for reuse and is not inserted as a third audio layer into this profile.
+  // ov-1 is the profile's clip slot. Authorship belongs to the exact source's
+  // catalog provenance; the generated source never establishes PXD-299.
   return [
     clip("video-a", "video-main", "videoA", 4000, 0, 4000),
     clip("video-b", "video-main", "videoB", 4000, 4000, 4000),

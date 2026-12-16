@@ -5,6 +5,15 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { creativeClips, loadCreativeSources, validateOrigin } from "./media-dev-j18-creative.mjs";
 
+async function copyCreativeInputs(root) {
+  await mkdir(join(root, "examples/media-reference-pack"), { recursive: true });
+  await mkdir(join(root, "config/development"), { recursive: true });
+  await cp(resolve("examples/media-reference-pack/j18-licensed-v1"), join(root, "examples/media-reference-pack/j18-licensed-v1"), { recursive: true });
+  await cp(resolve("examples/media-reference-pack/j18-generated-creative-v1"), join(root, "examples/media-reference-pack/j18-generated-creative-v1"), { recursive: true });
+  await cp(resolve("examples/media-reference-pack/prepare-j18-generated-credit.py"), join(root, "examples/media-reference-pack/prepare-j18-generated-credit.py"));
+  await cp(resolve("config/development/verified-source-license-catalog.json"), join(root, "config/development/verified-source-license-catalog.json"));
+}
+
 test("all seven exact catalog sources resolve and the six canonical clips have bounded clocks", async () => {
   const sources = await loadCreativeSources();
   assert.equal(Object.keys(sources).length, 7);
@@ -23,13 +32,25 @@ test("all seven exact catalog sources resolve and the six canonical clips have b
 test("tampered bytes fail before any registration", async () => {
   const root = await mkdtemp(join(tmpdir(), "media-j18-pack-"));
   try {
-    await mkdir(join(root, "examples/media-reference-pack"), { recursive: true });
-    await mkdir(join(root, "config/development"), { recursive: true });
-    await cp(resolve("examples/media-reference-pack/j18-licensed-v1"), join(root, "examples/media-reference-pack/j18-licensed-v1"), { recursive: true });
-    await cp(resolve("examples/media-reference-pack/j18-generated-creative-v1"), join(root, "examples/media-reference-pack/j18-generated-creative-v1"), { recursive: true });
-    await cp(resolve("config/development/verified-source-license-catalog.json"), join(root, "config/development/verified-source-license-catalog.json"));
+    await copyCreativeInputs(root);
     await writeFile(join(root, "examples/media-reference-pack/j18-generated-creative-v1/generated-credit.png"), "tampered");
     await assert.rejects(loadCreativeSources(root), /Manifest digest mismatch/u);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("generated sources cannot change their authorship or provenance under an existing catalog entry", async () => {
+  const root = await mkdtemp(join(tmpdir(), "media-j18-provenance-"));
+  try {
+    await copyCreativeInputs(root);
+    const path = join(root, "examples/media-reference-pack/j18-generated-creative-v1/manifest.json");
+    const { readFile } = await import("node:fs/promises");
+    const manifest = JSON.parse(await readFile(path, "utf8"));
+    await writeFile(path, JSON.stringify({ ...manifest, ownerAuthored: true }));
+    await assert.rejects(loadCreativeSources(root));
+    await writeFile(path, JSON.stringify({ ...manifest, boundary: "changed provenance" }));
+    await assert.rejects(loadCreativeSources(root), /Generated manifest differs from catalog/u);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -8,7 +8,9 @@ class CreativePolicyTest(unittest.TestCase):
         self.original = {"schemaVersion": "media.policy-snapshot.v1", "version": "original", "rules": [{"id": "prior"}]}
         self.owner = {"principalId": "owner", "workspaceId": "workspace"}
         self.project = {"project": "project", "head": "head", "timeline": "timeline-main",
-                        "timelineVersion": "semantic", "attached": False, "sources": {}}
+                        "timelineVersion": "semantic", "attached": False, "sources": {},
+                        "creativeScenario": "DEV_ONLY_MACHINE_AUTHORED_ALTERNATIVE", "ownerAuthored": False,
+                        "satisfiesPxd299OwnerOverlay": False}
         self.sources, entries = {}, []
         for index, (role, entry_id) in enumerate(policy.SOURCE_IDS.items()):
             digest = f"{index + 1:064x}"
@@ -52,6 +54,13 @@ class CreativePolicyTest(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(policy.stack.StackError):
                 sources = {**self.sources, "videoA": {**self.sources["videoA"], field: value}}
                 policy.make_snapshot(self.original, sources, self.owner, self.project, self.catalog)
+
+    def test_generated_alternative_cannot_claim_owner_authorship_or_pxd299(self):
+        for field, value in (("creativeScenario", "OWNER_AUTHORED"), ("ownerAuthored", True),
+                             ("satisfiesPxd299OwnerOverlay", True)):
+            with self.subTest(field=field), self.assertRaises(policy.stack.StackError):
+                policy.make_snapshot(self.original, self.sources, self.owner,
+                                     {**self.project, field: value}, self.catalog)
 
 
 if __name__ == "__main__":
