@@ -103,6 +103,14 @@ async function run() {
       const failure = await response.json().catch(() => null);
       const code = failure?.error?.code ?? failure?.code;
       if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/u.test(code)) step += ' ' + code;
+      const children = failure?.error?.details?.children ?? failure?.details?.children;
+      if (Array.isArray(children)) {
+        const codes = children.filter(child => child && /^[A-Z_]{1,40}$/u.test(child.kind)
+          && /^[A-Z_]{1,40}$/u.test(child.status))
+          .map(child => [child.kind, child.status, child.reason]
+            .filter(value => typeof value === 'string' && /^[A-Z0-9_:.-]{1,100}$/u.test(value)).join('/'));
+        if (codes.length) step += ' ' + codes.join(',');
+      }
       throw new Error('unexpected response');
     }
     if (raw) return Buffer.from(await response.arrayBuffer());
