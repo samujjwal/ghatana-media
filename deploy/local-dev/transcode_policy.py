@@ -6,8 +6,10 @@ worker. The source record and license are read from the bound target. Existing
 rules are preserved and the original snapshot is left untouched.
 """
 import argparse
+import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 
@@ -94,6 +96,21 @@ def load_source(state, shared, artifact, version):
 
 
 def install_snapshot(state, env, result):
+    # Policy producers all use this writer. Reject a stale base before updating
+    # the deployment pointer so one producer cannot discard another's rules.
+    lock_path = state / "secrets" / "media-policy-install.lock"
+    fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        current = stack._env_values(state)
+        keys = ("MEDIA_POLICY_SNAPSHOT_HOST_PATH", "MEDIA_POLICY_SNAPSHOT_SHA256")
+        if any(current.get(key) != env.get(key) for key in keys):
+            raise stack.StackError("deployment policy changed during preparation; rebuild from the current snapshot")
+        _install_snapshot_locked(state, current, result)
+        env.update(current)
+
+
+def _install_snapshot_locked(state, env, result):
     content = (json.dumps(result, indent=2, sort_keys=True) + "\n").encode()
     sha = hashlib.sha256(content).hexdigest()
     path = state / "secrets" / ("media-dev-policy-" + sha + ".json")
