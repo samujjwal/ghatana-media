@@ -129,6 +129,7 @@ const TEXTS = [
 ];
 
 let browser;
+let checkpoint = "browser-start";
 try {
   const baseUrl = `http://127.0.0.1:${vitePort}`;
   let ready = false;
@@ -156,6 +157,7 @@ try {
     if (path.startsWith("/dev/v1/")) apiRequests.push({ method: request.method(), path, body: request.postData(), headers: request.headers() });
   });
 
+  checkpoint = "capabilities";
   // 1. Connect and read the admitted voices and locales FROM THE HOST (captured from the real response).
   // Vite may re-optimize dependencies on a cold cache and reload the page once; warm it first, then connect (retrying a
   // connect that a late reload interrupted).
@@ -183,7 +185,11 @@ try {
   const englishVoices = capabilities.voices.filter((name) => capabilities.voiceLanguages[name] === "en");
   assert.deepEqual(await optionValues("Voice"), englishVoices, "the voices offered for locale en are the host's English voices");
   assert.deepEqual(await optionValues("Locale"), capabilities.verifiedLanguages, "locales come from the host");
-  assert.deepEqual(englishVoices, ["af_heart", "am_michael"], "the manifest-listed English stock voices");
+  const selectedStockVoice = process.env.MEDIA_DEV_VOICE_BROWSER_STOCK_VOICE;
+  assert.ok(selectedStockVoice === undefined || selectedStockVoice === "af_heart", "known isolated stock voice");
+  const expectedEnglishVoices = selectedStockVoice ? [selectedStockVoice] : ["af_heart", "am_michael"];
+  const firstVoice = expectedEnglishVoices.at(-1);
+  assert.deepEqual(englishVoices, expectedEnglishVoices, "the configured English stock voices");
   if (capabilities.verifiedLanguages.includes("es")) {
     await page.getByLabel("Locale", { exact: true }).selectOption("es");
     assert.deepEqual(await optionValues("Voice"), capabilities.voices.filter((name) => capabilities.voiceLanguages[name] === "es"), "Spanish locale offers only Spanish voices");
@@ -198,14 +204,16 @@ try {
   assert.ok((await voiceAuthority.textContent()).includes("current consent/revocation observation"), "missing person-source consent stays visible");
   assert.ok((await voiceAuthority.textContent()).includes("voice-stem processing are unavailable"), "unsupported stem processing stays unavailable");
 
+  checkpoint = "accessibility";
   // 2. Accessible names, live regions, focus indicator.
   for (const label of ["Voice", "Locale", "Text to speak", "Phrase to preview", /^Speaking rate/u]) {
     await page.getByLabel(label).first().waitFor({ timeout: 5_000 });
   }
   assert.ok(await page.locator("[aria-live='polite']").count() >= 3, "live regions announce status");
 
+  checkpoint = "phrase-synthesis";
   // 3. Preview one selected sentence with the mouse through the real stock-voice synthesis operation.
-  await page.getByLabel("Voice", { exact: true }).selectOption("am_michael");
+  await page.getByLabel("Voice", { exact: true }).selectOption(firstVoice);
   await page.getByLabel("Text to speak").fill(TEXTS[0]);
   const phraseSelect = page.getByLabel("Phrase to preview", { exact: true });
   assert.equal(await phraseSelect.locator("option").count(), 2, "sentence boundaries produce two independently previewable phrases");
@@ -217,7 +225,7 @@ try {
   const first = await firstResponse.json();
   const result = page.locator("[data-synthesis-result]");
   await result.waitFor({ timeout: 120_000 });
-  assert.equal(await result.locator("[data-result-voice]").textContent(), "am_michael");
+  assert.equal(await result.locator("[data-result-voice]").textContent(), firstVoice);
   const resultHeading = page.getByRole("heading", { name: "Synthesized phrase preview", exact: true });
   await resultHeading.waitFor({ timeout: 5_000 });
   await page.waitForFunction(() => {
@@ -227,6 +235,7 @@ try {
   const reported = first.lineage.audio.durationMillis;
   assert.ok(reported > 1000, `a sentence is longer than a second, got ${reported}`);
 
+  checkpoint = "verified-playback";
   // 4. Verified playback: the bytes are hashed before the audio element is created; it loads and advances.
   await result.getByRole("button", { name: /^Preview WAV/u }).click();
   await result.getByText(VERIFIED_BYTES_STATUS).waitFor({ timeout: 30_000 });
@@ -261,9 +270,11 @@ try {
   assert.equal(download.suggestedFilename(), `${first.artifact.artifactId}.wav`);
   assert.equal(sha256Of(await readFile(await download.path())), first.artifact.sha256);
 
+  checkpoint = "timeline-denial";
   // 5. The readiness-only fixture has no exact-version source-use authority: attachment must fail closed.
   const projectId = await assertTimelineAttachDenied(page, baseUrl, token);
 
+  checkpoint = "keyboard-synthesis";
   // 6. Synthesize the full text by KEYBOARD ONLY, navigating the phrase controls as well.
   await page.getByLabel("Voice", { exact: true }).focus();
   await page.keyboard.press("ArrowUp");
@@ -324,6 +335,7 @@ try {
   assert.ok(timelineAfterSecondDenial);
   assert.deepEqual(timelineAfterSecondDenial.graph.clips, [], "keyboard retry also commits no unauthorized clip");
 
+  checkpoint = "responsive-layout";
   // 7. Responsive: a phone viewport has no horizontal scroll and keeps comfortable touch targets.
   await page.setViewportSize({ width: 375, height: 812 });
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -507,11 +519,19 @@ try {
   process.stdout.write(`${JSON.stringify({
     event: "synthesized", projectId, timelineAttach: "SOURCE_USE_AUTHORITY_UNAVAILABLE",
     clips: [
-      { artifactId: first.artifact.artifactId, artifactVersionId: first.artifact.artifactVersionId, sha256: first.artifact.sha256, voice: "am_michael", durationMillis: reported, requestId: synthBodies[0].requestId },
+      { artifactId: first.artifact.artifactId, artifactVersionId: first.artifact.artifactVersionId, sha256: first.artifact.sha256, voice: firstVoice, durationMillis: reported, requestId: synthBodies[0].requestId },
       { artifactId: second.artifact.artifactId, artifactVersionId: second.artifact.artifactVersionId, sha256: second.artifact.sha256, voice: "af_heart", durationMillis: second.lineage.audio.durationMillis, requestId: synthBodies[1].requestId },
     ],
     playbackSeconds: playback.advanced,
   })}\n`);
+} catch (error) {
+  if (process.env.MEDIA_DEV_VOICE_BROWSER_SAFE_DIAGNOSTICS === "true") {
+    const kind = ["AssertionError", "TimeoutError"].includes(error?.name) ? error.name : "Error";
+    console.error(`VOICE_BROWSER_CHECKPOINT ${checkpoint} ${kind}`);
+    process.exitCode = 1;
+  } else {
+    throw error;
+  }
 } finally {
   if (browser) await browser.close();
   if (viteProcess.exitCode === null) {

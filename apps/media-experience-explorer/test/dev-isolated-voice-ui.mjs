@@ -31,6 +31,7 @@ async function browserCheck(port, token) {
   const child = spawn(process.execPath, [script], { env: { ...env, MEDIA_DEV_VOICE_BROWSER_TOKEN: token,
     MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(port), MEDIA_DEV_VITE_BINARY: vite,
     MEDIA_DEV_VITE_VERSION: viteVersion, MEDIA_DEV_PLAYWRIGHT_MODULE: playwright,
+    MEDIA_DEV_VOICE_BROWSER_STOCK_VOICE: 'af_heart', MEDIA_DEV_VOICE_BROWSER_SAFE_DIAGNOSTICS: 'true',
     PLAYWRIGHT_BROWSERS_PATH: env.PLAYWRIGHT_BROWSERS_PATH || '/tmp/ghatana-playwright-browsers' },
     stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '', size = 0;
@@ -41,12 +42,17 @@ async function browserCheck(port, token) {
     else output += chunk.toString('utf8');
   });
   // Browser diagnostics may contain UI input. Keep them out of the result stream.
-  child.stderr.resume();
+  let diagnostics = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => {
+    if (diagnostics.length < 4096) diagnostics += chunk.slice(0, 4096 - diagnostics.length);
+  });
   try {
     const exit = await new Promise((resolveExit, reject) => {
       child.once('error', reject);
       child.once('close', resolveExit);
     });
+    const checkpoint = /VOICE_BROWSER_CHECKPOINT ([a-z-]+) (AssertionError|TimeoutError|Error)/u.exec(diagnostics);
+    if (exit !== 0 && checkpoint) console.error('Hosted voice browser checkpoint ' + checkpoint[1] + ' (' + checkpoint[2] + ')');
     assert.equal(exit, 0, 'hosted voice browser check failed');
     return JSON.parse(output.trim());
   } finally { clearTimeout(timeout); }
@@ -86,6 +92,7 @@ async function run() {
   for (const [change, statuses, codes] of [
     [{ locale: 'zz-ZZ' }, [422], ['LOCALE_NOT_ADMITTED']],
     [{ voice: 'unknown_voice' }, [422], ['VOICE_NOT_ADMITTED']],
+    [{ voice: 'am_michael' }, [422], ['VOICE_NOT_ADMITTED']],
     [{ voiceReference: reference }, [403, 422], ['RIGHTS_DECISION_DENIED', 'RIGHTS_AUTHORITY_UNAVAILABLE']],
     [{ likenessReference: reference }, [403, 422], ['RIGHTS_DECISION_DENIED', 'RIGHTS_AUTHORITY_UNAVAILABLE']],
   ]) {
