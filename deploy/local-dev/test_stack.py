@@ -1721,6 +1721,7 @@ class LocalStackTest(unittest.TestCase):
             shared_compose.parent.mkdir(parents=True)
             shared_compose.write_text("services: {}\n")
             stack._write_private(state / "target.json", json.dumps({"composeProject": "media-local-test"}))
+            stack._write_private(state / ".env", "MEDIA_LOCAL_DEV_ROOT=" + str(state) + "\n")
             host_file = root / "root-owned-allowlist.json"
             env[stack.SOURCE_RIGHTS_ALLOWLIST_HOST_PATH_ENV] = str(host_file)
             with mock.patch.object(stack, "_read_root_owned_source_rights_allowlist", return_value=raw):

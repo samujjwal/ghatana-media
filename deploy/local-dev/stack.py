@@ -443,7 +443,30 @@ def _compose_args(state: pathlib.Path, shared_root: pathlib.Path, *,
             raise StackError("source-rights target allowlist Compose override is unavailable")
         project_index = args.index("-p")
         args[project_index:project_index] = ["-f", str(SOURCE_RIGHTS_ALLOWLIST_COMPOSE_FILE)]
+    tiny = _whisper_tiny_overrides(state)
+    if tiny:
+        # Managed callers insert their dynamic overlays before -p. Keep Tiny
+        # last so its explicit Whisper binary wins over the grounded profile.
+        args += tiny
     return args
+
+
+def _whisper_tiny_overrides(state: pathlib.Path) -> list[str]:
+    """Only the selected private target may opt into the verified Tiny bundle."""
+    env = _env_values(state)
+    root = env.get("MEDIA_WHISPER_TINY_ROOT")
+    if root is None:
+        return []
+    expected = state.resolve() / "whisper-tiny"
+    if (env.get("MEDIA_LOCAL_DEV_ROOT") != str(state.resolve()) or root != str(expected)
+            or expected.is_symlink()):
+        raise StackError("Tiny requires the selected private target bundle")
+    import whisper_tiny
+    try:
+        args, _ = whisper_tiny.verified_overlay(expected)
+        return args
+    except (OSError, ValueError, KeyError, TypeError) as failure:
+        raise StackError("the selected private Tiny bundle failed verification") from failure
 
 
 def _private_ack_configuration(state: pathlib.Path) -> dict | None:
@@ -504,6 +527,7 @@ def _compose_process_environment() -> dict[str, str]:
         "MEDIA_LICENSE_REGISTRAR_TOKEN_URL",
         "MEDIA_POLICY_SNAPSHOT_HOST_PATH",
         "MEDIA_POLICY_SNAPSHOT_SHA256",
+        "MEDIA_WHISPER_TINY_ROOT",
     ):
         env.pop(name, None)
     # Receiver identity and credentials are provisioned only in this target's
@@ -4441,6 +4465,10 @@ def recreate_media_target(state: pathlib.Path, shared: pathlib.Path) -> None:
         runtime_env.update(GROUNDED_ROOT=str(root), GROUNDED_IMAGE=_di_image_id(target["composeProject"]))
     _run(compose + ["up", "-d", "--no-build", "--pull", "never", "--no-deps", "--force-recreate", "media"],
          cwd=MEDIA_ROOT, env=runtime_env, timeout=180)
+    if _private_ack_configuration(state) is not None:
+        _run(compose + ["up", "-d", "--no-build", "--pull", "never", "--no-deps", "--force-recreate",
+                        "--wait", "--wait-timeout", "90", "private-ack-receiver"],
+             cwd=MEDIA_ROOT, env=runtime_env, timeout=120)
     if root is not None:
         _start_grounded_sidecar(compose, runtime_env)
     _wait_media_readiness("http://127.0.0.1:18090/health/ready", timeout=180)

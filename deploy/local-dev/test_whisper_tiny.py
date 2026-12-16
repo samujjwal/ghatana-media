@@ -3,12 +3,32 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import os
 from unittest.mock import patch
 
 import whisper_tiny
+import stack
 
 
 class TinyOverlayTest(unittest.TestCase):
+    def test_stack_accepts_only_target_bound_overlay(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp).resolve()
+            env = {"MEDIA_LOCAL_DEV_ROOT": str(state), "MEDIA_WHISPER_TINY_ROOT": str(state / "whisper-tiny")}
+            with patch.object(stack, "_env_values", return_value=env), patch.object(
+                    whisper_tiny, "verified_overlay", return_value=(["-f", "tiny.yml"], {})) as verified:
+                self.assertEqual(stack._whisper_tiny_overrides(state), ["-f", "tiny.yml"])
+                verified.assert_called_once_with(state / "whisper-tiny")
+                env["MEDIA_WHISPER_TINY_ROOT"] = str(state / "other")
+                with self.assertRaises(stack.StackError):
+                    stack._whisper_tiny_overrides(state)
+                env.pop("MEDIA_WHISPER_TINY_ROOT")
+                self.assertEqual(stack._whisper_tiny_overrides(state), [])
+
+    def test_ambient_tiny_root_is_not_inherited_by_compose(self):
+        with patch.dict(os.environ, {"MEDIA_WHISPER_TINY_ROOT": "/untrusted"}):
+            self.assertNotIn("MEDIA_WHISPER_TINY_ROOT", stack._compose_process_environment())
+
     def test_only_exact_private_bundle_can_be_mounted(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

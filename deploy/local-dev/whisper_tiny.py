@@ -1,12 +1,23 @@
 """Validate the private Tiny bundle before adding its read-only Compose overlay."""
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 import runpy
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 OVERLAY = Path(__file__).with_name("compose.whisper-tiny.yml")
 PINS = runpy.run_path(str(REPOSITORY / "scripts/qualification/prepare-whisper-tiny-dev.py"))
+
+
+@lru_cache(maxsize=128)
+def _digest_at(path, device, inode, size, modified, changed):
+    return PINS["digest"](path)
+
+
+def _digest(path):
+    stat = path.stat()
+    return _digest_at(path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
 def verified_overlay(root):
@@ -29,7 +40,7 @@ def verified_overlay(root):
             raise ValueError("Tiny bundle has missing or unexpected files")
         for name, pin in pins.items():
             file = directory / name
-            if file.is_symlink() or not file.is_file() or PINS["digest"](file) != pin:
+            if file.is_symlink() or not file.is_file() or _digest(file) != pin:
                 raise ValueError("Tiny bundle file does not match its pin: " + name)
     manifest_file = model / "manifest.json"
     if manifest_file.is_symlink() or not manifest_file.is_file() or manifest_file.stat().st_size > 256 * 1024:
