@@ -118,6 +118,31 @@ class SpeechScopeTest(unittest.TestCase):
             self.assertEqual(json.loads(journal.read_text())["state"], "PENDING")
             self.assertEqual(self.revision, 6)
 
+    def test_interleaved_render_and_speech_scopes_restore_only_their_addition(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(stack, "_owner_workspace_request", return_value=self.base), \
+             mock.patch.object(stack, "_load_json", return_value=self.target), \
+             mock.patch.object(stack, "_apply_membership_grant", side_effect=self.admin):
+            state = pathlib.Path(tmp)
+            (state / "owners").mkdir()
+            for scope in (speech.SCOPE, speech.RENDER_SCOPE, speech.SCOPE, speech.RENDER_SCOPE):
+                with speech.temporary_scope(state, "chosen", scope):
+                    grant = list(self.applied.values())[-1]
+                    self.assertEqual(grant["scopes"], [*self.base["scopes"], scope])
+                    self.assertEqual(grant["expiresAt"], self.base["expiresAt"])
+                self.assertEqual(list(self.applied.values())[-1]["scopes"], self.base["scopes"])
+            self.assertEqual(self.revision, 12)
+            self.assertEqual(len(list((state / "owners").glob("*.json"))), 4)
+
+    def test_render_journal_cannot_add_a_different_scope(self):
+        grant, restore = speech.requests_for(self.base, 4, speech.RENDER_SCOPE)
+        journal = {**self.target, "grant": grant, "restore": restore}
+        speech.validate_journal(journal, self.base, self.target, speech.RENDER_SCOPE)
+        with self.assertRaises(stack.StackError):
+            speech.validate_journal(journal, self.base, self.target, speech.SCOPE)
+        with self.assertRaises(stack.StackError):
+            speech.requests_for(self.base, 4, "unrelated.scope")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,6 +12,8 @@ import uuid
 import stack
 
 SCOPE = "media.operation.synthesis.v1"
+RENDER_SCOPE = "media.operation.action.submit-render.v1"
+JOURNALS = {SCOPE: "-j26-speech-membership.json", RENDER_SCOPE: "-j18-render-membership.json"}
 MODEL_ROOT = pathlib.Path.home() / ".local/share/ghatana-media"
 CONTAINER_ROOT = "/opt/j26-kokoro"
 LIBRARIES = ("libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "libutil.so.1",
@@ -68,22 +70,24 @@ def runtime_mounts(root=MODEL_ROOT):
     return mounts, env
 
 
-def requests_for(base, revision):
+def requests_for(base, revision, scope=SCOPE):
     """Make two exact CAS requests, retaining the original scope set and expiry on restore."""
     require(base.get("action") == "grant" and base.get("tenantId") == "media-local"
-            and SCOPE not in base.get("scopes", []) and re.fullmatch(r"0|[1-9][0-9]{0,18}", str(revision)),
+            and scope in JOURNALS and scope not in base.get("scopes", [])
+            and re.fullmatch(r"0|[1-9][0-9]{0,18}", str(revision)),
             "invalid J-26 baseline membership")
-    grant = dict(base, requestId=str(uuid.uuid4()), expectedRevision=str(revision), scopes=[*base["scopes"], SCOPE])
+    grant = dict(base, requestId=str(uuid.uuid4()), expectedRevision=str(revision), scopes=[*base["scopes"], scope])
     restore = dict(base, requestId=str(uuid.uuid4()), expectedRevision=str(int(revision) + 1))
     return grant, restore
 
 
-def validate_journal(journal, base, target):
+def validate_journal(journal, base, target, scope=SCOPE):
+    require(scope in JOURNALS, "unsupported temporary membership scope")
     require(journal.get("targetBindingRef") == target.get("targetBindingRef")
             and re.fullmatch(r"sha256:[0-9a-f]{64}", str(journal.get("targetBindingRef"))),
             "J-26 membership journal belongs to another target")
     grant, restore = journal["grant"], journal["restore"]
-    for request, scopes in ((grant, [*base["scopes"], SCOPE]), (restore, base["scopes"])):
+    for request, scopes in ((grant, [*base["scopes"], scope]), (restore, base["scopes"])):
         require(set(request) == {"action", "tenantId", "workspaceId", "principalId", "requestId", "expectedRevision",
                                  "scopes", "expiresAt"}
                 and all(request[k] == base[k] for k in ("action", "tenantId", "workspaceId", "principalId", "expiresAt"))
@@ -111,7 +115,7 @@ def current_baseline(state, username, target):
 
 
 @contextlib.contextmanager
-def temporary_scope(state, username):
+def temporary_scope(state, username, scope=SCOPE):
     """Use Shared's authenticated CAS writer and persist the restoration before granting.
 
     A crash leaves a journal for the next invocation to reconcile. An unrelated
@@ -121,15 +125,15 @@ def temporary_scope(state, username):
     original, base = current_baseline(state, username, target)
     shared = (stack.MEDIA_ROOT.parent / "ghatana-shared").resolve(strict=True)
     stem = hashlib.sha256(username.encode()).hexdigest()[:16]
-    journal_path = state / "owners" / (stem + "-j26-speech-membership.json")
+    require(scope in JOURNALS, "unsupported temporary membership scope")
     lock_path = state / "owners" / (stem + "-j26-speech-membership.lock")
     with lock_path.open("a") as lock:
         os.fchmod(lock.fileno(), 0o600)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-        def save(value):
-            stack._write_private(journal_path, json.dumps(value, sort_keys=True) + "\n")
-            fd = os.open(journal_path.parent, os.O_DIRECTORY)
+        def save(path, value):
+            stack._write_private(path, json.dumps(value, sort_keys=True) + "\n")
+            fd = os.open(path.parent, os.O_DIRECTORY)
             try:
                 os.fsync(fd)
             finally:
@@ -141,9 +145,17 @@ def temporary_scope(state, username):
         if base != original:
             stack._apply_membership_grant(state, shared, base, target)
         revision = int(base["expectedRevision"]) + 1
-        if journal_path.exists():
-            journal = json.loads(stack._read_private(journal_path))
-            validate_journal(journal, base, target)
+        history = []
+        for prior_scope, suffix in JOURNALS.items():
+            path = state / "owners" / (stem + suffix)
+            paths = ([path] if path.exists() else []) + list(path.parent.glob(path.stem + "-r*.json"))
+            require(len(paths) <= 128, "temporary membership history exceeds its bounded retention")
+            for previous in paths:
+                journal = json.loads(stack._read_private(previous))
+                validate_journal(journal, base, target, prior_scope)
+                history.append((int(journal["grant"]["expectedRevision"]), previous, journal))
+        for expected, path, journal in sorted(history, key=lambda item: item[0]):
+            require(expected == revision, "temporary membership history has an unverified revision gap")
             if journal.get("state") == "RESTORED":
                 stack._apply_membership_grant(state, shared, journal["restore"], target)
             else:
@@ -151,15 +163,19 @@ def temporary_scope(state, username):
                 stack._apply_membership_grant(state, shared, journal["grant"], target)
                 stack._apply_membership_grant(state, shared, journal["restore"], target)
                 journal["state"] = "RESTORED"
-                save(journal)
+                save(path, journal)
             revision = int(journal["restore"]["expectedRevision"]) + 1
-        if SCOPE in base["scopes"]:
+        if scope in base["scopes"]:
             yield
             return
-        grant, restore = requests_for(base, revision)
+        journal_path = state / "owners" / (stem + JOURNALS[scope])
+        if journal_path.exists():
+            journal_path = journal_path.with_name(journal_path.stem + "-r" + str(revision) + ".json")
+        require(not journal_path.exists(), "temporary membership journal already exists")
+        grant, restore = requests_for(base, revision, scope)
         journal = {"targetBindingRef": target["targetBindingRef"], "state": "PENDING", "grant": grant, "restore": restore}
-        validate_journal(journal, base, target)
-        save(journal)
+        validate_journal(journal, base, target, scope)
+        save(journal_path, journal)
         try:
             stack._apply_membership_grant(state, shared, grant, target)
             yield
@@ -169,4 +185,4 @@ def temporary_scope(state, username):
             stack._apply_membership_grant(state, shared, grant, target)
             stack._apply_membership_grant(state, shared, restore, target)
             journal["state"] = "RESTORED"
-            save(journal)
+            save(journal_path, journal)
