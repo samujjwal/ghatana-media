@@ -340,7 +340,10 @@ class TtsVoiceConsentNegativeTest {
         assertThat(status.getStatus().getCode()).isEqualTo(Status.Code.PERMISSION_DENIED);
         assertThat(status.getStatus().getDescription()).contains("TTS_VOICE_AUTH_REVOKED");
         assertThat(completed).isFalse();
-        assertThat(sessionCancelled).isTrue();
+        // The provider already completed before the final disclosure check. Its
+        // cancellation contract leaves that completed outcome unchanged.
+        assertThat(sessionCancelled).isFalse();
+        assertThat(completionRef.get().isCompletedExceptionally()).isFalse();
     }
 
     @Test

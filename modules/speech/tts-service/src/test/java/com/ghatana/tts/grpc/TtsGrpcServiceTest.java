@@ -397,8 +397,8 @@ class TtsGrpcServiceTest {
         } while (System.nanoTime() < metricDeadline);
         assertThat(responseSuccess).isNotNull();
         assertThat(responseSuccess.count()).isEqualTo(1);
-        // Profile plus provider and voice rights at entry, dispatch and final disclosure.
-        assertAdmissionBoundary("success", 7);
+        // Profile plus provider and voice rights at entry, dispatch, final disclosure and completion.
+        assertAdmissionBoundary("success", 9);
         assertThat(responseSuccess.getId().getTags()).extracting("key")
                 .doesNotContain("tenant", "subject", "request", "text", "content");
         assertThat(registry.find("media.modality.boundary.duration")
@@ -1198,7 +1198,63 @@ class TtsGrpcServiceTest {
         assertThat(authorizationChecks).hasValue(4);
         verify(observer, org.mockito.Mockito.times(1)).onNext(any());
         verify(observer, never()).onCompleted();
-        assertThat(sessionCancelled).isTrue();
+        // The provider completion has already won. A denied final disclosure must not
+        // relabel the completed provider as cancelled.
+        assertThat(sessionCancelled).isFalse();
+        assertThat(completionRef.get().isCompletedExceptionally()).isFalse();
+    }
+
+    @Test
+    void revocationDuringFinalWritePreventsSuccessfulCompletion() throws Exception {
+        AtomicReference<TtsRequestAuthorization.Decision> decision =
+                new AtomicReference<>(TtsRequestAuthorization.Decision.ADMITTED);
+        TtsRequestAuthorization authorization = new TtsRequestAuthorization() {
+            @Override public Decision authorize(Request request) { return decision.get(); }
+            @Override public String configuredDefaultVoiceId() { return "consented-voice"; }
+        };
+        TtsGrpcService admitted = new TtsGrpcService(
+                library, registry, () -> true, () -> true, Duration.ofSeconds(5), authorization,
+                (voiceId, language) -> true);
+        AtomicReference<TtsStreamSink> sinkRef = new AtomicReference<>();
+        AtomicReference<CompletableFuture<Void>> completionRef = new AtomicReference<>();
+        AtomicBoolean sessionCancelled = new AtomicBoolean();
+        CountDownLatch providerStarted = new CountDownLatch(1);
+        CountDownLatch errorReceived = new CountDownLatch(1);
+        AtomicReference<Throwable> error = new AtomicReference<>();
+        @SuppressWarnings("unchecked")
+        StreamObserver<com.ghatana.tts.core.grpc.proto.AudioChunk> observer = mock(StreamObserver.class);
+        when(engine.startStreaming(anyString(), any(), any())).thenAnswer(invocation -> {
+            sinkRef.set(invocation.getArgument(2));
+            var completion = new CompletableFuture<Void>();
+            completionRef.set(completion);
+            providerStarted.countDown();
+            return TtsStreamingSession.create(sessionCancelled, completion);
+        });
+        doAnswer(invocation -> {
+            decision.set(TtsRequestAuthorization.Decision.REVOKED);
+            return null;
+        }).when(observer).onNext(any());
+        doAnswer(invocation -> {
+            error.set(invocation.getArgument(0));
+            errorReceived.countDown();
+            return null;
+        }).when(observer).onError(any());
+
+        admitted.streamSynthesize(SynthesizeRequest.newBuilder().setText("hello").build(), observer);
+        assertThat(providerStarted.await(2, TimeUnit.SECONDS)).isTrue();
+        sinkRef.get().onAudioFormat(monoPcm16Format());
+        sinkRef.get().onChunk(new com.ghatana.media.common.AudioChunk(new byte[] {1, 2}, 0, true, 1));
+        completionRef.get().complete(null);
+
+        assertThat(errorReceived.await(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(Status.fromThrowable(error.get()).getCode()).isEqualTo(Status.Code.PERMISSION_DENIED);
+        assertThat(Status.fromThrowable(error.get()).getDescription()).contains("TTS_VOICE_AUTH_REVOKED");
+        verify(observer).onNext(org.mockito.ArgumentMatchers.argThat(chunk -> chunk.getIsFinal()));
+        verify(observer, never()).onCompleted();
+        // Provider completion already won before the final write. Cancellation must not
+        // relabel its completed work, even though transport completion is denied.
+        assertThat(sessionCancelled).isFalse();
+        assertThat(completionRef.get().isCompletedExceptionally()).isFalse();
     }
 
     @Test

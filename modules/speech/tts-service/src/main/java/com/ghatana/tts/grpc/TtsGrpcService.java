@@ -976,6 +976,26 @@ public class TtsGrpcService extends TTSServiceGrpc.TTSServiceImplBase
                                     streamIdentity);
                             if (!sink.isCancelled() && terminal.compareAndSet(false, true)) {
                                 tracedObserver.onNext(response);
+                                // A final write can block or synchronously invoke transport callbacks.
+                                // Recheck authority before reporting successful completion if it changed
+                                // during that write. The already disclosed bytes cannot be retracted.
+                                if (!sink.isCancelled()) {
+                                    try {
+                                        requireAdmittedStreamingProvider();
+                                        requireAuthorizedVoiceSelection(
+                                                request, TtsRequestAuthorization.Operation.STREAM_SYNTHESIZE,
+                                                streamIdentity);
+                                    } catch (RuntimeException admissionFailure) {
+                                        requestSessionCancellation.run();
+                                        if (!cancelled.get() && (serverObserver == null || !serverObserver.isCancelled())) {
+                                            fail(tracedObserver, "Streaming synthesis", admissionFailure);
+                                        } else {
+                                            recordResponse.accept(MediaWorkflowMetrics.Outcome.UNKNOWN);
+                                            trace.finishUnknown();
+                                        }
+                                        return;
+                                    }
+                                }
                                 completionDeliveryStarted.set(true);
                                 if (sink.isCancelled()) {
                                     recordResponse.accept(MediaWorkflowMetrics.Outcome.UNKNOWN);
