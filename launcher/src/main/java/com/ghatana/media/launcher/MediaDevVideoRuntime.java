@@ -1269,8 +1269,13 @@ public final class MediaDevVideoRuntime {
     }
 
     MediaArtifact source(String tenantId, String principalId, String artifactId, String versionId) {
-        return runtime.artifact(tenantId, principalId, artifactId)
-                .filter(found -> found.versionId().equals(versionId))
+        final com.ghatana.media.runtime.MediaArtifactVersionReference reference;
+        try {
+            reference = new com.ghatana.media.runtime.MediaArtifactVersionReference(artifactId, versionId);
+        } catch (IllegalArgumentException invalid) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
+        return runtime.artifact(tenantId, principalId, reference)
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
     }
 

@@ -39,8 +39,18 @@ async function run() {
     assert.equal(result.outcome, 'CONTINUITY_PASSED');
     assert.equal(result.manifest.generator.kind, 'AUTHORED_TEMPLATE');
     assert.equal(result.manifest.generator.generativeModelUsed, false);
+    assert.equal(result.manifest.continuityBindingVersion, 1);
     assert.equal(result.scenes.length, 3);
     for (const [index, scene] of result.scenes.entries()) {
+      const observation = result.manifest.scenes[index].continuityObservation;
+      assert.deepEqual(observation.candidate, result.manifest.scenes[index].artifact);
+      assert.equal(observation.candidate.artifactId, scene.artifactId);
+      assert.equal(observation.candidate.artifactVersionId, scene.artifactVersionId);
+      assert.equal(observation.candidate.sha256, scene.sha256);
+      assert.deepEqual(observation.referenceSet, result.manifest.set);
+      assert.equal(observation.specSha256, result.manifest.specSha256);
+      assert.deepEqual(observation.metrics, result.manifest.scenes[index].metrics);
+      assert.equal(observation.method, 'DETERMINISTIC_PIXEL_METRICS');
       const query = new URLSearchParams({ versionId: scene.artifactVersionId, version: 'sha256:' + scene.sha256 });
       const bytes = await call('/dev/v1/artifacts/' + encodeURIComponent(scene.artifactId) + '/content?' + query,
         'GET', undefined, 206, { Range: 'bytes=0-' + (scene.sizeBytes - 1) });
@@ -60,6 +70,7 @@ print(hashlib.sha256(argb).hexdigest())`;
   }
   if (process.argv[2] === '--readback') {
     const binding = JSON.parse(readFileSync(env.MEDIA_J10_BINDING_FILE, 'utf8'));
+    assert.equal(binding.bindingRevision, 1);
     const result = await call(base + '/runs/' + encodeURIComponent(binding.runId));
     assert.equal(result.manifestArtifact.artifactId, binding.runId);
     await verify(result);
@@ -92,7 +103,7 @@ print(hashlib.sha256(argb).hexdigest())`;
   const set = await call(base + '/reference-sets', 'POST', { requestId: key + '-set', name: 'Licensed frame',
     references: [{ referenceId: 'hero', artifactId: artifact.artifactId,
       artifactVersionId: metadata.artifactVersionId }] }, [200, 201]);
-  const request = { requestId: key + '-run', mode: 'TEMPLATE', referenceSetId: set.referenceSetId,
+  const request = { requestId: key + '-bound-run-v1', mode: 'TEMPLATE', referenceSetId: set.referenceSetId,
     template: { id: 'product-spotlight', version: 1 }, seed: 11, sceneCount: 3,
     parameters: { palette: ['#101828', '#334155', '#FACC15'], subject: { referenceId: 'hero', height: 0.5 },
       sparkles: 12 } };
@@ -114,7 +125,7 @@ print(hashlib.sha256(argb).hexdigest())`;
   const unavailable = await call(base + '/runs', 'POST', { requestId: key + '-model', mode: 'MODEL',
     seed: 11, prompt: 'A product spotlight' }, 503);
   assert.equal(unavailable.error.code, 'MODEL_UNAVAILABLE');
-  console.log(JSON.stringify({ runId: result.runId, referenceSetId: set.referenceSetId,
+  console.log(JSON.stringify({ bindingRevision: 1, runId: result.runId, referenceSetId: set.referenceSetId,
     sourceId: artifact.artifactId, sourceVersion: metadata.artifactVersionId }));
 }
 run().catch(error => { console.error('J-10 installed check failed:', error.message); process.exitCode = 1; });

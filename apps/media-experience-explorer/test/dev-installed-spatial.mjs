@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { client, issuer, signIn } from './installed-owner-pkce.mjs';
 import { verifyInteractive } from './verify-j28-interactive.mjs';
 
@@ -30,7 +31,7 @@ async function run() {
     });
     if (![expected].flat().includes(response.status)) {
       const error = await response.json().catch(() => ({}));
-      throw new Error(method + ' ' + path.split('/').slice(0, 4).join('/') + ' HTTP '
+      throw new Error(method + ' ' + path.split('?')[0].split('/').slice(0, 5).join('/') + ' HTTP '
         + response.status + ' ' + (error.error?.code ?? ''));
     }
     if (response.status === 204) return null;
@@ -38,10 +39,12 @@ async function run() {
   }
   await call('/api/v1/workspace-context', 'PUT', { workspaceId: env.MEDIA_J28_WORKSPACE }, 204);
   const sourceRef = { artifactId: binding.artifactId, artifactVersionId: binding.artifactVersionId };
-  const key = 'j28-' + sha(env.MEDIA_J28_WORKSPACE + ':' + digest);
+  // The historical export predates format admission. This distinct, declared initial view
+  // produces a new verifiable output while preserving the original completed request.
+  const key = 'j28-v2-' + sha(env.MEDIA_J28_WORKSPACE + ':' + digest);
   const request = { requestId: key, ...sourceRef,
     declaration: { projection: 'EQUIRECTANGULAR', stereoMode: 'MONO',
-      initialView: { yawDegrees: 0, pitchDegrees: 0, rollDegrees: 0 } } };
+      initialView: { yawDegrees: 10, pitchDegrees: 0, rollDegrees: 0 } } };
   const result = await call('/dev/v1/spatial/exports', 'POST', request, [200, 201]);
   assert.equal(result.lineage.source.artifactId, sourceRef.artifactId);
   assert.equal(result.lineage.source.artifactVersionId, sourceRef.artifactVersionId);
@@ -51,8 +54,14 @@ async function run() {
   const output = await call('/dev/v1/artifacts/' + encodeURIComponent(result.exportId) + '/content?' + query,
     'GET', undefined, 206, { Range: 'bytes=0-' + (artifact.sizeBytes - 1) });
   assert.equal(sha(output), artifact.sha256);
-  const probe = JSON.parse(execFileSync('/usr/bin/ffprobe', ['-v', 'error', '-count_frames',
-    '-select_streams', 'v:0', '-show_streams', '-of', 'json', 'pipe:0'], { input: output, timeout: 30000 }));
+  function inspect(bytes) {
+    return JSON.parse(execFileSync('/usr/bin/ffprobe', ['-v', 'error', '-count_frames',
+      '-show_streams', '-of', 'json', 'pipe:0'], { input: bytes, timeout: 30000 }));
+  }
+  const probe = inspect(output);
+  const sourceProbe = inspect(source);
+  assert.deepEqual(sourceProbe.streams.map(s => s.codec_type), ['video']);
+  assert.deepEqual(probe.streams.map(s => s.codec_type), ['video']);
   const stream = probe.streams[0];
   assert.equal(stream.width, 640); assert.equal(stream.height, 320);
   assert.equal(Number(stream.nb_read_frames), 20);
@@ -60,9 +69,12 @@ async function run() {
   assert.ok(stream.side_data_list.some(s => s.side_data_type === 'Stereo 3D'));
   function packetHash(bytes) {
     return execFileSync('/usr/bin/ffmpeg', ['-v', 'error', '-i', 'pipe:0', '-map', '0:v:0',
-      '-c', 'copy', '-f', 'hash', '-hash', 'sha256', '-'], { input: bytes, timeout: 30000 }).toString().trim();
+      '-c', 'copy', '-f', 'hash', '-hash', 'sha256', '-'], { input: bytes, timeout: 30000 }).toString().trim().replace(/^SHA256=/u, '');
   }
-  assert.equal(packetHash(source), packetHash(output));
+  const videoPacketSha256 = packetHash(source);
+  assert.equal(videoPacketSha256, packetHash(output));
+  assert.equal(stream.time_base, sourceProbe.streams[0].time_base);
+  assert.equal(stream.nb_read_frames, sourceProbe.streams[0].nb_read_frames);
   for (const marker of manifest.groundTruth.markers) {
     const view = await call('/dev/v1/spatial/viewports', 'POST', {
       artifactId: result.exportId, artifactVersionId: artifact.artifactVersionId, frameIndex: 10,
@@ -98,12 +110,29 @@ async function run() {
   const replay = await call('/dev/v1/spatial/exports', 'POST', request);
   assert.equal(replay.exportId, result.exportId); assert.equal(replay.replayed, true);
   const conflict = await call('/dev/v1/spatial/exports', 'POST', { ...request,
-    declaration: { ...request.declaration, initialView: { yawDegrees: 10, pitchDegrees: 0, rollDegrees: 0 } } }, 409);
+    declaration: { ...request.declaration, initialView: { yawDegrees: 20, pitchDegrees: 0, rollDegrees: 0 } } }, 409);
   assert.equal(conflict.error.code, 'VIDEO_REQUEST_ID_REUSED');
   const reopened = await call('/dev/v1/spatial/exports/' + encodeURIComponent(result.exportId));
   assert.equal(reopened.artifact.sha256, artifact.sha256);
-  const demo = await verifyInteractive(call, token, owner.tenant, sourceRef, digest, key);
+  // The declared local consumer receives the exact authenticated download and conversion report.
+  const report = { schema: 'media.dev.spatial-conversion-report.v1', target: binding.target,
+    destination: 'media-local-private-download', artifactId: result.exportId,
+    artifactVersionId: artifact.artifactVersionId, sha256: artifact.sha256, sizeBytes: output.length,
+    sourceArtifactId: sourceRef.artifactId, sourceVersionId: sourceRef.artifactVersionId, sourceSha256: digest,
+    sourceLicense: manifest.license, sourceOrigin: manifest.origin, projection: 'EQUIRECTANGULAR', stereoMode: 'MONO',
+    initialView: request.declaration.initialView, videoPacketSha256, frames: Number(stream.nb_read_frames),
+    timeBase: stream.time_base, width: stream.width, height: stream.height,
+    lossyFeatures: [], unsupportedRequestedFeatures: [] };
+  const receive = () => JSON.parse(execFileSync('python3', ['deploy/local-dev/j28_local_consumer.py',
+    '--state', dirname(env.MEDIA_J28_BINDING_FILE)], {
+    input: Buffer.concat([Buffer.from(JSON.stringify(report) + '\n'), output]), timeout: 30000,
+  }).toString());
+  const receipt = receive();
+  assert.equal(receipt.artifactSha256, artifact.sha256);
+  assert.deepEqual(receive(), receipt, 'consumer replay reads the same package');
+  const demo = await verifyInteractive(call, token, owner.tenant,
+    { artifactId: result.exportId, artifactVersionId: artifact.artifactVersionId }, artifact.sha256, key);
   console.log(JSON.stringify({ exportId: result.exportId, version: artifact.artifactVersionId,
-    sha256: artifact.sha256, demo }));
+    sha256: artifact.sha256, consumer: receipt, demo }));
 }
 run().catch(error => { console.error('J-28 spatial check failed:', error.message); process.exitCode = 1; });

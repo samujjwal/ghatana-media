@@ -322,6 +322,7 @@ class MediaDevReferenceSceneHttpTest {
             List<?> sceneArtifacts = (List<?>) view.get("scenes");
             assertThat(sceneArtifacts).hasSize(3);
             Map<String, Object> manifest = object(view.get("manifest"));
+            assertThat(MediaDevReferenceSceneRuntime.continuityBound(manifest)).isTrue();
             assertThat(object(manifest.get("generator"))).containsEntry("kind", "AUTHORED_TEMPLATE")
                     .containsEntry("generativeModelUsed", false).containsEntry("seed", 20260101);
             assertThat(((List<?>) manifest.get("references"))).hasSize(2);
@@ -419,6 +420,27 @@ class MediaDevReferenceSceneHttpTest {
                             alteredUpload, "fixture-altered-scene-digest", alteredBytes).artifact();
             assertThat(send(base, "GET", RUNS + "/" + altered.artifactId(), null, OWNER, PERMISSIONS).statusCode())
                     .isEqualTo(404);
+            // A valid candidate list cannot borrow another candidate's continuity observation.
+            var mismatched = new LinkedHashMap<>(object(scenesDoc.getFirst()));
+            var observation = new LinkedHashMap<>(object(mismatched.get("continuityObservation")));
+            observation.put("candidate", object(scenesDoc.get(1)).get("artifact"));
+            mismatched.put("continuityObservation", observation);
+            var mismatchedScenes = new ArrayList<Object>(scenesDoc);
+            mismatchedScenes.set(0, mismatched);
+            var mismatchedManifest = new LinkedHashMap<>(manifest);
+            mismatchedManifest.put("scenes", mismatchedScenes);
+            byte[] mismatchedBytes = JSON.writeValueAsBytes(mismatchedManifest);
+            var mismatchedUpload = new UploadRequest(TENANT, OWNER, "mismatched-observation.json", "application/json",
+                    mismatchedBytes.length, MediaDevReferenceSceneImaging.sha256(mismatchedBytes), "INTERNAL",
+                    Duration.ofMinutes(30), storedManifest.metadata());
+            var mismatchedArtifact = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime)
+                    .register(registrationContext(sourceRequestId, new ArrayList<>(), true), mismatchedUpload,
+                            "fixture-mismatched-observation", mismatchedBytes).artifact();
+            var unknown = send(base, "GET", RUNS + "/" + mismatchedArtifact.artifactId(), null, OWNER, PERMISSIONS);
+            assertThat(unknown.statusCode()).isEqualTo(200);
+            assertThat(read(unknown.body())).containsEntry("outcome", "CONTINUITY_UNKNOWN");
+            assertThat(send(base, "POST", RUNS + "/" + mismatchedArtifact.artifactId() + "/regenerations", "{}", OWNER, PERMISSIONS)
+                    .statusCode()).isEqualTo(409);
             assertThat(send(base, "GET", RUNS + "/" + runId, null, OTHER, PERMISSIONS).statusCode()).isEqualTo(404);
             assertThat(send(base, "POST", RUNS + "/" + runId + "/regenerations", "{}", OTHER, PERMISSIONS).statusCode()).isEqualTo(404);
 

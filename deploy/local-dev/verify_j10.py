@@ -18,6 +18,8 @@ def run(state, username, readback=False):
         saved = json.loads(stack._read_private(binding_file, max_bytes=4096))
         if any(saved.get(key) != value for key, value in owner.items()):
             raise stack.StackError("J-10 binding does not match the selected owner and target")
+        if readback and saved.get("bindingRevision") != 1:
+            raise stack.StackError("run J-10 once to establish candidate-bound continuity before readback")
     elif readback:
         raise stack.StackError("J-10 has no previously verified binding")
     env["MEDIA_J10_BINDING_FILE"] = str(binding_file)
@@ -39,9 +41,15 @@ def run(state, username, readback=False):
            for key in fields):
         raise stack.StackError("J-10 returned an invalid identity")
     if not readback:
-        if saved is not None and any(saved.get(key) != binding[key] for key in fields):
-            raise stack.StackError("J-10 changed the existing request binding")
-        if not binding_file.exists():
-            stack._write_private(binding_file, json.dumps({**binding, **owner}) + "\n", 0o400, exclusive=True)
+        if binding.get("bindingRevision") != 1:
+            raise stack.StackError("J-10 returned no candidate-bound continuity revision")
+        if saved is not None:
+            same_source = all(saved.get(key) == binding[key] for key in ("referenceSetId", "sourceId", "sourceVersion"))
+            if not same_source or (saved.get("bindingRevision") == 1 and saved.get("runId") != binding["runId"]):
+                raise stack.StackError("J-10 changed the existing source or request binding")
+        if saved is None or saved.get("bindingRevision") != 1:
+            previous = {"previousRunId": saved["runId"]} if saved else {}
+            stack._write_private(binding_file, json.dumps({**binding, **owner, **previous}) + "\n", 0o400,
+                                 exclusive=saved is None)
     print("J-10 authored template, exact stored PNG pixels, replay and typed unavailability verified."
           if not readback else "J-10 exact stored PNG pixels and run read back.")

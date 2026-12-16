@@ -357,6 +357,18 @@ services:
         bind:
           create_host_path: false
       - type: bind
+        source: ${MEDIA_ROOT}/examples/media-reference-pack/j11-generated-project-tracked-v1/LICENSE.txt
+        target: /run/media/license-evidence/examples/media-reference-pack/j11-generated-project-tracked-v1/LICENSE.txt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIA_ROOT}/examples/media-reference-pack/j11-generated-project-tracked-v1/manifest.json
+        target: /run/media/license-evidence/examples/media-reference-pack/j11-generated-project-tracked-v1/manifest.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
         source: ${MEDIA_ROOT}/examples/media-reference-pack/j03-generated-stock-v1/manifest.json
         target: /run/media/license-evidence/examples/media-reference-pack/j03-generated-stock-v1/manifest.json
         read_only: true

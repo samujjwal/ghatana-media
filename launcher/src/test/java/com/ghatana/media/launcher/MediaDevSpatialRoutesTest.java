@@ -37,6 +37,23 @@ class MediaDevSpatialRoutesTest {
     private static final String PRINCIPAL = "principal-spatial-route-test";
 
     @Test
+    void sourceLookupUsesTheExactVersionWithinTheAuthenticatedOwnerScope() {
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        var reference = new com.ghatana.media.runtime.MediaArtifactVersionReference("artifact", "older-version");
+        MediaArtifact base = artifact("artifact", "a".repeat(64), Map.of());
+        MediaArtifact older = new MediaArtifact(base.tenantId(), base.principalId(), base.artifactId(),
+                reference.versionId(), base.fileName(), base.contentType(), base.sizeBytes(), base.sha256(),
+                base.objectReference(), base.classification(), base.createdAt(), base.expiresAt(), base.metadata());
+        when(runtime.artifact(TENANT, PRINCIPAL, reference)).thenReturn(Optional.of(older));
+        MediaDevVideoRuntime video = new MediaDevVideoRuntime(runtime, Path.of("/unused/ffmpeg"), Path.of("/unused/ffprobe"),
+                null, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime),
+                MediaDevRequestLedger.inMemory(), null, null);
+        assertThat(video.source(TENANT, PRINCIPAL, "artifact", "older-version")).isEqualTo(older);
+        verify(runtime).artifact(TENANT, PRINCIPAL, reference);
+        verifyNoMoreInteractions(runtime);
+    }
+
+    @Test
     void spatialArtifactResponseAndSourceLookupUseOpaqueArtifactVersionId() throws Exception {
         Path root = Files.createTempDirectory("media-spatial-route-version-");
         try (MediaRuntime runtime = MediaDevProjectRenderHttpTest.runtime(root, 1, 1)) {

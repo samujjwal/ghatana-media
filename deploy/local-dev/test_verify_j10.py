@@ -16,7 +16,7 @@ class ReferenceSceneVerificationTest(unittest.TestCase):
             stack._write_private(state / "target.json", json.dumps({"targetBindingRef": "target"}), 0o600)
             def owner(_state, env, _journey):
                 env.update(MEDIA_J10_PRINCIPAL="owner", MEDIA_J10_WORKSPACE="workspace")
-            binding = dict(runId="run", referenceSetId="set", sourceId="source", sourceVersion="version")
+            binding = dict(bindingRevision=1, runId="run", referenceSetId="set", sourceId="source", sourceVersion="version")
             result = subprocess.CompletedProcess([], 0, json.dumps(binding).encode(), b"")
             with (mock.patch.object(stack, "_installed_owner_environment", side_effect=owner),
                   mock.patch.object(stack, "_configure_render_tool_environment"),
@@ -35,6 +35,26 @@ class ReferenceSceneVerificationTest(unittest.TestCase):
                 (state / "j10-reference-binding.json").write_text(json.dumps(saved))
                 with self.assertRaisesRegex(stack.StackError, "does not match"):
                     verify_j10.run(state, "owner", True)
+
+    def test_legacy_binding_requires_new_verified_candidate(self):
+        with tempfile.TemporaryDirectory() as work:
+            state = pathlib.Path(work)
+            stack._write_private(state / "target.json", json.dumps({"targetBindingRef": "target"}), 0o600)
+            old = dict(runId="old", referenceSetId="set", sourceId="source", sourceVersion="version",
+                       principal="owner", workspace="workspace", target="target")
+            stack._write_private(state / "j10-reference-binding.json", json.dumps(old), 0o400)
+            def owner(_state, env, _journey):
+                env.update(MEDIA_J10_PRINCIPAL="owner", MEDIA_J10_WORKSPACE="workspace")
+            new = dict(bindingRevision=1, runId="new", referenceSetId="set", sourceId="source", sourceVersion="version")
+            with (mock.patch.object(stack, "_installed_owner_environment", side_effect=owner),
+                  mock.patch.object(stack, "_run", return_value=subprocess.CompletedProcess([], 0, json.dumps(new).encode(), b"")) as command):
+                with self.assertRaisesRegex(stack.StackError, "candidate-bound"):
+                    verify_j10.run(state, "owner", True)
+                command.assert_not_called()
+                verify_j10.run(state, "owner")
+            saved = stack._load_json(state / "j10-reference-binding.json")
+            self.assertEqual(saved["previousRunId"], "old")
+            self.assertEqual(saved["runId"], "new")
 
     def test_failure_does_not_record_a_pass(self):
         with tempfile.TemporaryDirectory() as work:

@@ -483,7 +483,55 @@ final class MediaDevReferenceSceneRuntime {
             if (artifact.isEmpty()) return Optional.empty();
             scenes.add(artifact.get());
         }
+        boolean measured = continuityBound(document);
+        if (measured) {
+            for (int i = 0; i < scenes.size(); i++) {
+                Map<?, ?> scene = (Map<?, ?>) entries.get(i);
+                String metricsSha = MediaDevReferenceSceneImaging.sha256(MediaDevDubSupport.json(scene.get("metrics")));
+                measured &= metricsSha.equals(scenes.get(i).metadata().get("continuityMetricsSha256"));
+            }
+        }
+        if (!measured) {
+            // Historical or mismatched observations cannot establish continuity for this candidate.
+            Map<String, Object> unknown = new LinkedHashMap<>(document);
+            unknown.put("outcome", "CONTINUITY_UNKNOWN");
+            unknown.remove("summary");
+            List<Map<String, Object>> unmeasured = new ArrayList<>();
+            for (Object entry : entries) {
+                Map<?, ?> scene = (Map<?, ?>) entry;
+                unmeasured.add(Map.of("index", scene.get("index"), "artifact", scene.get("artifact")));
+            }
+            unknown.put("scenes", unmeasured);
+            return Optional.of(new Run(scenes, manifest.get(), unknown, true));
+        }
         return Optional.of(new Run(scenes, manifest.get(), document, true));
+    }
+
+    /** A measurement is usable only for the exact stored candidate it measured. */
+    static boolean continuityBound(Map<String, Object> document) {
+        if (!Integer.valueOf(1).equals(document.get("continuityBindingVersion"))
+                || !(document.get("scenes") instanceof List<?> scenes) || scenes.isEmpty()
+                || !(document.get("set") instanceof Map<?, ?> set)
+                || !(document.get("specSha256") instanceof String spec) || !spec.matches("[a-f0-9]{64}")) return false;
+        Set<Object> candidates = new HashSet<>();
+        for (int i = 0; i < scenes.size(); i++) {
+            if (!(scenes.get(i) instanceof Map<?, ?> scene) || !Integer.valueOf(i).equals(scene.get("index"))
+                    || !(scene.get("artifact") instanceof Map<?, ?> artifact)
+                    || !(artifact.get("artifactId") instanceof String id) || id.isBlank() || !candidates.add(id)
+                    || !(artifact.get("artifactVersionId") instanceof String version) || version.isBlank()
+                    || !(artifact.get("sha256") instanceof String sha) || !sha.matches("[a-f0-9]{64}")
+                    || !(scene.get("pixelSha256") instanceof String pixels) || !pixels.matches("[a-f0-9]{64}")
+                    || !(scene.get("canonicalPngSha256") instanceof String png) || !png.matches("[a-f0-9]{64}")
+                    || !(scene.get("metrics") instanceof Map<?, ?> metrics)
+                    || !(scene.get("continuityObservation") instanceof Map<?, ?> observation)
+                    || !Integer.valueOf(i).equals(observation.get("index"))
+                    || !artifact.equals(observation.get("candidate")) || !set.equals(observation.get("referenceSet"))
+                    || !spec.equals(observation.get("specSha256")) || !metrics.equals(observation.get("metrics"))
+                    || !Objects.equals(scene.get("pixelSha256"), observation.get("pixelSha256"))
+                    || !Objects.equals(scene.get("canonicalPngSha256"), observation.get("canonicalPngSha256"))
+                    || !"DETERMINISTIC_PIXEL_METRICS".equals(observation.get("method"))) return false;
+        }
+        return true;
     }
 
     private Run produce(MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -679,6 +727,7 @@ final class MediaDevReferenceSceneRuntime {
             lineage.put("parent", sources.getFirst());
             lineage.put("canonicalPngSha256", result.canonicalSha());
             lineage.put("pixelSha256", result.pixelSha());
+            lineage.put("continuityMetricsSha256", MediaDevReferenceSceneImaging.sha256(MediaDevDubSupport.json(result.metrics())));
             lineage.put("rightsDecision", rightsDecision);
             lineage.put("resultSha256", MediaDevReferenceSceneImaging.sha256(tagged));
             lineage.put("claims", CLAIMS);
@@ -721,6 +770,10 @@ final class MediaDevReferenceSceneRuntime {
             for (Rect rect : result.rects()) placed.add(rect.view());
             view.put("placed", placed);
             view.put("metrics", result.metrics());
+            view.put("continuityObservation", Map.of("index", result.index(), "candidate", referenceArtifactRef(artifact),
+                    "referenceSet", setRef, "specSha256", specSha, "metrics", result.metrics(),
+                    "pixelSha256", result.pixelSha(), "canonicalPngSha256", result.canonicalSha(),
+                    "method", "DETERMINISTIC_PIXEL_METRICS"));
             sceneViews.add(view);
         }
 
@@ -745,6 +798,7 @@ final class MediaDevReferenceSceneRuntime {
         document.put("rightsDecision", rightsDecision);
         document.put("thresholds", spec.thresholds().view());
         document.put("scenes", sceneViews);
+        document.put("continuityBindingVersion", 1);
         document.put("derivedLicenseOutputs", sceneViews.stream().map(scene -> scene.get("derivedLicense")).toList());
         document.put("summary", summary(results));
         document.put("reproduction", "POST /dev/v1/reference-scenes/runs/{runId}/regenerations re-checks rights, re-renders "
@@ -812,6 +866,10 @@ final class MediaDevReferenceSceneRuntime {
                 "REFERENCE_SCENE_RUN_NOT_FOUND", "The run is not available in this tenant and owner scope", Map.of()));
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "reference_scene", tenantId, () -> {
             Map<String, Object> document = run.document();
+            if (!continuityBound(document)) {
+                throw new RefSceneRefusedException(409, "CONTINUITY_UNKNOWN",
+                        "The continuity observation is not bound to the exact candidate", Map.of());
+            }
             @SuppressWarnings("unchecked") Map<String, Object> request = (Map<String, Object>) document.get("request");
             MediaDevReferenceSceneSpec.Parsed spec = MediaDevReferenceSceneSpec.parse(request.get("template"),
                     request.get("seed"), request.get("sceneCount"), request.get("parameters"), request.get("continuity"));

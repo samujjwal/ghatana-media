@@ -26,7 +26,8 @@ async function run() {
       body: binary ? body : JSON.stringify(body) });
     if (![expected].flat().includes(response.status)) {
       const code = (await response.json().catch(() => null))?.error?.code;
-      throw new Error(method + ' ' + path.split('/').slice(0, 4).join('/') + ' HTTP ' + response.status
+      const route = path.replace(/[a-f0-9]{8}-[a-f0-9-]{27,}/gu, ':id').split('?')[0];
+      throw new Error(method + ' ' + route + ' HTTP ' + response.status
         + (typeof code === 'string' && /^[A-Z_]+$/u.test(code) ? ' ' + code : ''));
     }
     if (response.status === 204) return null;
@@ -44,8 +45,9 @@ async function run() {
     const path = '/api/v1/artifacts/uploads';
     const session = await call(path, 'POST', { tenantId: owner.tenant, principalId: process.env.MEDIA_J28_PRINCIPAL,
       fileName: 'j28-sphere.mp4', contentType: 'video/mp4', expectedSizeBytes: bytes.length,
-      expectedSha256: digest, classification: 'INTERNAL', retention: 'P30D', metadata: {},
-    }, 201, { 'Idempotency-Key': key });
+      expectedSha256: digest, classification: 'INTERNAL', retention: 'P7D', metadata: {},
+    // Re-ingest historical uploads through the current format scanner.
+    }, 201, { 'Idempotency-Key': key + '-format-v2' });
     const upload = path + '/' + encodeURIComponent(session.uploadId);
     assert.equal(session.expectedSha256, digest);
     assert.ok([0, 1].includes(session.nextChunkIndex));
