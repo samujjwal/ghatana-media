@@ -12,8 +12,16 @@ tag=$2
 work=$3
 [[ $base =~ ^sha256:[0-9a-f]{64}$ && $tag =~ ^media-dev-recorder-tools:[a-z0-9-]+$ && $work = /* ]] || exit 2
 root=$(cd "$(dirname "$0")/.." && pwd)
-mkdir -p "$work"
-chmod 700 "$work"
+[[ $work != / && ! -L $work ]] || { echo "work directory must be a private directory" >&2; exit 2; }
+if [[ ! -e $work ]]; then mkdir -p -m 700 "$work"; fi
+[[ -d $work && -O $work && $(stat -c '%a' "$work") = 700 ]] || {
+  echo "work directory must be owned by the caller with mode 0700" >&2
+  exit 2
+}
+if docker image inspect "$tag" >/dev/null 2>&1; then
+  echo "local image tag already exists; select a new tag" >&2
+  exit 2
+fi
 source_name=ffmpeg-8.1.3.tar.xz
 source_sha=7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3
 fingerprint=FCF986EA15E6E293A5644F10B4322F04D67658D8
