@@ -792,7 +792,8 @@
         "vision.roi",
         "region.edit",
         "region.undo",
-        "region.project"
+        "region.project",
+        "media.project.source-asset.attach"
       ],
       "catalogVersion": "1.0",
       "expiresAt": "2099-12-31T23:59:59Z",

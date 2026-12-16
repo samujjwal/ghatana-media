@@ -568,7 +568,8 @@ def j11_generated_entries() -> list[dict[str, object]]:
         source_file_shas=[manifest["source"]["sha256"], sha256(J11_GENERATED / manifest["derivation"]["script"])],
         archive_sha="", prepared_sha=manifest["output"]["sha256"],
         evidence_ref="repo:" + license_path.relative_to(REPO).as_posix(), evidence_sha=sha256(license_path),
-        purposes=["vision.track", "vision.roi", "region.edit", "region.undo", "region.project"],
+        purposes=["vision.track", "vision.roi", "region.edit", "region.undo", "region.project",
+                  "media.project.source-asset.attach"],
         requires_human_consent=False,
         required_attribution="Original programmatic geometry generated for Ghatana Media development. "
             "The video-only derivative preserves the source frames and timestamps. See its manifest for provenance.",
