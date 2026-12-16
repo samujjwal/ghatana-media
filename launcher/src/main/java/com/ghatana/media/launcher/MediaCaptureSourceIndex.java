@@ -191,9 +191,7 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                     && record.sourceVersion().equals(scope.getVersion()) && record.sourceSha256().equals(fileSha256)
                     && record.principalId().equals(scope.getPrincipal()) && record.sourceOwnerId().equals(scope.getPrincipal())
                     && record.sourceWorkspaceId().equals(scope.getWorkspace())
-                    && record.sourceKind() == MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN
-                    && record.humanConsentDisposition() == MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT
-                    && record.consentDecisionId().isEmpty() && ref.equals(record.sourceClockEvidenceRef())
+                    && sourceConsentMatches(record, session) && ref.equals(record.sourceClockEvidenceRef())
                     && record.allowedOperationPurposePairs().contains(new MediaSourceRightsAdministration.OperationPurposePair(
                             "stream:" + scope.getKind().name(), scope.getPurpose()))
                     && record.allowedRegions().contains("local")
@@ -203,6 +201,21 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                             com.ghatana.media.runtime.MediaRightsConsentContracts.Scope.PROCESSING,
                             scope.getPurpose())).admitted();
         });
+    }
+
+    private static boolean sourceConsentMatches(MediaSourceRightsAdministration.SourceRecord record,
+            com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession session) {
+        if (record.sourceKind() == MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN) {
+            return record.humanConsentDisposition()
+                    == MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT
+                    && record.consentDecisionId().isEmpty();
+        }
+        // The live session consent is independently checked by captureSourceConsentAllowed.
+        // A source holder's recording grant must bind that same consent identity.
+        return record.sourceKind() == MediaSourceAuthorizationContracts.SourceKind.HUMAN_RECORDING
+                && record.humanConsentDisposition() == MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED
+                && !record.consentDecisionId().isBlank()
+                && record.consentDecisionId().equals(session.metadata().get("governance.consentId"));
     }
 
     private static boolean exactLong(Object value, long expected) {

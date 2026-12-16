@@ -253,7 +253,7 @@ class MediaCaptureSourceIndexTest {
         when(certificate.getEncoded()).thenReturn("peer".getBytes(StandardCharsets.UTF_8));
         when(runtime.stream("tenant", "principal", "session")).thenReturn(Optional.of(session));
         when(session.metadata()).thenReturn(Map.of("capture.grpc.versionDigest", hash("version".getBytes(StandardCharsets.UTF_8)),
-                "governance.purpose", "capture"));
+                "governance.purpose", "capture", "governance.consentId", "consent-1"));
         when(session.sourceRef()).thenReturn("artifact");
         when(session.clockDomainRef()).thenReturn(clock.clockId());
         when(runtime.streamWorkspaceId("tenant", "principal", "session")).thenReturn(Optional.of("workspace"));
@@ -289,6 +289,23 @@ class MediaCaptureSourceIndexTest {
         assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.AUTHORIZED);
         assertThat(MediaCaptureSourceIndex.load(index, pin, runtime, rights, sourceRights)
                 .resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+        var human = new MediaSourceRightsAdministration.SourceRecord("tenant", "artifact", "version", digest,
+                "principal", "principal", MediaSourceAuthorizationContracts.SourceKind.HUMAN_RECORDING,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED, "consent-1",
+                Set.of("stream:video"), Set.of("capture"),
+                Set.of(new MediaSourceRightsAdministration.OperationPurposePair("stream:video", "capture")),
+                Set.of("local"), Set.of(ProviderDataRetention.NONE), clock.evidenceRef(), "consent-record", "principal",
+                now, now.plusSeconds(300), 0, null, "workspace", "");
+        when(sourceRights.record("tenant", "artifact", "version")).thenReturn(Optional.of(human));
+        assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.AUTHORIZED);
+        when(session.metadata()).thenReturn(Map.of("capture.grpc.versionDigest", hash("version".getBytes(StandardCharsets.UTF_8)),
+                "governance.purpose", "capture", "governance.consentId", "other-consent"));
+        assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+        when(session.metadata()).thenReturn(Map.of("capture.grpc.versionDigest", hash("version".getBytes(StandardCharsets.UTF_8)),
+                "governance.purpose", "capture", "governance.consentId", "consent-1"));
+        when(runtime.captureSourceConsentAllowed(session)).thenReturn(false);
+        assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+        when(runtime.captureSourceConsentAllowed(session)).thenReturn(true);
         when(rights.resolve(request)).thenReturn(new MediaRightsConsentContracts.Resolution(
                 MediaRightsConsentContracts.Verdict.REVOKED, Set.of(), List.of(), "test"));
         assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
