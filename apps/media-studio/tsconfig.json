@@ -17,6 +17,9 @@
       "@audio-video/client/dev-project-render": [
         "../../libs/audio-video-client/src/dev-project-render.ts"
       ],
+      "@audio-video/client/dev-render-export": [
+        "../../libs/audio-video-client/src/dev-render-export.ts"
+      ],
       "@audio-video/client/dev-artifact-metadata": [
         "../../libs/audio-video-client/src/dev-artifact-metadata.ts"
       ],

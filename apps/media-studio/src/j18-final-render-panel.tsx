@@ -2,6 +2,7 @@ import React from "react";
 import type { MediaCanonicalClient, CanonicalFinalRenderJobReadback } from "@audio-video/client/canonical-operations";
 import { readFinalRenderJobOutcome, type FinalRenderJobAdmissionReceipt, type PreparedJ18FinalRenderJob } from "@audio-video/client/recorder-orchestrator";
 import type { DevProject, DevProjectRevision } from "@audio-video/client/dev-project-timeline";
+import { J22DeliveryReadback, type DeliveryRead } from "./j22-delivery-readback";
 
 const PURPOSE = "studio:j18:final-render:v1";
 const DIGEST = /^sha256:[a-f0-9]{64}$/u;
@@ -18,6 +19,7 @@ export interface J18FinalRenderPanelProps {
   readonly revision: DevProjectRevision;
   /** Open the existing caller-scoped job status workspace for an acknowledged job. */
   readonly onInspectJob?: (jobId: string) => void;
+  readonly deliveryRead?: DeliveryRead;
 }
 
 type Binding = ReturnType<typeof bindingFor>;
@@ -199,6 +201,11 @@ export function J18FinalRenderPanel(props: J18FinalRenderPanelProps): React.Reac
           ? `Published: ${state.readback.j18MultitrackRenderResult.artifactVersionRef.artifactId} / ${state.readback.j18MultitrackRenderResult.artifactVersionRef.versionId}`
           : `Job ${state.readback.job.status}; effect ${state.readback.readObservation.effectFinality}.`
         : `Render observation: ${state.readback.outcome}. Publication is not confirmed.`}</p>}
+      {props.deliveryRead && state.readback?.outcome === "OBSERVED"
+        && state.readback.readObservation.effectFinality === "PUBLISHED" && state.readback.j18MultitrackRenderResult
+        && <J22DeliveryReadback read={props.deliveryRead}
+          artifactId={state.readback.j18MultitrackRenderResult.artifactVersionRef.artifactId}
+          versionId={state.readback.j18MultitrackRenderResult.artifactVersionRef.versionId} />}
     </div>}
   </section>;
 }

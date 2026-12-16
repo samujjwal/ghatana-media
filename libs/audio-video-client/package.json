@@ -121,6 +121,11 @@
       "import": "./dist/dev-project-render.js",
       "require": "./dist-cjs/dev-project-render.js"
     },
+    "./dev-render-export": {
+      "types": "./dist/dev-render-export.d.ts",
+      "import": "./dist/dev-render-export.js",
+      "require": "./dist-cjs/dev-render-export.js"
+    },
     "./dev-creative-output": {
       "types": "./dist/dev-creative-output.d.ts",
       "import": "./dist/dev-creative-output.js",

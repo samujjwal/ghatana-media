@@ -66,9 +66,11 @@ describe("J18 final render submission", () => {
 
   it("requires separate preparation and explicit digest confirmation, then reads publication independently", async () => {
     const h = setup();
+    const deliveryRead = vi.fn();
     h.read.mockResolvedValue({ outcome: "OBSERVED", job: { status: "COMPLETED" },
       readObservation: { effectFinality: "UNKNOWN" } } as unknown as CanonicalFinalRenderJobReadback);
-    render(<J18FinalRenderPanel {...props} client={h.client} />);
+    render(<J18FinalRenderPanel {...props} client={h.client} deliveryRead={deliveryRead} />);
+    expect(screen.queryByRole("region", { name: "J22 delivery readback" })).toBeNull();
     await ready();
     expect(h.prepare).toHaveBeenCalledWith("project-a", "revision-1", expect.stringMatching(/^studio-j18-render:/u),
       "studio:j18:final-render:v1", expect.any(AbortSignal), expect.any(Object));
@@ -81,6 +83,7 @@ describe("J18 final render submission", () => {
     expect(h.read).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Read render outcome" }));
     await screen.findByText("Job COMPLETED; effect UNKNOWN.");
+    expect(screen.queryByRole("region", { name: "J22 delivery readback" })).toBeNull();
     expect(h.read).toHaveBeenCalledWith("job-a", expect.any(String), fingerprint, expect.any(AbortSignal));
     h.read.mockResolvedValue({ outcome: "OBSERVED", job: { status: "COMPLETED" }, readObservation: { effectFinality: "PUBLISHED" },
       j18MultitrackRenderResult: { sourceSnapshotDigest: snapshot, renderProfileRef: "profile-a",
@@ -88,6 +91,8 @@ describe("J18 final render submission", () => {
         artifactVersionRef: { artifactId: "output-a", versionId: "version-a" } } } as unknown as CanonicalFinalRenderJobReadback);
     fireEvent.click(screen.getByRole("button", { name: "Read render outcome" }));
     await screen.findByText("Published: output-a / version-a");
+    expect(screen.getByRole("region", { name: "J22 delivery readback" }).textContent).toContain("output-a / version-a");
+    expect(deliveryRead).not.toHaveBeenCalled();
   });
 
   it("persists an unknown dispatch across remount and never retries it", async () => {
