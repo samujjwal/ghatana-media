@@ -349,6 +349,78 @@ class MediaDevCompositeRenderHttpTest {
     }
 
     @Test
+    void canonicalJ18RendersTheExactLicensedCreativePack() throws Exception {
+        tools();
+        Path root = Files.createTempDirectory("media-dev-j18-licensed-pack-");
+        Path work = Files.createDirectories(root.resolve("work"));
+        Path licensed = Path.of("../examples/media-reference-pack/j18-licensed-v1/prepared");
+        Path generated = Path.of("../examples/media-reference-pack/j18-generated-creative-v1");
+        MediaRuntime runtime = runtimeWithMetadataReferenceAuthority(root.resolve("store"), 4, 4,
+                MediaRuntimeConfig.DEFAULT_RENDER_MAX_STAGING_BYTES, 8L << 20);
+        MediaDevProjectTimelineRuntime projectOwner = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
+        MediaDevDubSupport sourceSupport = new MediaDevDubSupport(runtime,
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), resolver);
+        MediaDevCompositeRenderRuntime renderer = new MediaDevCompositeRenderRuntime(runtime, projectOwner, sourceSupport,
+                MediaDevRequestLedger.inMemory(), config(work, "ultrafast", 120, 64L << 20, 0), () -> Long.MAX_VALUE);
+        try (runtime; projectOwner; renderer) {
+            MediaArtifact videoA = upload(runtime, "a.mp4", "video/mp4", Files.readAllBytes(licensed.resolve("video-a.mp4")));
+            MediaArtifact videoB = upload(runtime, "b.mp4", "video/mp4", Files.readAllBytes(licensed.resolve("video-b.mp4")));
+            MediaArtifact music = upload(runtime, "music.wav", "audio/wav", Files.readAllBytes(licensed.resolve("music-jingle.wav")));
+            MediaArtifact narration = upload(runtime, "narration.wav", "audio/wav", Files.readAllBytes(generated.resolve("stock-narration.wav")));
+            MediaArtifact graphic = upload(runtime, "overlay.png", "image/png", Files.readAllBytes(generated.resolve("generated-credit.png")));
+            MediaArtifact caption = upload(runtime, "captions.vtt", "text/vtt", Files.readAllBytes(licensed.resolve("captions.vtt")));
+            String workspace = projectOwner.workspaceId(TENANT, OWNER);
+            var created = projectOwner.createProject(TENANT, OWNER, workspace, "J18 licensed pack", "j18-pack-create");
+            var timeline = projectOwner.createTimeline(TENANT, OWNER, created.project().projectId(),
+                    created.initialRevision().revisionId(), "timeline-main", "j18-pack-timeline");
+            RationalTime sourceZero = new RationalTime(0, 1, 1, Clock.SOURCE_PRESENTATION);
+            RationalTime sourceTwo = new RationalTime(2, 1, 1, Clock.SOURCE_PRESENTATION);
+            RationalTime sourceFour = new RationalTime(4, 1, 1, Clock.SOURCE_PRESENTATION);
+            RationalTime sourceEight = new RationalTime(8, 1, 1, Clock.SOURCE_PRESENTATION);
+            RationalTime storyZero = new RationalTime(0, 1, 1, Clock.STORY);
+            RationalTime storyTwo = new RationalTime(2, 1, 1, Clock.STORY);
+            RationalTime storyFour = new RationalTime(4, 1, 1, Clock.STORY);
+            RationalTime storyEight = new RationalTime(8, 1, 1, Clock.STORY);
+            var committed = projectOwner.editTimeline(TENANT, OWNER, created.project().projectId(), "timeline-main",
+                    timeline.revisionId(), List.of(
+                            new AddScene(new Scene("scene-main", 0)),
+                            new AddTrack(new Track("video-main", "scene-main", TrackKind.VIDEO, 0)),
+                            new AddTrack(new Track("narration-main", "scene-main", TrackKind.AUDIO, 1)),
+                            new AddTrack(new Track("music-main", "scene-main", TrackKind.AUDIO, 2)),
+                            new AddTrack(new Track("caption-main", "scene-main", TrackKind.CAPTION, 3)),
+                            new AddTrack(new Track("overlay-main", "scene-main", TrackKind.OVERLAY, 4)),
+                            new PutClip(new Clip("video-a", "scene-main", "video-main", new SourceVersion(videoA.artifactId(), videoA.versionId()), sourceZero, sourceFour, storyZero, storyFour)),
+                            new PutClip(new Clip("video-b", "scene-main", "video-main", new SourceVersion(videoB.artifactId(), videoB.versionId()), sourceZero, sourceFour, storyFour, storyFour)),
+                            new PutClip(new Clip("aud-nar", "scene-main", "narration-main", new SourceVersion(narration.artifactId(), narration.versionId()), sourceZero, sourceEight, storyZero, storyEight)),
+                            new PutClip(new Clip("aud-mus", "scene-main", "music-main", new SourceVersion(music.artifactId(), music.versionId()), sourceZero, sourceEight, storyZero, storyEight)),
+                            new PutClip(new Clip("caption-1", "scene-main", "caption-main", new SourceVersion(caption.artifactId(), caption.versionId()), sourceZero, sourceEight, storyZero, storyEight)),
+                            new PutClip(new Clip("ov-1", "scene-main", "overlay-main", new SourceVersion(graphic.artifactId(), graphic.versionId()), sourceZero, sourceTwo, storyTwo, storyTwo))), "j18-pack-commit");
+            var actor = new AuthenticatedPrincipal(TENANT, OWNER, Instant.now(), AssuranceSource.SHARED_SECRET_JWT);
+            var owner = MediaCanonicalRecorderRenderPlanResolver.resolveOwnerForProfile(
+                    new MediaCanonicalJobSubmitRequest.ProjectRevisionRef(TENANT, committed.projectId(), committed.revisionId()),
+                    actor, projectOwner, MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID);
+            var submit = MediaCanonicalRecorderRenderPlanResolverTest.validRequest(owner, actor, "j18-pack-render", "fixture-purpose");
+            var resolved = MediaCanonicalRecorderRenderPlanResolver.resolve(submit, actor, projectOwner, Instant.now());
+            Map<String, Object> bounds = new java.util.LinkedHashMap<>(resolved.resolvedPurposeFields());
+            bounds.put("renderExecutionBounds", Map.of("maximumOutputBytes", MediaCanonicalRecorderRenderPlanResolver.MAX_OUTPUT_BYTES,
+                    "effectiveMaximumOutputBytes", 8L << 20));
+            String fingerprint = "a".repeat(64);
+            var snapshot = new RenderSubmissionSnapshot(RenderSubmissionSnapshot.VERSION, submit.requestId(), fingerprint,
+                    RenderSubmissionSnapshot.OPERATION_REF, 1, resolved.planVersion(), resolved.sourceSnapshot(),
+                    resolved.confirmationReceipt(), resolved.profile().version(), resolved.typedInputs(), List.of(), bounds,
+                    MediaCanonicalRecorderRenderPlanResolver.OUTPUT_SLOT, resolved.requiredCompanionArtifacts());
+            AttemptStart claim = renderClaim(submit.requestId(), "job-j18-licensed-pack", snapshot);
+            try (var rendered = renderer.renderVerifiedOutput(claim, snapshot, resolved.rendererRequest(),
+                    () -> true, () -> currentRightsReadback(claim, snapshot), () -> { }, actor)) {
+                assertThat(rendered.verification()).containsEntry("profileProbePassed", true);
+                assertThat(Files.size(rendered.file())).isPositive();
+            }
+        } finally {
+            deleteTree(root);
+        }
+    }
+
+    @Test
     void canonicalJ18ConformsVfrSourceToExactCfr25OutputGrid() throws Exception {
         tools();
         Path root = Files.createTempDirectory("media-dev-j18-vfr-grid-");
