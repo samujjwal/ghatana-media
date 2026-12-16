@@ -4361,6 +4361,15 @@ public final class MediaRuntimeContracts {
             }
             return beginFrame(expected, sequence, attemptId);
         }
+        /** Revalidate after locking the expected session and before reserving a provider effect.
+         * Transactional stores override this method so a lock wait cannot outlive authorization.
+         * Local stores without a transaction check immediately before the reservation call.
+         */
+        default StreamSession beginFrame(StreamSession expected, long sequence, String attemptId,
+                                         StreamFrameModality modality, Runnable revalidateAuthority) {
+            Objects.requireNonNull(revalidateAuthority, "revalidateAuthority").run();
+            return beginFrame(expected, sequence, attemptId, modality);
+        }
         StreamSession recordFrame(StreamSession expected, long sequence, long payloadBytes, boolean endOfStream);
         /** Whether this store can preserve raw VIDEO source PTS with the frame ACK and EOS. */
         default boolean supportsSourcePresentationTimeCheckpoint() { return false; }

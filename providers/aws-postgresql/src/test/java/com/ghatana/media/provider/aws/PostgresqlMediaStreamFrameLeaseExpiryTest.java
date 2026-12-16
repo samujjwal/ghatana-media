@@ -197,6 +197,51 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
     }
 
     @Test
+    void revokedWhileWaitingForReservationLockLeavesNoAttemptOrDispatch() throws Exception {
+        String bucket = "media-reserve-authority-" + UUID.randomUUID();
+        createBucket(bucket);
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var streams = new PostgresqlMediaStreamSessionStore();
+             var executor = Executors.newSingleThreadExecutor();
+             var blocker = DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                     POSTGRES.getUsername(), POSTGRES.getPassword())) {
+            blocker.setAutoCommit(false);
+            String id = UUID.randomUUID().toString();
+            Instant now = Instant.now();
+            var opened = streams.create(new StreamSession("tenant-guard", id, "owner", StreamKind.AUDIO,
+                    "provider", StreamState.OPEN, -1, 0, 1024, 0, now.plusSeconds(90),
+                    now, now, null, Map.of(), 1), TOKEN_HASH);
+            var connected = streams.connect(opened, TOKEN_HASH, now.plusSeconds(90));
+            var checks = new AtomicInteger();
+            var allowed = new AtomicBoolean(true);
+            Runnable guard = () -> {
+                checks.incrementAndGet();
+                if (!allowed.get()) throw new SecurityException("revoked during lock wait");
+            };
+            lockSessionRow(blocker, connected);
+            var claim = executor.submit(() -> streams.beginFrame(connected, 0, "rejected", null, guard));
+            try {
+                awaitUpdateBlockedOnRowLock();
+                assertThat(checks.get()).isZero();
+                allowed.set(false);
+            } finally {
+                blocker.commit();
+            }
+            assertThatThrownBy(() -> claim.get(10, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class).hasCauseInstanceOf(SecurityException.class);
+            assertThat(checks.get()).isOne();
+            try (var reopened = new PostgresqlMediaStreamSessionStore()) {
+                assertThat(reopened.find("tenant-guard", id)).contains(connected);
+                assertThat(reopened.frameReceipt("tenant-guard", "owner", id, connected.version(), 0)).isEmpty();
+                allowed.set(true);
+                var retry = reopened.beginFrame(connected, 0, "authorized-retry", null, guard);
+                assertThat(retry.inFlightAttemptId()).isEqualTo("authorized-retry");
+                assertThat(checks.get()).isEqualTo(2);
+            }
+        }
+    }
+
+    @Test
     void authorityRevokedWhileWaitingForAckLockRejectsFrameAndEosWithoutReceipt() throws Exception {
         String bucket = "media-stream-authority-" + UUID.randomUUID();
         createBucket(bucket);

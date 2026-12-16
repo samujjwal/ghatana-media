@@ -9727,7 +9727,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         StreamControl control = activeStreams.computeIfAbsent(
                 streamKey,
                 ignored -> streamControlFor(current));
-        ConsentDecision consent = refreshConsent(current, control);
+        var admission = new java.util.concurrent.atomic.AtomicReference<ConsentDecision>();
         requireStreamSourceAdmission(control.provider());
         String attemptId = UUID.randomUUID().toString();
         StreamSession reserved;
@@ -9736,12 +9736,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (closingStreams.contains(streamKey) || control.cancellation().cancelled()) {
                 throw new IllegalStateException("Media stream is closing");
             }
-            requireCurrentCaptureSource(current, sourceCurrent);
-            reserved = streamStore.beginFrame(current, frame.sequence(), attemptId, frame.modality());
+            reserved = streamStore.beginFrame(current, frame.sequence(), attemptId, frame.modality(), () -> {
+                requireCurrentCaptureSource(current, sourceCurrent);
+                admission.set(refreshConsent(current, control));
+                if (closingStreams.contains(streamKey) || control.cancellation().cancelled()) {
+                    throw new IllegalStateException("Media stream is closing");
+                }
+            });
             requireReservedStreamFrame(current, reserved, frame.sequence(), attemptId, frame.modality());
             try {
                 future = control.provider().accept(
-                        new StreamContext(reserved, control.cancellation(), consent, control.governance()), frame);
+                        new StreamContext(reserved, control.cancellation(), java.util.Objects.requireNonNull(admission.get()),
+                                control.governance()), frame);
             } catch (RuntimeException failure) {
                 workflowMetrics.recordCaptureFrame(captureMetricKind(current.streamKind()),
                         MediaWorkflowMetrics.Outcome.UNKNOWN);

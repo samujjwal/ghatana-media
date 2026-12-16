@@ -481,6 +481,13 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
     @Override
     public StreamSession beginFrame(
             StreamSession expected, long sequence, String attemptId, StreamFrameModality modality) {
+        return beginFrame(expected, sequence, attemptId, modality, () -> { });
+    }
+
+    @Override
+    public StreamSession beginFrame(StreamSession expected, long sequence, String attemptId,
+                                    StreamFrameModality modality, Runnable revalidateAuthority) {
+        java.util.Objects.requireNonNull(revalidateAuthority, "revalidateAuthority");
         ensureOpen();
         java.util.Objects.requireNonNull(expected, "expected");
         if (expected.streamKind() != StreamKind.MULTIMODAL && modality != null) {
@@ -509,15 +516,18 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             throw new IllegalArgumentException("Media stream frame sequence is not contiguous");
         }
         String boundedAttemptId = requireAttemptId(attemptId);
-        return updateLockedSession(expected, true, now -> new StreamSession(
-                expected.tenantId(), expected.sessionId(), expected.principalId(), expected.streamKind(),
-                expected.providerId(), expected.state(), expected.lastSequence(), expected.bufferedBytes(),
-                expected.maximumBufferedBytes(), expected.reconnectCount(), expected.leaseExpiresAt(),
-                expected.createdAt(), now, expected.closedAt(), expected.metadata(),
-                expected.version() + 1, expected.sequenceTokenHash(), expected.acknowledgementRevision(),
-                expected.finality(), sequence, boundedAttemptId, expected.sourceVersion(), expected.sourceCursor(),
-                expected.sourcePresentationTime(), expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart(),
-                modality, expected.lastFrameModality()));
+        return state.withStreamCommitPermit(() -> updateLockedSession(expected, true, now -> {
+            revalidateAuthority.run();
+            return new StreamSession(
+                    expected.tenantId(), expected.sessionId(), expected.principalId(), expected.streamKind(),
+                    expected.providerId(), expected.state(), expected.lastSequence(), expected.bufferedBytes(),
+                    expected.maximumBufferedBytes(), expected.reconnectCount(), expected.leaseExpiresAt(),
+                    expected.createdAt(), now, expected.closedAt(), expected.metadata(),
+                    expected.version() + 1, expected.sequenceTokenHash(), expected.acknowledgementRevision(),
+                    expected.finality(), sequence, boundedAttemptId, expected.sourceVersion(), expected.sourceCursor(),
+                    expected.sourcePresentationTime(), expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart(),
+                    modality, expected.lastFrameModality());
+        }));
     }
 
     @Override
