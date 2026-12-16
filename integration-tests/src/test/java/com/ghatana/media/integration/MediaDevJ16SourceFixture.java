@@ -1,6 +1,7 @@
 package com.ghatana.media.integration;
 
 import com.ghatana.media.launcher.MediaDevProjectTimelineRuntime;
+import com.ghatana.media.launcher.MediaDevJ16CatalogPreflight;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
 import org.testcontainers.containers.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
@@ -32,6 +33,7 @@ final class MediaDevJ16SourceFixture implements AutoCloseable {
 
     private final PostgreSQLContainer<?> postgres;
     private final String schema;
+    private final Path catalogSnapshot;
     private final MediaSharedAuthGatewayFixture gateway;
     final String principal;
     final String workspace;
@@ -41,6 +43,8 @@ final class MediaDevJ16SourceFixture implements AutoCloseable {
 
     MediaDevJ16SourceFixture(PostgreSQLContainer<?> postgres, Path services) throws Exception {
         this.postgres = postgres;
+        catalogSnapshot = services.resolve("j16-license-catalog.json").toAbsolutePath();
+        snapshotCatalog(Path.of(required("MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE")), catalogSnapshot);
         schema = "media_auth_" + UUID.randomUUID().toString().replace("-", "");
         String issuer = required("MEDIA_OIDC_ISSUER");
         principal = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, required("MEDIA_DEV_LICENSE_INPUT_SUBJECT"));
@@ -70,6 +74,19 @@ final class MediaDevJ16SourceFixture implements AutoCloseable {
         if (membership.statusCode() != 200) throw new AssertionError("J16 Shared membership HTTP " + membership.statusCode());
     }
 
+    static void snapshotCatalog(Path source, Path destination) throws Exception {
+        if (!source.isAbsolute() || !Files.isRegularFile(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                || Files.size(source) > 2 * 1024 * 1024) {
+            throw new IllegalArgumentException("J16 source catalog must be a bounded absolute regular file");
+        }
+        byte[] bytes = Files.readAllBytes(source);
+        if (bytes.length < 2 || bytes.length > 2 * 1024 * 1024) {
+            throw new IllegalArgumentException("J16 source catalog changed or exceeds its bound");
+        }
+        Files.write(destination, bytes, java.nio.file.StandardOpenOption.CREATE_NEW);
+        Files.setPosixFilePermissions(destination, java.nio.file.attribute.PosixFilePermissions.fromString("r--------"));
+    }
+
     void configure(Map<String, String> environment) {
         environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
         environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
@@ -81,6 +98,8 @@ final class MediaDevJ16SourceFixture implements AutoCloseable {
                 "MEDIA_DEV_LICENSE_REGISTRAR_TOKEN_URL", "MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_SECRET_FILE",
                 "MEDIA_DEV_LICENSE_INPUT_SUBJECT", "MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE",
                 "MEDIA_DEV_LICENSE_EVIDENCE_ROOT")) environment.put(key, required(key));
+        environment.put("MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE", catalogSnapshot.toString());
+        MediaDevJ16CatalogPreflight.verify(environment);
         environment.put("MEDIA_OIDC_REQUIRED", "true");
         environment.put("MEDIA_OIDC_CLOCK_SKEW_SECONDS", "30");
         environment.put("AUTH_GATEWAY_URL", gateway.baseUrl());

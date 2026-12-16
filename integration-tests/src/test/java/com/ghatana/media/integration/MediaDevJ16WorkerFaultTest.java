@@ -2,14 +2,19 @@ package com.ghatana.media.integration;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.Socket;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -17,6 +22,62 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /** Exercises the same process hold and queued-socket observation without running a speech model. */
 @Tag("integration")
 class MediaDevJ16WorkerFaultTest {
+    /** Runs without a model and exercises the actual unprivileged OCI signal boundary. */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "MEDIA_DEV_J16_RECORDER_IMAGE", matches = "sha256:[a-f0-9]{64}")
+    void containerWorkerCanBeHeldAndKilledAfterDispatch() throws Exception {
+        String name = "media-j16-fault-test-" + UUID.randomUUID();
+        Path classes = Path.of(OciSocketServer.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        String uid = Files.getAttribute(Path.of(System.getProperty("user.home")), "unix:uid").toString();
+        String gid = Files.getAttribute(Path.of(System.getProperty("user.home")), "unix:gid").toString();
+        Process launcher = new ProcessBuilder("docker", "run", "--rm", "--pull=never", "--name", name,
+                "--network", "host", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                "--user", uid + ":" + gid, "--mount", "type=bind,src=" + classes + ",dst=" + classes + ",readonly",
+                "--entrypoint", "/bin/sh", System.getenv("MEDIA_DEV_J16_RECORDER_IMAGE"), "-c",
+                // A child mirrors the real worker; namespace init has special signal rules.
+                "/opt/java/openjdk/bin/java -Djava.net.preferIPv4Stack=true -cp \"$1\" \"$2\" kokoro_\"\"worker.py & wait",
+                "sh", classes.toString(), OciSocketServer.class.getName())
+                .redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        try {
+            var reader = new BufferedReader(new InputStreamReader(launcher.getInputStream(), StandardCharsets.UTF_8));
+            int port = Integer.parseInt(CompletableFuture.supplyAsync(() -> {
+                try { return reader.readLine(); } catch (java.io.IOException e) { throw new IllegalStateException(e); }
+            }).get(30, TimeUnit.SECONDS));
+            var workers = MediaDevJ16OciFixture.workers(name);
+            assertThat(workers).hasSize(1);
+            ProcessHandle worker = workers.getFirst();
+            MediaDevJ16WorkerFault.signal(worker, "STOP", name);
+            MediaDevJ16WorkerFault.awaitStopped(worker);
+            var pending = CompletableFuture.runAsync(() -> {
+                try (Socket socket = new Socket("127.0.0.1", port)) {
+                    socket.getOutputStream().write("POST /v1/synthesize HTTP/1.0\r\n\r\nbody".getBytes(StandardCharsets.UTF_8));
+                    socket.getOutputStream().flush();
+                    socket.getInputStream().read();
+                } catch (java.io.IOException closed) { /* The worker is killed after dispatch. */ }
+            });
+            MediaDevJ16WorkerFault.awaitQueuedRequest(worker, pending, Duration.ofSeconds(5));
+            assertThat(pending.isDone()).isFalse();
+            assertThat(MediaDevJ16WorkerFault.kill(worker, name)).isTrue();
+            assertThat(launcher.waitFor(10, TimeUnit.SECONDS)).isTrue();
+            pending.get(5, TimeUnit.SECONDS);
+        } finally {
+            Process cleanup = new ProcessBuilder("docker", "rm", "-f", name).redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+            cleanup.waitFor(10, TimeUnit.SECONDS);
+            if (launcher.isAlive()) launcher.destroyForcibly();
+        }
+    }
+
+    public static final class OciSocketServer {
+        public static void main(String[] args) throws Exception {
+            try (ServerSocket server = new ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+                System.out.println(server.getLocalPort());
+                System.out.flush();
+                try (Socket socket = server.accept()) { socket.getInputStream().read(); }
+            }
+        }
+    }
+
     @Test
     void detectsAnActualQueuedRequestBeforeTheHeldWorkerIsKilled() throws Exception {
         Process server = new ProcessBuilder("python3", "-u", "-c", """

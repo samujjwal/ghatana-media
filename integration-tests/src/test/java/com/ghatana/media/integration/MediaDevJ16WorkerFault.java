@@ -25,6 +25,48 @@ final class MediaDevJ16WorkerFault {
         }
     }
 
+    /** Container processes can be visible on the host without being signalable there. */
+    static void signal(ProcessHandle worker, String signal, String container) throws Exception {
+        if (container == null) {
+            signal(worker, signal);
+            return;
+        }
+        if (!Set.of("STOP", "CONT", "KILL").contains(signal)
+                || !MediaDevJ16OciFixture.workers(container).stream().anyMatch(p -> p.pid() == worker.pid())) {
+            throw new IOException("J16 container worker identity unavailable");
+        }
+        Path process = Path.of("/proc", Long.toString(worker.pid()));
+        String namespacePid = Files.readAllLines(process.resolve("status")).stream()
+                .filter(line -> line.startsWith("NSpid:"))
+                .map(line -> line.strip().split("\\s+"))
+                .filter(parts -> parts.length >= 3).map(parts -> parts[parts.length - 1])
+                .findFirst().orElseThrow(() -> new IOException("J16 worker namespace unavailable"));
+        String stat = Files.readString(process.resolve("stat"));
+        String start = stat.substring(stat.lastIndexOf(')') + 2).split("\\s+")[19];
+        // Check the process start tick inside the named container before sending the signal.
+        String command = """
+                pid=$1; expected=$2; signal=$3
+                IFS= read -r stat < "/proc/$pid/stat" || exit 3
+                rest=${stat##*) }
+                set -- $rest
+                [ "${20}" = "$expected" ] || exit 4
+                kill "-$signal" "$pid"
+                """;
+        Process exec = new ProcessBuilder("docker", "exec", container, "/bin/sh", "-c", command,
+                "sh", namespacePid, start, signal).redirectErrorStream(true).start();
+        if (!exec.waitFor(10, TimeUnit.SECONDS)) {
+            exec.destroyForcibly();
+            throw new IOException("J16 container worker signal timed out");
+        }
+        if (exec.exitValue() != 0) throw new IOException("J16 container worker signal failed: " + exec.exitValue());
+    }
+
+    static boolean kill(ProcessHandle worker, String container) throws Exception {
+        if (container == null) return worker.destroyForcibly();
+        signal(worker, "KILL", container);
+        return true;
+    }
+
     static void awaitStopped(ProcessHandle worker) throws Exception {
         Path status = Path.of("/proc", Long.toString(worker.pid()), "status");
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();

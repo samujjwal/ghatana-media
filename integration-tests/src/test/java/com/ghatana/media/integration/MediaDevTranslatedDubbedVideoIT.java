@@ -126,6 +126,40 @@ class MediaDevTranslatedDubbedVideoIT {
         }
     }
 
+    @Test
+    void licensedDubWorkerLossAndReplaySurviveRestart() throws Exception {
+        try (Live live = Live.start()) {
+            var source = MediaDevJ16SourceFixture.source();
+            String audioId = live.upload("narration-en.wav", "audio/wav", source.wav());
+            var audio = storedArtifact(POSTGRES, live.tenant, live.owner, audioId);
+            String attestation = live.fixture.register(live.port, audioId, audio.versionId(),
+                    MediaDevJ16SourceFixture.AUDIO_CATALOG);
+            JsonNode transcript = live.ownerPost("/dev/v1/speech/transcriptions", Map.of(
+                    "requestId", "stt-" + live.run, "artifactId", audioId,
+                    "artifactVersionId", audio.versionId(), "language", "en"), 201);
+            JsonNode translated = live.ownerPost("/dev/v1/translations", translateBody("tr-" + live.run,
+                    transcript.path("transcript").path("artifact").path("artifactId").asString(),
+                    transcript.path("transcript").path("artifact").path("artifactVersionId").asString(), "en", "es"), 201);
+            String translatedId = translated.path("translationId").asString();
+            String version = translated.path("translation").path("artifact").path("artifactVersionId").asString();
+            // Warm the real worker once so the fault can hold its actual listening socket.
+            live.ownerPost("/dev/v1/dubs", dubBody("dub-warm-" + live.run, translatedId, version, null, "ALLOW_SPILL"), 201);
+            JsonNode retried = verifyWorkerLoss(live, translatedId, version);
+            String dubId = retried.path("dubId").asString();
+            live.restart();
+            assertThat(live.ownerGet("/dev/v1/dubs/" + dubId, 200).path("outputs"))
+                    .isEqualTo(retried.path("outputs"));
+            assertThat(live.ownerPost("/dev/v1/dubs", dubBody("dub-worker-" + live.run,
+                    translatedId, version, null, "ALLOW_SPILL"), 200).path("dubId").asString()).isEqualTo(dubId);
+            live.fixture.revoke(live.port, attestation);
+            HttpResponse<String> revoked = live.owner("POST", "/dev/v1/dubs",
+                    dubBody("dub-worker-" + live.run, translatedId, version, null, "ALLOW_SPILL"));
+            assertThat(revoked.statusCode()).as(revoked.body()).isEqualTo(403);
+            assertThat(revoked.body()).contains("RIGHTS_DECISION_REVOKED").doesNotContain("\"outputs\"");
+            live.passed = true;
+        }
+    }
+
     private record ProjectBinding(String project, String revision, String timelineVersion) { }
 
     private static ProjectBinding videoProject(Live live, String video, String version, String name) throws Exception {
@@ -513,36 +547,7 @@ class MediaDevTranslatedDubbedVideoIT {
             assertThat(live.rows("translationSchema")).isEqualTo(beforeSidecar + 1);
 
             // ---- the Kokoro worker killed mid-dub: UNKNOWN, nothing registered; the retry registers exactly once ----
-            int beforeWorker = live.rows("dubSchema");
-            Map<String, Object> workerDub = dubBody("dub-worker-" + live.run, revisedId, revisedVersion, null, "ALLOW_SPILL");
-            List<ProcessHandle> workers = live.workers();
-            assertThat(workers).as("the exact previously used Kokoro worker").hasSize(1);
-            ProcessHandle worker = workers.getFirst();
-            HttpResponse<String> unknownDub;
-            boolean killed = false;
-            MediaDevJ16WorkerFault.signal(worker, "STOP");
-            try {
-                MediaDevJ16WorkerFault.awaitStopped(worker);
-                CompletableFuture<HttpResponse<String>> inFlight = CompletableFuture.supplyAsync(() -> {
-                    try { return live.owner("POST", "/dev/v1/dubs", workerDub); }
-                    catch (Exception failure) { throw new IllegalStateException(failure); }
-                });
-                MediaDevJ16WorkerFault.awaitQueuedRequest(worker, inFlight, Duration.ofSeconds(30));
-                assertThat(live.requestInProgress("dub-worker-" + live.run)).as("durable dub claim before worker loss")
-                        .isTrue();
-                killed = worker.destroyForcibly();
-                assertThat(killed).as("the held worker was killed after dispatch").isTrue();
-                unknownDub = inFlight.get(150, TimeUnit.SECONDS);
-            } finally {
-                if (!killed && worker.isAlive()) MediaDevJ16WorkerFault.signal(worker, "CONT");
-            }
-            assertThat(unknownDub.statusCode()).as(unknownDub.body()).isEqualTo(503);
-            assertThat(unknownDub.body()).contains("DUB_OUTCOME_UNKNOWN").contains("\"retrySafe\":true").doesNotContain("\"outputs\"");
-            assertThat(live.rows("dubSchema")).as("UNKNOWN registered nothing").isEqualTo(beforeWorker);
-            JsonNode retriedDub = live.ownerPost("/dev/v1/dubs", workerDub, 201);
-            assertThat(live.rows("dubSchema")).as("exactly one dub (audio, captions, timing) on retry").isEqualTo(beforeWorker + 3);
-            assertThat(live.ownerPost("/dev/v1/dubs", workerDub, 200).path("dubId").asString()).isEqualTo(retriedDub.path("dubId").asString());
-            assertThat(live.rows("dubSchema")).isEqualTo(beforeWorker + 3);
+            verifyWorkerLoss(live, revisedId, revisedVersion);
 
             // ---- restart readback: everything reads back and the replays still run no model ----
             live.restart();
@@ -613,6 +618,41 @@ class MediaDevTranslatedDubbedVideoIT {
             assertThat(live.rows("dubSchema")).isEqualTo(dubsBeforeRevoke);
             live.passed = true;
         }
+    }
+
+    private static JsonNode verifyWorkerLoss(Live live, String translatedId, String version) throws Exception {
+        int beforeWorker = live.rows("dubSchema");
+        Map<String, Object> workerDub = dubBody("dub-worker-" + live.run, translatedId, version, null, "ALLOW_SPILL");
+        List<ProcessHandle> workers = live.workers();
+        assertThat(workers).as("the exact previously used Kokoro worker").hasSize(1);
+        ProcessHandle worker = workers.getFirst();
+        String container = MediaDevJ16OciFixture.enabled() ? live.containerName() : null;
+        HttpResponse<String> unknownDub;
+        boolean killed = false;
+        MediaDevJ16WorkerFault.signal(worker, "STOP", container);
+        try {
+            MediaDevJ16WorkerFault.awaitStopped(worker);
+            CompletableFuture<HttpResponse<String>> inFlight = CompletableFuture.supplyAsync(() -> {
+                try { return live.owner("POST", "/dev/v1/dubs", workerDub); }
+                catch (Exception failure) { throw new IllegalStateException(failure); }
+            });
+            MediaDevJ16WorkerFault.awaitQueuedRequest(worker, inFlight, Duration.ofSeconds(30));
+            assertThat(live.requestInProgress("dub-worker-" + live.run)).as("durable dub claim before worker loss")
+                    .isTrue();
+            killed = MediaDevJ16WorkerFault.kill(worker, container);
+            assertThat(killed).as("the held worker was killed after dispatch").isTrue();
+            unknownDub = inFlight.get(150, TimeUnit.SECONDS);
+        } finally {
+            if (!killed && worker.isAlive()) MediaDevJ16WorkerFault.signal(worker, "CONT", container);
+        }
+        assertThat(unknownDub.statusCode()).as(unknownDub.body()).isEqualTo(503);
+        assertThat(unknownDub.body()).contains("DUB_OUTCOME_UNKNOWN").contains("\"retrySafe\":true").doesNotContain("\"outputs\"");
+        assertThat(live.rows("dubSchema")).as("UNKNOWN registered nothing").isEqualTo(beforeWorker);
+        JsonNode retriedDub = live.ownerPost("/dev/v1/dubs", workerDub, 201);
+        assertThat(live.rows("dubSchema")).as("exactly one dub (audio, captions, timing) on retry").isEqualTo(beforeWorker + 3);
+        assertThat(live.ownerPost("/dev/v1/dubs", workerDub, 200).path("dubId").asString()).isEqualTo(retriedDub.path("dubId").asString());
+        assertThat(live.rows("dubSchema")).isEqualTo(beforeWorker + 3);
+        return retriedDub;
     }
 
     private static void requireProtectedMuxTools() throws Exception {
