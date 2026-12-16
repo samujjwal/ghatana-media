@@ -19,18 +19,46 @@ class MediaRequestReadinessTest {
             int call = calls.incrementAndGet();
             if (call == 2) throw new IllegalStateException("unavailable");
             return true;
-        }, clock::get, Duration.ofNanos(100));
+        }, clock::get, Duration.ofNanos(100), Runnable::run);
         assertTrue(gate.ready());
-        clock.set(99);
+        clock.set(49);
         assertTrue(gate.ready());
         assertEquals(1, calls.get());
-        clock.set(100);
+        clock.set(50);
         assertFalse(gate.ready());
-        clock.set(109);
+        clock.set(54);
         assertFalse(gate.ready());
-        clock.set(110);
+        clock.set(55);
         assertTrue(gate.ready());
         assertEquals(3, calls.get());
+    }
+
+    @Test void slowRefreshDoesNotBlockRequestsOrExtendHealthyObservation() {
+        var clock = new AtomicLong();
+        var calls = new AtomicInteger();
+        var scheduled = new java.util.ArrayList<Runnable>();
+        var gate = new MediaRequestReadiness(() -> calls.incrementAndGet() == 1,
+                clock::get, Duration.ofNanos(100), scheduled::add);
+        assertTrue(gate.ready());
+        clock.set(50);
+        assertTrue(gate.ready());
+        assertTrue(gate.ready());
+        assertEquals(1, scheduled.size());
+        clock.set(100);
+        assertFalse(gate.ready());
+        assertEquals(1, scheduled.size());
+        scheduled.removeFirst().run();
+        assertFalse(gate.ready());
+        assertEquals(2, calls.get());
+    }
+
+    @Test void rejectedRefreshCannotExtendAnExpiredObservation() {
+        var clock = new AtomicLong();
+        var gate = new MediaRequestReadiness(() -> true, clock::get, Duration.ofNanos(100),
+                task -> { throw new java.util.concurrent.RejectedExecutionException(); });
+        assertTrue(gate.ready());
+        clock.set(100);
+        assertFalse(gate.ready());
     }
 
     @Test void concurrentRequestsShareOneProbe() throws Exception {
