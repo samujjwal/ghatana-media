@@ -135,12 +135,25 @@ final class MediaDevSpatialRuntime {
                 source.versionId(), source.sha256(), context.workspaceId(), declaration.projection(), declaration.stereoMode(),
                 Integer.toString(declaration.pose().yawFixed()), Integer.toString(declaration.pose().pitchFixed()),
                 Integer.toString(declaration.pose().rollFixed()));
-        return video.requestLedger().run(tenantId, principalId, LANE, request.requestId(), fingerprint,
+        MediaDevVideoRuntime.VideoResult result = video.requestLedger().run(
+                tenantId, principalId, LANE, request.requestId(), fingerprint,
                 outputs -> replay(context, tenantId, principalId, outputs, source, resolution, declaration),
                 () -> produce(context, tenantId, principalId, request, source),
                 result -> List.of(new OutputRef("export", result.artifact().artifactId(),
                         result.artifact().versionId())),
                 MediaDevVideoRuntime.VideoRequestReusedException::new);
+        // The registered export may be consumed by the interactive packager. Preserve only the
+        // source's actual licensed purposes, and retry this exact finalization on ledger replay.
+        video.ensureDerivedLicense(context, result.artifact(), source, resolution,
+                MediaSourceAuthorizationContracts.SPATIAL_EXPORT_PURPOSE, "EQUIRECTANGULAR_MONO",
+                "media-mp4-spherical", "v1", Map.of("requestId", request.requestId(),
+                        "source", MediaDevVideoRuntime.sourceRef(source),
+                        "declaration", Map.of("projection", declaration.projection(),
+                                "stereoMode", declaration.stereoMode(),
+                                "yawDegrees", declaration.pose().yawDegrees(),
+                                "pitchDegrees", declaration.pose().pitchDegrees(),
+                                "rollDegrees", declaration.pose().rollDegrees())));
+        return result;
     }
 
     private void requireSourceWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context,

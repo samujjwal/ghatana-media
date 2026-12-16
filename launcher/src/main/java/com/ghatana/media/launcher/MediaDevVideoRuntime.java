@@ -1279,6 +1279,22 @@ public final class MediaDevVideoRuntime {
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
     }
 
+    /** Completes the exact output's catalog-derived rights after its bytes are durably registered. */
+    void ensureDerivedLicense(MediaDevProjectRenderRuntime.RegistrationContext context, MediaArtifact output,
+                              MediaArtifact source, Resolution resolution, String operation, String profile,
+                              String engine, String engineVersion, Map<String, Object> parameters) {
+        try {
+            MediaDevDerivedLicenseSupport.register(context, runtime, rights,
+                    derivedRightsRegistrar == null ? null : derivedRightsRegistrar.authority(),
+                    derivedRightsRegistrar, output, List.of(new MediaDevDerivedLicenseSupport.Input(source, resolution)),
+                    operation, profile, engine, engineVersion, parameters,
+                    MediaDevDerivedLicenseSupport.deadline(Duration.ofSeconds(30)));
+        } catch (RuntimeException uncertain) {
+            throw new MediaDevRequestLedger.OutcomeUnknownException(
+                    "the output is durable but its exact derived-license record could not be confirmed");
+        }
+    }
+
     MediaArtifact source(String tenantId, String principalId, String artifactId, String versionId,
                          MediaOperationDeadline deadline) {
         deadline.requireRemainingNanos();
