@@ -73,6 +73,19 @@ def prepare(state, shared, username, *, refresh=False, restart=False):
     previous = stack._load_json(path) if path.exists() else None
     if refresh and previous is None:
         raise stack.StackError("prepare the dedicated J-23 clip before refreshing it")
+    if refresh:
+        # Historical uploads can lack a current format signature. Check the exact
+        # current licensed binding before asking the authenticated client to
+        # reverify it, and skip the upload when metadata is already admitted.
+        owner = stack._owner_workspace_request(state, username)
+        source = snapshots.load_source(state, shared, previous["source"], previous["version"])
+        snapshot = stack._owner_policy_snapshot_configuration(stack._env_values(state))
+        if snapshot is None:
+            raise stack.StackError("an existing deployment policy snapshot is required")
+        make_snapshot(stack._load_json(Path(snapshot[0])), source, owner, previous,
+                      json.loads((stack.MEDIA_ROOT / "config/development/verified-source-license-catalog.json").read_text()))
+        stack._run(["node", "apps/media-experience-explorer/test/prepare-j23-clip-source.mjs", "--ensure-source-format"],
+                   cwd=stack.MEDIA_ROOT, env=env, timeout=180)
     command = ["node", "apps/media-experience-explorer/test/prepare-j23-clip-source.mjs"]
     if refresh:
         command.append("--inspect-current")

@@ -33,8 +33,29 @@ try {
   const identity = await call('/dev/v1/context');
   assert.equal(identity.principalId, env.MEDIA_J23_PRINCIPAL);
   await call('/api/v1/workspace-context', 'PUT', { workspaceId: env.MEDIA_J23_WORKSPACE }, [204]);
-  if (process.argv.includes('--requalify-source')) {
+  if (process.argv.includes('--requalify-source') || process.argv.includes('--ensure-source-format')) {
     const binding = JSON.parse(readFileSync(join(env.MEDIA_LOCAL_DEV_HOME, 'j23-clip-binding.json'), 'utf8'));
+    const selected = await call('/dev/v1/projects/' + encodeURIComponent(binding.project));
+    assert.equal(selected.project.ownerPrincipalId, env.MEDIA_J23_PRINCIPAL);
+    assert.equal(selected.project.workspaceId, env.MEDIA_J23_WORKSPACE);
+    const metadataPath = '/dev/v1/projects/' + encodeURIComponent(binding.project)
+      + '/source-artifacts/' + encodeURIComponent(binding.source) + '/metadata';
+    if (process.argv.includes('--ensure-source-format')) {
+      const response = await fetch('http://127.0.0.1:18090' + metadataPath, {
+        redirect: 'error', signal: AbortSignal.timeout(30000),
+        headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant },
+      });
+      const metadata = await response.json();
+      if (response.status === 200) {
+        assert.equal(metadata.artifactId, binding.source);
+        assert.equal(metadata.artifactVersionId, binding.version);
+        assert.equal(metadata.sha256, digest);
+        console.log('Exact J-23 source format already verified');
+        process.exit(0);
+      }
+      assert.equal(response.status, 404);
+      assert.equal(metadata.error?.code, 'SOURCE_ARTIFACT_NOT_FOUND');
+    }
     const key = 'j23-clip-' + sha(env.MEDIA_J23_WORKSPACE + ':' + digest);
     const upload = await call('/api/v1/artifacts/uploads', 'POST', { tenantId: owner.tenant,
       principalId: env.MEDIA_J23_PRINCIPAL, fileName: 'video-a.mp4', contentType: 'video/mp4',
@@ -46,8 +67,7 @@ try {
     const artifact = await call(path + '/complete', 'POST', undefined, [201]);
     assert.equal(artifact.artifactId, binding.source);
     assert.equal(artifact.sha256, digest);
-    const source = await call('/dev/v1/projects/' + encodeURIComponent(binding.project)
-      + '/source-artifacts/' + encodeURIComponent(binding.source) + '/metadata');
+    const source = await call(metadataPath);
     assert.equal(source.artifactVersionId, binding.version);
     assert.equal(source.sha256, digest);
     console.log('Exact J-23 source format verified');
