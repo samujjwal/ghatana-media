@@ -45,6 +45,8 @@ final class MediaDevOutage {
         return switch (code) {
             case "SPEECH_RUNTIME_UNAVAILABLE" -> of(speech, OutageOutcome.UNAVAILABLE);
             case "SPEECH_OUTCOME_UNKNOWN" -> of(speech, OutageOutcome.UNKNOWN);
+            case "REQUEST_OUTCOME_UNKNOWN" -> path != null && (path.startsWith("/dev/v1/speech/syntheses")
+                    || path.startsWith("/dev/v1/speech/transcriptions")) ? of(speech, OutageOutcome.UNKNOWN) : Optional.empty();
             case "SPEECH_TIMEOUT" -> of(speech, OutageOutcome.TIMEOUT);
             case "LOCAL_VISION_UNAVAILABLE" -> of(OutageLane.VISION, OutageOutcome.UNAVAILABLE);
             case "VISION_OUTCOME_UNKNOWN" -> of(OutageLane.VISION, OutageOutcome.UNKNOWN);

@@ -24,6 +24,7 @@ import java.nio.file.Files;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -186,6 +187,84 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
             } finally {
                 server.shutdownNow();
             }
+        }
+    }
+
+    @Test
+    void indexedPeerUsesExactRegisteredSourceAndRechecksRightsOnResume(@TempDir Path dir) throws Exception {
+        issueTestIdentities(dir);
+        var active = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var consent = new MediaRuntimeContracts.MediaConsentAuthority() {
+            public String authorityId() { return "test-consent"; }
+            public boolean ready() { return true; }
+            public boolean productionEligible() { return false; }
+            public MediaRuntimeContracts.ConsentDecision verify(String tenant, String principal,
+                    MediaGovernanceContext governance, String operation) {
+                var now = Instant.now();
+                return new MediaRuntimeContracts.ConsentDecision(true, authorityId(), governance.consentId(),
+                        now, now.plusSeconds(60), Set.of(governance.purpose()), Set.of("local"), false, false);
+            }
+        };
+        var rights = org.mockito.Mockito.mock(com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver.class);
+        org.mockito.Mockito.when(rights.resolve(org.mockito.ArgumentMatchers.any())).thenAnswer(call ->
+                new com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution(
+                        active.get() ? com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict.ADMITTED
+                                : com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict.REVOKED,
+                        Set.of(), active.get() ? List.of("test-license") : List.of(), "test-rights"));
+        var provider = new LocalAudioProvider();
+        try (var runtime = runtime(dir, provider, consent)) {
+            byte[] data = {1, 2, 3, 4};
+            String digest = MediaDevProjectRenderRuntime.sha256Hex(data);
+            var upload = runtime.beginUpload(new MediaRuntimeContracts.UploadRequest("tenant-capture", "principal-capture",
+                    "source.pcm", "application/octet-stream", data.length, digest, "INTERNAL", Duration.ofHours(1), Map.of()),
+                    "capture-source-upload");
+            runtime.appendChunk("tenant-capture", "principal-capture", upload.uploadId(), 0, data);
+            var artifact = runtime.completeUpload("tenant-capture", "principal-capture", upload.uploadId());
+            String purpose = "media.stream.audio.capture", clock = "device-clock-v2";
+            String pin = MediaDevProjectRenderRuntime.sha256Hex(artifact.versionId().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var request = new StreamSessionRequest("tenant-capture", "principal-capture", "indexed-capture", StreamKind.AUDIO,
+                    provider.providerId(), 1024, Duration.ofSeconds(30), Map.of("capture.grpc.versionDigest", pin),
+                    new MediaGovernanceContext("consent-capture", purpose, "local", Set.of("local"), false, false), clock);
+            var opened = runtime.openCanonicalStreamSession(new CanonicalStreamSessionOpenRequest(request, artifact.artifactId(), 0),
+                    new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            "tenant-capture", "principal-capture", Instant.now()), "workspace-capture");
+            String id = opened.session().sessionId();
+            runtime.connectStream("tenant-capture", id, opened.connectionToken());
+            Path source = Files.write(dir.resolve("source.pcm"), data);
+            var cert = java.security.cert.CertificateFactory.getInstance("X.509");
+            String peerPin;
+            try (var in = Files.newInputStream(dir.resolve("client.pem"))) {
+                peerPin = MediaDevProjectRenderRuntime.sha256Hex(cert.generateCertificate(in).getEncoded());
+            }
+            Path index = Files.writeString(dir.resolve("index.json"), """
+                    {"schemaVersion":"media.capture.source-index.v1","sources":[{
+                      "peerSha256":"%s","tenant":"tenant-capture","principal":"principal-capture",
+                      "workspace":"workspace-capture","session":"%s","purpose":"%s","source":"%s",
+                      "version":"%s","clockEpoch":"%s","kind":"AUDIO","sequenceStart":0,"firstCursor":17,
+                      "file":"%s","fileSha256":"%s","sealed":false,
+                      "frames":[{"offset":0,"length":4,"sha256":"%s","transportMillis":0}]}]}
+                    """.formatted(peerPin, id, purpose, artifact.artifactId(), artifact.versionId(), clock, source, digest, digest));
+            var authority = MediaCaptureSourceIndex.load(index, MediaDevProjectRenderRuntime.sha256Hex(Files.readAllBytes(index)),
+                    runtime, rights);
+            var server = CaptureGrpcProvider.start(0, dir.resolve("client.pem"), dir.resolve("server.pem"),
+                    dir.resolve("server.key"), runtime, authority);
+            try (var client = connect(dir, server.getPort(), "client")) {
+                var result = client.captureAudio(runtime, "tenant-capture", "principal-capture", id,
+                        opened.connectionToken(), artifact.versionId());
+                assertThat(result.acknowledgedFrames()).isEqualTo(1);
+                var stored = runtime.stream("tenant-capture", "principal-capture", id).orElseThrow();
+                assertThat(stored.sourceVersion()).isEqualTo(artifact.versionId());
+                assertThat(stored.sourceCursor()).isEqualTo(17);
+                active.set(false);
+                var retry = client.captureAudio(runtime, "tenant-capture", "principal-capture", id,
+                        opened.connectionToken(), artifact.versionId());
+                assertThat(retry.disposition()).isEqualTo(GrpcAudioSourceCapture.Disposition.REVOKED);
+                assertThat(provider.calls()).isEqualTo(1);
+                org.mockito.Mockito.verify(rights, org.mockito.Mockito.atLeastOnce()).resolve(
+                        org.mockito.ArgumentMatchers.argThat(r -> r.tenantId().equals("tenant-capture")
+                                && r.artifactId().equals(artifact.artifactId()) && r.artifactVersion().equals(artifact.versionId())
+                                && r.contentSha256().equals(digest) && r.purpose().equals(purpose)));
+            } finally { server.shutdownNow(); }
         }
     }
 

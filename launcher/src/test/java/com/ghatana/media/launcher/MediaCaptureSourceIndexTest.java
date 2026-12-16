@@ -64,7 +64,14 @@ class MediaCaptureSourceIndexTest {
         assertThat(unavailable.resolve(certificate, scope).status()).isEqualTo(Decision.Status.UNKNOWN);
         assertThatThrownBy(() -> MediaCaptureSourceIndex.load(index, "0".repeat(64), (s, d) -> true))
                 .isInstanceOf(SecurityException.class);
+        String originalDigest = hash(Files.readAllBytes(source));
+        String invalidFrame = document.replace("\"sha256\":\"" + originalDigest + "\"",
+                "\"sha256\":\"" + "0".repeat(64) + "\"");
+        Files.writeString(index, invalidFrame);
+        assertThatThrownBy(() -> MediaCaptureSourceIndex.load(index, hash(Files.readAllBytes(index)), (s, d) -> true))
+                .isInstanceOf(SecurityException.class).hasMessageContaining("frame");
         Files.write(source, new byte[]{4, 3, 2, 1});
+        Files.writeString(index, document);
         assertThatThrownBy(() -> MediaCaptureSourceIndex.load(index, pin, (s, d) -> true))
                 .isInstanceOf(SecurityException.class);
     }

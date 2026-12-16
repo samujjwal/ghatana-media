@@ -993,8 +993,10 @@ class MediaDevProviderOutageLiveIT {
     private static void assertUnknownSpeechReplay(String path, Map<String, Object> body, String token) throws Exception {
         HttpResponse<String> response = send(port, tenant, token, "POST", path, JSON.writeValueAsString(body));
         assertThat(response.statusCode()).isEqualTo(503);
-        assertThat(JSON.readTree(response.body()).path("error").path("code").asString())
-                .isEqualTo("REQUEST_OUTCOME_UNKNOWN");
+        JsonNode error = JSON.readTree(response.body()).path("error");
+        assertThat(error.path("code").asString()).isEqualTo("REQUEST_OUTCOME_UNKNOWN");
+        assertThat(error.path("retryable").asBoolean()).isFalse();
+        assertThat(error.path("details").path("outcome").asString()).isEqualTo("UNKNOWN");
     }
 
     private static JsonNode outage(HttpResponse<String> response, int status, String code, String outcome) throws Exception {

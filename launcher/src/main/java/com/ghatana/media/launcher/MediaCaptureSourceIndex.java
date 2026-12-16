@@ -10,6 +10,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.CertificateEncodingException;
@@ -122,6 +125,7 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                 segments.add(new CaptureGrpcProvider.Segment(offset, length, text(frame, "sha256"),
                         number(frame, "transportMillis"), timing));
             }
+            verifySegments(file, segments);
             var source = new CaptureGrpcProvider.Source(scope, number(entry, "firstCursor"), file, segments,
                     bool(entry, "sealed"));
             if (sources.putIfAbsent(scope, new Entry(peer, fileSha256, source)) != null) {
@@ -193,6 +197,32 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                 for (int size; (size = stream.read(buffer)) != -1;) digest.update(buffer, 0, size);
             }
             return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    /** Check the indexed byte ranges at installation; the provider also rechecks each range on disclosure. */
+    private static void verifySegments(Path path, List<CaptureGrpcProvider.Segment> segments) throws IOException {
+        try (var file = FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            var digest = MessageDigest.getInstance("SHA-256");
+            var buffer = ByteBuffer.allocate(64 * 1024);
+            for (var segment : segments) {
+                digest.reset();
+                long offset = segment.offset();
+                int remaining = segment.length();
+                while (remaining > 0) {
+                    buffer.clear().limit(Math.min(buffer.capacity(), remaining));
+                    int read = file.read(buffer, offset);
+                    if (read <= 0) throw new IOException("Capture source range is incomplete");
+                    digest.update(buffer.array(), 0, read);
+                    offset += read;
+                    remaining -= read;
+                }
+                if (!MessageDigest.isEqual(HexFormat.of().parseHex(segment.sha256()), digest.digest())) {
+                    throw new SecurityException("Capture frame does not match the pinned source bytes");
+                }
+            }
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);
         }

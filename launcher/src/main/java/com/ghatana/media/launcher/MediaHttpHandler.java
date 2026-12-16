@@ -4953,7 +4953,9 @@ public final class MediaHttpHandler implements HttpHandler {
         Map<String, Object> error = new java.util.LinkedHashMap<>();
         error.put("code", code);
         error.put("message", message);
-        error.put("retryable", retryable);
+        // A fenced speech request can only be reconciled; retrying cannot start it again.
+        error.put("retryable", retryable && !"REQUEST_OUTCOME_UNKNOWN".equals(code)
+                && !"SPEECH_OUTCOME_UNKNOWN".equals(code));
         error.put("evidenceRefs", List.of());
         error.put("actionRefs", List.of());
         if (details != null && !details.isEmpty()) error.put("details", Map.copyOf(details));
