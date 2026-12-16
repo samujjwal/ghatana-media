@@ -593,7 +593,7 @@ class MediaDevVisionHttpTest {
     }
 
     /** Explicit trusted local test boundary; also checks persisted exact-version workspace attribution. */
-    private static MediaDevVisionRoutes.RegistrationContextResolver fixtureRegistrationContextResolver(
+    static MediaDevVisionRoutes.RegistrationContextResolver fixtureRegistrationContextResolver(
             MediaRuntime runtime) {
         return (exchange, tenantId, principalId, requestId, artifactId, artifactVersionId) -> {
             var principal = MediaSecurityFilter.authenticatedPrincipal(exchange);

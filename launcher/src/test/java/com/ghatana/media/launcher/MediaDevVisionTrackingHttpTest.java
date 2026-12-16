@@ -774,7 +774,7 @@ class MediaDevVisionTrackingHttpTest {
                 new MediaDevFfmpegFrameExtractor(ffmpeg, Duration.ofSeconds(60)), resolver);
         vision.withTracking(new MediaDevVisionTrackingRuntime(runtime, vision, ffmpeg, ffprobe));
         MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, null, (MediaDevReviewRuntime) null)
-                .withDevVision(vision);
+                .withDevVision(vision, MediaDevVisionHttpTest.fixtureRegistrationContextResolver(runtime));
         server.createContext("/", new MediaSecurityFilter(handler, "dev",
                 Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true", "MEDIA_DEV_JWT_HMAC_SECRET", SECRET), CLOCK));
         server.start();
@@ -794,14 +794,18 @@ class MediaDevVisionTrackingHttpTest {
     private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes)
             throws Exception {
         String digest = sha256(bytes);
+        var principal = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                TENANT, PRINCIPAL, CLOCK.instant(),
+                com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED);
         var session = runtime.beginUpload(new UploadRequest(TENANT, PRINCIPAL, name, contentType, bytes.length,
-                digest, "INTERNAL", Duration.ofMinutes(30), Map.of()), "key-" + name + bytes.length);
+                digest, "INTERNAL", Duration.ofMinutes(30), Map.of()), "key-" + name + bytes.length,
+                principal, "key-" + name + bytes.length, "workspace-vision-fixture");
         int chunk = runtime.config().maximumChunkBytes();
         for (int offset = 0, index = 0; offset < bytes.length; offset += chunk, index++) {
-            runtime.appendChunk(TENANT, PRINCIPAL, session.uploadId(), index,
+            runtime.appendUploadChunk(principal, session.uploadId(), index,
                     Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + chunk)));
         }
-        return runtime.completeUpload(TENANT, PRINCIPAL, session.uploadId());
+        return runtime.completeUpload(principal, session.uploadId());
     }
 
     private static byte[] jpegWithExifOrientation(byte[] png, int orientation) throws Exception {

@@ -628,10 +628,8 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
     }
 
     private Resolution exactResolution(String tenantId, MediaArtifact artifact) {
-        Resolution resolution = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(),
+        return rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(),
                 artifact.versionId(), artifact.sha256(), Scope.PROCESSING, PURPOSE_EDIT));
-        if (!resolution.admitted()) throw new IllegalStateException("region edit source rights are no longer current");
-        return resolution;
     }
 
     private void requireTrackProcessing(String tenantId, String principalId, TrackRef ref) {
