@@ -4997,6 +4997,7 @@ def parser() -> argparse.ArgumentParser:
     j26 = sub.add_parser("verify-j26-owner", help="erase one generated file in disposable stores via installed PKCE")
     j26.add_argument("--owner-username", required=True)
     j26.add_argument("--provider-sha256", help="use only this digest of the locally built PostgreSQL provider")
+    j26.add_argument("--tts-provider-sha256", help="overlay this exact built TTS provider in the disposable speech host")
     j26.add_argument("--speech-spool", action="store_true",
                      help="also verify stock Kokoro spool erasure using a temporary target-bound scope")
     j26.add_argument("--speech-stream", action="store_true",
@@ -5076,12 +5077,17 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 if sum((args.speech_spool, args.speech_stream, args.voice_ui)) > 1:
                     raise StackError("choose only one speech verification mode")
+                if args.tts_provider_sha256 and not any((args.speech_spool, args.speech_stream, args.voice_ui)):
+                    raise StackError("TTS provider overlay requires a speech verification mode")
                 if args.voice_ui:
-                    verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256, voice_ui=True)
+                    verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256, voice_ui=True,
+                                   tts_provider_sha256=args.tts_provider_sha256)
                 elif args.speech_stream:
-                    verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256, speech_stream=True)
+                    verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256, speech_stream=True,
+                                   tts_provider_sha256=args.tts_provider_sha256)
                 elif args.speech_spool:
-                    verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256, speech_spool=True)
+                    verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256, speech_spool=True,
+                                   tts_provider_sha256=args.tts_provider_sha256)
                 else:
                     verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256)
             except verify_j26.stack.StackError as error:

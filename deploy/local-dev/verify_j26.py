@@ -59,6 +59,23 @@ def provider_mount(installed, digest, cleanup):
     return ["-v", f"{frozen}:/opt/media/lib/{jar.name}:ro"]
 
 
+def tts_provider_mount(installed, digest, cleanup):
+    """Overlay the freshly built TTS adapter only in the disposable application."""
+    if digest is None:
+        return []
+    require(re.fullmatch("[a-f0-9]{64}", digest), "invalid TTS provider SHA-256")
+    jar = installed / "lib/tts-service.jar"
+    source = stack.MEDIA_ROOT / "modules/speech/tts-service/build/libs/tts-service.jar"
+    require(jar.is_file() and not jar.is_symlink() and source.is_file() and not source.is_symlink(),
+            "missing built or installed TTS provider")
+    content = source.read_bytes()
+    require(hashlib.sha256(content).hexdigest() == digest, "built TTS provider digest mismatch")
+    frozen = pathlib.Path(cleanup.enter_context(tempfile.TemporaryDirectory())) / jar.name
+    frozen.write_bytes(content)
+    frozen.chmod(0o400)
+    return ["-v", f"{frozen}:/opt/media/lib/{jar.name}:ro"]
+
+
 def check_restore_candidate(current, candidate):
     """Reject a quarantined metadata restore unless the independent journal and copy inventory agree.
 
@@ -84,7 +101,8 @@ def check_restore_candidate(current, candidate):
     return "METADATA_COMPATIBLE"
 
 
-def run(state, username, provider_sha256=None, speech_spool=False, speech_stream=False, voice_ui=False):
+def run(state, username, provider_sha256=None, speech_spool=False, speech_stream=False, voice_ui=False,
+        tts_provider_sha256=None):
     env = dict(os.environ, MEDIA_J26_OWNER_USERNAME=username)
     env.setdefault("MEDIA_DEV_CHROMIUM_EXECUTABLE", "/usr/bin/google-chrome")
     stack._installed_owner_environment(state, env, "J26")
@@ -105,6 +123,7 @@ def run(state, username, provider_sha256=None, speech_spool=False, speech_stream
     print("Verified installed issuer, workspace and launcher. Starting disposable stores.", flush=True)
     with contextlib.ExitStack() as cleanup:
         overlay = provider_mount(installed, provider_sha256, cleanup)
+        overlay.extend(tts_provider_mount(installed, tts_provider_sha256, cleanup))
         speech_env = {}
         if speech_spool or speech_stream or voice_ui:
             speech_mounts, speech_env = j26_speech.runtime_mounts()

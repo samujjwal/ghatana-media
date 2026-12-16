@@ -1,5 +1,6 @@
 """Offline checks for the temporary, target-bound J-26 speech grant."""
 import copy
+import contextlib
 import hashlib
 import json
 import pathlib
@@ -11,6 +12,7 @@ from unittest import mock
 import j26_speech as speech
 import j03_target
 import stack
+import verify_j26
 
 
 class StockBindingTest(unittest.TestCase):
@@ -81,6 +83,28 @@ class StockBindingTest(unittest.TestCase):
         voices.symlink_to(outside, target_is_directory=True)
         with self.assertRaises(stack.StackError):
             self.verify()
+
+
+class DisposableTtsOverlayTest(unittest.TestCase):
+    def test_overlay_requires_exact_built_digest_and_never_changes_installed_jar(self):
+        with tempfile.TemporaryDirectory() as temporary, contextlib.ExitStack() as cleanup:
+            root = pathlib.Path(temporary)
+            installed = root / "installed"
+            (installed / "lib").mkdir(parents=True)
+            (installed / "lib/tts-service.jar").write_bytes(b"installed")
+            built = root / "modules/speech/tts-service/build/libs/tts-service.jar"
+            built.parent.mkdir(parents=True)
+            built.write_bytes(b"built")
+            digest = hashlib.sha256(b"built").hexdigest()
+            with mock.patch.object(stack, "MEDIA_ROOT", root):
+                with self.assertRaises(stack.StackError):
+                    verify_j26.tts_provider_mount(installed, "0" * 64, cleanup)
+                mount = verify_j26.tts_provider_mount(installed, digest, cleanup)
+            self.assertEqual(mount[0], "-v")
+            frozen, destination, mode = mount[1].split(":")
+            self.assertEqual(pathlib.Path(frozen).read_bytes(), b"built")
+            self.assertEqual((destination, mode), ("/opt/media/lib/tts-service.jar", "ro"))
+            self.assertEqual((installed / "lib/tts-service.jar").read_bytes(), b"installed")
 
 
 class SpeechScopeTest(unittest.TestCase):

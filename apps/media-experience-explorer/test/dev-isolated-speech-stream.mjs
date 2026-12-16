@@ -74,6 +74,12 @@ async function run() {
       assert.equal(error.error.code, 'RENDER_CAPACITY_EXHAUSTED');
       return false;
     }
+    if (response.status !== 200) {
+      const body = await response.json().catch(() => null);
+      const code = body?.error?.code;
+      console.error('Unexpected replay response HTTP ' + response.status + ' code=' +
+        (typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/u.test(code) ? code : 'UNAVAILABLE'));
+    }
     assert.equal(response.status, 200);
     assert.match(response.headers.get('content-type'), /application\/x-ndjson/u);
     verifyStream(await response.text(), wav, artifact);
@@ -113,5 +119,10 @@ async function run() {
   send({ phase: 'speech-erased' });
 }
 try { await run(); }
-catch (error) { console.error('Speech stream check failed during ' + stage + ' (' + error.name + ')'); process.exitCode = 1; }
+catch (error) {
+  // Keep assertion values and response bodies out of logs. Locations identify the failing check.
+  const locations = String(error.stack || '').split('\n').filter(line => /^\s+at /u.test(line)).slice(0, 4);
+  console.error('Speech stream check failed during ' + stage + ' (' + error.name + ')\n' + locations.join('\n'));
+  process.exitCode = 1;
+}
 finally { channel.close(); process.stdin.destroy(); }
