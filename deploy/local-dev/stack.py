@@ -4589,7 +4589,10 @@ def _stage_document_intelligence_client_repository(state: pathlib.Path, env: dic
     staging_root = pathlib.Path(tempfile.mkdtemp(prefix=".media-install-set-", dir=artifacts))
     staged_repository = staging_root / "repository"
     try:
-        _run([node, "scripts/package-media-install-set.mjs", "--out", str(staged_repository)],
+        package_command = [node, "scripts/package-media-install-set.mjs", "--out", str(staged_repository)]
+        if repository.is_dir():
+            package_command.extend(["--reuse-di-from", str(repository)])
+        _run(package_command,
              cwd=MEDIA_ROOT, env=env, timeout=5400, capture=False)
         verify(staged_repository, required=True)
 
@@ -5191,6 +5194,7 @@ def parser() -> argparse.ArgumentParser:
     j06.add_argument("--owner-username", required=True)
     j06.add_argument("--source-id", required=True)
     j06.add_argument("--source-version", required=True)
+    j06.add_argument("--excerpts", action="store_true", help="verify the separate source-excerpts scenario")
     sub.add_parser("prepare-j28-source", help="register the generated spherical source with the scoped registrar")
     sub.add_parser("verify-j28-source", help="verify the exact spherical source and current rights")
     j28 = sub.add_parser("verify-j28-installed", help="verify the installed spatial export and viewport")
@@ -5368,7 +5372,8 @@ def main(argv: list[str] | None = None) -> int:
             _j06_installed_environment(state, env)
             with _grounded_verification_client(state) as client:
                 env["MEDIA_J06_GROUNDED_CLIENT"] = client
-                _run(["node", "apps/media-experience-explorer/test/dev-installed-grounded-answer.mjs"],
+                _run(["node", "apps/media-experience-explorer/test/dev-installed-grounded-answer.mjs",
+                      *(["--excerpts"] if args.excerpts else [])],
                      cwd=MEDIA_ROOT, env=env, timeout=1800, capture=False)
         elif args.command in {"prepare-j06-source", "requalify-j06-source", "prepare-a6-source"}:
             env = os.environ.copy()

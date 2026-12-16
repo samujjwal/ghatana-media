@@ -24,6 +24,12 @@ SPEC.loader.exec_module(stack)
 
 
 class LocalStackTest(unittest.TestCase):
+    def test_j06_excerpt_scenario_requires_explicit_opt_in(self):
+        args = ["verify-j06-installed", "--owner-username", "owner", "--source-id", "source",
+                "--source-version", "version"]
+        self.assertFalse(stack.parser().parse_args(args).excerpts)
+        self.assertTrue(stack.parser().parse_args([*args, "--excerpts"]).excerpts)
+
     def test_grounded_source_requalification_uses_existing_owner_preflight(self):
         for command, journey, mode in (
                 ("prepare-j06-source", "J06", "--prepare-source"),
@@ -2725,7 +2731,9 @@ class LocalStackTest(unittest.TestCase):
                       subprocess.CompletedProcess([], 1), stack.StackError("failed packaging")]) as run):
                 with self.assertRaisesRegex(stack.StackError, "failed packaging"):
                     stack._stage_document_intelligence_client_repository(state, {})
-                self.assertEqual("scripts/package-media-install-set.mjs", run.call_args.args[0][1])
+                command = run.call_args.args[0]
+                self.assertEqual("scripts/package-media-install-set.mjs", command[1])
+                self.assertEqual(["--reuse-di-from", str(repo)], command[-2:])
                 self.assertTrue((repo / "old").exists())
                 self.assertEqual([repo], list(repo.parent.iterdir()))
 
