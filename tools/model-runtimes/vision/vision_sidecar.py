@@ -461,12 +461,14 @@ def make_handler(engines, token):
             try:
                 if engines._qwen is None:
                     engines.load_qwen()
-                if engines._qwen is None:
-                    raise RuntimeError("model unavailable")
+                loaded = engines._qwen is not None
             except Exception:
-                return self._send(503, {"error": "MODEL_LOAD_FAILED"})
+                loaded = False
             finally:
                 engines.lock.release()
+            # The response must never race a retry or hold the engine behind a slow socket.
+            if not loaded:
+                return self._send(503, {"error": "MODEL_LOAD_FAILED"})
             return self._send(200, {"qwenLoaded": True})
 
         def do_POST(self):

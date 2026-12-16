@@ -396,8 +396,8 @@ class MediaConsentRevocationTest {
             assertThat(persisted.lastSequence()).isEqualTo(-1);
             assertThat(persisted.inFlightSequence()).isEqualTo(0);
             assertThat(authority.verifications())
-                    .as("open, connect, frame reservation, and ACK finality each read current consent")
-                    .isEqualTo(4);
+                    .as("open, connect, preflight, frame reservation, and ACK finality each read current consent")
+                    .isEqualTo(5);
             assertThat(provider.calls()).isEqualTo(1);
         } finally {
             runtime.close();
@@ -496,7 +496,9 @@ class MediaConsentRevocationTest {
             assertThat(persisted.lastSequence()).isEqualTo(-1);
             assertThat(persisted.inFlightSequence()).isEqualTo(0);
             assertThat(provider.calls()).isEqualTo(1);
-            assertThat(authority.verifications()).isEqualTo(3);
+            assertThat(authority.verifications())
+                    .as("open, connect, preflight and reservation succeed before the outage")
+                    .isEqualTo(4);
         } finally {
             runtime.close();
         }

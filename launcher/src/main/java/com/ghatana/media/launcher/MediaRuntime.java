@@ -9733,6 +9733,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         StreamControl control = activeStreams.computeIfAbsent(
                 streamKey,
                 ignored -> streamControlFor(current));
+        // Preserve the preflight decision before provider admission and any source lookup.
+        refreshConsent(current, control);
         var admission = new java.util.concurrent.atomic.AtomicReference<ConsentDecision>();
         requireStreamSourceAdmission(control.provider());
         String attemptId = UUID.randomUUID().toString();
