@@ -337,6 +337,8 @@ export interface AuthoredPlacement {
   fadeInFrames: string;
   fadeOutFrames: string;
   resample24kTo48k?: boolean;
+  /** Exclude this placement from the next submitted master while retaining its settings. */
+  muted?: boolean;
 }
 
 export const blankPlacement = (artifactId = "", artifactVersionId = "", label = ""): AuthoredPlacement => ({
@@ -357,16 +359,20 @@ interface MasterRequest {
 
 export function toMasterRequest(a: AuthoredMaster): { readonly request: MasterRequest; readonly problems: readonly Problem[] } {
   const problems: Problem[] = [];
-  const stems = a.placements.map((p, i) => {
+  const stems = a.placements.flatMap((p, i) => {
+    if (p.muted) return [];
     const base = `$.stems[${i}]`;
-    return {
+    return [{
       artifactId: p.artifactId.trim(), artifactVersionId: p.artifactVersionId.trim(),
       gainDb: num(p.gainDb, `${base}.gainDb`, problems), pan: num(p.pan, `${base}.pan`, problems),
       startFrame: num(p.startFrame, `${base}.startFrame`, problems, true), fadeInFrames: num(p.fadeInFrames, `${base}.fadeInFrames`, problems, true),
       fadeOutFrames: num(p.fadeOutFrames, `${base}.fadeOutFrames`, problems, true),
       ...(p.resample24kTo48k ? { sampleRateConversion: "PCM_24K_TO_48K" as const } : {}),
-    };
+    }];
   });
+  if (a.placements.length > 0 && stems.length === 0) {
+    problems.push({ path: "$.stems", message: "Include at least one stem in the next master." });
+  }
   const request: MasterRequest = {
     stems,
     target: { integratedLufs: num(a.targetLufs, "$.target.integratedLufs", problems), truePeakDbtp: num(a.truePeakDbtp, "$.target.truePeakDbtp", problems) },

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DevMasterPanel } from "./DevMasterPanel";
 import {
@@ -62,6 +62,36 @@ it("edits the exact selected voice version without automatically submitting a mi
       gainDb: -3, sampleRateConversion: "PCM_24K_TO_48K" })],
   })));
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("RIGHTS_DENIED"));
+});
+
+it("retains muted stem settings and omits only those stems from an explicit master request", async () => {
+  const port = fakePort({ master: vi.fn(async () => { throw new DevMasterHostError("RIGHTS_DENIED", 403, "Processing rights denied."); }) });
+  const source = { artifactId: "voice-1", artifactVersionId: "av1-voice-1", contentType: "audio/wav", sizeBytes: 92, sha256: hex("a") };
+  render(React.createElement(DevMasterPanel, { masters: asPort(port), initialSource: source, newRequestId: ids() }));
+  await waitFor(() => expect(document.querySelector("[data-status-line]")?.textContent).toContain("builds stems"));
+  fireEvent.change(screen.getByLabelText("Gain (dB, -60 to 12)"), { target: { value: "-3" } });
+  fireEvent.click(screen.getByLabelText("Mute stem 1 in next master"));
+  fireEvent.click(screen.getByRole("button", { name: "Mix and master" }));
+  expect(port.master).not.toHaveBeenCalled();
+  expect(screen.getByText("Include at least one stem in the next master.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Add an uploaded stem to the mix" }));
+  const second = within(document.querySelector("[data-placement-index='1']") as HTMLElement);
+  fireEvent.change(second.getByLabelText("Stem artifact id"), { target: { value: "music-1" } });
+  fireEvent.change(second.getByLabelText("Opaque artifact version ID"), { target: { value: "av1-music-1" } });
+  expect(port.master).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Mix and master" }));
+  await waitFor(() => expect(port.master).toHaveBeenCalledWith(expect.objectContaining({
+    stems: [expect.objectContaining({ artifactId: "music-1", artifactVersionId: "av1-music-1" })],
+  })));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("RIGHTS_DENIED"));
+  fireEvent.click(screen.getByLabelText("Mute stem 1 in next master"));
+  const first = within(document.querySelector("[data-placement-index='0']") as HTMLElement);
+  expect((first.getByLabelText("Gain (dB, -60 to 12)") as HTMLInputElement).value).toBe("-3");
+  expect(port.master).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Mix and master" }));
+  await waitFor(() => expect(port.master).toHaveBeenLastCalledWith(expect.objectContaining({
+    stems: [expect.objectContaining({ artifactId: "voice-1", gainDb: -3 }), expect.objectContaining({ artifactId: "music-1" })],
+  })));
 });
 async function mounted(port: FakePort) {
   render(React.createElement(DevMasterPanel, { masters: asPort(port), newRequestId: ids() }));

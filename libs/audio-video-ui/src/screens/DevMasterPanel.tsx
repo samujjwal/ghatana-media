@@ -262,6 +262,10 @@ export function DevMasterPanel({ masters, locked = false, initialSource, newRequ
         {master.placements.map((placement, index) => {
           const base = `$.stems[${index}]`;
           return <fieldset key={index} disabled={busy} data-placement-index={index}><legend>Stem {index + 1}{placement.label ? `: ${placement.label}` : ""}</legend>
+            <p><label><input type="checkbox" checked={placement.muted === true}
+              onChange={(event) => patchPlacement(index, { muted: event.currentTarget.checked })} />
+              Mute stem {index + 1} in next master</label></p>
+            {placement.muted && <p>This stem will be omitted from the next master. Its settings are retained.</p>}
             {field(`master-placement-${index}-artifact`, "Stem artifact id", placement.artifactId, (value) => patchPlacement(index, { artifactId: value }), `${base}.artifactId`)}
             {field(`master-placement-${index}-version`, "Opaque artifact version ID", placement.artifactVersionId, (value) => patchPlacement(index, { artifactVersionId: value }), `${base}.artifactVersionId`)}
             {field(`master-placement-${index}-gain`, "Gain (dB, -60 to 12)", placement.gainDb, (value) => patchPlacement(index, { gainDb: value }), `${base}.gainDb`)}
