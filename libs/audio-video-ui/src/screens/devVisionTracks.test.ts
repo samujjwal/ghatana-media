@@ -23,6 +23,12 @@ describe("parseVisionTracksDocument", () => {
     ["zero-size box", (d: Record<string, any>) => { d.tracks[0].observations[0].box.width = 0; }],
     ["non-finite box", (d: Record<string, any>) => { d.tracks[0].observations[0].box.height = null; }],
     ["observation PTS differs from its frame", (d: Record<string, any>) => { d.tracks[0].observations[1].pts = 3073; }],
+    ["observation microseconds differ from its frame", (d: Record<string, any>) => { d.tracks[0].observations[1].ptsMicros++; }],
+    ["frame microseconds disagree with the source clock", (d: Record<string, any>) => { d.frames[1].ptsMicros++; }],
+    ["repeated source frame index", (d: Record<string, any>) => { d.frames[1].frameIndex = 0; }],
+    ["decreasing source frame index", (d: Record<string, any>) => { d.frames[2].frameIndex = 2; }],
+    ["duplicate track observation", (d: Record<string, any>) => { d.tracks[0].observations.splice(1, 0, d.tracks[0].observations[0]); }],
+    ["out-of-order track observations", (d: Record<string, any>) => { d.tracks[0].observations.reverse(); }],
     ["observation of an unsampled frame", (d: Record<string, any>) => { d.tracks[0].observations[1].frameIndex = 4; }],
     ["non-increasing frame PTS", (d: Record<string, any>) => { d.frames[1].pts = 0; }],
     ["duplicate track id", (d: Record<string, any>) => { d.tracks[1].trackId = "T0001"; }],
@@ -42,15 +48,26 @@ describe("parseVisionTracksDocument", () => {
   it("refuses non-objects", () => {
     for (const value of [null, 1, "x", [], undefined]) expect(() => parseVisionTracksDocument(value)).toThrow(VisionTracksParseError);
   });
+
+  it("derives signed microseconds from the rational source time base with floor rounding", () => {
+    const document = clone();
+    document.video.timeBase = { num: 1001, den: 30000 };
+    const timestamps = new Map([[0, [-1, -33367]], [3, [0, 0]], [6, [1, 33366]]]);
+    for (const frame of document.frames) [frame.pts, frame.ptsMicros] = timestamps.get(frame.frameIndex)!;
+    for (const track of document.tracks) {
+      for (const observation of track.observations) [observation.pts, observation.ptsMicros] = timestamps.get(observation.frameIndex)!;
+    }
+    expect(parseVisionTracksDocument(document).frames.map((frame) => frame.ptsMicros)).toEqual([-33367, 0, 33366]);
+    document.frames[0].ptsMicros = -33366;
+    expect(() => parseVisionTracksDocument(document)).toThrow(VisionTracksParseError);
+  });
 });
 
 describe("boxesAt", () => {
   const document = (): VisionTracksDocument => parseVisionTracksDocument(sampleDocument());
 
   it("has nothing before the first sampled frame only when the playhead precedes it", () => {
-    const shifted = clone();
-    shifted.frames = shifted.frames.map((frame: any) => ({ ...frame, ptsMicros: frame.ptsMicros + 1000 }));
-    expect(boxesAt(parseVisionTracksDocument(shifted), 500)).toMatchObject({ frame: null, sync: "before-first", boxes: [] });
+    expect(boxesAt(document(), -1)).toMatchObject({ frame: null, sync: "before-first", boxes: [] });
   });
 
   it("selects the sampled frame whose PTS governs the playhead and marks exact versus held", () => {

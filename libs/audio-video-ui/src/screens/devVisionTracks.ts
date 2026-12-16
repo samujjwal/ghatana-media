@@ -95,6 +95,14 @@ const finite = (value: unknown, path: string): number => {
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
 
+/** Match VideoTimeline.ptsMicros, including floor rounding for negative source PTS. */
+function sourceMicros(pts: number, timeBase: VisionTracksDocument["video"]["timeBase"]): bigint {
+  const numerator = BigInt(pts) * BigInt(timeBase.num) * 1_000_000n;
+  const denominator = BigInt(timeBase.den);
+  const quotient = numerator / denominator;
+  return numerator % denominator < 0n ? quotient - 1n : quotient;
+}
+
 /** Strict, bounds-validating reader of a registered tracks document. Throws {@link VisionTracksParseError}. */
 export function parseVisionTracksDocument(value: unknown): VisionTracksDocument {
   const root = record(value, "document");
@@ -128,8 +136,9 @@ export function parseVisionTracksDocument(value: unknown): VisionTracksDocument 
   const model = { id: text(modelRaw.id, "model.id"), revision: text(modelRaw.revision, "model.revision"), spdxLicense: text(modelRaw.spdxLicense, "model.spdxLicense") };
 
   const frames: VisionFrame[] = [];
-  const framePts = new Map<number, number>();
+  const frameByIndex = new Map<number, VisionFrame>();
   let previousPts = Number.NEGATIVE_INFINITY;
+  let previousIndex = -1;
   array(root.frames, "frames", MAX_FRAMES).forEach((raw, index) => {
     const f = record(raw, `frames[${index}]`);
     const frame: VisionFrame = {
@@ -141,8 +150,13 @@ export function parseVisionTracksDocument(value: unknown): VisionTracksDocument 
     };
     if (frame.frameIndex >= video.frameCount) fail(`frames[${index}].frameIndex is outside the video`);
     if (frame.pts <= previousPts) fail("frame PTS must be strictly increasing");
+    if (frame.frameIndex <= previousIndex) fail("source frame indices must be strictly increasing");
+    if (BigInt(frame.ptsMicros) !== sourceMicros(frame.pts, video.timeBase)) {
+      fail(`frames[${index}].ptsMicros differs from the source PTS and time base`);
+    }
     previousPts = frame.pts;
-    framePts.set(frame.frameIndex, frame.pts);
+    previousIndex = frame.frameIndex;
+    frameByIndex.set(frame.frameIndex, frame);
     frames.push(frame);
   });
   if (frames.length === 0) fail("frames must not be empty");
@@ -154,6 +168,7 @@ export function parseVisionTracksDocument(value: unknown): VisionTracksDocument 
     const trackId = text(t.trackId, `tracks[${trackIndex}].trackId`, 64);
     if (trackIds.has(trackId)) fail(`duplicate track id ${trackId}`);
     trackIds.add(trackId);
+    let previousObservationIndex = -1;
     const observations = array(t.observations, `tracks[${trackIndex}].observations`, MAX_FRAMES).map((rawObservation, i): VisionObservation => {
       const path = `tracks[${trackIndex}].observations[${i}]`;
       const o = record(rawObservation, path);
@@ -163,7 +178,12 @@ export function parseVisionTracksDocument(value: unknown): VisionTracksDocument 
         fail(`${path}.box is not inside the ${video.width}x${video.height} source frame`);
       }
       const observation: VisionObservation = { frameIndex: integer(o.frameIndex, `${path}.frameIndex`), pts: integer(o.pts, `${path}.pts`, Number.MIN_SAFE_INTEGER), ptsMicros: integer(o.ptsMicros, `${path}.ptsMicros`, Number.MIN_SAFE_INTEGER), box };
-      if (framePts.get(observation.frameIndex) !== observation.pts) fail(`${path} does not match a sampled frame PTS`);
+      const frame = frameByIndex.get(observation.frameIndex);
+      if (!frame || frame.pts !== observation.pts || frame.ptsMicros !== observation.ptsMicros) {
+        fail(`${path} does not match a sampled frame PTS`);
+      }
+      if (observation.frameIndex <= previousObservationIndex) fail(`${path} must follow source frame order without duplicates`);
+      previousObservationIndex = observation.frameIndex;
       return observation;
     });
     if (observations.length === 0) fail(`tracks[${trackIndex}] has no observations`);
