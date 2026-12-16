@@ -1,7 +1,7 @@
 // Bridge a real isolated OIDC owner to the existing hosted voice-browser check.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -76,6 +76,28 @@ async function run() {
   assert.ok(result.playbackSeconds > 0.2);
   assert.equal(result.clips.length, 2);
   assert.notEqual(result.clips[0].artifactId, result.clips[1].artifactId);
+  // A generated stock clip has no person-consent statement. Exercise the real
+  // refusal boundary without creating any consent or further audio artifacts.
+  stage = 'voice authorization denials';
+  const clip = result.clips[0];
+  assert.match(clip.artifactId, /^[a-f0-9-]{36}$/u);
+  assert.match(clip.artifactVersionId, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u);
+  const reference = { artifactId: clip.artifactId, artifactVersionId: clip.artifactVersionId };
+  for (const [change, statuses, codes] of [
+    [{ locale: 'zz-ZZ' }, [422], ['LOCALE_NOT_ADMITTED']],
+    [{ voice: 'unknown_voice' }, [422], ['VOICE_NOT_ADMITTED']],
+    [{ voiceReference: reference }, [403, 422], ['RIGHTS_DECISION_DENIED', 'RIGHTS_AUTHORITY_UNAVAILABLE']],
+    [{ likenessReference: reference }, [403, 422], ['RIGHTS_DECISION_DENIED', 'RIGHTS_AUTHORITY_UNAVAILABLE']],
+  ]) {
+    const response = await fetch('http://127.0.0.1:' + target.port + '/dev/v1/speech/syntheses', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
+      headers: { ...headers(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId: 'j04-denied-' + randomUUID(), text: 'Stock voice check.',
+        voice: 'af_heart', locale: 'en-US', ...change }),
+    });
+    assert.ok(statuses.includes(response.status), 'unauthorized voice request must be refused');
+    assert.ok(codes.includes((await response.json()).error.code), 'unexpected voice refusal');
+  }
   send({ phase: 'voice-tested', clips: result.clips });
   stage = 'restart readback';
   target = await signal('voice-restarted');
