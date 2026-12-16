@@ -115,6 +115,17 @@ class SourceGroundedCrossModalResultContractTest {
     }
 
     @Test
+    void rejectsDimensionEvidenceOutsideDeclaredSources() {
+        Map<String, Object> content = reportedContent();
+        dimensionEvidence(firstClaim(content), DIMENSION_B).put("sourceRef", "foreign-version");
+        assertThatThrownBy(() -> SourceGroundedCrossModalResultValidator.validate(
+                validPointer(), content, REQUESTED_DIMENSIONS))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("sourceRef")
+                .hasMessageContaining("declared result source");
+    }
+
+    @Test
     void requiresReportedResultsToHaveClaimsBoundToTheExactDimensionSet() {
         Map<String, Object> emptyReported = reportedContent();
         ((List<Object>) emptyReported.get("claims")).clear();
@@ -212,6 +223,8 @@ class SourceGroundedCrossModalResultContractTest {
         ((List<String>) content.get("sourceRefs")).set(0, atCodePointLimit);
         Map<String, Object> claim = firstClaim(content);
         claim.put("claimRef", atCodePointLimit);
+        dimensionEvidence(claim, DIMENSION_A).put("sourceRef", atCodePointLimit);
+        dimensionEvidence(claim, DIMENSION_B).put("sourceRef", atCodePointLimit);
         ((Map<String, Object>) claim.get("uncertainty")).put("scopeRef", atCodePointLimit);
 
         ValidatedArtifact validated = SourceGroundedCrossModalResultValidator.validate(
@@ -235,6 +248,8 @@ class SourceGroundedCrossModalResultContractTest {
         // whitespace predicates classify it as whitespace.
         Map<String, Object> validNonEcmaWhitespace = reportedContent();
         ((List<String>) validNonEcmaWhitespace.get("sourceRefs")).set(0, "source\u0085ref");
+        dimensionEvidence(firstClaim(validNonEcmaWhitespace), DIMENSION_A).put("sourceRef", "source\u0085ref");
+        dimensionEvidence(firstClaim(validNonEcmaWhitespace), DIMENSION_B).put("sourceRef", "source\u0085ref");
         assertThat(SourceGroundedCrossModalResultValidator.validate(
                 validPointer(), validNonEcmaWhitespace, REQUESTED_DIMENSIONS).content().sourceRefs())
                 .containsExactly("source\u0085ref");

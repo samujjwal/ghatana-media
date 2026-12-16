@@ -218,7 +218,15 @@ public final class SourceGroundedCrossModalResultValidator {
         List<String> reasonRefs = stringArray(content.get("reasonRefs"), 0, 64, "content.reasonRefs");
         List<Claim> claims = new ArrayList<>(rawClaims.size());
         for (int index = 0; index < rawClaims.size(); index++) {
-            claims.add(parseClaim(rawClaims.get(index), requestedDimensions, "content.claims[" + index + "]"));
+            String path = "content.claims[" + index + "]";
+            Claim claim = parseClaim(rawClaims.get(index), requestedDimensions, path);
+            for (var entry : claim.dimensionEvidence().entrySet()) {
+                if (!sourceRefs.contains(entry.getValue().sourceRef())) {
+                    throw invalid(path + ".dimensionEvidence." + entry.getKey() + ".sourceRef",
+                            "must reference a declared result source");
+                }
+            }
+            claims.add(claim);
         }
         if (disposition == ResultDisposition.REPORTED && claims.isEmpty()) {
             throw invalid("content.claims", "REPORTED result requires at least one claim");
