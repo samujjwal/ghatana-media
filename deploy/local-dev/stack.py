@@ -4386,6 +4386,8 @@ def _verify_installed_dispatch(state: pathlib.Path, shared: pathlib.Path) -> dic
 def _installed_owner_environment(state: pathlib.Path, env: dict[str, str], journey: str, *, prepare: bool = False) -> None:
     if journey not in {"J06", "J10", "J11", "J18", "J28", "J23", "J26", "A6"}:
         raise StackError("unknown installed journey")
+    _configure_playwright_browser_environment(env, pathlib.Path("/tmp/ghatana-playwright-browsers"),
+                                              pathlib.Path.home() / ".cache/ms-playwright")
     needs_di = journey in {"J06", "A6"}
     target = _load_json(state / "target.json")
     shared = (MEDIA_ROOT.parent / "ghatana-shared").resolve(strict=True)
