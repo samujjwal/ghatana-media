@@ -31,6 +31,7 @@ import java.util.regex.Pattern;
 final class MediaDevSpatialRoutes {
     static final String SPATIAL_STATUS = "/dev/v1/spatial/status";
     static final String EXPORTS = "/dev/v1/spatial/exports";
+    static final String CANCEL_EXPORT = EXPORTS + "/cancellations";
     static final String VIEWPORTS = "/dev/v1/spatial/viewports";
     static final String DEMO_STATUS = "/dev/v1/interactive-demos/status";
     static final String DEMOS = "/dev/v1/interactive-demos";
@@ -135,6 +136,25 @@ final class MediaDevSpatialRoutes {
 
     private void dispatch(HttpExchange exchange, String path, String method, String tenantId, String principalId,
                           int maxBody, MediaDevCreativeOutputRoutes.Responder out) throws IOException {
+        if (CANCEL_EXPORT.equals(path)) {
+            if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
+            if (!permitted(exchange, true, out)) return;
+            Map<String, Object> body = JSON.readValue(MediaHttpHandler.boundedBody(exchange, maxBody, false),
+                    new TypeReference<Map<String, Object>>() { });
+            if (body == null) throw new IllegalArgumentException("request body is required");
+            requireKeys(body, Set.of("requestId", "artifactId", "artifactVersionId"), Set.of(), "cancel export");
+            String requestId = string(body.get("requestId"), "requestId");
+            String artifactId = string(body.get("artifactId"), "artifactId");
+            String versionId = string(body.get("artifactVersionId"), "artifactVersionId");
+            if (registrationContextResolver == null) {
+                throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+            }
+            var context = registrationContextResolver.resolve(exchange, tenantId, principalId, requestId,
+                    artifactId, versionId);
+            spatial.cancel(context, tenantId, principalId, requestId, artifactId, versionId);
+            out.json(exchange, 202, Map.of("requestId", requestId, "state", "CANCEL_REQUESTED"));
+            return;
+        }
         if (SPATIAL_STATUS.equals(path) || DEMO_STATUS.equals(path)) {
             if (!"GET".equals(method)) { notAllowed(exchange, "GET", out); return; }
             out.json(exchange, 200, SPATIAL_STATUS.equals(path) ? spatial.status() : demos.status());

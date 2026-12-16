@@ -14,7 +14,7 @@ const readJson = async path => JSON.parse(await readFile(path, 'utf8'));
 let step = 'configuration';
 try {
   const [mode, argument] = process.argv.slice(2);
-  assert.ok(['prepare', 'submit', 'inspect', 'download'].includes(mode));
+  assert.ok(['prepare', 'submit', 'retry', 'inspect', 'download'].includes(mode));
   const env = process.env;
   const owner = await readJson(env.MEDIA_J18_OWNER_FILE);
   assert.equal(owner.username, env.MEDIA_J18_OWNER_USERNAME);
@@ -30,18 +30,20 @@ try {
   const identity = { tenantId: owner.tenant, principalId: env.MEDIA_J18_PRINCIPAL,
     expectedWorkspaceId: env.MEDIA_J18_WORKSPACE };
   const ports = await loadPorts({ baseUrl: 'http://127.0.0.1:18090', tenantId: owner.tenant,
-    getAccessToken: () => token, defaultHeaders: { 'X-Principal-Id': identity.principalId },
+    bearerToken: token, getAccessToken: () => token, defaultHeaders: { 'X-Principal-Id': identity.principalId },
     requestTimeoutMs: 15000, fetchImpl: (url, init) => fetch(url, { ...init, redirect: 'error' }) });
-  step = 'project readback';
+  step = 'host context readback';
   const context = await ports.timelineClient.getContext();
   assert.equal(context.scope, 'DEV_ONLY');
   assert.equal(context.tenantId, identity.tenantId);
   assert.equal(context.principalId, identity.principalId);
   assert.equal(context.selectedAuthorizedWorkspaceId, identity.expectedWorkspaceId);
+  step = 'project readback';
   const read = await ports.timelineClient.getProject(binding.project);
   const checked = assertProjectReadback(read, identity, identity.expectedWorkspaceId);
   assert.equal(checked.project.title, 'DEV machine-authored J18 alternative');
   assert.equal(checked.revision.revisionId, binding.head);
+  step = 'timeline readback';
   const timeline = assertTimelineStructure(checked.revision, binding.timeline, creativeClips(binding.sources));
   assert.equal(timeline.semanticVersionId, binding.timelineVersion);
   const statePath = join(env.MEDIA_LOCAL_DEV_HOME, 'j18-creative-render.json');
@@ -68,7 +70,7 @@ try {
     }
     console.log(JSON.stringify({ outcome: 'PREPARED', effectDigest: state.preparation.effectDigest,
       satisfiesPxd299OwnerOverlay: false }));
-  } else if (mode === 'submit') {
+  } else if (mode === 'submit' || mode === 'retry') {
     step = 'confirmed canonical submission';
     assert.equal(typeof argument, 'string');
     assert.equal(argument, state.preparation?.effectDigest, 'An explicit exact prepared effect digest is required');
@@ -77,7 +79,7 @@ try {
       revisionId: binding.head, timelineVersion: binding.timelineVersion }, preparation => {
       assert.equal(preparation.effectDigest, argument);
       return runJ18ClientAction({ ...request, action: 'submit', preparation, confirmedEffectDigest: argument }, ports);
-    });
+      }, mode === 'retry');
     console.log(JSON.stringify({ outcome: state.admission.outcome, logicalJobId: state.admission.logicalJobId,
       satisfiesPxd299OwnerOverlay: false }));
   } else {
@@ -105,7 +107,7 @@ try {
         effectFinality: observation.readObservation?.effectFinality ?? 'UNKNOWN', satisfiesPxd299OwnerOverlay: false }));
     }
   }
-} catch {
-  console.error('J-18 creative render failed at ' + step);
+} catch (error) {
+  console.error('J-18 creative render failed at ' + step + ' (' + (error.code ?? error.name ?? 'error') + ')');
   process.exitCode = 1;
 }

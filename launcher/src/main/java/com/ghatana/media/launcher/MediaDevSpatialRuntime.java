@@ -78,6 +78,43 @@ final class MediaDevSpatialRuntime {
 
     private final MediaDevVideoRuntime video;
     private final MediaRuntime runtime;
+    private record ExportKey(String tenant, String principal, String request, String source, String version) { }
+    private final Map<ExportKey, ActiveExport> activeExports = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** A cancellation can win only before the output registration fence. */
+    static final class ActiveExport implements BoundedProcessRunner.CancellationToken {
+        private volatile boolean cancelled;
+        private boolean committing;
+        @Override public boolean isCancelled() { return cancelled; }
+        synchronized boolean cancel() {
+            if (committing) return false;
+            cancelled = true;
+            return true;
+        }
+        void check() {
+            if (cancelled) throw new MediaDevVideoRuntime.VideoRefusedException(409, "SPATIAL_EXPORT_CANCELLED",
+                    "the export was cancelled before registration; nothing was registered");
+        }
+        synchronized void beginCommit() { check(); committing = true; }
+    }
+
+    private static void checkCancellation(BoundedProcessRunner.CancellationToken token) {
+        if (token instanceof ActiveExport active) active.check();
+    }
+
+    void cancel(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId, String principalId,
+                String requestId, String artifactId, String versionId) {
+        requestId = MediaDevVideoRuntime.boundedId(requestId);
+        if (!context.tenantId().equals(tenantId) || !context.principalId().equals(principalId)
+                || !context.requestId().equals(requestId)) throw new SecurityException("invalid cancellation context");
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        requireSourceWorkspace(context, artifactId, versionId);
+        ActiveExport active = activeExports.get(new ExportKey(tenantId, principalId, requestId, artifactId, versionId));
+        if (active == null) throw new MediaDevVideoRuntime.VideoRefusedException(404, "SPATIAL_EXPORT_NOT_ACTIVE",
+                "no active export exists in this owner scope");
+        if (!active.cancel()) throw new MediaDevVideoRuntime.VideoRefusedException(409, "SPATIAL_EXPORT_COMMITTING",
+                "registration has started and cancellation can no longer be confirmed");
+    }
 
     MediaDevSpatialRuntime(MediaRuntime runtime, MediaDevVideoRuntime video) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
@@ -138,7 +175,17 @@ final class MediaDevSpatialRuntime {
         MediaDevVideoRuntime.VideoResult result = video.requestLedger().run(
                 tenantId, principalId, LANE, request.requestId(), fingerprint,
                 outputs -> replay(context, tenantId, principalId, outputs, source, resolution, declaration),
-                () -> produce(context, tenantId, principalId, request, source),
+                () -> {
+                    ExportKey key = new ExportKey(tenantId, principalId, request.requestId(),
+                            source.artifactId(), source.versionId());
+                    ActiveExport active = new ActiveExport();
+                    if (activeExports.putIfAbsent(key, active) != null) {
+                        throw new MediaDevVideoRuntime.VideoRefusedException(409, "SPATIAL_EXPORT_IN_PROGRESS",
+                                "the export is already active");
+                    }
+                    try { return produce(context, tenantId, principalId, request, source, active); }
+                    finally { activeExports.remove(key, active); }
+                },
                 output -> List.of(new OutputRef("export", output.artifact().artifactId(),
                         output.artifact().versionId())),
                 MediaDevVideoRuntime.VideoRequestReusedException::new);
@@ -226,21 +273,23 @@ final class MediaDevSpatialRuntime {
 
     private MediaDevVideoRuntime.VideoResult produce(MediaDevProjectRenderRuntime.RegistrationContext context,
                                                      String tenantId, String principalId, ExportRequest request,
-                                                     MediaArtifact source) {
+                                                     MediaArtifact source, ActiveExport active) {
         Path dir = MediaDevVideoRuntime.privateTempDirectory();
         try {
             Path in = dir.resolve("in.bin");
             video.stage(tenantId, principalId, source, in);
+            active.check();
             MediaDevVideoRuntime.Probe before = video.probe(in, dir, MAX_PIXELS, MAX_FRAMES,
-                    BoundedProcessRunner.CancellationToken.NEVER);
-            Inspected inspected = inspect(in, dir);
+                    active);
+            active.check();
+            Inspected inspected = inspect(in, dir, active);
             requireEquirectangularGeometry(inspected, before.width, before.height);
             if (inspected.spherical() != null || inspected.stereo() != null) {
                 throw refused(422, "SOURCE_ALREADY_HAS_SPATIAL_METADATA",
                         "the source already carries spherical or stereo metadata; it is not rewritten or duplicated",
                         Map.of("path", "source"));
             }
-            decodeCheck(in, dir, "source");
+            decodeCheck(in, dir, "source", active);
             Path copied = dir.resolve("copied.mp4");
             List<String> command = new ArrayList<>(List.of(video.ffmpegPath().toString(), "-nostdin", "-hide_banner",
                     "-v", "error", "-xerror", "-i", in.toString(), "-map", "0:v:0", "-map", "0:a?", "-sn", "-dn",
@@ -252,7 +301,8 @@ final class MediaDevSpatialRuntime {
             }
             command.addAll(List.of("-y", copied.toString()));
             BoundedProcessRunner.Result copy = video.runProcess(command, dir, TOOL_TIMEOUT, 1024, copied,
-                    MediaDevVideoRuntime.MAX_OUTPUT_BYTES, "copy", BoundedProcessRunner.CancellationToken.NEVER);
+                    MediaDevVideoRuntime.MAX_OUTPUT_BYTES, "copy", active);
+            active.check();
             if (!copy.succeeded() && copy.end() == BoundedProcessRunner.End.EXITED && copy.exitCode() > 0
                     && copy.exitCode() < 128) {
                 throw refused(422, "SOURCE_CODEC_NOT_MP4_COPYABLE",
@@ -268,10 +318,15 @@ final class MediaDevSpatialRuntime {
             }
             Path out = dir.resolve("out.mp4");
             Files.write(out, spatial);
-            Map<String, Object> verification = verify(in, out, dir, before, request.declaration(), spatial);
+            Map<String, Object> verification = verify(in, out, dir, before, request.declaration(), spatial, active);
             Resolution current = currentSource(context, source);
+            active.beginCommit();
             return register(context, tenantId, principalId, request, source, current, spatial, before, verification);
+        } catch (RuntimeException failure) {
+            active.check();
+            throw failure;
         } catch (IOException failure) {
+            active.check();
             throw new MediaDevVideoRuntime.VideoRefusedException(503, "VIDEO_TOOLS_UNAVAILABLE",
                     "the video tools could not be run; nothing was registered");
         } finally {
@@ -305,10 +360,11 @@ final class MediaDevSpatialRuntime {
         }
     }
 
-    private void decodeCheck(Path file, Path dir, String what) throws IOException {
+    private void decodeCheck(Path file, Path dir, String what, BoundedProcessRunner.CancellationToken token) throws IOException {
         BoundedProcessRunner.Result decoded = video.runProcess(List.of(video.ffmpegPath().toString(), "-nostdin",
                 "-hide_banner", "-v", "error", "-xerror", "-i", file.toString(), "-map", "0:v:0", "-f", "null", "-"),
-                dir, TOOL_TIMEOUT, 4096, NO_FILE, 0, "decode", BoundedProcessRunner.CancellationToken.NEVER);
+                dir, TOOL_TIMEOUT, 4096, NO_FILE, 0, "decode", token);
+        checkCancellation(token);
         if (!decoded.succeeded()) {
             if (decoded.end() != BoundedProcessRunner.End.EXITED || decoded.exitCode() >= 128) {
                 throw new MediaDevVideoRuntime.VideoOutcomeUnknownException("decode");
@@ -320,9 +376,14 @@ final class MediaDevSpatialRuntime {
 
     /** ffprobe of the first video stream: codec, geometry, rotation and the spherical and stereo side data. */
     Inspected inspect(Path file, Path dir) throws IOException {
+        return inspect(file, dir, BoundedProcessRunner.CancellationToken.NEVER);
+    }
+
+    private Inspected inspect(Path file, Path dir, BoundedProcessRunner.CancellationToken token) throws IOException {
         BoundedProcessRunner.Result probed = video.runProcess(List.of(video.ffprobePath().toString(), "-v", "error",
                 "-select_streams", "v:0", "-show_streams", "-of", "json", file.toString()), dir, TOOL_TIMEOUT,
-                1024 * 1024, NO_FILE, 0, "probe", BoundedProcessRunner.CancellationToken.NEVER);
+                1024 * 1024, NO_FILE, 0, "probe", token);
+        checkCancellation(token);
         if (!probed.succeeded()) {
             if (probed.end() != BoundedProcessRunner.End.EXITED || probed.exitCode() >= 128) {
                 throw new MediaDevVideoRuntime.VideoOutcomeUnknownException("probe");
@@ -345,9 +406,11 @@ final class MediaDevSpatialRuntime {
     }
 
     private Map<String, Object> verify(Path in, Path out, Path dir, MediaDevVideoRuntime.Probe before,
-                                       Declaration declaration, byte[] outBytes) throws IOException {
+                                       Declaration declaration, byte[] outBytes,
+                                       BoundedProcessRunner.CancellationToken token) throws IOException {
         MediaDevVideoRuntime.Probe after = video.probe(out, dir, MAX_PIXELS, MAX_FRAMES,
-                BoundedProcessRunner.CancellationToken.NEVER);
+                token);
+        checkCancellation(token);
         Map<String, Object> timeline;
         try {
             timeline = video.verifyTimeline(before, after);
@@ -356,14 +419,14 @@ final class MediaDevSpatialRuntime {
                     "the exported frame count or presentation timestamps differ from the source; nothing was registered",
                     mismatch.details());
         }
-        decodeCheck(out, dir, "output");
-        String sourceMd5 = videoPacketsMd5(in, dir);
-        String outputMd5 = videoPacketsMd5(out, dir);
+        decodeCheck(out, dir, "output", token);
+        String sourceMd5 = videoPacketsMd5(in, dir, token);
+        String outputMd5 = videoPacketsMd5(out, dir, token);
         if (!sourceMd5.equals(outputMd5)) {
             throw refused(422, "SPATIAL_VIDEO_PACKETS_CHANGED",
                     "the exported video packets differ from the source; nothing was registered", Map.of());
         }
-        Inspected written = inspect(out, dir);
+        Inspected written = inspect(out, dir, token);
         Map<String, Object> sideData = sideDataMatches(written, declaration, after.width, after.height, outBytes);
         Map<String, Object> verification = new LinkedHashMap<>();
         verification.put("timeline", timeline);
@@ -417,10 +480,11 @@ final class MediaDevSpatialRuntime {
         return view;
     }
 
-    private String videoPacketsMd5(Path file, Path dir) throws IOException {
+    private String videoPacketsMd5(Path file, Path dir, BoundedProcessRunner.CancellationToken token) throws IOException {
         BoundedProcessRunner.Result result = video.runProcess(List.of(video.ffmpegPath().toString(), "-nostdin",
                 "-hide_banner", "-v", "error", "-i", file.toString(), "-map", "0:v:0", "-c", "copy", "-f", "md5", "-"),
-                dir, TOOL_TIMEOUT, 4096, NO_FILE, 0, "video check", BoundedProcessRunner.CancellationToken.NEVER);
+                dir, TOOL_TIMEOUT, 4096, NO_FILE, 0, "video check", token);
+        checkCancellation(token);
         MediaDevVideoRuntime.classify(result, "video check", "SPATIAL_VIDEO_PACKETS_CHANGED");
         String text = new String(result.stdout(), StandardCharsets.US_ASCII).trim();
         if (!text.startsWith("MD5=") || text.length() != 36) {

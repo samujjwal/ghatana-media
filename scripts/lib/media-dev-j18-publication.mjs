@@ -23,13 +23,23 @@ export async function saveJ18State(path, state) {
   } finally { await unlink(temporary).catch(() => {}); }
 }
 
-export async function submitJ18Once(path, expected, submit) {
+export async function submitJ18Once(path, expected, submit, retryDenied = false) {
   const lockPath = path + ".submit-lock";
   const lock = await open(lockPath, "wx", 0o600);
   try {
     const state = JSON.parse(await readFile(path, "utf8"));
     for (const [key, value] of Object.entries(expected)) assert.equal(state[key], value);
     if (state.admission?.outcome === "REQUEST_ACKNOWLEDGED") return state.admission;
+    if (retryDenied) {
+      assert.equal(state.admission?.outcome, "NOT_ADMITTED", "Only a definite refusal can be retried");
+      assert.equal(state.admission.requestId, state.requestId);
+      assert.match(state.admission.reason ?? "", /^WORKLOAD_DELEGATION_DENIED:/);
+      assert.equal(state.submissionIntent?.effectDigest, state.preparation.effectDigest);
+      assert.ok(!state.priorRefusals?.length, "A denied submission has already been retried");
+      state.priorRefusals = [{ admission: state.admission, intent: state.submissionIntent }];
+      delete state.admission;
+      delete state.submissionIntent;
+    }
     assert.ok(!state.submissionIntent && !state.admission, "Prior submission requires reconciliation");
     state.submissionIntent = { requestId: state.requestId, effectDigest: state.preparation.effectDigest };
     await saveJ18State(path, state);

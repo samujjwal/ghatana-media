@@ -34,6 +34,19 @@ test('an interrupted dispatch is never repeated, and a durable ACK is reused', a
   assert.equal(calls, 2);
 });
 
+test('only one explicit workspace refusal may be retried with the same prepared effect', async t => {
+  const path = join(await directory(t), 'state.json');
+  await saveJ18State(path, { requestId: 'request', preparation: { effectDigest: 'digest' } });
+  const refusal = { outcome: 'NOT_ADMITTED', requestId: 'request', reason: 'WORKLOAD_DELEGATION_DENIED: scope' };
+  await submitJ18Once(path, {}, async () => refusal);
+  const ack = { outcome: 'REQUEST_ACKNOWLEDGED', logicalJobId: 'job' };
+  assert.deepEqual(await submitJ18Once(path, {}, async () => ack, true), ack);
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')).priorRefusals[0].admission, refusal);
+  await saveJ18State(path, { requestId: 'request', preparation: { effectDigest: 'digest' },
+    admission: { ...refusal, outcome: 'OUTCOME_UNKNOWN' }, submissionIntent: { requestId: 'request', effectDigest: 'digest' } });
+  await assert.rejects(submitJ18Once(path, {}, async () => ack, true));
+});
+
 test('published output joins the exact project, timeline, and ordered source versions', () => {
   const binding = { tenantId: 'tenant', projectId: 'project', revisionId: 'revision', timelineId: 'timeline', timelineVersion: 'v1' };
   const sources = [{ tenantId: 'tenant', artifactId: 'a', versionId: 'v' }];

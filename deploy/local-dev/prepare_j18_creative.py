@@ -152,7 +152,7 @@ def render(state, shared, username, mode, argument=None):
     stack._installed_owner_environment(state, env, "J18", prepare=True)
     if not (state / "j18-creative-binding.json").is_file():
         raise stack.StackError("prepare and attach the dedicated J-18 creative project first")
-    if mode == "submit" and not re.fullmatch(r"sha256:[0-9a-f]{64}", argument or ""):
+    if mode in ("submit", "retry") and not re.fullmatch(r"sha256:[0-9a-f]{64}", argument or ""):
         raise stack.StackError("an explicit exact prepared effect digest is required")
     command = ["node", "apps/media-experience-explorer/test/run-j18-creative-render.mjs", mode]
     if argument is not None:
@@ -171,6 +171,7 @@ def main():
     modes.add_argument("--refresh", action="store_true", help="inspect the current exact project head")
     modes.add_argument("--render-prepare", action="store_true", help="prepare the exact canonical render")
     modes.add_argument("--render-submit", metavar="EFFECT_DIGEST", help="submit only the explicitly confirmed effect")
+    modes.add_argument("--render-retry-denied", metavar="EFFECT_DIGEST", help="retry one definite workspace-scope refusal")
     modes.add_argument("--render-inspect", action="store_true", help="read canonical render finality")
     modes.add_argument("--render-download", metavar="NEW_DIRECTORY", type=Path, help="download published MP4 and VTT")
     parser.add_argument("--restart", action="store_true", help="activate the prepared policy on the isolated Media target")
@@ -178,11 +179,12 @@ def main():
     try:
         state, shared = args.state_dir.resolve(), args.shared_root.resolve()
         render_mode = ("prepare" if args.render_prepare else "submit" if args.render_submit is not None
+                       else "retry" if args.render_retry_denied is not None
                        else "inspect" if args.render_inspect else "download" if args.render_download else None)
         if render_mode:
             if args.restart:
                 raise stack.StackError("activate policy separately before rendering")
-            argument = (args.render_submit if render_mode == "submit" else str(args.render_download.resolve())
+            argument = (args.render_submit if render_mode == "submit" else args.render_retry_denied if render_mode == "retry" else str(args.render_download.resolve())
                         if render_mode == "download" else None)
             render(state, shared, args.owner_username, render_mode, argument)
         else:

@@ -1,8 +1,9 @@
 // Installed J-28 spatial export and independently decoded orientation checks.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { dirname } from 'node:path';
 import { client, issuer, signIn } from './installed-owner-pkce.mjs';
 import { verifyInteractive } from './verify-j28-interactive.mjs';
@@ -72,6 +73,50 @@ async function run() {
   const request = { requestId: key, ...sourceRef,
     declaration: { projection: 'EQUIRECTANGULAR', stereoMode: 'MONO',
       initialView: { yawDegrees: 10, pitchDegrees: 0, rollDegrees: 0 } } };
+  // Cancel a separate in-flight export before its registration fence.
+  const faultRun = randomUUID();
+  const cancelRequest = { ...request, requestId: key + '-cancel-' + faultRun };
+  const pending = call('/dev/v1/spatial/exports', 'POST', cancelRequest, [200, 201, 409]);
+  let cancelled = false;
+  for (let attempt = 0; attempt < 100 && !cancelled; attempt++) {
+    const response = await call('/dev/v1/spatial/exports/cancellations', 'POST',
+      { requestId: cancelRequest.requestId, ...sourceRef }, [202, 404, 409]);
+    cancelled = response.state === 'CANCEL_REQUESTED';
+    if (!cancelled && response.error?.code !== 'SPATIAL_EXPORT_NOT_ACTIVE') break;
+    if (!cancelled) await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  const cancelledResult = await pending;
+  assert.equal(cancelled, true, 'cancellation must reach the active export before commit');
+  assert.equal(cancelledResult.error?.code, 'SPATIAL_EXPORT_CANCELLED');
+  // Drop the response only after the real launcher has completed the export.
+  // Replaying the same identity must recover its single registered effect.
+  const lostRequest = { ...request, requestId: key + '-lost-' + faultRun };
+  let upstreamStatus;
+  let proxyFailure;
+  const proxy = createServer(async (_incoming, response) => {
+    try {
+      const upstream = await fetch('http://127.0.0.1:18090/dev/v1/spatial/exports', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(180000),
+        headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant, 'Content-Type': 'application/json' },
+        body: JSON.stringify(lostRequest),
+      });
+      upstreamStatus = upstream.status;
+      await upstream.arrayBuffer();
+    } catch (error) { proxyFailure = error; }
+    finally { response.destroy(); }
+  });
+  await new Promise((resolve, reject) => { proxy.once('error', reject); proxy.listen(0, '127.0.0.1', resolve); });
+  try {
+    await assert.rejects(fetch('http://127.0.0.1:' + proxy.address().port, {
+      method: 'POST', signal: AbortSignal.timeout(180000),
+    }));
+    if (proxyFailure) throw proxyFailure;
+    assert.equal(upstreamStatus, 201, 'the lost response must follow an actual registration');
+  } finally { proxy.closeAllConnections(); await new Promise(resolve => proxy.close(resolve)); }
+  const recovered = await call('/dev/v1/spatial/exports', 'POST', lostRequest);
+  assert.equal(recovered.replayed, true);
+  const recoveredRead = await call('/dev/v1/spatial/exports/' + encodeURIComponent(recovered.exportId));
+  assert.equal(recoveredRead.artifact.sha256, recovered.artifact.sha256);
   const result = await call('/dev/v1/spatial/exports', 'POST', request, [200, 201]);
   const denied = await call('/dev/v1/spatial/exports', 'POST',
     { ...request, requestId: key + '-denied', declaration: { ...request.declaration, projection: 'UNKNOWN' } }, 422);
