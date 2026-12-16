@@ -6,11 +6,11 @@ import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 
-/** Native sample-clock mapping for the existing procedural master WAV format. */
-record MediaCapturePcmClock(String clockId, long durationTicks) {
+/** Native sample-clock mapping for a sealed stereo PCM WAV. */
+record MediaCapturePcmClock(String clockId, long durationTicks, String evidenceRef) {
     static MediaCapturePcmClock verify(CaptureGrpcProvider.Source source, String sha256) throws IOException {
         if (source.scope().getKind() != com.ghatana.media.capture.v1.Scope.Kind.AUDIO || !source.sealed()) {
-            throw new IllegalArgumentException("A sealed procedural PCM source is required");
+            throw new IllegalArgumentException("A sealed PCM source is required");
         }
         try (var file = Files.newInputStream(source.file(), LinkOption.NOFOLLOW_LINKS)) {
             byte[] wav = file.readNBytes(Math.toIntExact(MediaDevSourceClockEvidence.MAX_WAV_BYTES + 1));
@@ -29,7 +29,7 @@ record MediaCapturePcmClock(String clockId, long durationTicks) {
                     || header.getInt(28) != rate * 4 || header.getShort(32) != 4 || header.getShort(34) != 16
                     || header.getInt(36) != 0x61746164 || dataBytes <= 0 || dataBytes % 4 != 0
                     || 44L + dataBytes > size) {
-                throw new IllegalArgumentException("Source is not a canonical stereo PCM master WAV");
+                throw new IllegalArgumentException("Source is not a canonical stereo PCM WAV");
             }
             long offset = 44;
             for (var frame : source.frames()) {
@@ -47,7 +47,14 @@ record MediaCapturePcmClock(String clockId, long durationTicks) {
             if (!clock.equals(source.scope().getClockEpoch())) {
                 throw new IllegalArgumentException("Capture clock does not match the exact PCM source");
             }
-            return new MediaCapturePcmClock(clock, duration);
+            var observations = source.frames().stream().map(frame -> java.util.Map.of(
+                    "offset", frame.offset(), "length", frame.length(), "sha256", frame.sha256(),
+                    "transportMillis", frame.transportMillis())).toList();
+            String evidence = "sha256:" + MediaDevProjectRenderRuntime.sha256Hex(
+                    MediaDevSourceClockEvidence.canonicalJson(java.util.Map.of(
+                            "schema", "media.capture.pcm-clock.v1", "sourceSha256", sha256, "clockId", clock,
+                            "ticksPerSecond", rate, "durationTicks", duration, "frames", observations)));
+            return new MediaCapturePcmClock(clock, duration, evidence);
         }
     }
 }

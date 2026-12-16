@@ -100,7 +100,10 @@ class MediaCaptureSourceIndexTest {
         var first = new CaptureGrpcProvider.Segment(44, 192, firstHash, 0, null);
         var second = new CaptureGrpcProvider.Segment(236, 192, secondHash, 1, null);
         var source = new CaptureGrpcProvider.Source(scope, 0, file, List.of(first, second), true);
-        assertThat(MediaCapturePcmClock.verify(source, digest)).isEqualTo(new MediaCapturePcmClock(clock, 96));
+        var verified = MediaCapturePcmClock.verify(source, digest);
+        assertThat(verified.clockId()).isEqualTo(clock);
+        assertThat(verified.durationTicks()).isEqualTo(96);
+        assertThat(verified.evidenceRef()).matches("sha256:[a-f0-9]{64}");
         var wrongTime = new CaptureGrpcProvider.Segment(236, 192, secondHash, 2, null);
         assertThatThrownBy(() -> MediaCapturePcmClock.verify(
                 new CaptureGrpcProvider.Source(scope, 0, file, List.of(first, wrongTime), true), digest))
@@ -169,6 +172,33 @@ class MediaCaptureSourceIndexTest {
         var authority = MediaCaptureSourceIndex.load(index, hash(Files.readAllBytes(index)), runtime, rights, sourceRights);
         assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.AUTHORIZED);
         verify(rights).resolve(request);
+        var now = java.time.Instant.now();
+        String recordedClockRef = MediaCapturePcmClock.verify(new CaptureGrpcProvider.Source(scope, 10, source,
+                List.of(new CaptureGrpcProvider.Segment(44, 8, hash(java.util.Arrays.copyOfRange(wav, 44, 52)), 0, null)), true),
+                digest).evidenceRef();
+        var human = new MediaSourceRightsAdministration.SourceRecord("tenant", "artifact", "version", digest,
+                "principal", "principal", MediaSourceAuthorizationContracts.SourceKind.HUMAN_RECORDING,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED, "consent-1",
+                Set.of("stream:audio"), Set.of("capture"),
+                Set.of(new MediaSourceRightsAdministration.OperationPurposePair("stream:audio", "capture")),
+                Set.of("local"), Set.of(ProviderDataRetention.NONE), recordedClockRef, "consent-record", "principal",
+                now, now.plusSeconds(300), 0, null, "workspace", "");
+        when(sourceRights.record("tenant", "artifact", "version")).thenReturn(Optional.of(human));
+        when(artifact.metadata()).thenReturn(Map.of("scope", "DEV_ONLY", "sourceClockId", clock,
+                "sourceClockTicksPerSecond", 48_000, "sourceDurationTicks", 2,
+                "sourceClockEvidenceRef", recordedClockRef, "sourceClockMappingEvidenceRef", recordedClockRef));
+        when(session.metadata()).thenReturn(Map.of("capture.grpc.versionDigest", hash("version".getBytes(StandardCharsets.UTF_8)),
+                "governance.purpose", "capture", "governance.consentId", "consent-1"));
+        assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.AUTHORIZED);
+        when(session.metadata()).thenReturn(Map.of("capture.grpc.versionDigest", hash("version".getBytes(StandardCharsets.UTF_8)),
+                "governance.purpose", "capture", "governance.consentId", "other-consent"));
+        assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+        when(sourceRights.record("tenant", "artifact", "version")).thenReturn(Optional.of(record));
+        assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+        when(artifact.metadata()).thenReturn(Map.of("masterSchema", MediaDevMasterRuntime.SCHEMA_MASTER,
+                "kind", MediaDevMasterRuntime.KIND_WAV, "scope", "DEV_ONLY", "sourceClockId", clock,
+                "sourceClockTicksPerSecond", 48_000, "sourceDurationTicks", 2,
+                "sourceClockEvidenceRef", clockRef, "sourceClockMappingEvidenceRef", clockRef));
         when(sourceRights.record("tenant", "artifact", "version")).thenReturn(Optional.of(
                 nonhumanRecord("tenant", "artifact", "version", digest, "principal", "workspace", "capture", clockRef,
                         java.time.Instant.now())));

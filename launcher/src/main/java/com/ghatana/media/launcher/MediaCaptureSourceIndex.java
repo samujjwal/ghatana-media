@@ -172,8 +172,14 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
             if (artifact == null || !fileSha256.equals(artifact.sha256())) return false;
             var metadata = artifact.metadata();
             if (metadata == null || !"DEV_ONLY".equals(metadata.get("scope"))) return false;
-            if (clock != null && (!MediaDevMasterRuntime.SCHEMA_MASTER.equals(metadata.get("masterSchema"))
-                    || !MediaDevMasterRuntime.KIND_WAV.equals(metadata.get("kind"))
+            var record = sourceRights.record(scope.getTenant(), scope.getSource(), scope.getVersion()).orElse(null);
+            if (record == null) return false;
+            // Recorded PCM has no procedural master schema. Its native clock is still verified
+            // from the sealed bytes, and its evidence must match the current source-holder grant.
+            boolean proceduralMaster = MediaDevMasterRuntime.SCHEMA_MASTER.equals(metadata.get("masterSchema"))
+                    && MediaDevMasterRuntime.KIND_WAV.equals(metadata.get("kind"));
+            boolean recordedPcm = record.sourceKind() == MediaSourceAuthorizationContracts.SourceKind.HUMAN_RECORDING;
+            if (clock != null && ((recordedPcm ? !clock.evidenceRef().equals(metadata.get("sourceClockEvidenceRef")) : !proceduralMaster)
                     || !clock.clockId().equals(metadata.get("sourceClockId"))
                     || !exactLong(metadata.get("sourceClockTicksPerSecond"), MediaDevSourceClockEvidence.PCM_RATE_HZ)
                     || !exactLong(metadata.get("sourceDurationTicks"), clock.durationTicks()))) return false;
@@ -185,8 +191,7 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
             Object clockRef = metadata.get("sourceClockEvidenceRef");
             if (!(clockRef instanceof String ref) || !ref.matches("sha256:[a-f0-9]{64}")
                     || !ref.equals(metadata.get("sourceClockMappingEvidenceRef"))) return false;
-            var record = sourceRights.record(scope.getTenant(), scope.getSource(), scope.getVersion()).orElse(null);
-            return record != null && !record.revoked() && !record.expiredAt(java.time.Instant.now())
+            return !record.revoked() && !record.expiredAt(java.time.Instant.now())
                     && record.tenantId().equals(scope.getTenant()) && record.artifactId().equals(scope.getSource())
                     && record.sourceVersion().equals(scope.getVersion()) && record.sourceSha256().equals(fileSha256)
                     && record.principalId().equals(scope.getPrincipal()) && record.sourceOwnerId().equals(scope.getPrincipal())
