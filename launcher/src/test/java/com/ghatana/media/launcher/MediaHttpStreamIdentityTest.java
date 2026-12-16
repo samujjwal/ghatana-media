@@ -240,6 +240,17 @@ class MediaHttpStreamIdentityTest {
                 assertThat(JSON.readTree(eos.body()).path("disposition").asString()).isEqualTo("EOS");
                 assertThat(provider.calls()).isEqualTo(2);
                 assertThat(provider.payloads.getLast()).isEmpty();
+                Response terminal = send(client, base, "GET", path + "/terminal/1/receipt", null,
+                        "subject-A", false, token, new byte[0]);
+                assertThat(terminal.status()).as(terminal.body()).isEqualTo(200);
+                var terminalBody = JSON.readTree(terminal.body());
+                assertThat(terminalBody.path("frameOutcome").asString()).isEqualTo("EOS_ACKNOWLEDGED");
+                assertThat(terminalBody.path("sessionState").asString()).isEqualTo("DRAINING");
+                assertThat(terminalBody.path("sessionFinality").asString()).isEqualTo("NONE");
+                assertThat(terminalBody.path("attemptId").asString()).isNotBlank();
+                assertThat(send(client, base, "GET", path + "/terminal/0/receipt", null,
+                        "subject-A", false, token, new byte[0]).status()).isEqualTo(409);
+                assertThat(provider.calls()).isEqualTo(2);
             } finally {
                 peer.shutdownNow();
                 http.server().stop(0);
@@ -415,15 +426,18 @@ class MediaHttpStreamIdentityTest {
     void ambiguousFrameOutcomeIsReportedAsUnknownAndNotRetryable() throws Exception {
         var root = Files.createTempDirectory("media-http-stream-unknown-");
         var provider = new LocalAudioProvider(true);
+        var now = new AtomicReference<>(Instant.now());
+        Clock streamClock = org.mockito.Mockito.mock(Clock.class);
+        org.mockito.Mockito.when(streamClock.instant()).thenAnswer(ignored -> now.get());
         var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "test", 8093, 1_024, 128, 1_024,
                         Duration.ofSeconds(2), 1, "", "", true, true, root),
                 new LocalMediaRuntimeSupport.FileArtifactStore(root),
                 new LocalMediaRuntimeSupport.JobStore(),
                 new LocalMediaRuntimeSupport.StreamStore(),
-                null,
+                null, MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)), MediaLifecyclePublisher.disabled(),
                 List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()),
-                List.of(provider));
+                List.of(provider), List.of(), null, null, streamClock);
         var membershipGateway = new StreamMembershipGateway();
         HttpServer server = null;
         MediaDevProjectTimelineRuntime projectTimeline = null;
@@ -461,6 +475,26 @@ class MediaHttpStreamIdentityTest {
                     com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality.UNKNOWN);
             assertThat(persisted.inFlightSequence()).isZero();
             assertThat(provider.calls()).isEqualTo(1);
+            String receiptPath = "/api/v1/streams/" + sessionId + "/terminal/0/receipt";
+            Response receipt = send(client, base, "GET", receiptPath, null, "subject-A", false, streamToken, new byte[0]);
+            assertThat(receipt.status()).as(receipt.body()).isEqualTo(200);
+            var observed = JSON.readTree(receipt.body());
+            assertThat(observed.path("frameOutcome").asString()).isEqualTo("UNKNOWN");
+            assertThat(observed.path("sessionFinality").asString()).isEqualTo("UNKNOWN");
+            assertThat(observed.path("attemptId").asString()).isEqualTo(persisted.inFlightAttemptId());
+            assertThat(send(client, base, "GET", receiptPath, null, "subject-A", false,
+                    "x".repeat(43), new byte[0]).status()).isEqualTo(403);
+            now.set(now.get().plusSeconds(60));
+            Response expired = send(client, base, "GET", receiptPath, null, "subject-A", false, streamToken, new byte[0]);
+            assertThat(expired.status()).as(expired.body()).isEqualTo(200);
+            assertThat(JSON.readTree(expired.body()).path("leaseExpired").asBoolean()).isTrue();
+            assertThat(JSON.readTree(expired.body()).path("frameOutcome").asString()).isEqualTo("UNKNOWN");
+            assertSameNotFoundEnvelope(
+                    send(client, base, "GET", receiptPath, null, "subject-B", true, streamToken, new byte[0]),
+                    send(client, base, "GET", "/api/v1/streams/absent-session/terminal/0/receipt", null,
+                            "subject-B", true, streamToken, new byte[0]));
+            assertThat(provider.calls()).isEqualTo(1);
+            assertThat(runtime.stream(TENANT, sessionId)).contains(persisted);
         } finally {
             try {
                 if (server != null) server.stop(0);

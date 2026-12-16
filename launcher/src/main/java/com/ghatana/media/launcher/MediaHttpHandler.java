@@ -126,6 +126,7 @@ public final class MediaHttpHandler implements HttpHandler {
     private static final Pattern STREAM_SESSION_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
     private static final Pattern STREAM_CAPTURE_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/capture/([0-9]+)$");
     private static final Pattern STREAM_CAPTURE_RECEIPT_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/capture/([0-9]+)/receipt$");
+    private static final Pattern STREAM_TERMINAL_RECEIPT_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/terminal/([0-9]+)/receipt$");
     private static final Pattern STREAM_CONNECT_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/connect$");
     private static final Pattern STREAM_FRAME_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/frames/(-?\\d+)$");
     private static final Pattern STREAM_CLOSE_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/close$");
@@ -1095,6 +1096,13 @@ public final class MediaHttpHandler implements HttpHandler {
             if ("/api/v1/streams".equals(path) || "/api/v1/streams/capture".equals(path) && "POST".equals(method)) {
                 if (!"POST".equals(method)) { methodNotAllowed(exchange, "POST"); return; }
                 openStream(exchange, tenantId, principalId, path.endsWith("/capture")); return;
+            }
+            Matcher terminalReceipt = STREAM_TERMINAL_RECEIPT_PATH.matcher(path);
+            if (terminalReceipt.matches()) {
+                if (!"GET".equals(method)) { methodNotAllowed(exchange, "GET"); return; }
+                readTerminalReceipt(exchange, tenantId, principalId, decodePathSegment(terminalReceipt.group(1)),
+                        Long.parseLong(terminalReceipt.group(2)));
+                return;
             }
             Matcher captureReceipt = STREAM_CAPTURE_RECEIPT_PATH.matcher(path);
             if (captureReceipt.matches()) {
@@ -3469,6 +3477,28 @@ public final class MediaHttpHandler implements HttpHandler {
         var receipt = runtime.configuredCapture().committed(runtime, session, token, sequence);
         requireStreamWorkspaceMembership(exchange, tenantId, principalId, sessionId);
         json(exchange, 200, receipt);
+    }
+
+    /** Metadata-only terminal observation. An unknown result never authorizes replay. */
+    private void readTerminalReceipt(HttpExchange exchange, String tenantId, String principalId,
+            String sessionId, long sequence) throws IOException {
+        rejectQuery(exchange);
+        privateNoStore(exchange);
+        if (runtime.stream(tenantId, principalId, sessionId).isEmpty()) {
+            error(exchange, 404, "STREAM_NOT_FOUND", "Media stream not found");
+            return;
+        }
+        requireStreamWorkspaceMembership(exchange, tenantId, principalId, sessionId);
+        String token = requiredStreamToken(exchange);
+        if (exchange.getRequestBody().read() != -1) throw new IllegalArgumentException("No receipt payload allowed");
+        var receipt = runtime.readTerminalFrameReceipt(tenantId, principalId, sessionId, token, sequence);
+        requireStreamWorkspaceMembership(exchange, tenantId, principalId, sessionId);
+        if (receipt.isEmpty()) {
+            error(exchange, 409, "TERMINAL_RECEIPT_UNAVAILABLE",
+                    "No exact terminal frame receipt is available; do not replay based on this response");
+            return;
+        }
+        json(exchange, 200, receipt.get());
     }
 
     private void connectStream(

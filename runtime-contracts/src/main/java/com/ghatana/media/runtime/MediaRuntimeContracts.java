@@ -4307,6 +4307,33 @@ public final class MediaRuntimeContracts {
     /** Identity from the authenticated source index. No payload bytes are retained. */
     public record CaptureFrameProof(String fingerprint, SourcePresentationTime presentationTime) { }
 
+    /** The outcome of a reserved terminal frame, independent of provider-close finality. */
+    public enum StreamTerminalFrameOutcome { EOS_ACKNOWLEDGED, UNKNOWN }
+
+    public record StreamTerminalFrameReceipt(long sequence, String attemptId, StreamTerminalFrameOutcome outcome,
+            long sessionVersion, long acknowledgementRevision) {
+        public StreamTerminalFrameReceipt {
+            if (sequence < 0 || sessionVersion < 1 || acknowledgementRevision < 1
+                    || attemptId == null || attemptId.isBlank() || attemptId.length() > 128
+                    || attemptId.chars().anyMatch(Character::isISOControl)) {
+                throw new IllegalArgumentException("Invalid terminal frame receipt");
+            }
+            Objects.requireNonNull(outcome, "outcome");
+        }
+
+        /** A historical receipt must still describe the exact current session head or unresolved attempt. */
+        public boolean matches(StreamSession session) {
+            if (sessionVersion > session.version() || acknowledgementRevision > session.acknowledgementRevision()) return false;
+            return switch (outcome) {
+                case EOS_ACKNOWLEDGED -> session.inFlightSequence() == null && sequence == session.lastSequence()
+                        && (session.state() == StreamState.DRAINING || session.state() == StreamState.CLOSED
+                                || session.state() == StreamState.FAILED);
+                case UNKNOWN -> session.finality() == StreamFinality.UNKNOWN
+                        && Objects.equals(session.inFlightSequence(), sequence) && attemptId.equals(session.inFlightAttemptId());
+            };
+        }
+    }
+
     public interface MediaStreamSessionStore extends AutoCloseable {
         String storeId();
         StreamSession create(StreamSession session, String connectionTokenHash);
@@ -4317,6 +4344,11 @@ public final class MediaRuntimeContracts {
         default Optional<StreamSessionReadSnapshot> readStateSnapshot(
                 String tenantId, String principalId, String sessionId) {
             throw new UnsupportedOperationException("Exact stream-session state observations are not supported");
+        }
+
+        /** Read one terminal frame receipt for this exact owner-scoped session version. Never dispatches. */
+        default Optional<StreamTerminalFrameReceipt> readTerminalFrameReceipt(StreamSession expected, long sequence) {
+            return Optional.empty();
         }
         /**
          * Creates an OPEN stream session and its lifecycle event in one durable transaction.

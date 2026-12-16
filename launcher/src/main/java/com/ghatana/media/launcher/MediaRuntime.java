@@ -10240,6 +10240,30 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return streamStore.readStateSnapshot(tenantId, principalId, sessionId);
     }
 
+    record StreamTerminalRecoveryView(long sequence, String attemptId, String frameOutcome,
+            long receiptSessionVersion, long acknowledgementRevision, long currentSessionVersion,
+            String sessionState, String sessionFinality, boolean leaseExpired) { }
+
+    /** Inspect a recorded terminal frame without renewing a lease or calling the provider. */
+    Optional<StreamTerminalRecoveryView> readTerminalFrameReceipt(
+            String tenantId, String principalId, String sessionId, String token, long sequence) {
+        ensureOpen();
+        if (!streamConnectionTokenMatches(tenantId, sessionId, token)) throw new SecurityException("Invalid stream token");
+        StreamSession session = stream(tenantId, principalId, sessionId)
+                .orElseThrow(() -> new SecurityException("Stream unavailable"));
+        var receipt = streamStore.readTerminalFrameReceipt(session, sequence);
+        if (receipt.isEmpty() || !receipt.get().matches(session)) return Optional.empty();
+        // A receipt is meaningful only for the exact session generation read by the store.
+        if (!stream(tenantId, principalId, sessionId).filter(session::equals).isPresent()
+                || !streamConnectionTokenMatches(tenantId, sessionId, token)) {
+            throw new IllegalStateException("Stream changed during terminal receipt readback");
+        }
+        var observed = receipt.get();
+        return Optional.of(new StreamTerminalRecoveryView(sequence, observed.attemptId(), observed.outcome().name(),
+                observed.sessionVersion(), observed.acknowledgementRevision(), session.version(), session.state().name(),
+                session.finality().name(), session.leaseExpiresAt() == null || !session.leaseExpiresAt().isAfter(clock.instant())));
+    }
+
     boolean streamConnectionTokenMatches(String tenantId, String sessionId, String token) {
         ensureOpen();
         return token != null && !token.isBlank()

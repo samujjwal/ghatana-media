@@ -10,6 +10,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrameModality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionReadSnapshot;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamTerminalFrameOutcome;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamTerminalFrameReceipt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTime;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTimeStatus;
@@ -1108,6 +1110,11 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                      JOIN media_stream_sessions s USING (tenant_id, session_id)
                      WHERE s.tenant_id=? AND s.principal_id=? AND s.session_id=? AND s.version=?
                        AND f.frame_sequence=? AND f.session_version <= s.version
+                       AND f.acknowledgement_revision <= s.acknowledgement_revision
+                       AND NOT EXISTS (
+                           SELECT 1 FROM media_stream_frame_outcomes duplicate
+                           WHERE duplicate.tenant_id=f.tenant_id AND duplicate.session_id=f.session_id
+                             AND duplicate.attempt_id=f.attempt_id AND duplicate.frame_sequence<>f.frame_sequence)
                      """)) {
             query.setString(1, tenantId);
             query.setString(2, principalId);
@@ -1121,6 +1128,19 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
         } catch (SQLException failure) {
             throw databaseFailure("read Media stream frame receipt", failure);
         }
+    }
+
+    @Override public Optional<StreamTerminalFrameReceipt> readTerminalFrameReceipt(StreamSession expected, long sequence) {
+        if (expected == null || sequence < 0) return Optional.empty();
+        return frameReceipt(expected.tenantId(), expected.principalId(), expected.sessionId(), expected.version(), sequence)
+                .filter(frame -> frame.outcome() == FrameOutcome.EOS || frame.outcome() == FrameOutcome.UNKNOWN)
+                .filter(frame -> frame.attemptId() != null && !frame.attemptId().isBlank()
+                        && frame.sessionVersion() > 0 && frame.acknowledgementRevision() > 0)
+                .map(frame -> new StreamTerminalFrameReceipt(frame.sequence(), frame.attemptId(),
+                        frame.outcome() == FrameOutcome.EOS ? StreamTerminalFrameOutcome.EOS_ACKNOWLEDGED
+                                : StreamTerminalFrameOutcome.UNKNOWN,
+                        frame.sessionVersion(), frame.acknowledgementRevision()))
+                .filter(receipt -> receipt.matches(expected));
     }
 
     private static FrameReceipt readReceipt(ResultSet row) throws SQLException {

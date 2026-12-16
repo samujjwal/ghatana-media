@@ -183,6 +183,15 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
             var end = recovered.frameReceipt(tenant, eos.principalId(), eos.sessionId(), eos.version(), 0).orElseThrow();
             assertThat(end.outcome()).isEqualTo(PostgresqlMediaStreamSessionStore.FrameOutcome.EOS);
             assertThat(end.attemptId()).isEqualTo("fixture-eos-attempt");
+            var terminal = recovered.readTerminalFrameReceipt(eos, 0).orElseThrow();
+            assertThat(terminal.outcome()).isEqualTo(
+                    com.ghatana.media.runtime.MediaRuntimeContracts.StreamTerminalFrameOutcome.EOS_ACKNOWLEDGED);
+            assertThat(terminal.attemptId()).isEqualTo("fixture-eos-attempt");
+            assertThat(recovered.readTerminalFrameReceipt(eos, 1)).isEmpty();
+            var unknown = recovered.readTerminalFrameReceipt(failedUnknown, 0).orElseThrow();
+            assertThat(unknown.outcome()).isEqualTo(
+                    com.ghatana.media.runtime.MediaRuntimeContracts.StreamTerminalFrameOutcome.UNKNOWN);
+            assertThat(unknown.attemptId()).isEqualTo("fixture-unknown-attempt");
             assertThat(recovered.reserveProviderClose(eos)).isTrue();
             assertThat(recovered.reserveProviderClose(eos)).isFalse();
             assertThat(recovered.find(tenant, eos.sessionId())).contains(eos);

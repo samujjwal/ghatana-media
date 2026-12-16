@@ -1366,7 +1366,7 @@ public final class LocalMediaRuntimeSupport {
                     session.finality(), session.inFlightSequence(), session.inFlightAttemptId(), null, null,
                     null, session.clockDomainRef(), session.sourceRef(), session.sequenceStart(), null, null);
             if (sessions.putIfAbsent(key(session.tenantId(), session.sessionId()),
-                    new StoredStream(session, tokenHash, "")) != null) {
+                    new StoredStream(session, tokenHash, "", null)) != null) {
                 throw new IllegalStateException("Media stream session already exists");
             }
             return session;
@@ -1563,6 +1563,16 @@ public final class LocalMediaRuntimeSupport {
             return prefix.equals(current.prefix());
         }
 
+        @Override public java.util.Optional<MediaRuntimeContracts.StreamTerminalFrameReceipt> readTerminalFrameReceipt(
+                StreamSession expected, long sequence) {
+            var current = sessions.get(key(expected.tenantId(), expected.sessionId()));
+            if (current == null || !current.session().equals(expected) || current.terminal() == null
+                    || current.terminal().sequence() != sequence || !current.terminal().matches(expected)) {
+                return java.util.Optional.empty();
+            }
+            return java.util.Optional.of(current.terminal());
+        }
+
         private StreamSession commitFrame(StreamSession expected, long sequence, long buffered, boolean end,
                 String sourceVersion, Long sourceCursor, SourcePresentationTime sourcePresentationTime,
                 StreamFrameModality modality, String fingerprint) {
@@ -1750,7 +1760,17 @@ public final class LocalMediaRuntimeSupport {
             // Keep the in-memory DEV store bounded. The digest advances only with the same session CAS.
             String prefix = fingerprint == null ? old.prefix()
                     : MediaDevProjectRenderRuntime.sha256Hex(old.prefix() + fingerprint);
-            if (!sessions.replace(id, old, new StoredStream(updated, tokenHash, prefix))) {
+            var terminal = old.terminal();
+            if (expected.inFlightSequence() != null && expected.finality() == StreamFinality.NONE) {
+                var outcome = updated.finality() == StreamFinality.UNKNOWN
+                        ? MediaRuntimeContracts.StreamTerminalFrameOutcome.UNKNOWN
+                        : updated.state() == StreamState.DRAINING && updated.lastSequence() == expected.inFlightSequence()
+                                ? MediaRuntimeContracts.StreamTerminalFrameOutcome.EOS_ACKNOWLEDGED : null;
+                if (outcome != null) terminal = new MediaRuntimeContracts.StreamTerminalFrameReceipt(
+                        expected.inFlightSequence(), expected.inFlightAttemptId(), outcome,
+                        updated.version(), updated.acknowledgementRevision());
+            }
+            if (!sessions.replace(id, old, new StoredStream(updated, tokenHash, prefix, terminal))) {
                 throw new IllegalStateException("Media stream session version changed concurrently");
             }
         }
@@ -1788,7 +1808,8 @@ public final class LocalMediaRuntimeSupport {
                 case CLOSED, FAILED -> false;
             };
         }
-        private record StoredStream(StreamSession session, String tokenHash, String prefix) { }
+        private record StoredStream(StreamSession session, String tokenHash, String prefix,
+                MediaRuntimeContracts.StreamTerminalFrameReceipt terminal) { }
     }
 
     public static final class DiagnosticProcessor implements MediaProcessingProvider {
