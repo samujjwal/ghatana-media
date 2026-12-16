@@ -80,6 +80,12 @@ public interface MediaProcessingRuntimePort {
 
     Optional<ProcessingJob> job(String tenantId, String principalId, String jobId);
 
+    /** Read the original owner-scoped multimodal plan without submitting or changing a job. */
+    default Optional<MediaRuntimeContracts.MultimodalOperationSnapshot> multimodalSnapshot(
+            String tenantId, String principalId, String jobId) {
+        return Optional.empty();
+    }
+
     /**
      * Read-only lookup of the canonical job for an authenticated request identity.
      * Implementations must scope the lookup to the credential's exact tenant and principal;

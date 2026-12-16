@@ -6978,6 +6978,14 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return owned;
     }
 
+    @Override
+    public Optional<com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSnapshot> multimodalSnapshot(
+            String tenantId, String principalId, String jobId) {
+        return job(tenantId, principalId, jobId)
+                .filter(value -> value.jobType() == JobType.MULTIMODAL)
+                .flatMap(value -> jobStore.findMultimodalOperationSnapshot(tenantId, jobId));
+    }
+
     /** Creates/replays a DEV_ONLY canonical creative job after its caller has resolved current operation authority. */
     ProcessingJob createCreativeOperationJob(
             CreativeOperationSubmissionSnapshot snapshot, AuthenticatedPrincipal authenticated, String workspaceId) {

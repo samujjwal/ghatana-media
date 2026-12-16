@@ -42,6 +42,8 @@ public final class RuntimeMediaJobSubmissionPort implements MediaJobSubmissionPo
         this.runtime = Objects.requireNonNull(runtime, "runtime");
     }
 
+    MediaProcessingRuntimePort runtime() { return runtime; }
+
     @Override
     public MediaSourceAuthorizationContracts.Decision resolveSourceAuthorization(
             AuthenticatedPrincipal authenticated, String artifactId, ArtifactVersion version,

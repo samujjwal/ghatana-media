@@ -159,6 +159,17 @@ public final class MediaToolJobBridge {
                 supportedTtsEncodings, submissionContext, Objects.requireNonNull(bridge, "bridge"));
     }
 
+    /** Compose the fourth tool with the same canonical runtime used for submission and readback. */
+    public MediaToolJobBridge withOwnedMultimodal(MediaOwnedChildPlanAuthority.Plan plan,
+                                                   int maxResultBytes, Duration wait) {
+        if (!(port instanceof RuntimeMediaJobSubmissionPort canonical)) {
+            throw new IllegalStateException("canonical Media runtime is required for owned multimodal plans");
+        }
+        var runtime = canonical.runtime();
+        return withMultimodal(new MediaToolMultimodalBridge(runtime,
+                new MediaOwnedChildPlanAuthority(runtime, plan), maxResultBytes, wait));
+    }
+
     /** Returns an invocation-scoped bridge carrying a host-verified user context for Shared delegation. */
     MediaToolJobBridge withSubmissionContext(MediaJobSubmissionContext context) {
         return new MediaToolJobBridge(port, deploymentProfile, speechProfilePin, awaitTerminal, governance,

@@ -5,6 +5,8 @@ import com.ghatana.media.runtime.MediaProcessingRuntimePort;
 import com.ghatana.media.runtime.MediaRuntimeContracts.*;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec.ChildOperationSpec;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutor;
 import com.ghatana.tools.testing.EventloopTestBase;
 import com.ghatana.toolruntime.DefaultToolExecutor;
 import com.ghatana.toolruntime.ToolExecutionMonitor;
@@ -188,9 +190,41 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
                     call.getArgument(4, java.io.OutputStream.class).write(bytes);
                     return Optional.of(new ArtifactContentReadReceipt(output.version(), outputDigest, bytes.length));
                 });
-        when(authority.resolve(eq(actor), eq(source), any())).thenReturn(Optional.of(children()));
         var allowed = new AtomicBoolean(true);
-        when(authority.current(eq(actor), eq(source), any(), eq(job))).thenAnswer(call -> allowed.get());
+        when(runtime.resolveSourceAuthorization(eq("tenant"), eq("owner"), eq("source"), eq(source.version()),
+                any(), eq("analysis"), eq(actor))).thenAnswer(call -> {
+                    if (!allowed.get()) return new MediaSourceAuthorizationContracts.Decision(
+                            MediaSourceAuthorizationContracts.Status.REVOKED, null);
+                    JobType type = call.getArgument(4);
+                    String provider = switch (type) {
+                        case MULTIMODAL -> "provider";
+                        case SPEECH_TO_TEXT -> "stt-provider";
+                        case VISION -> "vision-provider";
+                        default -> throw new AssertionError(type);
+                    };
+                    var evidence = new MediaSourceAuthorizationContracts.Evidence("authority", "decision", "tenant",
+                            "owner", "owner", "source", source.version(), digest, type.name(), "analysis", provider,
+                            "v1", ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE,
+                            Set.of(type.name().toLowerCase(java.util.Locale.ROOT)), Set.of("local"),
+                            Set.of(ProviderDataRetention.NONE), "rights", "policy", "policy-v1",
+                            MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                            MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                            "", "clock-evidence", 0, now.minusSeconds(1), now.plusSeconds(300), source.versionId());
+                    return new MediaSourceAuthorizationContracts.Decision(MediaSourceAuthorizationContracts.Status.ALLOWED, evidence);
+                });
+        var binding = MultimodalCanonicalRequestAdapter.map(envelope, envelope.input()).binding();
+        var plan = new MediaOwnedChildPlanAuthority.Plan(binding.getAnalysisRequest(), "provider", "v1", List.of(
+                new MediaOwnedChildPlanAuthority.Child("stt", JobType.SPEECH_TO_TEXT, "stt-provider", "v1", Map.of()),
+                new MediaOwnedChildPlanAuthority.Child("vision", JobType.VISION, "vision-provider", "v1", Map.of())));
+        var ownedAuthority = new MediaOwnedChildPlanAuthority(runtime, plan);
+        var selected = ownedAuthority.resolve(actor, source, binding).orElseThrow();
+        var prepared = new MediaCanonicalOperationExecutor(runtime).prepareExistingCrossModal(binding, actor, selected);
+        var spec = MultimodalOperationSpec.from(prepared);
+        var snapshot = new MultimodalOperationSnapshot(MultimodalOperationSnapshot.AUTHORIZED_VERSION,
+                spec.toParametersValue(), "rights", "policy", "policy-v1", "NOT_APPLICABLE_HUMAN_CONSENT",
+                "clock-evidence", 0L);
+        when(runtime.multimodalSnapshot("tenant", "owner", "job")).thenReturn(Optional.of(snapshot));
+        var ownedBridge = new MediaToolMultimodalBridge(runtime, ownedAuthority, 1024, Duration.ZERO);
         when(runtime.submit(any(), eq(actor), eq("workspace"), eq("test-bearer"))).thenReturn(job);
         var approval = mock(ApprovalGateway.class);
         var monitor = mock(ToolExecutionMonitor.class);
@@ -199,7 +233,8 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
         when(policy.evaluateTyped(any(), any())).thenReturn(Promise.of(new ToolPolicyDecision.Allowed("tool.execution")));
         when(approval.requiresApproval(any(), any(), any())).thenReturn(Promise.of(false));
         var key = KeyGenerator.getInstance("AES").generateKey();
-        var jobs = new MediaToolJobBridge(new RuntimeMediaJobSubmissionPort(runtime), "dev").withMultimodal(bridge());
+        var jobs = new MediaToolJobBridge(new RuntimeMediaJobSubmissionPort(runtime), "dev")
+                .withOwnedMultimodal(plan, 1024, Duration.ZERO);
         var context = new MediaJobSubmissionContext("workspace", "test-bearer");
         // Recompose Tools and the durable ledger between calls so the Media replay fence is exercised
         // independently of the Tools runtime's own in-process duplicate suppression.
@@ -210,7 +245,7 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
                 assertThat(ledger.find(envelope.invocationId())).as("durable claim before replay").isPresent();
                 assertThat(ledger.find(envelope.invocationId()).orElseThrow().outcome())
                         .as("durable outcome before replay").isEqualTo(MediaToolExecutionBinder.LogicalOutcome.SUCCESS);
-                assertThat(bridge().current(envelope, actor)).as("current authority before replay").isEqualTo(invocation != 2);
+                assertThat(ownedBridge.current(envelope, actor)).as("current authority before replay").isEqualTo(invocation != 2);
             }
             try (var tools = new DefaultToolExecutor(approval, monitor, policy, null, new SimpleMeterRegistry())) {
                 var binder = new MediaToolExecutionBinder(ledger, jobs.readback(), (principal, identity) -> actor.equals(principal),
@@ -229,6 +264,16 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
                 }
             }
         }
+        allowed.set(true);
+        when(runtime.multimodalSnapshot("tenant", "owner", "job")).thenReturn(Optional.empty());
+        assertThat(ownedBridge.current(envelope, actor)).as("missing durable plan denies replay").isFalse();
+        when(runtime.multimodalSnapshot("tenant", "owner", "job"))
+                .thenReturn(Optional.of(new MultimodalOperationSnapshot(MultimodalOperationSnapshot.AUTHORIZED_VERSION,
+                        new MultimodalOperationSpec(spec.specVersion(), spec.capabilityRef(), spec.operationRef(),
+                                spec.operationVersion(), spec.sourceArtifactId(), spec.sourceVersion(), spec.sourceSha256(),
+                                spec.children(), spec.sourceClock(), Map.of("changed", true)).toParametersValue(),
+                        "rights", "policy", "policy-v1", "NOT_APPLICABLE_HUMAN_CONSENT", "clock-evidence", 0L)));
+        assertThat(ownedBridge.current(envelope, actor)).as("changed durable plan denies replay").isFalse();
         verify(runtime, times(1)).submit(any(), eq(actor), eq("workspace"), eq("test-bearer"));
     }
 }
