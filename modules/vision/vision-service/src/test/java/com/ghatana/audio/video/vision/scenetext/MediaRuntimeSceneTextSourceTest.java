@@ -272,6 +272,16 @@ class MediaRuntimeSceneTextSourceTest {
     }
 
     @Test
+    void videoCopyFailureRemainsUnavailable() {
+        FakePort port = new FakePort();
+        port.video = true;
+        port.ioFailure = true;
+        var source = new MediaRuntimeSceneTextSource(port);
+        var outcome = source.resolve(cropRequest("a".repeat(64), "0", 0, 100, 60, new Roi(0, 0, 10, 10)));
+        assertThat(((CropRefused) outcome).status()).isEqualTo(SourceStatus.UNAVAILABLE);
+    }
+
+    @Test
     void resolverRejectsContentReceiptForAnotherImmutableVersion() throws Exception {
         byte[] png = image(100, 60);
         String sha = sha256(png);
@@ -361,6 +371,7 @@ class MediaRuntimeSceneTextSourceTest {
         String receiptSha;
         ArtifactVersion receiptVersion;
         boolean ioFailure;
+        boolean video;
         boolean writePastLimit;
         long acceptedBytes;
         long maxBytesObserved;
@@ -382,7 +393,8 @@ class MediaRuntimeSceneTextSourceTest {
                     : content == null ? receiptSha : sha256(content); }
             catch (Exception impossible) { throw new AssertionError(impossible); }
             if (digest == null) digest = "a".repeat(64);
-            return Optional.of(new MediaArtifact(tenantId, principalId, artifactId, versionId, "source.png", "image/png",
+            return Optional.of(new MediaArtifact(tenantId, principalId, artifactId, versionId,
+                    video ? "source.mp4" : "source.png", video ? "video/mp4" : "image/png",
                     Math.max(1, content == null ? 1 : content.length), digest, "fixture-ref", "fixture",
                     Instant.now(), Instant.now().plusSeconds(300), java.util.Map.of()));
         }

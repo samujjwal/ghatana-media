@@ -30,6 +30,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -78,6 +80,20 @@ import java.util.Set;
  * @doc.pattern Adapter
  */
 public final class MediaRuntimeSceneTextSource implements SourceAuthority, FrameCropResolver {
+
+    private static final Logger LOG = LoggerFactory.getLogger(MediaRuntimeSceneTextSource.class);
+    private enum SourceStage { INITIAL_RIGHTS, WORKSPACE, SOURCE_COPY, RIGHTS_BEFORE_DECODE,
+        FRAME_EXTRACTION, FRAME_DECODE, CROP_ENCODE, RIGHTS_BEFORE_EXPOSURE, RIGHTS_AFTER_RESOLVE, CLEANUP }
+
+    /** Log only fixed stages and exception types. Paths, identities and exception messages may contain source data. */
+    private static void unavailable(SourceStage stage, Throwable failure) {
+        String type = failure == null ? "NONE" : failure.getClass().getName();
+        LOG.warn("Scene text source unavailable stage={} exception={}", stage, type.substring(0, Math.min(type.length(), 160)));
+    }
+
+    private static void rightsUnavailable(SourceStage stage, SourceStatus status) {
+        if (status == SourceStatus.UNAVAILABLE) unavailable(stage, null);
+    }
 
     private static final long MAX_SOURCE_BYTES = BoundedImageDecoder.MAX_ENCODED_BYTES;
     private static final long MAX_CROP_BYTES = 20L * 1024 * 1024;
@@ -207,6 +223,7 @@ public final class MediaRuntimeSceneTextSource implements SourceAuthority, Frame
             return new CropRefused(SourceStatus.NOT_ADMITTED);
         }
         SourceStatus initialRights = revalidateLocalFrameRights(request, sourceVersion);
+        rightsUnavailable(SourceStage.INITIAL_RIGHTS, initialRights);
         if (initialRights != SourceStatus.ADMITTED) return new CropRefused(initialRights);
         Optional<MediaArtifact> artifact;
         try {
@@ -237,6 +254,7 @@ public final class MediaRuntimeSceneTextSource implements SourceAuthority, Frame
         try { version = new ArtifactVersion(request.sourceVersion()); }
         catch (IllegalArgumentException malformed) { return new SourceFrameRefused(SourceStatus.NOT_ADMITTED); }
         SourceStatus current = revalidateLocalFrameRights(request, version);
+        rightsUnavailable(SourceStage.RIGHTS_AFTER_RESOLVE, current);
         if (current != SourceStatus.ADMITTED) return new SourceFrameRefused(current);
         VideoFrameBinding binding = resolved.videoFrameBinding();
         String sourceSha = request.sourceVersion().startsWith("sha256:")
@@ -318,10 +336,12 @@ public final class MediaRuntimeSceneTextSource implements SourceAuthority, Frame
         String extension = videoExtension(artifact.fileName());
         if (extension == null) return new CropRefused(SourceStatus.NOT_ADMITTED);
         Path workspace = null;
+        SourceStage stage = SourceStage.WORKSPACE;
         try {
             workspace = Files.createTempDirectory("media-vision-source-");
             setOwnerOnly(workspace);
             Path input = workspace.resolve("source." + extension);
+            stage = SourceStage.SOURCE_COPY;
             final long contentSize;
             final String contentSha;
             final Optional<ArtifactContentReadReceipt> receipt;
@@ -339,8 +359,11 @@ public final class MediaRuntimeSceneTextSource implements SourceAuthority, Frame
                     || !readReceipt.sha256().equals(artifact.sha256())) {
                 return new CropRefused(SourceStatus.NOT_ADMITTED);
             }
+            stage = SourceStage.RIGHTS_BEFORE_DECODE;
             SourceStatus beforeDecode = revalidateLocalFrameRights(request, sourceVersion);
+            rightsUnavailable(stage, beforeDecode);
             if (beforeDecode != SourceStatus.ADMITTED) return new CropRefused(beforeDecode);
+            stage = SourceStage.FRAME_EXTRACTION;
             int ordinal = Integer.parseInt(request.frameId());
             Path output = workspace.resolve("frames");
             List<ExtractedFrame> frames = videoFrameExtractor.extractFrames(input, output,
@@ -352,6 +375,7 @@ public final class MediaRuntimeSceneTextSource implements SourceAuthority, Frame
                 return new CropRefused(SourceStatus.NOT_ADMITTED);
             }
             if (selection.status() != FrameSelectionStatus.FOUND) return new CropRefused(SourceStatus.NOT_ADMITTED);
+            stage = SourceStage.FRAME_DECODE;
             byte[] frameBytes = Files.readAllBytes(selection.frame().getPath());
             if (frameBytes.length == 0 || frameBytes.length > MAX_SOURCE_BYTES) {
                 return new CropRefused(SourceStatus.NOT_ADMITTED);
@@ -362,8 +386,12 @@ public final class MediaRuntimeSceneTextSource implements SourceAuthority, Frame
                     || (long) roi.y() + roi.height() > frame.getHeight()) {
                 return new CropRefused(SourceStatus.NOT_ADMITTED);
             }
+            stage = SourceStage.CROP_ENCODE;
             byte[] png = encodeCrop(frame, roi);
-            if (png == null) return new CropRefused(SourceStatus.UNAVAILABLE);
+            if (png == null) {
+                unavailable(stage, null);
+                return new CropRefused(SourceStatus.UNAVAILABLE);
+            }
             if (png.length == 0 || png.length > MAX_CROP_BYTES) return new CropRefused(SourceStatus.NOT_ADMITTED);
             String frameSha = sha256(frameBytes);
             String cropSha = sha256(png);
@@ -375,13 +403,16 @@ public final class MediaRuntimeSceneTextSource implements SourceAuthority, Frame
                     selection.frame().getSourceTimestamp().timeBaseNumerator(),
                     selection.frame().getSourceTimestamp().timeBaseDenominator(), frame.getWidth(), frame.getHeight(),
                     roi, frameSha, cropSha);
+            stage = SourceStage.RIGHTS_BEFORE_EXPOSURE;
             SourceStatus beforeExposure = revalidateLocalFrameRights(request, sourceVersion);
+            rightsUnavailable(stage, beforeExposure);
             if (beforeExposure != SourceStatus.ADMITTED) return new CropRefused(beforeExposure);
             return new ResolvedCrop(png, "image/png", frameSha, request.ptsUs(),
                     frame.getWidth(), frame.getHeight(), binding);
         } catch (ContentLimitExceededException oversized) {
             return new CropRefused(SourceStatus.NOT_ADMITTED);
         } catch (IOException | RuntimeException failure) {
+            unavailable(stage, failure);
             return new CropRefused(SourceStatus.UNAVAILABLE);
         } finally {
             // Never disclose a crop when source cleanup could not be confirmed.
@@ -572,12 +603,21 @@ public final class MediaRuntimeSceneTextSource implements SourceAuthority, Frame
 
     private static boolean deleteTree(Path root) {
         boolean clean = true;
+        Throwable firstFailure = null;
         try (var paths = Files.walk(root)) {
             for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
-                try { Files.deleteIfExists(path); } catch (IOException failure) { clean = false; }
+                try { Files.deleteIfExists(path); } catch (IOException | RuntimeException failure) {
+                    clean = false;
+                    if (firstFailure == null) firstFailure = failure;
+                }
             }
-        } catch (IOException ignored) { }
-        return clean && !Files.exists(root);
+            clean = clean && !Files.exists(root);
+        } catch (IOException | RuntimeException failure) {
+            clean = false;
+            if (firstFailure == null) firstFailure = failure;
+        }
+        if (!clean) unavailable(SourceStage.CLEANUP, firstFailure);
+        return clean;
     }
 
     private static String sha256(byte[] bytes) {
