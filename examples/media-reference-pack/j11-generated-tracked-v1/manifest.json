@@ -1,0 +1,33 @@
+{
+  "schemaVersion": "ghatana.media.j11-generated-tracked.v1",
+  "origin": "ORIGINAL_PROGRAMMATIC_GEOMETRY",
+  "license": "CC0-1.0",
+  "source": {
+    "path": "../j06-generated-grounded-v1/prepared/j06-grounded-geometry.mp4",
+    "sha256": "7c8b7066110f514a359a542e7747ffaeb66542e965281f3fad1599a9ee8b2e08",
+    "manifest": "../j06-generated-grounded-v1/manifest.json",
+    "license": "../j06-generated-grounded-v1/LICENSE.txt"
+  },
+  "output": {
+    "path": "prepared/j11-tracked-geometry.mp4",
+    "sha256": "07188badcd49a1510b4ce9ad03ac94d074617e8ff265cb15813422f4e70df994",
+    "sizeBytes": 41234,
+    "width": 640,
+    "height": 360,
+    "frames": 360,
+    "timebase": "1/12288",
+    "pixelFormat": "yuv420p",
+    "audio": false
+  },
+  "derivation": {
+    "tool": "ffmpeg",
+    "binarySha256": "bdf6aabffdba7411edff8d36c389d695257fcdf823d196020176e117612862f6",
+    "script": "prepare-j11-generated-tracked.py",
+    "operation": "Lossless video stream copy, remove audio and metadata."
+  },
+  "groundTruth": {
+    "manifest": "../j06-generated-grounded-v1/manifest.json",
+    "field": "scenes[].frameBoxesXyxy",
+    "binding": "Same decoded frames and presentation timestamps as the original video stream."
+  }
+}

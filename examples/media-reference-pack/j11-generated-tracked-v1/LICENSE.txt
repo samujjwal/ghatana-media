@@ -1,0 +1,8 @@
+The visual source is the original programmatic geometry and printed text in
+../j06-generated-grounded-v1, dedicated under CC0 1.0 Universal to the extent
+the project contributors hold rights in them. This derivative removes the
+audio stream and preserves the original video stream.
+
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The source generator and its dependencies are described in the J-06 manifest.

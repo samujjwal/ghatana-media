@@ -83,6 +83,9 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
     static final String KIND_MANIFEST = "REGION_EDIT_MANIFEST";
     static final String LANE_EDIT = "region.edit";
     static final String LANE_UNDO = "region.undo";
+    static final String PURPOSE_EDIT = "region.edit";
+    static final String PURPOSE_UNDO = "region.undo";
+    static final String PURPOSE_PROJECT = "region.project";
     static final int MAX_FRAMES = 600;
     static final long MAX_PIXELS = 1_280L * 720L;
     static final long MAX_SOURCE_BYTES = 128L * 1024 * 1024;
@@ -343,7 +346,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         Version head = rows.getLast();
         MediaArtifact headArtifact = exact(tenantId, principalId, head.artifactId(), head.artifactVersionId());
         // Rights are re-resolved on every call, a replay included: a revoked or missing statement refuses before anything runs.
-        MediaDevDubSupport.Rights decision = requireProcessing(tenantId, principalId, headArtifact);
+        MediaDevDubSupport.Rights decision = requireProcessing(tenantId, principalId, headArtifact, PURPOSE_EDIT);
         // The fingerprint names the version the caller edited (its base), not the current head, so a replay of a completed
         // request still replays after the head has moved on.
         String baseArtifactVersion = request.baseVersion() <= rows.size()
@@ -450,7 +453,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         List<Version> rows = existing(tenantId, principalId, lineageId);
         MediaArtifact headArtifact = exact(tenantId, principalId, rows.getLast().artifactId(),
                 rows.getLast().artifactVersionId());
-        MediaDevDubSupport.Rights decision = requireProcessing(tenantId, principalId, headArtifact);
+        MediaDevDubSupport.Rights decision = requireProcessing(tenantId, principalId, headArtifact, PURPOSE_UNDO);
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.region.undo.v1", lineageId, request.baseVersion());
         return requestLedger.run(tenantId, principalId, LANE_UNDO, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, lineageId, request.requestId(), request.baseVersion(),
@@ -590,8 +593,8 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         if (!original.sha256().equals(parent.contentSha256()) || !rendered.sha256().equals(edit.contentSha256())) {
             throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
         }
-        requireProcessing(tenantId, principalId, original);
-        requireProcessing(tenantId, principalId, rendered);
+        requireProcessing(tenantId, principalId, original, PURPOSE_PROJECT);
+        requireProcessing(tenantId, principalId, rendered, PURPOSE_PROJECT);
         return new ProjectSelection(edit, original, rendered);
     }
 
@@ -601,22 +604,24 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
     }
 
-    private MediaDevDubSupport.Rights requireProcessing(String tenantId, String principalId, MediaArtifact artifact) {
+    private MediaDevDubSupport.Rights requireProcessing(String tenantId, String principalId, MediaArtifact artifact,
+                                                       String purpose) {
         try {
-            return support.requireProcessing(tenantId, principalId, artifact);
+            return support.requireProcessing(tenantId, principalId, artifact, purpose);
         } catch (MediaDevSpeechRuntime.SpeechRefusedException refused) {
             throw new RegionEditRefusedException(refused.status(), refused.code(), refused.getMessage(), refused.details());
         }
     }
 
     private void requireTrackProcessing(String tenantId, String principalId, TrackRef ref) {
-        requireProcessing(tenantId, principalId, exact(tenantId, principalId, ref.artifactId(), ref.artifactVersionId()));
+        requireProcessing(tenantId, principalId, exact(tenantId, principalId, ref.artifactId(), ref.artifactVersionId()),
+                PURPOSE_EDIT);
     }
 
-    private void requireCurrentProcessing(String tenantId, String principalId, MediaArtifact artifact,
+    private void requireCurrentProcessing(String tenantId, String principalId, MediaArtifact artifact, String purpose,
                                           MediaDevDubSupport.Rights expected) {
         try {
-            support.requireCurrentProcessing(tenantId, principalId, artifact, "", expected);
+            support.requireCurrentProcessing(tenantId, principalId, artifact, purpose, expected);
         } catch (MediaDevSpeechRuntime.SpeechRefusedException refused) {
             throw new RegionEditRefusedException(refused.status(), refused.code(), refused.getMessage(), refused.details());
         }
@@ -666,7 +671,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
             throw untrusted("TRACK_SOURCE_MISMATCH", "the track was not computed on this lineage's original video");
         }
         // A trusted producer receipt establishes provenance, not current permission to process the track.
-        MediaDevDubSupport.Rights trackRights = requireProcessing(tenantId, principalId, artifact);
+        MediaDevDubSupport.Rights trackRights = requireProcessing(tenantId, principalId, artifact, PURPOSE_EDIT);
         JsonNode document = readTrackDocument(tenantId, principalId, artifact);
         if (!MediaDevVisionTrackingRuntime.TRACKS_SCHEMA.equals(document.path("schema").asString(""))
                 || !root.sha256().equals(document.path("source").path("sha256").asString(""))) {
@@ -1145,8 +1150,8 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         videoLineage.put("resultSha256", mp4Sha);
         videoLineage.put("verification", verification.summary());
         Runnable reauthorize = () -> {
-            requireCurrentProcessing(tenantId, principalId, headArtifact, decision);
-            requireCurrentProcessing(tenantId, principalId, track.artifact(), track.rights());
+            requireCurrentProcessing(tenantId, principalId, headArtifact, PURPOSE_EDIT, decision);
+            requireCurrentProcessing(tenantId, principalId, track.artifact(), PURPOSE_EDIT, track.rights());
         };
         MediaArtifact video = registerOne(context, tenantId, principalId, "video", request.requestId(), mp4, "video/mp4", "mp4",
                 "region-edit-" + MediaDevDubSupport.safeName(request.requestId()), videoLineage, reauthorize);

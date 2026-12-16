@@ -407,6 +407,7 @@ class MediaDevVisionTrackingHttpTest {
     @Test
     @Order(5)
     void missingOrRevokedRightsAndStaleVersionAreRefusedWithNoEffect() throws Exception {
+        RIGHTS.purposes.clear();
         Path root = Files.createTempDirectory("media-dev-vision-rights-");
         MediaRuntime runtime = runtime(root);
         byte[] video = TrackingVideoFixture.generate(ffmpeg, Files.createTempDirectory(work, "gen-"), false);
@@ -431,6 +432,7 @@ class MediaDevVisionTrackingHttpTest {
             }
         }
         assertThat(proxy.analyzeCalls.get()).as("no model call while rights are not admitted").isEqualTo(calls);
+        assertThat(RIGHTS.purposes).containsExactlyInAnyOrder("vision.track", "vision.roi");
 
         HttpServer server = server(runtime, RIGHTS.verdict(Verdict.ADMITTED));
         try {
@@ -743,6 +745,7 @@ class MediaDevVisionTrackingHttpTest {
     /** Fixture resolver with a switchable verdict and a call counter (FIXTURE_ONLY: not a rights grant). */
     private static final class CountingResolver {
         final AtomicInteger calls = new AtomicInteger();
+        final Set<String> purposes = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
         RightsConsentResolver verdict(Verdict verdict) {
             return new RightsConsentResolver() {
@@ -750,6 +753,7 @@ class MediaDevVisionTrackingHttpTest {
                 @Override public boolean ready() { return true; }
                 @Override public Resolution resolve(com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest r) {
                     calls.incrementAndGet();
+                    purposes.add(r.purpose());
                     assertThat(r.scope()).isEqualTo(Scope.PROCESSING);
                     return verdict == Verdict.ADMITTED
                             ? new Resolution(verdict, Set.of(), List.of("fixture-attestation-1"), resolverId())

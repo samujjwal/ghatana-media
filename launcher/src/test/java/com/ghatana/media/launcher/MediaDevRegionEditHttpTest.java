@@ -81,10 +81,12 @@ class MediaDevRegionEditHttpTest {
     private final Set<String> admitted = ConcurrentHashMap.newKeySet();
     private final Set<String> revokedArtifacts = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean revoked = new AtomicBoolean();
+    private final Set<String> purposes = ConcurrentHashMap.newKeySet();
     private final RightsConsentResolver resolver = new RightsConsentResolver() {
         @Override public String resolverId() { return "test-resolver"; }
         @Override public boolean ready() { return true; }
         @Override public Resolution resolve(ResolutionRequest request) {
+            purposes.add(request.purpose());
             if (revokedArtifacts.contains(request.artifactId())) {
                 return new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), resolverId());
             }
@@ -315,6 +317,7 @@ class MediaDevRegionEditHttpTest {
             assertThat(send(h.base(), "POST", LINEAGES + "/line-1/edits", editBody("edit-o", 3, h, Map.of("type", "FILL"), 4, 0),
                     OTHER, PERMISSIONS).statusCode()).isEqualTo(404);
             assertThat(send(h.base(), "GET", LINEAGES + "/line-1", null, OWNER, PERMISSIONS).statusCode()).isEqualTo(200);
+            assertThat(purposes).contains("region.edit", "region.undo").doesNotContain("");
         } finally {
             h.server().stop(0);
         }

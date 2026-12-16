@@ -203,7 +203,7 @@ public final class MediaDevVisionTrackingRuntime {
                                                             boolean replayOnly) {
         context.authorize(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE);
         MediaArtifact source = source(tenantId, principalId, request.artifactId(), request.artifactVersionId());
-        Resolution resolution = admit(tenantId, source);
+        Resolution resolution = admit(tenantId, source, LANE_TRACK);
         if (!source.contentType().toLowerCase(Locale.ROOT).startsWith("video/")) {
             throw new MediaDevVisionRuntime.VisionUnsupportedException("SOURCE_FORMAT_NOT_SUPPORTED",
                     "tracking requires a video/* source artifact version");
@@ -422,7 +422,7 @@ public final class MediaDevVisionTrackingRuntime {
         context.authorize(MediaSharedWorkspaceMembership.VISION_ANALYSIS_SCOPE);
         LocalVisionEngine.requireNoOcrTask(request.tasks());
         MediaArtifact source = source(tenantId, principalId, request.artifactId(), request.artifactVersionId());
-        Resolution resolution = admit(tenantId, source);
+        Resolution resolution = admit(tenantId, source, LANE_ROI);
         String contentType = source.contentType().toLowerCase(Locale.ROOT);
         boolean isVideo = contentType.startsWith("video/");
         if (!isVideo && !contentType.startsWith("image/")) {
@@ -590,11 +590,11 @@ public final class MediaDevVisionTrackingRuntime {
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
     }
 
-    private Resolution admit(String tenantId, MediaArtifact source) {
+    private Resolution admit(String tenantId, MediaArtifact source, String purpose) {
         Resolution resolution;
         try {
             resolution = vision.rights().resolve(new ResolutionRequest(tenantId, source.artifactId(),
-                    source.versionId(), source.sha256(), Scope.PROCESSING));
+                    source.versionId(), source.sha256(), Scope.PROCESSING, purpose));
         } catch (RuntimeException failure) {
             resolution = Resolution.unavailable(vision.rights().resolverId());
         }
