@@ -119,6 +119,179 @@ final class MediaDevReferenceSceneRuntime {
         @Override public boolean replayedResult() { return replayed; }
     }
 
+    record VideoOutput(MediaArtifact artifact, Map<String, Object> document, boolean replayed)
+            implements MediaDevRenderAdmission.ReplayAware {
+        @Override public boolean replayedResult() { return replayed; }
+    }
+
+    private static final String VIDEO_SCHEMA = "media.dev.reference-candidate-video.v1";
+    private static final String OBSERVATION_SCHEMA = "media.dev.reference-video-continuity.v1";
+
+    /** The bounded profile is explicit. Unsupported controls never silently select a different output. */
+    static Map<String, Object> videoProfile(int scenes) {
+        if (scenes < 2 || scenes > 8) throw MediaDevReferenceSceneSpec.invalid("$.output", "two to eight scenes required");
+        return Map.of("width", 320, "height", 180, "frameRate", Map.of("numerator", 12, "denominator", 1),
+                "durationMilliseconds", scenes * 1000, "outputProfileRef", MediaDevReferenceVideoCodec.PROFILE);
+    }
+
+    private Run currentVideoRun(String tenant, String principal, String runId) {
+        Run run = reopen(tenant, principal, runId).orElseThrow(() -> new RefSceneRefusedException(404,
+                "REFERENCE_SCENE_RUN_NOT_FOUND", "The reference run is unavailable", Map.of()));
+        if (!continuityBound(run.document())) throw new RefSceneRefusedException(409, "CONTINUITY_UNKNOWN",
+                "The scene observations are not bound to their exact artifacts", Map.of());
+        @SuppressWarnings("unchecked") Map<String, Object> request = (Map<String, Object>) run.document().get("request");
+        var spec = MediaDevReferenceSceneSpec.parse(request.get("template"), request.get("seed"), request.get("sceneCount"),
+                request.get("parameters"), request.get("continuity"));
+        Map<?, ?> setRef = (Map<?, ?>) run.document().get("set");
+        RefSet set = reopenSet(tenant, principal, (String) setRef.get("artifactId"))
+                .filter(found -> referenceArtifactRef(found.artifact()).equals(setRef)).orElseThrow(() ->
+                        new RefSceneRefusedException(404, "REFERENCE_SET_NOT_FOUND", "The reference set is unavailable", Map.of()));
+        resolveUsed(tenant, principal, spec, set);
+        return run;
+    }
+
+    private List<byte[]> videoScenes(String tenant, String principal, Run run) {
+        List<byte[]> bytes = new ArrayList<>();
+        for (MediaArtifact scene : run.scenes()) {
+            byte[] content = readBytes(tenant, principal, scene);
+            if (!MediaDevReferenceSceneImaging.sha256(content).equals(scene.sha256())) {
+                throw new RefSceneRefusedException(409, "REFERENCE_CONTENT_MISMATCH", "A stored scene digest changed", Map.of());
+            }
+            bytes.add(content);
+        }
+        return bytes;
+    }
+
+    private void requireVideoCodec() {
+        if (videoCodec == null) throw new RefSceneRefusedException(503, "REFERENCE_VIDEO_TOOLS_UNAVAILABLE",
+                "The configured video tools are unavailable", Map.of());
+    }
+
+    private void requireArtifactWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context, MediaArtifact artifact) {
+        String workspace = runtime.artifactWorkspaceId(artifact.tenantId(), artifact.principalId(), artifact.artifactId(),
+                artifact.versionId()).orElse("");
+        if (!context.workspaceId().equals(workspace)) throw new RefSceneRefusedException(404,
+                "REFERENCE_SCENE_RUN_NOT_FOUND", "The artifact is unavailable in the selected workspace", Map.of());
+    }
+
+    VideoOutput candidateVideo(MediaDevProjectRenderRuntime.RegistrationContext context, String tenant, String principal,
+                               String runId, String requestId, Map<String, Object> output) {
+        requireContext(context, tenant, principal, requestId);
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        MediaDevDubSupport.boundedId(requestId, "requestId");
+        requireVideoCodec();
+        Run run = currentVideoRun(tenant, principal, runId);
+        requireArtifactWorkspace(context, run.manifest());
+        if (!videoProfile(run.scenes().size()).equals(output)) {
+            throw MediaDevReferenceSceneSpec.invalid("$.output", "output must match the bounded reference video profile");
+        }
+        String fingerprint = MediaDevRequestLedger.fingerprint(VIDEO_SCHEMA, run.manifest().artifactId(),
+                run.manifest().versionId(), MediaDevDubSupport.json(output));
+        return ledger.run(tenant, principal, "reference-scene.video", requestId, fingerprint,
+                refs -> reopenVideo(tenant, principal, refs, VIDEO_SCHEMA, requestId, "CANDIDATE_VIDEO"), () -> {
+                    List<byte[]> scenes = videoScenes(tenant, principal, run);
+                    byte[] bytes = videoCodec.encode(scenes);
+                    // Check the actual encoded output before creating any durable artifact.
+                    Map<String, Object> measured = videoCodec.measure(bytes, scenes);
+                    if (!Boolean.TRUE.equals(measured.get("passed"))) throw new RefSceneRefusedException(422,
+                            "CONTINUITY_THRESHOLD_FAILED", "The encoded candidate failed continuity thresholds", Map.of("artifactsCreated", 0));
+                    Run current = currentVideoRun(tenant, principal, runId);
+                    Map<String, Object> doc = new LinkedHashMap<>();
+                    doc.put("schema", VIDEO_SCHEMA); doc.put("kind", "CANDIDATE_VIDEO"); doc.put("scope", "DEV_ONLY");
+                    doc.put("requestId", requestId); doc.put("run", referenceArtifactRef(current.manifest()));
+                    doc.put("scenes", current.scenes().stream().map(MediaDevReferenceSceneRuntime::referenceArtifactRef).toList());
+                    doc.put("output", output); doc.put("generator", current.document().get("generator"));
+                    doc.put("resultSha256", MediaDevReferenceSceneImaging.sha256(bytes));
+                    MediaArtifact artifact = registerOne(context, tenant, principal, "candidate-video", requestId, bytes,
+                            "video/mp4", "mp4", "refcandidate-" + MediaDevDubSupport.safeName(requestId), doc);
+                    try {
+                        // The original source is the content-contributing input. Scene artifacts are bound above.
+                        @SuppressWarnings("unchecked") Map<String, Object> specRequest = (Map<String, Object>) current.document().get("request");
+                        var spec = MediaDevReferenceSceneSpec.parse(specRequest.get("template"), specRequest.get("seed"),
+                                specRequest.get("sceneCount"), specRequest.get("parameters"), specRequest.get("continuity"));
+                        Map<?, ?> setRef = (Map<?, ?>) current.document().get("set");
+                        RefSet set = reopenSet(tenant, principal, (String) setRef.get("artifactId"))
+                                .filter(found -> referenceArtifactRef(found.artifact()).equals(setRef)).orElseThrow();
+                        List<Resolved> inputs = resolveUsed(tenant, principal, spec, set);
+                        MediaDevDerivedLicenseSupport.register(context, runtime, rights,
+                                derivedRightsRegistrar == null ? null : derivedRightsRegistrar.authority(), derivedRightsRegistrar,
+                                artifact, inputs.stream().map(item -> new MediaDevDerivedLicenseSupport.Input(item.artifact(), item.resolution())).toList(),
+                                LANE_RUN, "AUTHORED_TEMPLATE_VIDEO", "ffmpeg/libx264", "reference-video-v1", doc,
+                                MediaDevDerivedLicenseSupport.deadline(Duration.ofSeconds(30)));
+                    } catch (RuntimeException unresolved) {
+                        throw new MediaDevRequestLedger.OutcomeUnknownException("candidate is durable but derived rights are unresolved");
+                    }
+                    return new VideoOutput(artifact, doc, false);
+                }, result -> List.of(new OutputRef("video", result.artifact().artifactId(), result.artifact().versionId())),
+                RefSceneRequestReusedException::new);
+    }
+
+    VideoOutput videoContinuity(MediaDevProjectRenderRuntime.RegistrationContext context, String tenant, String principal,
+                                String videoId, String requestId) {
+        requireContext(context, tenant, principal, requestId);
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        MediaDevDubSupport.boundedId(requestId, "requestId");
+        requireVideoCodec();
+        MediaArtifact video = runtime.artifact(tenant, principal, videoId)
+                .filter(found -> VIDEO_SCHEMA.equals(found.metadata().get("schema"))
+                        && "CANDIDATE_VIDEO".equals(found.metadata().get("kind")))
+                .orElseThrow(() -> new RefSceneRefusedException(404, "CANDIDATE_VIDEO_NOT_FOUND", "Candidate video unavailable", Map.of()));
+        requireArtifactWorkspace(context, video);
+        Map<?, ?> runRef = (Map<?, ?>) video.metadata().get("run");
+        Run run = currentVideoRun(tenant, principal, (String) runRef.get("artifactId"));
+        requireArtifactWorkspace(context, run.manifest());
+        if (!referenceArtifactRef(run.manifest()).equals(runRef)
+                || !run.scenes().stream().map(MediaDevReferenceSceneRuntime::referenceArtifactRef).toList().equals(video.metadata().get("scenes"))) {
+            throw new RefSceneRefusedException(409, "CONTINUITY_UNKNOWN", "Candidate source binding changed", Map.of());
+        }
+        String fingerprint = MediaDevRequestLedger.fingerprint(OBSERVATION_SCHEMA, video.artifactId(), video.versionId(), video.sha256());
+        return ledger.run(tenant, principal, "reference-scene.video-continuity", requestId, fingerprint,
+                refs -> reopenVideo(tenant, principal, refs, OBSERVATION_SCHEMA, requestId, "CONTINUITY_OBSERVATION"), () -> {
+                    byte[] bytes = readBytes(tenant, principal, video);
+                    if (!video.sha256().equals(MediaDevReferenceSceneImaging.sha256(bytes))
+                            || !video.sha256().equals(video.metadata().get("resultSha256"))) {
+                        throw new RefSceneRefusedException(409, "CONTINUITY_UNKNOWN", "Candidate bytes do not match", Map.of());
+                    }
+                    Map<String, Object> metrics = videoCodec.measure(bytes, videoScenes(tenant, principal, run));
+                    Map<String, Object> doc = new LinkedHashMap<>();
+                    doc.put("schema", OBSERVATION_SCHEMA); doc.put("kind", "CONTINUITY_OBSERVATION"); doc.put("scope", "DEV_ONLY");
+                    doc.put("requestId", requestId); doc.put("candidate", referenceArtifactRef(video));
+                    doc.put("run", referenceArtifactRef(run.manifest())); doc.put("referenceSet", run.document().get("set"));
+                    doc.put("sceneObservations", run.document().get("scenes")); doc.put("metrics", metrics);
+                    doc.put("outcome", Boolean.TRUE.equals(metrics.get("passed")) ? "CONTINUITY_PASSED" : "CONTINUITY_FAILED");
+                    Map<String, Object> metadata = new LinkedHashMap<>(doc);
+                    metadata.remove("sceneObservations"); metadata.remove("metrics");
+                    metadata.put("documentSha256", MediaDevReferenceSceneImaging.sha256(MediaDevDubSupport.json(doc)));
+                    MediaArtifact artifact = registerOne(context, tenant, principal, "video-continuity", requestId,
+                            MediaDevDubSupport.json(doc), "application/json", "json", "refcontinuity-" + MediaDevDubSupport.safeName(requestId), metadata);
+                    return new VideoOutput(artifact, doc, false);
+                }, result -> List.of(new OutputRef("observation", result.artifact().artifactId(), result.artifact().versionId())),
+                RefSceneRequestReusedException::new);
+    }
+
+    private VideoOutput reopenVideo(String tenant, String principal, List<OutputRef> refs, String schema,
+                                    String requestId, String kind) {
+        if (refs.size() != 1) throw MediaDevRequestLedger.outputUnavailable("reference-scene.video");
+        MediaArtifact artifact = runtime.artifact(tenant, principal, refs.getFirst().artifactId())
+                .filter(found -> found.versionId().equals(refs.getFirst().versionId()) && schema.equals(found.metadata().get("schema"))
+                        && kind.equals(found.metadata().get("kind")) && requestId.equals(found.metadata().get("requestId")))
+                .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable("reference-scene.video"));
+        byte[] bytes = readBytes(tenant, principal, artifact);
+        if (!artifact.sha256().equals(MediaDevReferenceSceneImaging.sha256(bytes))) {
+            throw MediaDevRequestLedger.outputUnavailable("reference-scene.video");
+        }
+        if (VIDEO_SCHEMA.equals(schema)) {
+            if (!artifact.sha256().equals(artifact.metadata().get("resultSha256"))) throw MediaDevRequestLedger.outputUnavailable("reference-scene.video");
+            return new VideoOutput(artifact, artifact.metadata(), true);
+        }
+        Map<String, Object> document = readDocument(tenant, principal, artifact);
+        if (!artifact.sha256().equals(artifact.metadata().get("documentSha256"))
+                || !Objects.equals(document.get("candidate"), artifact.metadata().get("candidate"))) {
+            throw MediaDevRequestLedger.outputUnavailable("reference-scene.video");
+        }
+        return new VideoOutput(artifact, document, true);
+    }
+
     private record Resolved(Map<String, Object> entry, MediaArtifact artifact, Resolution resolution) { }
 
     private record SceneResult(int index, byte[] canonicalPng, String canonicalSha, String pixelSha, List<Rect> rects,
@@ -129,6 +302,7 @@ final class MediaDevReferenceSceneRuntime {
     private final MediaDevProjectRenderRuntime.OutputRegistrar registrar;
     private final MediaDevRequestLedger ledger;
     private final MediaDevRightsRuntime derivedRightsRegistrar;
+    private final MediaDevReferenceVideoCodec videoCodec;
 
     MediaDevReferenceSceneRuntime(MediaRuntime runtime, RightsConsentResolver rights,
                                   MediaDevProjectRenderRuntime.OutputRegistrar registrar, MediaDevRequestLedger ledger) {
@@ -138,11 +312,18 @@ final class MediaDevReferenceSceneRuntime {
     MediaDevReferenceSceneRuntime(MediaRuntime runtime, RightsConsentResolver rights,
                                   MediaDevProjectRenderRuntime.OutputRegistrar registrar, MediaDevRequestLedger ledger,
                                   MediaDevRightsRuntime derivedRightsRegistrar) {
+        this(runtime, rights, registrar, ledger, derivedRightsRegistrar, null);
+    }
+
+    MediaDevReferenceSceneRuntime(MediaRuntime runtime, RightsConsentResolver rights,
+                                  MediaDevProjectRenderRuntime.OutputRegistrar registrar, MediaDevRequestLedger ledger,
+                                  MediaDevRightsRuntime derivedRightsRegistrar, MediaDevReferenceVideoCodec videoCodec) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.rights = rights == null ? RightsConsentResolver.unavailable() : rights;
         this.registrar = Objects.requireNonNull(registrar, "registrar");
         this.ledger = Objects.requireNonNull(ledger, "ledger");
         this.derivedRightsRegistrar = derivedRightsRegistrar;
+        this.videoCodec = videoCodec;
     }
 
     /** Null when there is no durable request ledger; scenes are never produced without exactly-once registration. */
@@ -154,9 +335,16 @@ final class MediaDevReferenceSceneRuntime {
     static MediaDevReferenceSceneRuntime compose(MediaRuntime runtime, RightsConsentResolver rights,
                                                  MediaDevRequestLedger ledger,
                                                  MediaDevRightsRuntime derivedRightsRegistrar) {
+        return compose(runtime, rights, ledger, derivedRightsRegistrar, null);
+    }
+
+    static MediaDevReferenceSceneRuntime compose(MediaRuntime runtime, RightsConsentResolver rights,
+                                                 MediaDevRequestLedger ledger,
+                                                 MediaDevRightsRuntime derivedRightsRegistrar,
+                                                 MediaDevReferenceVideoCodec videoCodec) {
         if (ledger == null) return null;
         return new MediaDevReferenceSceneRuntime(runtime, rights, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime),
-                ledger, derivedRightsRegistrar);
+                ledger, derivedRightsRegistrar, videoCodec);
     }
 
     Map<String, Object> status() {

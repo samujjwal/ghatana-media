@@ -18,7 +18,7 @@ def run(state, username, readback=False):
         saved = json.loads(stack._read_private(binding_file, max_bytes=4096))
         if any(saved.get(key) != value for key, value in owner.items()):
             raise stack.StackError("J-10 binding does not match the selected owner and target")
-        if readback and saved.get("bindingRevision") != 1:
+        if readback and saved.get("bindingRevision") != 2:
             raise stack.StackError("run J-10 once to establish candidate-bound continuity before readback")
     elif readback:
         raise stack.StackError("J-10 has no previously verified binding")
@@ -40,17 +40,26 @@ def run(state, username, readback=False):
     if any(not isinstance(binding.get(key), str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", binding[key])
            for key in fields):
         raise stack.StackError("J-10 returned an invalid identity")
+    for name, content_type in (("candidate", "video/mp4"), ("observation", "application/json")):
+        artifact = binding.get(name, {})
+        if (artifact.get("contentType") != content_type or not isinstance(artifact.get("artifactId"), str)
+                or not isinstance(artifact.get("artifactVersionId"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", str(artifact.get("sha256", "")))
+                or not isinstance(artifact.get("sizeBytes"), int) or artifact["sizeBytes"] <= 0):
+            raise stack.StackError("J-10 returned an invalid video or observation binding")
     if not readback:
-        if binding.get("bindingRevision") != 1:
+        if binding.get("bindingRevision") != 2:
             raise stack.StackError("J-10 returned no candidate-bound continuity revision")
         if saved is not None:
             same_source = all(saved.get(key) == binding[key] for key in ("sourceId", "sourceVersion"))
             same_result = all(saved.get(key) == binding[key] for key in ("referenceSetId", "runId"))
-            if not same_source or (saved.get("bindingRevision") == 1 and not same_result):
+            if not same_source or (saved.get("bindingRevision") in (1, 2) and not same_result):
                 raise stack.StackError("J-10 changed the existing source or request binding")
-        if saved is None or saved.get("bindingRevision") != 1:
+            if saved.get("bindingRevision") == 2 and any(saved.get(key) != binding[key] for key in ("candidate", "observation")):
+                raise stack.StackError("J-10 changed the existing video or observation binding")
+        if saved is None or saved.get("bindingRevision") != 2:
             previous = {"previousRunId": saved["runId"], "previousReferenceSetId": saved["referenceSetId"]} if saved else {}
             stack._write_private(binding_file, json.dumps({**binding, **owner, **previous}) + "\n", 0o400,
                                  exclusive=saved is None)
-    print("J-10 authored template, exact stored PNG pixels, replay and typed unavailability verified."
-          if not readback else "J-10 exact stored PNG pixels and run read back.")
+    print("J-10 authored video, candidate-bound continuity, independent decode and replay verified."
+          if not readback else "J-10 exact stored video, continuity observation and source frames read back.")

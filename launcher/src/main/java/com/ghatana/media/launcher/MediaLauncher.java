@@ -265,7 +265,7 @@ public final class MediaLauncher {
                                     .withDevAnimation(devAnimation)
                                     .withDevReferenceScenes(MediaDevReferenceSceneRuntime.compose(runtime,
                                             finalDevRights == null ? null : finalDevRights.resolver(), finalDevLedger,
-                                            finalDevRights))
+                                            finalDevRights, MediaDevReferenceVideoCodec.compose(environment)))
                                     .withDevRig(devRig)
                                     .withDevRegionEdit(finalDevRegionEdit)
                                     .withDevVision(MediaLocalVisionComposition.engineFrom(environment)

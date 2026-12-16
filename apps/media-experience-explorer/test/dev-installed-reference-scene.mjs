@@ -1,4 +1,4 @@
-// Installed J-10: exact cataloged reference, authored template, independent PNG readback.
+// Installed J-10: exact reference, authored video, independently decoded continuity and readback.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -35,12 +35,20 @@ async function run() {
     return path.includes('/content?') ? Buffer.from(await response.arrayBuffer()) : response.json();
   }
   await call('/api/v1/workspace-context', 'PUT', { workspaceId: env.MEDIA_J10_WORKSPACE }, 204);
+  async function content(artifact) {
+    const query = new URLSearchParams({ versionId: artifact.artifactVersionId, version: 'sha256:' + artifact.sha256 });
+    const bytes = await call('/dev/v1/artifacts/' + encodeURIComponent(artifact.artifactId) + '/content?' + query,
+      'GET', undefined, 206, { Range: 'bytes=0-' + (artifact.sizeBytes - 1) });
+    assert.equal(sha(bytes), artifact.sha256);
+    return bytes;
+  }
   async function verify(result) {
     assert.equal(result.outcome, 'CONTINUITY_PASSED');
     assert.equal(result.manifest.generator.kind, 'AUTHORED_TEMPLATE');
     assert.equal(result.manifest.generator.generativeModelUsed, false);
     assert.equal(result.manifest.continuityBindingVersion, 1);
     assert.equal(result.scenes.length, 3);
+    const sceneBytes = [];
     for (const [index, scene] of result.scenes.entries()) {
       const observation = result.manifest.scenes[index].continuityObservation;
       assert.deepEqual(observation.candidate, result.manifest.scenes[index].artifact);
@@ -51,10 +59,8 @@ async function run() {
       assert.equal(observation.specSha256, result.manifest.specSha256);
       assert.deepEqual(observation.metrics, result.manifest.scenes[index].metrics);
       assert.equal(observation.method, 'DETERMINISTIC_PIXEL_METRICS');
-      const query = new URLSearchParams({ versionId: scene.artifactVersionId, version: 'sha256:' + scene.sha256 });
-      const bytes = await call('/dev/v1/artifacts/' + encodeURIComponent(scene.artifactId) + '/content?' + query,
-        'GET', undefined, 206, { Range: 'bytes=0-' + (scene.sizeBytes - 1) });
-      assert.equal(sha(bytes), scene.sha256);
+      const bytes = await content(scene);
+      sceneBytes.push(bytes);
       const script = `import sys,io,hashlib
 from PIL import Image
 im=Image.open(io.BytesIO(sys.stdin.buffer.read())).convert("RGBA")
@@ -67,14 +73,63 @@ print(hashlib.sha256(argb).hexdigest())`;
       assert.equal(pixelDigest, result.manifest.scenes[index].pixelSha256);
       assert.ok(result.manifest.scenes[index].metrics);
     }
+    return sceneBytes;
+  }
+  async function verifyVideo(result, sceneBytes, candidate, observation) {
+    assert.equal(candidate.contentType, 'video/mp4');
+    assert.equal(observation.contentType, 'application/json');
+    const video = await content(candidate);
+    const measured = JSON.parse((await content(observation)).toString('utf8'));
+    assert.equal(measured.schema, 'media.dev.reference-video-continuity.v1');
+    assert.equal(measured.candidate.artifactId, candidate.artifactId);
+    assert.equal(measured.candidate.artifactVersionId, candidate.artifactVersionId);
+    assert.equal(measured.candidate.sha256, candidate.sha256);
+    assert.equal(measured.run.artifactId, result.runId);
+    assert.deepEqual(measured.referenceSet, result.manifest.set);
+    assert.deepEqual(measured.sceneObservations, result.manifest.scenes);
+    assert.equal(measured.outcome, 'CONTINUITY_PASSED');
+    assert.equal(measured.metrics.frameCount, 36);
+    assert.equal(measured.metrics.passed, true);
+    const independent = `import sys,json,base64,io,subprocess,math
+from PIL import Image
+v=json.load(sys.stdin); video=base64.b64decode(v['video']); scenes=[Image.open(io.BytesIO(base64.b64decode(x))).convert('RGB') for x in v['scenes']]
+probe=json.loads(subprocess.run(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=codec_name,width,height,avg_frame_rate,nb_frames','-of','json','pipe:0'],input=video,stdout=subprocess.PIPE,check=True).stdout)['streams'][0]
+assert (probe['codec_name'],probe['width'],probe['height'],probe['avg_frame_rate'],int(probe['nb_frames']))==('h264',320,180,'12/1',36)
+raw=subprocess.run(['ffmpeg','-v','error','-xerror','-i','pipe:0','-map','0:v:0','-pix_fmt','rgb24','-f','rawvideo','pipe:1'],input=video,stdout=subprocess.PIPE,check=True).stdout
+size=320*180*3; assert len(raw)==size*36
+def luma(b): return [(299*b[i]+587*b[i+1]+114*b[i+2])//1000 for i in range(0,len(b),3)]
+refs=[luma(x.tobytes()) for x in scenes]; minimum=1.0
+for n in range(36):
+ a=luma(raw[n*size:(n+1)*size]); b=refs[n//12]; count=len(a); ma=sum(a)/count; mb=sum(b)/count
+ va=sum((x-ma)**2 for x in a)/count; vb=sum((x-mb)**2 for x in b)/count; cov=sum((x-ma)*(y-mb) for x,y in zip(a,b))/count
+ score=((2*ma*mb+6.5025)*(2*cov+58.5225))/((ma*ma+mb*mb+6.5025)*(va+vb+58.5225)); minimum=min(minimum,score)
+assert minimum>=0.90,minimum
+print(minimum)`;
+    const payload = JSON.stringify({ video: video.toString('base64'), scenes: sceneBytes.map(b => b.toString('base64')) });
+    const minimum = Number(execFileSync('python3', ['-c', independent], { input: payload, timeout: 60000, maxBuffer: 1024 * 1024 }).toString());
+    assert.ok(minimum >= 0.90);
+  }
+  async function createVideo(result) {
+    const key = 'j10-video-' + sha(result.runId).slice(0, 32);
+    const output = { width: 320, height: 180, frameRate: { numerator: 12, denominator: 1 },
+      durationMilliseconds: 3000, outputProfileRef: 'media.dev.reference-template.h264-320x180-12fps.v1' };
+    const path = base + '/runs/' + encodeURIComponent(result.runId) + '/candidate-videos';
+    const video = await call(path, 'POST', { requestId: key, output }, [200, 201]);
+    assert.equal(video.document.generator.kind, 'AUTHORED_TEMPLATE');
+    assert.equal(video.document.run.artifactId, result.runId);
+    const continuityPath = base + '/candidate-videos/' + encodeURIComponent(video.artifact.artifactId) + '/continuity';
+    const observation = await call(continuityPath, 'POST', { requestId: key + '-continuity' }, [200, 201]);
+    assert.equal((await call(path, 'POST', { requestId: key, output })).artifact.artifactId, video.artifact.artifactId);
+    assert.equal((await call(continuityPath, 'POST', { requestId: key + '-continuity' })).artifact.artifactId, observation.artifact.artifactId);
+    return { candidate: video.artifact, observation: observation.artifact };
   }
   if (process.argv[2] === '--readback') {
     const binding = JSON.parse(readFileSync(env.MEDIA_J10_BINDING_FILE, 'utf8'));
-    assert.equal(binding.bindingRevision, 1);
+    assert.equal(binding.bindingRevision, 2);
     const result = await call(base + '/runs/' + encodeURIComponent(binding.runId));
     assert.equal(result.manifestArtifact.artifactId, binding.runId);
-    await verify(result);
-    assert.equal((await call(base + '/runs/' + encodeURIComponent(binding.runId) + '/regenerations', 'POST', {})).byteIdentical, true);
+    const scenes = await verify(result);
+    await verifyVideo(result, scenes, binding.candidate, binding.observation);
     console.log(JSON.stringify(binding));
     return;
   }
@@ -110,7 +165,9 @@ print(hashlib.sha256(argb).hexdigest())`;
   const result = await call(base + '/runs', 'POST', request, [200, 201]);
   assert.equal(result.manifest.references[0].artifactId, artifact.artifactId);
   assert.equal(result.manifest.references[0].artifactVersionId, metadata.artifactVersionId);
-  await verify(result);
+  const scenes = await verify(result);
+  const video = await createVideo(result);
+  await verifyVideo(result, scenes, video.candidate, video.observation);
   assert.equal((await call(base + '/runs/' + encodeURIComponent(result.runId) + '/regenerations', 'POST', {})).byteIdentical, true);
   const replay = await call(base + '/runs', 'POST', request);
   assert.equal(replay.runId, result.runId);
@@ -125,7 +182,7 @@ print(hashlib.sha256(argb).hexdigest())`;
   const unavailable = await call(base + '/runs', 'POST', { requestId: key + '-model', mode: 'MODEL',
     seed: 11, prompt: 'A product spotlight' }, 503);
   assert.equal(unavailable.error.code, 'MODEL_UNAVAILABLE');
-  console.log(JSON.stringify({ bindingRevision: 1, runId: result.runId, referenceSetId: set.referenceSetId,
-    sourceId: artifact.artifactId, sourceVersion: metadata.artifactVersionId }));
+  console.log(JSON.stringify({ bindingRevision: 2, runId: result.runId, referenceSetId: set.referenceSetId,
+    sourceId: artifact.artifactId, sourceVersion: metadata.artifactVersionId, ...video }));
 }
 run().catch(error => { console.error('J-10 installed check failed:', error.message); process.exitCode = 1; });

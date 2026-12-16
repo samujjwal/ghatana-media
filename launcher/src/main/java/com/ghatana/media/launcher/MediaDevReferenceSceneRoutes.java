@@ -38,6 +38,8 @@ final class MediaDevReferenceSceneRoutes {
     private static final Pattern SET = Pattern.compile("^" + Pattern.quote(SETS) + "/([^/]+)$");
     private static final Pattern RUN = Pattern.compile("^" + Pattern.quote(RUNS) + "/([^/]+)$");
     private static final Pattern REGENERATION = Pattern.compile("^" + Pattern.quote(RUNS) + "/([^/]+)/regenerations$");
+    private static final Pattern CANDIDATE = Pattern.compile("^" + Pattern.quote(RUNS) + "/([^/]+)/candidate-videos$");
+    private static final Pattern CONTINUITY = Pattern.compile("^" + Pattern.quote(BASE) + "/candidate-videos/([^/]+)/continuity$");
     private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build()).build();
     private static final String NOTE = "DEV_ONLY authored-template composition of rights-checked reference images; no "
@@ -190,6 +192,27 @@ final class MediaDevReferenceSceneRoutes {
             return;
         }
         Matcher regeneration = REGENERATION.matcher(path);
+        Matcher candidate = CANDIDATE.matcher(path), continuity = CONTINUITY.matcher(path);
+        if (candidate.matches() || continuity.matches()) {
+            if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
+            if (!requireReadCreate(exchange, out)) return;
+            Map<String, Object> body = body(exchange, maxBody);
+            requireKeys(body, candidate.matches() ? Set.of("requestId", "output") : Set.of("requestId"),
+                    Set.of(), "reference video request");
+            if (!(body.get("requestId") instanceof String requestId)) throw new IllegalArgumentException("requestId must be a string");
+            var context = registrationContext(exchange, tenantId, principalId, requestId);
+            MediaDevReferenceSceneRuntime.VideoOutput result;
+            if (candidate.matches()) {
+                if (!(body.get("output") instanceof Map<?, ?> raw)) throw MediaDevReferenceSceneSpec.invalid("$.output", "must be an object");
+                @SuppressWarnings("unchecked") Map<String, Object> output = (Map<String, Object>) raw;
+                result = scenes.candidateVideo(context, tenantId, principalId, pathSegment(candidate.group(1)), requestId, output);
+            } else {
+                result = scenes.videoContinuity(context, tenantId, principalId, pathSegment(continuity.group(1)), requestId);
+            }
+            out.json(exchange, result.replayed() ? 200 : 201, Map.of("artifact", artifactView(result.artifact()),
+                    "document", result.document(), "replayed", result.replayed()));
+            return;
+        }
         if (regeneration.matches()) {
             if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
             if (!requireRead(exchange, out)) return;
