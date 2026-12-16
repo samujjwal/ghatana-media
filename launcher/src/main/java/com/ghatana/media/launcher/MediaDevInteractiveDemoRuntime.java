@@ -155,11 +155,10 @@ final class MediaDevInteractiveDemoRuntime {
         }
         // 2. exact versions (404) and rights (403), in node order
         List<Resolved> resolved = new ArrayList<>();
-        List<Resolution> resolutions = new ArrayList<>();
         for (int i = 0; i < request.nodes().size(); i++) {
             NodeSpec node = request.nodes().get(i);
             MediaArtifact videoArtifact = exact(tenantId, principalId, node.video(), "nodes[" + i + "].video");
-            resolutions.add(admit(tenantId, videoArtifact, "nodes[" + i + "].video"));
+            admit(tenantId, videoArtifact, "nodes[" + i + "].video");
             if (!videoArtifact.contentType().toLowerCase(Locale.ROOT).startsWith("video/")
                     || !EXTENSIONS.containsKey(videoArtifact.contentType().toLowerCase(Locale.ROOT))) {
                 throw refused(422, "SOURCE_FORMAT_NOT_SUPPORTED", "a scene video must be video/webm, video/mp4 or video/ogg",
@@ -168,7 +167,7 @@ final class MediaDevInteractiveDemoRuntime {
             MediaArtifact captionArtifact = null;
             if (node.captions() != null) {
                 captionArtifact = exact(tenantId, principalId, node.captions(), "nodes[" + i + "].captions");
-                resolutions.add(admit(tenantId, captionArtifact, "nodes[" + i + "].captions"));
+                admit(tenantId, captionArtifact, "nodes[" + i + "].captions");
                 if (!captionArtifact.contentType().toLowerCase(Locale.ROOT).startsWith("text/vtt")) {
                     throw refused(422, "CAPTION_FORMAT_NOT_SUPPORTED", "captions must be a text/vtt artifact version",
                             Map.of("path", "nodes[" + i + "].captions"));
@@ -211,7 +210,7 @@ final class MediaDevInteractiveDemoRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint(SCHEMA, parts.toArray());
         return video.requestLedger().run(tenantId, principalId, LANE, request.requestId(), fingerprint,
                 outputs -> replay(context, tenantId, principalId, outputs),
-                () -> produce(context, tenantId, principalId, request, resolved, resolutions),
+                () -> produce(context, tenantId, principalId, request, resolved),
                 result -> List.of(new OutputRef("package", result.artifact().artifactId(), result.artifact().versionId())),
                 MediaDevVideoRuntime.VideoRequestReusedException::new);
     }
@@ -239,6 +238,39 @@ final class MediaDevInteractiveDemoRuntime {
                             "artifactId", denied.artifactId(),
                             "reasons", denied.resolution().reasons().stream().map(Enum::name).sorted().toList()));
         }
+    }
+
+    private List<Resolution> currentSources(String tenantId, String principalId, List<Resolved> resolved) {
+        List<Resolution> current = new ArrayList<>();
+        for (int i = 0; i < resolved.size(); i++) {
+            Resolved item = resolved.get(i);
+            current.add(currentSource(tenantId, principalId, item.video(), "nodes[" + i + "].video"));
+            if (item.captions() != null) {
+                current.add(currentSource(tenantId, principalId, item.captions(), "nodes[" + i + "].captions"));
+            }
+        }
+        return List.copyOf(current);
+    }
+
+    Resolution currentSource(String tenantId, String principalId, MediaArtifact source, String path) {
+        MediaArtifact current = exact(tenantId, principalId,
+                new MediaDevVideoRuntime.SourceRef(source.artifactId(), source.versionId()), path);
+        if (!MediaDevVideoRuntime.sourceRef(source).equals(MediaDevVideoRuntime.sourceRef(current))) {
+            throw refused(404, "SOURCE_VERSION_NOT_FOUND", "the exact source version changed", Map.of("path", path));
+        }
+        return admit(tenantId, current, path);
+    }
+
+    static boolean sameDecisions(List<Resolution> before, List<Resolution> after) {
+        if (before.size() != after.size()) return false;
+        for (int i = 0; i < before.size(); i++) {
+            Resolution a = before.get(i), b = after.get(i);
+            if (a.verdict() != b.verdict() || !a.resolverId().equals(b.resolverId())
+                    || !a.attestationIds().stream().sorted().toList().equals(b.attestationIds().stream().sorted().toList())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** A caption whose lineage names a different video version (or video) than the scene's is stale for this scene. */
@@ -280,7 +312,7 @@ final class MediaDevInteractiveDemoRuntime {
 
     private MediaDevVideoRuntime.VideoResult produce(MediaDevProjectRenderRuntime.RegistrationContext context,
                                                      String tenantId, String principalId, DemoRequest request,
-                                                     List<Resolved> resolved, List<Resolution> resolutions) {
+                                                     List<Resolved> resolved) {
         context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         Path dir = MediaDevVideoRuntime.privateTempDirectory();
         try {
@@ -399,6 +431,7 @@ final class MediaDevInteractiveDemoRuntime {
             byte[] zip = zip(files);
             byte[] bundle = bundle(files);
 
+            List<Resolution> resolutions = currentSources(tenantId, principalId, resolved);
             Map<String, Object> lineage = MediaDevVideoRuntime.baseLineage(SCHEMA, KIND, request.requestId(),
                     resolutions.getFirst(), bundle);
             lineage.put("sources", sources);
@@ -437,7 +470,12 @@ final class MediaDevInteractiveDemoRuntime {
                     "DEV_ONLY authored branching demonstration; the labels say whether scenes are runtime output or "
                             + "uploaded media. No quality, rights, approval or production claim."));
             return video.register(context, tenantId, principalId, "interactive-demo-" + MediaDevVideoRuntime.shortHash(request.requestId())
-                    + ".json", "application/json", KIND, request.requestId(), bundle, lineage, resolutions.getFirst());
+                    + ".json", "application/json", KIND, request.requestId(), bundle, lineage, resolutions.getFirst(), () -> {
+                if (!sameDecisions(resolutions, currentSources(tenantId, principalId, resolved))) {
+                    throw refused(409, "SOURCE_RIGHTS_CHANGED",
+                            "source rights changed before publication; retry with the same requestId", Map.of());
+                }
+            });
         } catch (IOException failure) {
             throw new MediaDevVideoRuntime.VideoRefusedException(503, "VIDEO_TOOLS_UNAVAILABLE",
                     "the video tools could not be run; nothing was registered");

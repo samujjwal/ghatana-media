@@ -22,6 +22,26 @@ import static org.mockito.Mockito.when;
 
 /** Packaging rules that need no process: determinism, digests, script-safe embedding and truth/caption classification. */
 class MediaDevInteractiveDemoPackageTest {
+    @Test
+    void publicationRechecksExactSourceAndRejectsRevokedOrChangedDecisions() {
+        var video = mock(MediaDevVideoRuntime.class);
+        var runtime = new MediaDevInteractiveDemoRuntime(mock(MediaRuntime.class), video);
+        var source = artifact("scene", "video/webm", "a".repeat(64), Map.of());
+        var admitted = new Resolution(Verdict.ADMITTED, Set.of(), List.of("a", "b"), "fixture");
+        var revoked = new MediaDevVideoRuntime.VideoRightsNotAdmittedException("RIGHTS_DENIED",
+                new Resolution(Verdict.DENIED, Set.of(), List.of(), "fixture"), source.artifactId());
+        when(video.source("tenant", "principal", source.artifactId(), source.versionId())).thenReturn(source);
+        when(video.admit("tenant", source)).thenReturn(admitted).thenThrow(revoked);
+        assertThat(runtime.currentSource("tenant", "principal", source, "nodes[0].video")).isEqualTo(admitted);
+        assertThatThrownBy(() -> runtime.currentSource("tenant", "principal", source, "nodes[0].video"))
+                .isInstanceOfSatisfying(MediaDevVideoRuntime.VideoRefusedException.class,
+                        failure -> assertThat(failure.code()).isEqualTo("RIGHTS_DENIED"));
+        assertThat(MediaDevInteractiveDemoRuntime.sameDecisions(List.of(admitted),
+                List.of(new Resolution(Verdict.ADMITTED, Set.of(), List.of("b", "a"), "fixture")))).isTrue();
+        assertThat(MediaDevInteractiveDemoRuntime.sameDecisions(List.of(admitted),
+                List.of(new Resolution(Verdict.ADMITTED, Set.of(), List.of("c"), "fixture")))).isFalse();
+        assertThat(MediaDevInteractiveDemoRuntime.sameDecisions(List.of(admitted), List.of())).isFalse();
+    }
     private static MediaArtifact artifact(String id, String contentType, String sha, Map<String, Object> metadata) {
         return new MediaArtifact("tenant", "principal", id, "f.bin", contentType, 4, sha, "local://x", "INTERNAL",
                 Instant.now(), Instant.now().plusSeconds(60), metadata);
