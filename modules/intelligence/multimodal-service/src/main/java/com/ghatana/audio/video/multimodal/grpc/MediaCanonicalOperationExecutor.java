@@ -89,6 +89,53 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
         this(port, DEFAULT_OPERATION_DEADLINE, DEFAULT_POLL_INTERVAL, PORT_CALL_WORKERS);
     }
 
+    /**
+     * Prepares a cross-modal request from existing, owner-selected child artifacts. This performs no
+     * writes or authorization grants. The caller must obtain child selections from its trusted
+     * composition, and submit the returned request through the authenticated runtime boundary.
+     */
+    public ProcessingJobRequest prepareExistingCrossModal(
+            CanonicalOperationBinding binding, AuthenticatedPrincipal authenticated,
+            List<MultimodalOperationSpec.ChildOperationSpec> children) {
+        Objects.requireNonNull(binding, "binding");
+        Objects.requireNonNull(authenticated, "authenticated");
+        if (!isCanonicalCrossModalOperation(binding, binding.getOperationRef())
+                || binding.getOperationVersion() != 1) {
+            throw new IllegalArgumentException("canonical cross-modal binding is required");
+        }
+        CanonicalAnalysisRequest analysis = validateCrossModalRequest(binding);
+        MediaArtifact source = port.artifact(authenticated.tenantId(), authenticated.principalId(),
+                binding.getSourceArtifactId()).orElseThrow(() -> new IllegalArgumentException("source unavailable"));
+        verifyArtifactOwner(source, authenticated, binding.getSourceArtifactId(), "source");
+        if (!source.versionId().equals(binding.getSourceVersionId()) || !source.expiresAt().isAfter(java.time.Instant.now())) {
+            throw new IllegalArgumentException("source version is stale");
+        }
+        var clock = sourceClockBinding(new CanonicalOperationPlan(binding.getCapabilityRef(), List.of(), null), source);
+        if (clock == null || clock.clockId().isBlank() || clock.durationTicks() <= 0) {
+            throw new IllegalArgumentException("source clock is unavailable");
+        }
+        children = List.copyOf(children);
+        for (var child : children) {
+            MediaArtifact artifact = port.artifact(authenticated.tenantId(), authenticated.principalId(), child.artifactId())
+                    .orElseThrow(() -> new IllegalArgumentException("child source unavailable"));
+            verifyArtifactOwner(artifact, authenticated, child.artifactId(), "child");
+            if (!artifact.version().value().equals(child.artifactVersion())
+                    || !artifact.sha256().equals(child.artifactSha256())
+                    || !artifact.expiresAt().isAfter(java.time.Instant.now())) {
+                throw new IllegalArgumentException("child source version is stale");
+            }
+        }
+        var spec = new MultimodalOperationSpec(MultimodalOperationSpec.SPEC_VERSION,
+                binding.getCapabilityRef(), binding.getOperationRef(), binding.getOperationVersion(),
+                source.artifactId(), source.version().value(), source.sha256(), children, clock,
+                operationPlan(binding, true, analysis));
+        return new ProcessingJobRequest(binding.getRequestId(), authenticated.tenantId(), authenticated.principalId(),
+                binding.getCorrelationId().isBlank() ? binding.getRequestId() : binding.getCorrelationId(),
+                source.artifactId(), source.version().value(), JobType.MULTIMODAL, "",
+                Map.of(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue()), governanceFor(binding),
+                binding.getOperationRef(), (long) binding.getOperationVersion());
+    }
+
     MediaCanonicalOperationExecutor(
             MediaProcessingRuntimePort port, Duration operationDeadline, Duration pollInterval) {
         this(port, operationDeadline, pollInterval, PORT_CALL_WORKERS);

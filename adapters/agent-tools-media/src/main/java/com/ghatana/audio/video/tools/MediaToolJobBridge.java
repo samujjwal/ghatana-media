@@ -55,7 +55,7 @@ public final class MediaToolJobBridge {
     public static final String PRINCIPAL_REQUIRED = "AUTHENTICATED_PRINCIPAL_REQUIRED";
     public static final String PRINCIPAL_TENANT_MISMATCH = "PRINCIPAL_TENANT_MISMATCH";
 
-    private static final java.util.concurrent.Executor AWAIT_EXECUTOR = java.util.concurrent.Executors
+    static final java.util.concurrent.Executor AWAIT_EXECUTOR = java.util.concurrent.Executors
             .newCachedThreadPool(task -> {
                 Thread thread = new Thread(task, "media-tool-job-await");
                 thread.setDaemon(true);
@@ -83,6 +83,7 @@ public final class MediaToolJobBridge {
     private final Map<JobType, MediaGovernanceContext> governance;
     private final java.util.Set<String> supportedTtsEncodings;
     private final MediaJobSubmissionContext submissionContext;
+    private final MediaToolMultimodalBridge multimodal;
 
     public MediaToolJobBridge(MediaJobSubmissionPort port, String deploymentProfile) {
         this(port, deploymentProfile, null, Duration.ZERO);
@@ -122,6 +123,14 @@ public final class MediaToolJobBridge {
             SpeechProfilePin speechProfilePin, Duration awaitTerminal,
             Map<JobType, MediaGovernanceContext> governance, java.util.Set<String> supportedTtsEncodings,
             MediaJobSubmissionContext submissionContext) {
+        this(port, deploymentProfile, speechProfilePin, awaitTerminal, governance, supportedTtsEncodings,
+                submissionContext, null);
+    }
+
+    private MediaToolJobBridge(MediaJobSubmissionPort port, String deploymentProfile,
+            SpeechProfilePin speechProfilePin, Duration awaitTerminal,
+            Map<JobType, MediaGovernanceContext> governance, java.util.Set<String> supportedTtsEncodings,
+            MediaJobSubmissionContext submissionContext, MediaToolMultimodalBridge multimodal) {
         this.supportedTtsEncodings = supportedTtsEncodings == null ? null : java.util.Set.copyOf(supportedTtsEncodings);
         this.governance = Map.copyOf(Objects.requireNonNull(governance, "governance"));
         this.port = Objects.requireNonNull(port, "port");
@@ -130,6 +139,7 @@ public final class MediaToolJobBridge {
         this.awaitTerminal = Objects.requireNonNull(awaitTerminal, "awaitTerminal");
         if (awaitTerminal.isNegative()) throw new IllegalArgumentException("awaitTerminal must not be negative");
         this.submissionContext = submissionContext;
+        this.multimodal = multimodal;
     }
 
     /**
@@ -140,13 +150,30 @@ public final class MediaToolJobBridge {
      */
     public MediaToolJobBridge withSupportedTtsEncodings(java.util.Set<String> encodings) {
         return new MediaToolJobBridge(port, deploymentProfile, speechProfilePin, awaitTerminal, governance,
-                Objects.requireNonNull(encodings, "encodings"));
+                Objects.requireNonNull(encodings, "encodings"), submissionContext, multimodal);
+    }
+
+    /** Enables cross-modal dispatch only with a separately composed, owner-backed plan authority. */
+    public MediaToolJobBridge withMultimodal(MediaToolMultimodalBridge bridge) {
+        return new MediaToolJobBridge(port, deploymentProfile, speechProfilePin, awaitTerminal, governance,
+                supportedTtsEncodings, submissionContext, Objects.requireNonNull(bridge, "bridge"));
     }
 
     /** Returns an invocation-scoped bridge carrying a host-verified user context for Shared delegation. */
     MediaToolJobBridge withSubmissionContext(MediaJobSubmissionContext context) {
         return new MediaToolJobBridge(port, deploymentProfile, speechProfilePin, awaitTerminal, governance,
-                supportedTtsEncodings, Objects.requireNonNull(context, "context"));
+                supportedTtsEncodings, Objects.requireNonNull(context, "context"), multimodal);
+    }
+
+    Promise<ToolExecutionResult> executeMultimodal(ToolExecutionEnvelope envelope,
+            com.ghatana.agent.framework.tools.ToolContract contract, AuthenticatedPrincipal actor, Instant start) {
+        if (multimodal == null || submissionContext == null || actor == null
+                || !MediaDeploymentProfiles.isSupported(deploymentProfile)
+                || (MediaDeploymentProfiles.productionLike(deploymentProfile) && !actor.idpVerified())
+                || !actor.tenantId().equals(envelope.tenantId())) {
+            return Promise.of(unavailable(envelope, "MULTIMODAL_NOT_ADMITTED", start));
+        }
+        return multimodal.execute(envelope, contract, actor, submissionContext, start);
     }
 
     /** True when no host limit is configured or the encoding is one the host's TTS profile can produce. */
@@ -219,6 +246,10 @@ public final class MediaToolJobBridge {
                         "MEDIA_REPLAY_NOT_AUTHORIZED", Instant.now()));
             }
             try {
+                if (MultimodalInferenceToolHandler.TOOL_ID.equals(envelope.toolId())) {
+                    if (multimodal != null && multimodal.current(envelope, actor)) return Optional.empty();
+                    throw new IllegalArgumentException("cross-modal replay authority unavailable");
+                }
                 var input = envelope.input();
                 JobType type;
                 String source;
@@ -368,7 +399,7 @@ public final class MediaToolJobBridge {
                 && request.expectedArtifactVersion().equals(job.expectedArtifactVersion());
     }
 
-    private static ToolExecutionResult observed(ToolExecutionEnvelope envelope, ProcessingJob job, Instant start) {
+    static ToolExecutionResult observed(ToolExecutionEnvelope envelope, ProcessingJob job, Instant start) {
         Instant end = Instant.now();
         Duration took = Duration.between(start, end);
         String id = envelope.invocationId();

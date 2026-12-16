@@ -1,0 +1,151 @@
+/*
+ * Copyright (c) 2026 Ghatana Inc.
+ * All rights reserved.
+ */
+package com.ghatana.audio.video.tools;
+
+import com.ghatana.agent.framework.tools.ToolContract;
+import com.ghatana.agent.framework.tools.ToolExecutionEnvelope;
+import com.ghatana.agent.framework.tools.ToolExecutionResult;
+import com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutor;
+import com.ghatana.audio.video.multimodal.grpc.proto.CanonicalOperationBinding;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaProcessingRuntimePort;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec.ChildOperationSpec;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import io.activej.promise.Promise;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * Optional host composition for the fourth Media tool. The host owns selection of real immutable
+ * child sources and profiles. Media still authorizes each job and its provider at submission.
+ */
+public final class MediaToolMultimodalBridge {
+    public interface ChildPlanAuthority {
+        Optional<List<ChildOperationSpec>> resolve(AuthenticatedPrincipal actor,
+                MediaArtifact source, CanonicalOperationBinding binding);
+
+        /** Revalidate the exact original plan and current rights for a recorded completed job. */
+        boolean current(AuthenticatedPrincipal actor, MediaArtifact source,
+                CanonicalOperationBinding binding, ProcessingJob job);
+    }
+
+    private final MediaProcessingRuntimePort runtime;
+    private final MediaJobSubmissionPort jobs;
+    private final ChildPlanAuthority authority;
+    private final MediaCanonicalOperationExecutor planner;
+    private final MultimodalArtifactResolver sources;
+    private final MultimodalToolResultMapper results;
+    private final Duration wait;
+
+    public MediaToolMultimodalBridge(MediaProcessingRuntimePort runtime, ChildPlanAuthority authority,
+            int maxResultBytes, Duration wait) {
+        this.runtime = Objects.requireNonNull(runtime, "runtime");
+        this.authority = Objects.requireNonNull(authority, "authority");
+        this.wait = Objects.requireNonNull(wait, "wait");
+        if (wait.isNegative() || wait.compareTo(Duration.ofMinutes(3)) > 0) {
+            throw new IllegalArgumentException("wait must be between zero and three minutes");
+        }
+        this.jobs = new RuntimeMediaJobSubmissionPort(runtime);
+        this.planner = new MediaCanonicalOperationExecutor(runtime);
+        this.sources = new MultimodalArtifactResolver(runtime);
+        this.results = new MultimodalToolResultMapper(runtime, maxResultBytes);
+    }
+
+    Promise<ToolExecutionResult> execute(ToolExecutionEnvelope envelope, ToolContract contract,
+            AuthenticatedPrincipal actor, MediaJobSubmissionContext context, Instant start) {
+        return Promise.ofBlocking(MediaToolJobBridge.AWAIT_EXECUTOR, () -> {
+            var input = AgentToolInput.checked(envelope, contract, MultimodalInferenceToolHandler.TOOL_ID,
+                    Set.of("input1", "input2"));
+            var mapped = MultimodalCanonicalRequestAdapter.map(envelope, input);
+            var source = sources.resolve(actor, mapped);
+            if (source.isEmpty()) return unavailable(envelope, start);
+            var selected = authority.resolve(actor, source.orElseThrow(), mapped.binding());
+            if (selected.isEmpty()) return unavailable(envelope, start);
+            final com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest request;
+            try {
+                request = planner.prepareExistingCrossModal(mapped.binding(), actor, selected.orElseThrow());
+            } catch (IllegalArgumentException invalidPlan) {
+                return unavailable(envelope, start);
+            }
+            final ProcessingJob submitted;
+            try {
+                submitted = jobs.submit(request, actor, context);
+            } catch (com.ghatana.media.runtime.MediaCapabilityNotAdmittedException refused) {
+                return unavailable(envelope, start);
+            }
+            if (!matches(request, submitted)) throw new IllegalStateException("MEDIA_JOB_IDENTITY_MISMATCH");
+            ProcessingJob current = submitted;
+            long deadline = System.nanoTime() + wait.toNanos();
+            while ((current.status() == JobStatus.ACCEPTED || current.status() == JobStatus.RUNNING)
+                    && System.nanoTime() < deadline) {
+                Thread.sleep(200);
+                var found = jobs.findByRequestId(actor, request.requestId());
+                if (found.isEmpty() || !matches(request, found.orElseThrow())
+                        || !submitted.jobId().equals(found.orElseThrow().jobId())
+                        || !submitted.requestFingerprint().equals(found.orElseThrow().requestFingerprint())) break;
+                current = found.orElseThrow();
+            }
+            if (current.status() != JobStatus.COMPLETED) return MediaToolJobBridge.observed(envelope, current, start);
+            var sourceRef = MediaArtifactVersionReference.from(source.orElseThrow());
+            var dims = Set.copyOf(mapped.binding().getAnalysisRequest().getDimensionsList());
+            var result = results.completed(envelope, actor, current.jobId(), current.requestFingerprint(), sourceRef, dims);
+            if (result.isEmpty() || !authority.current(actor, source.orElseThrow(), mapped.binding(), current)) {
+                return ToolExecutionResult.outcomeUnknown(envelope.invocationId(), current.jobId(), null,
+                        envelope.invocationId(), "MULTIMODAL_RESULT_UNAVAILABLE", Instant.now(),
+                        Duration.between(start, Instant.now()));
+            }
+            Instant end = Instant.now();
+            return ToolExecutionResult.succeeded(envelope.invocationId(), result.orElseThrow(),
+                    Map.of("mediaJobId", current.jobId()), envelope.invocationId(), end, Duration.between(start, end));
+        });
+    }
+
+    /** Read-only replay requires current source, exact job and host-owned plan authority. */
+    boolean current(ToolExecutionEnvelope envelope, AuthenticatedPrincipal actor) {
+        try {
+            var mapped = MultimodalCanonicalRequestAdapter.map(envelope, envelope.input());
+            var source = sources.resolve(actor, mapped).orElseThrow();
+            var job = jobs.findByRequestId(actor, mapped.binding().getRequestId()).orElseThrow();
+            var dimensions = Set.copyOf(mapped.binding().getAnalysisRequest().getDimensionsList());
+            return job.jobType() == JobType.MULTIMODAL && job.status() == JobStatus.COMPLETED
+                    && source.artifactId().equals(job.artifactId()) && source.version().value().equals(job.expectedArtifactVersion())
+                    && authority.current(actor, source, mapped.binding(), job)
+                    && results.completed(envelope, actor, job.jobId(), job.requestFingerprint(),
+                            MediaArtifactVersionReference.from(source), dimensions).isPresent();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private static boolean matches(com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest request,
+            ProcessingJob job) {
+        return job != null && request.requestId().equals(job.requestId())
+                && request.tenantId().equals(job.tenantId()) && request.principalId().equals(job.principalId())
+                && request.artifactId().equals(job.artifactId())
+                && request.expectedArtifactVersion().equals(job.expectedArtifactVersion())
+                && request.jobType() == job.jobType()
+                && Objects.equals(request.canonicalTargetOperationRef(), job.canonicalTargetOperationRef())
+                && Objects.equals(request.canonicalTargetOperationVersion(), job.canonicalTargetOperationVersion());
+    }
+
+    private static ToolExecutionResult unavailable(ToolExecutionEnvelope envelope, Instant start) {
+        Instant end = Instant.now();
+        return ToolExecutionResult.failed(envelope.invocationId(),
+                new com.ghatana.agent.framework.tools.ToolExecutionFailure(
+                        com.ghatana.agent.framework.tools.ToolExecutionFailure.Kind.UNAVAILABLE,
+                        com.ghatana.agent.framework.tools.ToolExecutionFailure.Stage.ADMISSION,
+                        "MULTIMODAL_NOT_ADMITTED", false, end),
+                envelope.invocationId(), end, Duration.between(start, end));
+    }
+}

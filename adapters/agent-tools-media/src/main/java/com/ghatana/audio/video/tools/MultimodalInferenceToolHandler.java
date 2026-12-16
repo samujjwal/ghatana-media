@@ -42,6 +42,8 @@ public final class MultimodalInferenceToolHandler implements ToolHandler {
     private static final Logger log = LoggerFactory.getLogger(MultimodalInferenceToolHandler.class);
     public static final String TOOL_ID = "av.multimodal-inference";
     static final String NOT_ADMITTED_CODE = "MULTIMODAL_NOT_ADMITTED";
+    private final MediaToolJobBridge bridge;
+    private final AuthenticatedPrincipal principal;
     private static final Set<String> INPUT_FIELDS = Set.of("input1", "input2");
     private static final Pattern ARTIFACT_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]*");
     private static final Pattern VERSION_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:+-]*");
@@ -56,15 +58,17 @@ public final class MultimodalInferenceToolHandler implements ToolHandler {
     }
 
     /** Compatibility constructor; a generic delegate cannot supply the canonical operation binding. */
-    public MultimodalInferenceToolHandler(ToolHandler ignoredDelegate) { }
+    public MultimodalInferenceToolHandler(ToolHandler ignoredDelegate) { this.bridge = null; this.principal = null; }
 
-    /** Compatibility constructor; a bridge cannot supply owner resolution or canonical runtime submit/result readback. */
-    public MultimodalInferenceToolHandler(MediaToolJobBridge ignoredBridge,
-            AuthenticatedPrincipal ignoredPrincipal) { }
+    /** The bridge remains unavailable unless its host supplies a cross-modal authority and submission context. */
+    public MultimodalInferenceToolHandler(MediaToolJobBridge bridge, AuthenticatedPrincipal principal) {
+        this.bridge = Objects.requireNonNull(bridge, "bridge");
+        this.principal = principal;
+    }
 
     /** Compatibility constructor; the vision-track launcher operation is not the canonical cross-modal operation. */
     public MultimodalInferenceToolHandler(MediaLauncherDelegate ignoredLauncher,
-            AuthenticatedPrincipal ignoredPrincipal) { }
+            AuthenticatedPrincipal ignoredPrincipal) { this.bridge = null; this.principal = null; }
 
     @Override
     public Promise<ToolExecutionResult> handle(ToolExecutionEnvelope envelope, ToolContract contract) {
@@ -91,8 +95,8 @@ public final class MultimodalInferenceToolHandler implements ToolHandler {
                     end,
                     Duration.between(start, end)));
         }
-        // Owner-backed resolution and the admitted canonical runtime submit/result path are absent. Neither a generic
-        // job bridge, compatibility ToolHandler, nor the vision-track delegate can stand in for those authorities.
+        if (bridge != null) return bridge.executeMultimodal(envelope, contract, principal, start);
+        // A generic handler or launcher delegate cannot supply cross-modal authority.
         return notAdmitted(envelope, start);
     }
 
