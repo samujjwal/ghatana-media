@@ -2034,6 +2034,15 @@ class LocalStackTest(unittest.TestCase):
             stack._validate_junit_freshness(None, (1, 2, 3, 4), 5, reused=False)
         stack._validate_junit_freshness(signature, signature, 5, reused=True)
 
+    def test_failed_selector_does_not_echo_private_subprocess_output(self):
+        with (mock.patch.object(stack, "_gradle_environment", return_value={}),
+              mock.patch.object(stack, "_gradle_lock", return_value=contextlib.nullcontext()),
+              mock.patch.object(stack, "_execute_gradle", return_value=subprocess.CompletedProcess(
+                  [], 1, stdout=b"private transcript", stderr=b"Bearer credential"))):
+            with self.assertRaises(stack.StackError) as failure:
+                stack.run_test("j18-canonical")
+            self.assertEqual(str(failure.exception), "focused Gradle selector j18-canonical failed with exit 1")
+
     def test_test_runner_keeps_host_lock_through_junit_capture_and_validation(self):
         selector = "j18-canonical"
         active = {"locked": False}

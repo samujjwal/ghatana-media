@@ -4171,12 +4171,8 @@ def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None 
             gradle, MEDIA_ROOT, env, capture=True,
             timeout=TEST_SELECTOR_TIMEOUT_SECONDS.get(selector, 7200))
         if result.returncode != 0:
-            diagnostic = (result.stdout + result.stderr).decode(errors="replace").strip()
-            if len(diagnostic) > 12_000:
-                diagnostic = diagnostic[-12_000:]
-            suffix = f"\n{diagnostic}" if diagnostic else ""
-            raise StackError(
-                f"focused Gradle selector {selector} failed with exit {result.returncode}{suffix}")
+            # Test processes can include bearer credentials, owner paths and media in either stream.
+            raise StackError(f"focused Gradle selector {selector} failed with exit {result.returncode}")
         task_output = (result.stdout + result.stderr).decode(errors="replace")
         reused = re.search(
             rf":services:media:{_selector_module(selector)}:{_selector_gradle_task(selector)} "

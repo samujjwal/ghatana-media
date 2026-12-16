@@ -117,10 +117,9 @@ class MediaDevLocalSpeechRightsIT {
 
             JsonNode stt = post(port, tenant, token, "/dev/v1/speech/transcriptions", transcribe, 201);
             String text = stt.path("text").asString();
-            System.out.println("LOCAL_SPEECH_REAL_STORE_ROUND_TRIP input=\"" + SENTENCE + "\" transcript=\"" + text + "\"");
             String normalized = text.toLowerCase(Locale.ROOT).replaceAll("[^a-z ]", " ");
             for (String word : List.of("quick", "brown", "fox", "jumps", "lazy", "dog")) {
-                assertThat(normalized).as(text).contains(word);
+                assertThat(normalized.contains(word)).as("Whisper reference word %s", word).isTrue();
             }
             assertThat(stt.path("captions").path("artifact").path("contentType").asString()).isEqualTo("text/vtt");
             assertThat(stt.path("transcript").path("lineage").path("rightsDecision").asString())

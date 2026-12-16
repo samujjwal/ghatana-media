@@ -85,8 +85,7 @@ class MediaDevErasureJourneyIT {
                     "artifactVersionId", rootVersion, "language", "en");
             JsonNode stt = host.ownerPost("/dev/v1/speech/transcriptions", transcribe, 201);
             String transcriptText = stt.path("text").asString();
-            System.out.println("J26_REAL_WHISPER_TRANSCRIPT text=\"" + transcriptText + "\"");
-            assertThat(normalize(transcriptText)).contains("ask not what your country");
+            assertThat(normalize(transcriptText).contains("ask not what your country")).as("Whisper reference phrase").isTrue();
             String transcriptId = stt.path("transcript").path("artifact").path("artifactId").asString();
             String machineId = stt.path("captions").path("artifact").path("artifactId").asString();
             String machineVersion = stt.path("captions").path("artifact").path("artifactVersionId").asString();
