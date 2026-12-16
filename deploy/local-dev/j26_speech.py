@@ -15,7 +15,9 @@ SCOPE = "media.operation.synthesis.v1"
 MODEL_ROOT = pathlib.Path.home() / ".local/share/ghatana-media"
 CONTAINER_ROOT = "/opt/j26-kokoro"
 LIBRARIES = ("libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "libutil.so.1",
-             "librt.so.1", "libstdc++.so.6", "libgcc_s.so.1", "libgomp.so.1", "libz.so.1")
+             "librt.so.1", "libstdc++.so.6", "libgcc_s.so.1", "libgomp.so.1", "libz.so.1",
+             "libsndfile.so.1", "libFLAC.so.14", "libvorbis.so.0", "libvorbisenc.so.2", "libopus.so.0",
+             "libogg.so.0", "libmpg123.so.0", "libmp3lame.so.0", "libmvec.so.1")
 
 
 def require(condition, message):
@@ -57,6 +59,8 @@ def runtime_mounts(root=MODEL_ROOT):
         pairs.append((base, str(home.parent)))
     pairs.extend((pathlib.Path("/usr/lib/x86_64-linux-gnu") / lib, "/lib/x86_64-linux-gnu/" + lib)
                  for lib in LIBRARIES)
+    # SoundFile falls back to this unversioned name on Alpine, which has no glibc ldconfig.
+    pairs.append((pathlib.Path("/usr/lib/x86_64-linux-gnu/libsndfile.so.1"), "/lib/x86_64-linux-gnu/libsndfile.so"))
     require(all(source.exists() for source, _ in pairs), "required Kokoro ABI library is unavailable")
     mounts = [arg for source, destination in pairs for arg in ("-v", f"{source.resolve()}:{destination}:ro")]
     env = {"MEDIA_LOCAL_MODEL_ROOT": CONTAINER_ROOT, "MEDIA_KOKORO_PYTHON": CONTAINER_ROOT + "/venv/bin/python",

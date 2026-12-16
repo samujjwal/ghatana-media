@@ -86,6 +86,7 @@ def check_restore_candidate(current, candidate):
 
 def run(state, username, provider_sha256=None, speech_spool=False):
     env = dict(os.environ, MEDIA_J26_OWNER_USERNAME=username)
+    env.setdefault("MEDIA_DEV_CHROMIUM_EXECUTABLE", "/usr/bin/google-chrome")
     stack._installed_owner_environment(state, env, "J26")
     settings = stack._env_values(state)
     project = stack._load_json(state / "target.json")["composeProject"]
