@@ -340,5 +340,19 @@ describe('read-only batch inspection', () => {
     ] }, { ...runOptions, readJob });
     expect(noIdentity.document.items).toMatchObject([{ status: 'OUTCOME_UNKNOWN' }, { status: 'NOT_RUN' }]);
     expect(reads).toEqual(['job-request-1']);
+    const recovered = await inspectBatch(items, { ...saved, items: [
+      { ...saved.items[0], jobId: undefined }, saved.items[1],
+    ] }, { ...runOptions, readJob, findJobId: async requestId => {
+      expect(requestId).toBe('request-1');
+      return 'job-request-1';
+    } });
+    expect(recovered.document.items).toMatchObject([
+      { status: 'SUCCESS', finality: 'COMPLETED', jobId: 'job-request-1' }, { status: 'NOT_RUN' },
+    ]);
+    const wrong = await inspectBatch(items, { ...saved, items: [
+      { ...saved.items[0], jobId: undefined }, saved.items[1],
+    ] }, { ...runOptions, readJob: async () => outcome({ ...jobResult(items[1]!),
+      commandId: 'media.cli.local-development.job.get' }), findJobId: async () => 'job-request-2' });
+    expect(wrong.document.items).toMatchObject([{ status: 'OUTCOME_UNKNOWN' }, { status: 'NOT_RUN' }]);
   });
 });

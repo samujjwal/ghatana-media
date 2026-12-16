@@ -224,7 +224,16 @@ SIGINT stops local observation only and never cancels the submitted job.
 Exit codes are 0 when every item is `SUCCESS`, 7 for terminal job failure, 8
 for terminal cancellation, 10 for unknown outcome, and 130 when observation is
 interrupted; other definitive command failures preserve the existing command
-exit code. This local DEV_ONLY composition does not verify output contents,
+exit code. Save the JSON stdout to a local report file, including on exit 130.
+Use `batch inspect` with the unchanged plan, confirmation and `--report PATH`
+to read the recorded jobs without submitting or cancelling anything. If the
+submission acknowledgement was lost before the job ID arrived, inspection
+searches one bounded owner-scoped job-list snapshot for the original request
+ID, then verifies the exact job through its read endpoint. An absent, ambiguous
+or unavailable match remains UNKNOWN. Items marked NOT_RUN remain unsubmitted.
+An abrupt process kill before stdout is emitted can leave no report.
+
+This local DEV_ONLY composition does not verify output contents,
 provider finality, rights approval, delivery, production admission, or complete
 J-24 acceptance. The full J-24 verified-output journey remains OPEN.
 

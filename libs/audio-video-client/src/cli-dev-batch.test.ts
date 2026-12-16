@@ -504,6 +504,65 @@ globalThis.fetch = async (input, init = {}) => {
     ]);
   });
 
+  it('recovers a SIGINT before submit acknowledgement through a read-only scoped lookup', async () => {
+    const plan = await writePlan('interrupt-before-ack.json', [
+      batchItem('request-lost-ack', 5_000), { ...batchItem('request-never-run', 5_000), id: 'item-b' },
+    ]);
+    const fixture = join(directory, 'lost-ack-fetch.mjs');
+    const state = join(directory, 'lost-ack-state.json');
+    const log = join(directory, 'lost-ack-log.jsonl');
+    await writeFile(fixture, `
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const createdAt = '2026-11-29T12:00:00.000Z';
+globalThis.fetch = async (input, init = {}) => {
+  const url = new URL(String(input));
+  const method = init.method ?? 'GET';
+  appendFileSync(process.env.LOST_LOG, JSON.stringify({ method, path: url.pathname }) + '\\n');
+  if (method === 'POST' && url.pathname === '/api/v1/jobs') {
+    const request = JSON.parse(String(init.body));
+    writeFileSync(process.env.LOST_STATE, JSON.stringify({ jobId: 'job-lost-ack', requestId: request.requestId,
+      tenantId: request.tenantId, principalId: request.principalId, artifactId: request.artifactId,
+      jobType: request.jobType, providerId: null, status: 'COMPLETED', createdAt, startedAt: createdAt,
+      completedAt: createdAt, result: {}, failureCode: null, version: 3, expectedArtifactVersion: '',
+      requestFingerprint: 'sha256:' + 'd'.repeat(64) }));
+    process.kill(process.pid, 'SIGINT');
+    return new Promise((_, reject) => {
+      const abort = () => reject(init.signal.reason);
+      if (init.signal.aborted) abort();
+      else init.signal.addEventListener('abort', abort, { once: true });
+    });
+  }
+  const job = JSON.parse(readFileSync(process.env.LOST_STATE, 'utf8'));
+  if (method === 'GET' && url.pathname === '/api/v1/jobs') {
+    return json({ jobs: [job], observedAt: createdAt, readVersion: 'snapshot-1' });
+  }
+  if (method === 'GET' && url.pathname === '/api/v1/jobs/job-lost-ack') return json(job);
+  return json({ error: { code: 'UNEXPECTED_ROUTE', message: 'unexpected', retryable: false } }, 500);
+};
+`);
+    const env = { LOST_STATE: state, LOST_LOG: log };
+    const interrupted = await invokePlan(plan.planPath, plan.fingerprint, fixture, env);
+    expect(interrupted.status).toBe(130);
+    expect(JSON.parse(interrupted.stdout)).toMatchObject({ items: [
+      { requestId: 'request-lost-ack', status: 'OUTCOME_UNKNOWN', finality: 'UNKNOWN' },
+      { requestId: 'request-never-run', status: 'NOT_RUN' },
+    ] });
+    const reportPath = join(directory, 'lost-ack-report.json');
+    await writeFile(reportPath, interrupted.stdout);
+    const inspected = await invokeChild(['--import', fixture, devBin, 'batch', 'inspect',
+      '--endpoint', endpoint, '--tenant', 'tenant-a', '--principal', 'principal-a',
+      '--file', plan.planPath, '--confirm-sha256', plan.fingerprint, '--report', reportPath], env);
+    expect(inspected.status).toBe(10);
+    expect(JSON.parse(inspected.stdout)).toMatchObject({ summary: { success: false, readOnly: true }, items: [
+      { requestId: 'request-lost-ack', jobId: 'job-lost-ack', status: 'SUCCESS', finality: 'COMPLETED' },
+      { requestId: 'request-never-run', status: 'NOT_RUN' },
+    ] });
+    const requests = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(requests).toEqual([{ method: 'POST', path: '/api/v1/jobs' }, { method: 'GET', path: '/api/v1/jobs' },
+      { method: 'GET', path: '/api/v1/jobs/job-lost-ack' }]);
+  });
+
   it('reconciles the same request after CLI restart without creating a second job', async () => {
     const plan = await writePlan('restart-reconcile.json', [batchItem('request-restart', 500)]);
     const fixture = join(directory, 'restart-fetch.mjs');

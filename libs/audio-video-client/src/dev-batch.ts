@@ -441,6 +441,8 @@ export async function inspectBatch(
   items: readonly BatchItem[], saved: unknown, options: {
     readonly planFingerprint: string; readonly tenantId: string; readonly principalId: string;
     readonly readJob: (jobId: string, requestId: string) => Promise<BatchItemOutcome>;
+    /** A bounded, owner-scoped lookup for an acknowledgement lost before the job ID arrived. */
+    readonly findJobId?: (requestId: string) => Promise<string | undefined>;
     readonly signal?: AbortSignal;
   },
 ): Promise<BatchRunReport> {
@@ -468,7 +470,11 @@ export async function inspectBatch(
     const row = prior[index] as Record<string, unknown>;
     const base = { id: item.id, command: item.command, requestId: item.options['request-id'] };
     if (row.status === 'NOT_RUN') { observations.push({ ...base, status: 'NOT_RUN', finality: null }); continue; }
-    const jobId = safeJobId(row.jobId);
+    let jobId = safeJobId(row.jobId);
+    if (!jobId && row.status === 'OUTCOME_UNKNOWN' && options.findJobId && !options.signal?.aborted) {
+      try { jobId = safeJobId(await options.findJobId(base.requestId)); }
+      catch { /* An unavailable or incomplete list cannot settle the submission. */ }
+    }
     let job: Record<string, unknown> | undefined;
     if (jobId && !options.signal?.aborted) {
       try {

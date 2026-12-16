@@ -1015,10 +1015,25 @@ async function runBatchCommand(argv: readonly string[], token: string | undefine
       catch { writeError('BATCH_REPORT_INVALID', 'Saved batch report could not be safely read.', {}, 2, command, commandIds); return; }
     }
     const context = { planFingerprint, tenantId: invocation.tenant, principalId: invocation.principal, signal: controller.signal };
+    let jobList: ReturnType<ReturnType<typeof createMediaCanonicalClient>['listJobs']> | undefined;
+    const findJobId = async (requestId: string): Promise<string | undefined> => {
+      if (!hasLocalIdentityClaims(bearerToken, invocation.tenant, invocation.principal, 'job get')) return undefined;
+      const client = createMediaCanonicalClient({
+        baseUrl: endpoint, tenantId: invocation.tenant,
+        requestTimeoutMs: parseRequestTimeout(process.env.GHATANA_MEDIA_REQUEST_TIMEOUT_MS),
+        defaultHeaders: { 'X-Principal-Id': invocation.principal },
+        getAccessToken: () => bearerToken,
+        fetchImpl: (input, init) => fetch(input, { ...init, redirect: 'error' }),
+      });
+      // The list is a bounded owner-scoped snapshot. Absence is not proof of no submission.
+      jobList ??= client.listJobs({ limit: 1000, signal: controller.signal });
+      const matches = (await jobList).jobs.filter(job => job.requestId === requestId);
+      return matches.length === 1 ? matches[0]!.jobId : undefined;
+    };
     let report;
     try {
       report = inspect
-        ? await inspectBatch(items, saved, { ...context, readJob: (jobId, requestId) =>
+        ? await inspectBatch(items, saved, { ...context, findJobId, readJob: (jobId, requestId) =>
           runBatchCliCommand(['job', 'get', '--job', jobId, '--request-id', requestId], common, bearerToken, controller.signal) })
         : await runBatch(items, { ...context, dispatch: item => dispatchBatchItem(item, common, bearerToken, controller.signal) });
     } catch (error) {
