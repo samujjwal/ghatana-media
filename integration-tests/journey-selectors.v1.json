@@ -1038,6 +1038,7 @@
       "needsChromium": true,
       "needsNode": true,
       "needsFfmpeg": true,
+      "requiresVerifiedLicenseCatalog": true,
       "faultKinds": [
         "denial",
         "unknownAmbiguity",

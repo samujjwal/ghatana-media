@@ -11,21 +11,17 @@ import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import tools.jackson.databind.JsonNode;
 
 import java.io.BufferedReader;
-import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.sql.DriverManager;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -48,7 +44,7 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
  * Real Chromium drives the Explorer "Translate and dub" panel against a real launcher process (PostgreSQL + S3), a real
  * Kokoro-82M worker, real Whisper large-v3-turbo, real Qwen2.5-VL-7B-Instruct text-only translation (loopback vision
  * sidecar) and real FFmpeg. The test principal prepares the real input through the API (Kokoro English narration,
- * attested, Whisper English transcript); the browser then translates (keyboard only), edits and saves a revision, dubs,
+ * pinned stock narration admitted through the authorized registrar and transcribed by Whisper); the browser then translates (keyboard only), edits and saves a revision, dubs,
  * verifies the timing table against the host JSON, plays the dub after SHA-256 verification and exercises the typed
  * overflow refusal. The Java side then reads the registered bytes back independently. TEST identities only.
  */
@@ -61,11 +57,6 @@ class MediaDevExplorerDubbingLiveIT {
     @Container
     private static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
-
-    private static final List<String> NARRATION = List.of(
-            "Welcome to our quarterly report presentation.",
-            "Revenue grew by twelve percent this year, driven by strong demand in Europe.",
-            "Thank you for watching, and see you next time.");
 
     @Test
     void explorerTranslatesEditsDubsPlaysAndRefusesAnOverflowAgainstTheRealModels() throws Exception {
@@ -81,8 +72,7 @@ class MediaDevExplorerDubbingLiveIT {
         assertThat(ffprobe()).as("MEDIA_DEV_RENDER_FFPROBE").isNotBlank();
 
         String run = UUID.randomUUID().toString().replace("-", "");
-        String tenant = "tenant-dev-explorer-dub-" + run;
-        String principal = "test-principal-dub-" + run;
+        String tenant = MediaDevJ16SourceFixture.TENANT;
         String bucket = "media-dev-explorer-dub-" + run.substring(0, 12);
         String schema = "media_dev_explorer_dub_" + run;
         int port;
@@ -98,6 +88,7 @@ class MediaDevExplorerDubbingLiveIT {
         Process sidecar = null;
         Process launcher = null;
         Process browser = null;
+        MediaDevJ16SourceFixture fixture = null;
         boolean passed = false;
         try {
             try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
@@ -125,53 +116,28 @@ class MediaDevExplorerDubbingLiveIT {
             environment.put("MEDIA_LOCAL_VISION_TIMEOUT_SECONDS", "480");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
-            environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+            fixture = new MediaDevJ16SourceFixture(POSTGRES, services);
+            String principal = fixture.principal;
+            fixture.configure(environment);
             launcher = startLauncher(classpath, environment, log);
             awaitLauncher(launcher, port);
 
-            // ---- real input through the API: Kokoro English narration -> attested -> Whisper English transcript ----
-            String token = issueDevToken(tenant, principal);
-            ByteArrayOutputStream pcm = new ByteArrayOutputStream();
-            pcm.write(new byte[600 * 24 * 2]);
-            for (int i = 0; i < NARRATION.size(); i++) {
-                JsonNode synthesized = post(port, tenant, token, "/dev/v1/speech/syntheses", Map.of("requestId", "narration-" + i + "-" + run,
-                        "text", NARRATION.get(i), "voice", "af_heart", "locale", "en"), 201);
-                byte[] wav = s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal,
-                        synthesized.path("artifact").path("artifactId").asString()));
-                pcm.write(dataChunk(wav));
-                pcm.write(new byte[1800 * 24 * 2]);
-            }
-            byte[] data24 = pcm.toByteArray();
-            ByteBuffer wav24 = ByteBuffer.allocate(44 + data24.length).order(ByteOrder.LITTLE_ENDIAN);
-            wav24.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(36 + data24.length)
-                    .put("WAVEfmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16).putShort((short) 1).putShort((short) 1)
-                    .putInt(24_000).putInt(48_000).putShort((short) 2).putShort((short) 16)
-                    .put("data".getBytes(StandardCharsets.US_ASCII)).putInt(data24.length).put(data24);
-            Files.write(work.resolve("narration24.wav"), wav24.array());
-            writeSceneFrame(work.resolve("frame.png"));
-            ffmpegRun(List.of("-loop", "1", "-framerate", "5", "-i", work.resolve("frame.png").toString(), "-i",
-                    work.resolve("narration24.wav").toString(), "-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p",
-                    "-c:a", "aac", "-b:a", "96k", "-shortest", "-movflags", "+faststart", work.resolve("source.mp4").toString()));
-            ffmpegRun(List.of("-i", work.resolve("source.mp4").toString(), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
-                    work.resolve("narration16.wav").toString()));
-            byte[] narration = Files.readAllBytes(work.resolve("narration16.wav"));
-            byte[] mp4 = Files.readAllBytes(work.resolve("source.mp4"));
-            String narrationId = upload(port, tenant, principal, token, run + "-narration", "narration-en.wav", "audio/wav", narration);
+            // The pinned generated source is admitted by the separate authorized registrar.
+            String token = fixture.ownerToken();
+            MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, token, fixture.workspace);
+            MediaDevJ16SourceFixture.Source source = MediaDevJ16SourceFixture.source();
+            String narrationId = upload(port, tenant, principal, token, run + "-narration", "narration-en.wav", "audio/wav", source.wav());
             String narrationVersion = storedArtifact(POSTGRES, tenant, principal, narrationId).versionId();
-            String videoId = upload(port, tenant, principal, token, run + "-video", "source-en.mp4", "video/mp4", mp4);
+            String videoId = upload(port, tenant, principal, token, run + "-video", "source-en.mp4", "video/mp4", source.mp4());
             String videoVersion = storedArtifact(POSTGRES, tenant, principal, videoId).versionId();
-            for (String[] target : new String[][] {{narrationId, narrationVersion}, {videoId, videoVersion}}) {
-                post(port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", target[0], "artifactVersionId", target[1],
-                        "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
-                        "basis", "TEST: narration generated by Kokoro-82M inside an automated test; a statement by a synthetic test "
-                                + "principal, not a legal determination"), 201);
-            }
+            fixture.register(port, narrationId, narrationVersion, MediaDevJ16SourceFixture.AUDIO_CATALOG);
+            fixture.register(port, videoId, videoVersion, MediaDevJ16SourceFixture.VIDEO_CATALOG);
             JsonNode stt = post(port, tenant, token, "/dev/v1/speech/transcriptions", Map.of("requestId", "stt-" + run,
                     "artifactId", narrationId, "artifactVersionId", narrationVersion, "language", "en"), 201);
             String transcriptId = stt.path("transcript").path("artifact").path("artifactId").asString();
             String transcriptVersion = stt.path("transcript").path("artifact").path("artifactVersionId").asString();
             System.out.println("J16_UI_WHISPER_EN text=\"" + stt.path("text").asString() + "\" cues=" + stt.path("cueCount").asInt());
-            assertThat(stt.path("cueCount").asInt()).isGreaterThanOrEqualTo(2);
+            assertThat(stt.path("cueCount").asInt()).isGreaterThanOrEqualTo(1);
             int dubRowsBefore = rows(tenant, principal, "dubSchema");
             int translationRowsBefore = rows(tenant, principal, "translationSchema");
 
@@ -184,7 +150,9 @@ class MediaDevExplorerDubbingLiveIT {
             builder.directory(repoRoot.toFile());
             builder.redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()));
             Map<String, String> env = builder.environment();
-            env.put("MEDIA_DEV_DUB_BROWSER_TOKEN", issueDevToken(tenant, principal));
+            env.put("MEDIA_DEV_DUB_BROWSER_TOKEN", fixture.ownerToken());
+            env.put("MEDIA_DEV_DUB_VIDEO_ID", videoId);
+            env.put("MEDIA_DEV_DUB_VIDEO_VERSION", videoVersion);
             env.put("MEDIA_DEV_DUB_TRANSCRIPT_ID", transcriptId);
             env.put("MEDIA_DEV_DUB_TRANSCRIPT_VERSION", transcriptVersion);
             env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));
@@ -225,6 +193,13 @@ class MediaDevExplorerDubbingLiveIT {
             assertThat(dub.path("outputs").path("audio").path("lineage").path("voiceCloning").asString()).isEqualTo("NOT_SUPPORTED");
             assertThat(dub.path("outputs").path("audio").path("lineage").path("translatedTranscript").path("artifactVersionId").asString())
                     .isEqualTo(event.path("revisedVersion").asString());
+            JsonNode mux = get(port, tenant, token, "/dev/v1/dubs/mux/" + event.path("videoId").asString(), 200);
+            String muxId = mux.path("video").path("artifact").path("artifactId").asString();
+            var storedVideo = storedArtifact(POSTGRES, tenant, principal, muxId, event.path("videoVersion").asString());
+            byte[] muxedVideo = s3Bytes(LOCALSTACK, bucket, storedVideo);
+            assertThat(sha256(muxedVideo)).isEqualTo(event.path("videoSha256").asString());
+            assertThat(mux.path("video").path("lineage").path("source").path("artifactVersionId").asString()).isEqualTo(videoVersion);
+            assertThat(event.path("videoAdvancedSeconds").asDouble()).isGreaterThan(0.3);
             passed = true;
         } finally {
             if (browser != null && browser.isAlive()) stopProcessTree(browser);
@@ -233,6 +208,7 @@ class MediaDevExplorerDubbingLiveIT {
                 sidecar.destroyForcibly();
                 sidecar.waitFor(15, TimeUnit.SECONDS);
             }
+            if (fixture != null) fixture.close();
             dropSchema(POSTGRES, schema);
             deleteBucket(LOCALSTACK, bucket);
             if (passed) Files.deleteIfExists(log);
@@ -260,44 +236,6 @@ class MediaDevExplorerDubbingLiveIT {
                 return row.getInt(1);
             }
         }
-    }
-
-    /** The PCM bytes of the data chunk of a mono 24 kHz PCM16 WAV. */
-    private static byte[] dataChunk(byte[] wav) {
-        ByteBuffer buffer = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN);
-        for (int at = 12; at + 8 <= wav.length; ) {
-            String id = new String(wav, at, 4, StandardCharsets.US_ASCII);
-            int size = buffer.getInt(at + 4);
-            if (id.equals("data")) return java.util.Arrays.copyOfRange(wav, at + 8, Math.min(wav.length, at + 8 + size));
-            at += 8 + size + (size & 1);
-        }
-        throw new AssertionError("WAV has no data chunk");
-    }
-
-    private static void ffmpegRun(List<String> arguments) throws Exception {
-        List<String> command = new ArrayList<>(List.of(ffmpeg(), "-nostdin", "-v", "error", "-y"));
-        command.addAll(arguments);
-        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertThat(process.waitFor(3, TimeUnit.MINUTES)).isTrue();
-        assertThat(process.exitValue()).as("ffmpeg " + arguments + ": " + output).isZero();
-    }
-
-    private static void writeSceneFrame(Path out) throws Exception {
-        var image = new java.awt.image.BufferedImage(640, 360, java.awt.image.BufferedImage.TYPE_INT_RGB);
-        var g = image.createGraphics();
-        try {
-            g.setColor(java.awt.Color.WHITE);
-            g.fillRect(0, 0, 640, 360);
-            g.setColor(new java.awt.Color(220, 30, 30));
-            g.fillRect(50, 150, 200, 170);
-            g.setColor(java.awt.Color.BLACK);
-            g.setFont(new java.awt.Font(java.awt.Font.SANS_SERIF, java.awt.Font.BOLD, 54));
-            g.drawString("QUARTERLY REPORT", 50, 90);
-        } finally {
-            g.dispose();
-        }
-        javax.imageio.ImageIO.write(image, "png", out.toFile());
     }
 
     /** The shared two-minute readiness wait is too short while model digests are verified on a loaded host. */

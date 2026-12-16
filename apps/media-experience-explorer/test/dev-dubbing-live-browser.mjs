@@ -66,6 +66,8 @@ function positivePort(value) {
 
 const transcriptId = requiredEnv("MEDIA_DEV_DUB_TRANSCRIPT_ID");
 const transcriptVersion = requiredEnv("MEDIA_DEV_DUB_TRANSCRIPT_VERSION");
+const videoId = requiredEnv("MEDIA_DEV_DUB_VIDEO_ID");
+const videoVersion = requiredEnv("MEDIA_DEV_DUB_VIDEO_VERSION");
 // A unique Vite port in 5400-5499 (derived from a free port, then verified free); never the Explorer's own 4178.
 const vitePort = await new Promise((resolvePort, rejectPort) => {
   const probe = createServer();
@@ -95,7 +97,7 @@ viteProcess.stdout.setEncoding("utf8").on("data", (chunk) => { viteOutput += chu
 viteProcess.stderr.setEncoding("utf8").on("data", (chunk) => { viteOutput += chunk; });
 
 const sha256Of = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const EDIT_CANDIDATES = ["Bienvenidos a nuestra presentación del informe trimestral.", "Bienvenidos a la presentación del informe trimestral."];
+const EDIT_CANDIDATES = ["Big Buck Bunny es de la Fundación Blender.", "La Fundación Blender creó Big Buck Bunny."];
 const LONG_FIRST = "Bienvenidos a todos ustedes a esta presentación extraordinariamente larga del informe trimestral de resultados "
   + "financieros de nuestra empresa, que de ninguna manera cabe dentro de la ventana de tiempo original del primer segmento.";
 
@@ -186,7 +188,7 @@ try {
   await page.waitForFunction(() => document.activeElement?.id === "dubbing-segments-title", null, { timeout: 5_000 });
   const rows = page.locator("[data-segment-table] tbody tr");
   assert.equal(await rows.count(), translation.segments.length);
-  assert.ok(translation.segments.length >= 2, "the narration has at least two segments");
+  assert.ok(translation.segments.length >= 1, "the narration has at least one segment");
   for (const segment of translation.segments) {
     const row = page.locator(`[data-segment-table] tr[data-segment-id="${segment.segmentId}"]`);
     assert.equal(await row.locator("textarea").inputValue(), segment.text, "the translation shown is the host's");
@@ -310,6 +312,37 @@ try {
   assert.equal(independent.status, 200);
   assert.equal(sha256Of(Buffer.from(await independent.arrayBuffer())), audioArtifact.sha256);
 
+  // Mux the exact source video with the registered dub, then verify and play its bytes.
+  await page.getByLabel("Source video artifact ID").fill(videoId);
+  await page.getByLabel("Source video version ID").fill(videoVersion);
+  const muxPost = page.waitForResponse(isPost("/dev/v1/dubs/mux"), { timeout: 300_000 });
+  await page.getByRole("button", { name: "Mux dubbed video" }).click();
+  const muxResponse = await muxPost;
+  assert.equal(muxResponse.status(), 201, await muxResponse.text());
+  const mux = await muxResponse.json();
+  const videoArtifact = mux.video.artifact;
+  const videoResult = page.getByRole("region", { name: "Registered dubbed video" });
+  await videoResult.waitFor({ timeout: 30_000 });
+  const videoPath = `/dev/v1/artifacts/${videoArtifact.artifactId}/content`;
+  const videoRead = page.waitForResponse((response) => new URL(response.url()).pathname === videoPath && response.ok());
+  await videoResult.getByRole("button", { name: "Load dubbed video (verify bytes first)" }).click();
+  await videoResult.getByText(new RegExp(videoArtifact.sha256, "u")).waitFor({ timeout: 30_000 });
+  const videoResponse = await videoRead;
+  assert.equal(new URL(videoResponse.url()).searchParams.get("versionId"), videoArtifact.artifactVersionId);
+  assert.equal(videoResponse.request().headers()["if-match"], `sha256:${videoArtifact.sha256}`);
+  assert.equal(sha256Of(Buffer.from(await videoResponse.body())), videoArtifact.sha256);
+  const video = videoResult.locator("video");
+  await video.waitFor({ timeout: 10_000 });
+  const videoAdvanced = await video.evaluate(async (element) => {
+    element.muted = true;
+    await element.play();
+    await new Promise((resolveWait) => setTimeout(resolveWait, 1000));
+    const advanced = element.currentTime;
+    element.pause();
+    return advanced;
+  });
+  assert.ok(videoAdvanced > 0.3, `video playback must advance, got ${videoAdvanced}`);
+
   // 6. Overflow: a far-too-long first segment is a typed refusal with the host's per-segment fit; nothing is dubbed.
   await page.getByLabel("Translation of seg-0001").fill(LONG_FIRST);
   const longRevise = page.waitForResponse(isPost("/dev/v1/translations/revisions"));
@@ -385,7 +418,8 @@ try {
     segments: hostSegments.length, trackMillis, playbackDurationSeconds: playback.duration, playbackAdvancedSeconds: playback.advanced,
     fits: hostSegments.map((segment) => `${segment.segmentId}:${segment.fit}:${segment.tempoFactor}`),
     overflowSegments: overflowDetails.overflowSegments.map((segment) => `${segment.segmentId}:${segment.requiredTempoFactor}`),
-    audioSha256: audioArtifact.sha256, requestIds: dubBodies.map((body) => body.requestId),
+    audioSha256: audioArtifact.sha256, videoId: videoArtifact.artifactId, videoVersion: videoArtifact.artifactVersionId,
+    videoSha256: videoArtifact.sha256, videoAdvancedSeconds: videoAdvanced, requestIds: dubBodies.map((body) => body.requestId),
   })}\n`);
 } finally {
   if (browser) await browser.close();
