@@ -45,6 +45,13 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Decision;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Status;
+import com.ghatana.media.runtime.internal.MediaCaptureFinalReceiptReader;
+import static org.mockito.Mockito.*;
+
 import java.util.ServiceLoader;
 import java.util.concurrent.TimeUnit;
 
@@ -319,6 +326,7 @@ class MediaRecorderCreditSlateCompilerTest {
                 assertThat(timeline.attachRegisteredCredit(actor.tenantId(), actor.principalId(), request.projectId(),
                         request.timelineId(), request.revisionId(), credit, "credit-attachment", attachAuthority))
                         .isEqualTo(successor);
+                verifyProductionCreditOwner(reopened, timeline, actor, request, credit, artifact);
                 var successorRef = new MediaCanonicalJobSubmitRequest.ProjectRevisionRef(
                         actor.tenantId(), request.projectId(), successor.revisionId());
                 var currentCapture = MediaRecorderCaptureFixture.readCurrent(capture, actor, "fixture-purpose");
@@ -336,6 +344,44 @@ class MediaRecorderCreditSlateCompilerTest {
                         successorRef, attachAuthority, currentCapture, capture, candidate.png(), caption, narrationAuthority,
                         environment, publication);
             }
+        }
+    }
+
+    private static void verifyProductionCreditOwner(MediaArtifactStore store, MediaDevProjectTimelineRuntime projects,
+            AuthenticatedPrincipal actor, MediaRecorderCreditRegistration.Request request, Clip credit, MediaArtifact output) {
+        var runtime = mock(MediaRuntime.class);
+        when(runtime.config()).thenReturn(mock(MediaRuntimeConfig.class));
+        var captureReader = mock(MediaCaptureFinalReceiptReader.class);
+        when(captureReader.ready()).thenReturn(true);
+        when(runtime.recorderSourcePolicyReady()).thenReturn(true);
+        var version = MediaArtifactVersionReference.from(output);
+        var decision = mock(Decision.class);
+        when(decision.status()).thenReturn(Status.ALLOWED);
+        for (var ref : List.of(version, request.font())) {
+            when(runtime.resolveRecorderSourceRights(actor, ref, request.purpose(), "fixture-renderer")).thenReturn(decision);
+        }
+        var font = new MediaArtifact(actor.tenantId(), actor.principalId(), request.font().artifactId(),
+                request.font().versionId(), "fixture.ttf", "font/ttf", 1, request.fontDigest(), "fixture-font",
+                "INTERNAL", Instant.now(), request.artifactExpiresAt(), Map.of());
+        when(runtime.artifact(actor.tenantId(), actor.principalId(), request.font())).thenReturn(Optional.of(font));
+        when(runtime.artifact(actor.tenantId(), actor.principalId(), version)).thenReturn(Optional.of(output));
+        when(runtime.findRecorderCreditRegistrationByTimelineSelectors(eq(actor.tenantId()), eq(actor.principalId()),
+                eq(credit.registeredCreditSource()), any())).thenAnswer(call ->
+                store.findRecorderCreditRegistrationByTimelineSelectors(actor.tenantId(), actor.principalId(),
+                        credit.registeredCreditSource(), call.getArgument(3)));
+        var base = projects.revision(actor.tenantId(), actor.principalId(), request.projectId(), request.revisionId());
+        var authored = base.timelines().getFirst();
+        var successor = projects.currentRevision(actor.tenantId(), actor.principalId(), request.projectId());
+        try (var provider = new MediaRuntimeRecorderSourceOwnerProvider(runtime, projects, null,
+                () -> "fixture-renderer", captureReader)) {
+            var owner = provider.ports().credit();
+            assertThat(owner.registrationRequest(actor, base, authored, credit)).contains(request);
+            assertThat(owner.registrationRequest(actor, successor, successor.timelines().getFirst(), credit)).isEmpty();
+            assertThat(owner.permits(RegisteredCreditUse.RENDER, actor, request, credit, version, Instant.now())).isTrue();
+            assertThat(owner.permits(RegisteredCreditUse.RENDER, actor, request, credit, request.font(), Instant.now())).isFalse();
+            when(decision.status()).thenReturn(Status.DENIED);
+            assertThat(owner.registrationRequest(actor, base, authored, credit)).isEmpty();
+            assertThat(owner.permits(RegisteredCreditUse.RENDER, actor, request, credit, version, Instant.now())).isFalse();
         }
     }
 

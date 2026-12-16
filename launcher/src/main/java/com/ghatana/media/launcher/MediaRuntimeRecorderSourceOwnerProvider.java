@@ -215,11 +215,20 @@ final class MediaRuntimeRecorderSourceOwnerProvider implements MediaDevRecorderS
             return project.tenantId().equals(request.tenantId())
                     && project.ownerPrincipalId().equals(request.principalId())
                     && project.workspaceId().equals(request.workspaceId())
-                    && timeline.graph().clips().contains(clip)
+                    && revision.equals(projects.revision(reader.tenantId(), reader.principalId(),
+                            request.projectId(), request.revisionId()))
+                    && revision.timelines().contains(timeline)
+                    && isNewCredit(timeline, clip)
                     && MediaCanonicalRecorderRenderPlanResolver.matchesCreditRegistrationInputs(timeline, request);
         } catch (RuntimeException unavailable) {
             return false;
         }
+    }
+
+    // The resolver validates the exact successor minus this clip against the authored graph.
+    // The parent must never already contain the new clip or another clip with the same ID.
+    private static boolean isNewCredit(TimelineSnapshot authored, Clip clip) {
+        return authored.graph().clips().stream().noneMatch(existing -> existing.clipId().equals(clip.clipId()));
     }
 
     private boolean creditRequestCurrent(AuthenticatedPrincipal reader, MediaRecorderCreditRegistration.Request request,
@@ -227,23 +236,14 @@ final class MediaRuntimeRecorderSourceOwnerProvider implements MediaDevRecorderS
         if (!reader.tenantId().equals(request.tenantId()) || !reader.principalId().equals(request.principalId())
                 || !observedAt.isBefore(request.artifactExpiresAt())) return false;
         try {
-            Project project = projects.project(reader.tenantId(), reader.principalId(), request.projectId());
             Revision revision = projects.revision(reader.tenantId(), reader.principalId(), request.projectId(), request.revisionId());
             TimelineSnapshot timeline = revision.timelines().stream()
                     .filter(value -> value.timelineId().equals(request.timelineId())
                             && value.semanticVersionId().equals(request.timelineVersion()))
                     .findFirst().orElse(null);
-            if (!project.ownerPrincipalId().equals(reader.principalId())
-                    || !project.workspaceId().equals(request.workspaceId())
-                    || !revision.tenantId().equals(reader.tenantId()) || timeline == null
-                    || !timeline.graph().clips().contains(exactClip)
-                    || exactClip.registeredCreditSource() == null
-                    || !exactClip.registeredCreditSource().registrationRequestId().equals(request.requestId())
-                    || !exactClip.registeredCreditSource().authoredRevisionId().equals(request.revisionId())
-                    || !exactClip.registeredCreditSource().candidateSha256().equals("sha256:" + request.digest())
+            if (timeline == null || !creditRequestMatches(reader, revision, timeline, exactClip, request, observedAt)
                     || !exactClip.source().artifactId().equals(exactOutputArtifact.artifactId())
-                    || !exactClip.source().artifactVersionId().equals(exactOutputArtifact.versionId())
-                    || !MediaCanonicalRecorderRenderPlanResolver.matchesCreditRegistrationInputs(timeline, request)) {
+                    || !exactClip.source().artifactVersionId().equals(exactOutputArtifact.versionId())) {
                 return false;
             }
             MediaArtifact output = runtime.artifact(reader.tenantId(), reader.principalId(), exactOutputArtifact).orElse(null);
