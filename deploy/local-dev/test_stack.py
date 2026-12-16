@@ -2368,6 +2368,29 @@ class LocalStackTest(unittest.TestCase):
             with self.assertRaises(stack.StackError):
                 stack._frame_socket(state)
 
+    def test_frame_worker_pins_verified_unix_endpoint_without_inheriting_context(self):
+        image = "sha256:" + "a" * 64
+        endpoint = "unix:///run/docker.sock"
+        with (tempfile.TemporaryDirectory() as directory,
+              mock.patch.dict(os.environ, {"DOCKER_CONTEXT": "selected", "DOCKER_CONFIG": "/other"}),
+              mock.patch.object(stack, "_env_values", return_value={}),
+              mock.patch.object(stack, "_grounded_model_root", return_value=directory),
+              mock.patch.object(stack, "_run", return_value=mock.Mock(stdout=(image + " linux/amd64").encode())),
+              mock.patch.object(stack, "_docker_context_endpoint", return_value=endpoint) as current,
+              mock.patch.object(os, "execvpe") as execute):
+            state = pathlib.Path(directory).resolve()
+            (state / "target.json").write_text(json.dumps({"dockerBinding": {"endpoint": endpoint}}))
+            (state / "target.json").chmod(0o600)
+            stack._frame_worker(state, image)
+            env = execute.call_args.args[2]
+            self.assertEqual(env["DOCKER_HOST"], endpoint)
+            self.assertNotIn("DOCKER_CONTEXT", env)
+            self.assertNotIn("DOCKER_CONFIG", env)
+            current.return_value = "unix:///run/other.sock"
+            with self.assertRaisesRegex(stack.StackError, "pinned local Unix"):
+                stack._frame_worker(state, image)
+            execute.assert_called_once()
+
     def test_minio_key_persists_and_refuses_rotation_or_loss(self):
         with tempfile.TemporaryDirectory() as directory:
             state = pathlib.Path(directory)

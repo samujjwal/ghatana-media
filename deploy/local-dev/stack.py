@@ -3215,8 +3215,14 @@ def _frame_worker(state: pathlib.Path, image: str) -> None:
                     timeout=20).stdout.decode().strip()
     if identity != image + " linux/amd64":
         raise StackError("frame worker image identity or platform mismatch")
-    env = {key: os.environ[key] for key in ("PATH", "HOME", "JAVA_HOME", "DOCKER_CONTEXT") if key in os.environ}
-    env.update(MEDIA_RUNTIME_ENVIRONMENT="dev", MEDIA_PROFILE="dev",
+    # main already bound the target to this local daemon. Do not let a subsequent
+    # context switch redirect the long-lived worker to a different endpoint.
+    binding = _load_json(state / "target.json").get("dockerBinding")
+    endpoint = binding.get("endpoint") if isinstance(binding, dict) else None
+    if not isinstance(endpoint, str) or not endpoint.startswith("unix:///") or endpoint != _docker_context_endpoint():
+        raise StackError("frame worker requires the pinned local Unix Docker endpoint")
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "JAVA_HOME") if key in os.environ}
+    env.update(DOCKER_HOST=endpoint, MEDIA_RUNTIME_ENVIRONMENT="dev", MEDIA_PROFILE="dev",
                MEDIA_DEV_FRAME_SOCKET=str(_frame_socket(state)),
                GHATANA_MEDIA_VISION_WORKER_IMAGE=image, GHATANA_MEDIA_VISION_WORKER_PLATFORM="linux/amd64")
     java = str(pathlib.Path(env["JAVA_HOME"]) / "bin/java") if "JAVA_HOME" in env else "java"
