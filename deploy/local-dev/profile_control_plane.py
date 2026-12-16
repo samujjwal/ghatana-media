@@ -131,6 +131,7 @@ class Backend:
         self.run = uuid.uuid4().hex
         self.lock = threading.Lock()
         self.owned = {}
+        self.held_versions = {}
         self.unknown = set()
         self.cancel_pending = set()
         self.halted = threading.Event()
@@ -247,6 +248,12 @@ class Backend:
                 expected = [job["jobId"], job["requestId"], self.facts["sha256"]]
                 if marker.read_text().splitlines() != expected:
                     raise RuntimeError("qualification hold identity differs")
+                # The verified RUNNING observation already supplies the version
+                # for cancellation's compare-and-set. Reuse it to avoid another
+                # read on every replacement. Terminal readback remains mandatory.
+                if observed.get("version") is not None:
+                    with self.lock:
+                        self.held_versions[job["jobId"]] = (job["requestId"], job["requestFingerprint"], observed["version"])
                 return
             if observed.get("status") in ("FAILED", "CANCELLED", "COMPLETED", "OUTCOME_UNKNOWN"):
                 break
@@ -270,7 +277,12 @@ class Backend:
             raise
 
     def _cancel(self, job):
-        observed = self.get_job(job, purpose="cleanupReadback")
+        with self.lock:
+            held = self.held_versions.get(job["jobId"])
+        if held is not None and held[:2] == (job["requestId"], job["requestFingerprint"]):
+            observed = {"status": "RUNNING", "version": held[2]}
+        else:
+            observed = self.get_job(job, purpose="cleanupReadback")
         if observed.get("status") == "CANCELLED":
             pass
         elif observed.get("status") == "RUNNING":
@@ -302,6 +314,7 @@ class Backend:
         with self.lock:
             self.journal.write({"state": "CANCELLED", **job})
             self.owned.pop(job["jobId"], None)
+            self.held_versions.pop(job["jobId"], None)
             self.cancel_pending.discard(job["jobId"])
 
     def read(self, job, index, on_dispatch=None):

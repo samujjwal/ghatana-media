@@ -113,8 +113,26 @@ class CapacityProfileTest(unittest.TestCase):
         self.assertEqual([e["state"] for e in self.journal.events],
                          ["SUBMITTING", "ACKNOWLEDGED", "CANCEL_SUBMITTING", "CANCELLED"])
         self.assertEqual(backend.request_counts(), {
-            "status": 1, "admission": 1, "holdReadback": 1, "cleanupReadback": 2, "cleanupCancel": 1,
+            "status": 1, "admission": 1, "holdReadback": 1, "cleanupReadback": 1, "cleanupCancel": 1,
         })
+
+    def test_cancel_without_matching_hold_observation_reads_before_mutating(self):
+        backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, self.call)
+        job, _ = backend.submit()
+        backend.held_versions[job["jobId"]] = ("different-request", job["requestFingerprint"], 99)
+        backend.cancel(job)
+        self.assertEqual(backend.request_counts()["cleanupReadback"], 2)
+        self.assertFalse(backend.held_versions)
+
+    def test_stale_hold_version_does_not_retry_cancellation(self):
+        backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, self.call)
+        job, _ = backend.submit()
+        self.jobs[job["jobId"]]["version"] = 3
+        with self.assertRaises(AssertionError):
+            backend.cancel(job)
+        self.assertTrue(backend.halted.is_set())
+        self.assertEqual(backend.request_counts()["cleanupCancel"], 1)
+        self.assertIn(job["jobId"], backend.cancel_pending)
 
     def test_unknown_submit_halts_without_replay(self):
         calls = []
