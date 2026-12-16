@@ -27,23 +27,31 @@ try {
     return response.status === 204 ? null : response.json();
   }
   assert.equal((await call('/dev/v1/context')).principalId, env.MEDIA_J11_PRINCIPAL);
-  await call('/api/v1/workspace-context', 'PUT', { workspaceId: env.MEDIA_J11_WORKSPACE }, [204]);
+  const inspect = process.argv.includes('--inspect');
+  if (!inspect) await call('/api/v1/workspace-context', 'PUT', { workspaceId: env.MEDIA_J11_WORKSPACE }, [204]);
   const key = 'j11-project-' + createHash('sha256').update(env.MEDIA_J11_WORKSPACE + ':' + source + ':' + version).digest('hex');
-  const { project } = await call('/dev/v1/projects', 'POST', { requestId: key,
-    selectedAuthorizedWorkspaceId: env.MEDIA_J11_WORKSPACE, title: 'J-11 tracked region' }, [200, 201]);
+  let project;
+  if (inspect) {
+    const id = env.MEDIA_J11_PROJECT_ID;
+    assert.match(id ?? '', /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u);
+    ({ project } = await call('/dev/v1/projects/' + encodeURIComponent(id)));
+  } else {
+    ({ project } = await call('/dev/v1/projects', 'POST', { requestId: key,
+      selectedAuthorizedWorkspaceId: env.MEDIA_J11_WORKSPACE, title: 'J-11 tracked region' }, [200, 201]));
+  }
   assert.equal(project.ownerPrincipalId, env.MEDIA_J11_PRINCIPAL);
   assert.equal(project.workspaceId, env.MEDIA_J11_WORKSPACE);
   const base = '/dev/v1/projects/' + encodeURIComponent(project.projectId);
   const current = async () => (await call(base)).currentRevision;
   let revision = await current();
-  if (!revision.timelines.length) {
+  if (!inspect && !revision.timelines.length) {
     await call(base + '/timelines', 'POST', { requestId: key + '-timeline',
       expectedHeadRevisionId: revision.revisionId, timelineId: 'region' }, [201]);
     revision = await current();
   }
   let graph = revision.timelines.find(t => t.graph.timelineId === 'region')?.graph;
   assert.ok(graph);
-  if (!graph.scenes.length && !graph.tracks.length) {
+  if (!inspect && !graph.scenes.length && !graph.tracks.length) {
     await call(base + '/timelines/region/edits', 'POST', { requestId: key + '-track',
       expectedHeadRevisionId: revision.revisionId, edits: [
         { type: 'addScene', sceneId: 'scene', order: 0 },
@@ -69,8 +77,20 @@ try {
   }
   const timelineVersion = revision.timelines.find(t => t.graph.timelineId === 'region').semanticVersionId;
   assert.ok(timelineVersion);
+  let rendered;
+  if (inspect) {
+    const sourceKey = createHash('sha256').update(source + ':' + version + ':' + digest).digest('hex');
+    const lineage = await call('/dev/v1/region-edits/lineages/j11-' + sourceKey.slice(0, 40));
+    assert.equal(lineage.versions[0].artifact.artifactId, source);
+    assert.equal(lineage.versions[0].artifact.artifactVersionId, version);
+    const edit = lineage.versions.find(v => v.kind === 'EDIT');
+    assert.ok(edit?.artifact?.sha256);
+    rendered = { artifactId: edit.artifact.artifactId, artifactVersionId: edit.artifact.artifactVersionId,
+      sha256: edit.artifact.sha256 };
+  }
   console.log(JSON.stringify({ project: project.projectId, head: revision.revisionId, timeline: 'region', timelineVersion, track: 'video',
-    source, version, sha256: digest, principal: env.MEDIA_J11_PRINCIPAL, workspace: env.MEDIA_J11_WORKSPACE }));
+    source, version, sha256: digest, principal: env.MEDIA_J11_PRINCIPAL, workspace: env.MEDIA_J11_WORKSPACE,
+    ...(rendered ? { rendered } : {}) }));
 } catch (error) {
   console.error('J-11 project preparation failed at ' + step + ': ' + error.message);
   process.exitCode = 1;

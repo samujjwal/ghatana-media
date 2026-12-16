@@ -81,7 +81,7 @@ function verifyPixels(sourceBytes, editedBytes, manifest) {
 }
 
 async function run() {
-  assert.ok(['--track', '--edit', '--reopen'].includes(mode));
+  assert.ok(['--track', '--edit', '--reopen', '--cancel'].includes(mode));
   const owner = JSON.parse(readFileSync(process.env.MEDIA_J11_OWNER_FILE, 'utf8'));
   assert.equal(owner.issuer, issuer); assert.equal(owner.clientId, client);
   assert.equal(owner.tenant, 'media-local'); assert.equal(owner.username, process.env.MEDIA_J11_OWNER_USERNAME);
@@ -138,6 +138,32 @@ async function run() {
   const path = '/dev/v1/region-edits/lineages', lineage = path + '/' + lineageId;
   const edit = { requestId: 'j11-edit-' + key, baseVersion: 1, track,
     effect: { type: 'FILL', color: '#000000' }, paddingPx: 4, holdEnds: false, encoder: { crf: 0 } };
+  if (mode === '--cancel') {
+    const cancelId = 'j11-cancel-' + key.slice(0, 40);
+    const cancelLineage = path + '/' + cancelId;
+    await call(path, 'POST', { lineageId: cancelId, ...source }, [200, 201]);
+    const command = { ...edit, requestId: 'j11-cancel-edit-' + key };
+    const headers = { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant, 'Content-Type': 'application/json' };
+    const pending = postInstalledInference(cancelLineage + '/edits', headers, JSON.stringify(command));
+    let accepted = false;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const response = await fetch('http://127.0.0.1:18090' + cancelLineage + '/cancel', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000), headers,
+        body: JSON.stringify({ requestId: command.requestId }),
+      });
+      const result = await response.json();
+      if (response.status === 202) { assert.equal(result.state, 'CANCEL_REQUESTED'); accepted = true; break; }
+      assert.equal(response.status, 404); assert.equal(result.error.code, 'REGION_EDIT_NOT_ACTIVE');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const outcome = await pending;
+    assert.ok(accepted, 'active render was not observed for cancellation');
+    assert.equal(outcome.status, 409);
+    assert.equal((await outcome.json()).error.code, 'REGION_EDIT_CANCELLED');
+    assert.equal((await call(cancelLineage)).headVersion, 1);
+    console.log(JSON.stringify({ lineageId: cancelId, cancelled: true, headVersion: 1 }));
+    return;
+  }
   if (mode === '--edit') {
     const created = await call(path, 'POST', { lineageId, ...source }, [200, 201]);
     assert.ok(created.headVersion >= 1);
