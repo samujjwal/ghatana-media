@@ -385,6 +385,58 @@ class S3PostgresqlMediaArtifactAdmissionTest {
     }
 
     @Test
+    void uploadPurgeRetainsArtifactAdmissionAndRemovesUnboundRejections() throws Exception {
+        withStore((store, admin, bucket, environment) -> {
+            byte[] png = new byte[] {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 1, 2, 3, 4};
+            var good = store.begin(new UploadRequest("tenant-a", "principal-a", "retained.png",
+                    "image/png", png.length, sha256(png), "RESTRICTED", Duration.ofDays(1), Map.of()), "retained");
+            store.append("tenant-a", "principal-a", good.uploadId(), 0, png);
+            var artifact = store.complete("tenant-a", "principal-a", good.uploadId());
+            byte[] invalid = "not a png".getBytes(StandardCharsets.UTF_8);
+            var bad = store.begin(new UploadRequest("tenant-a", "principal-a", "bad.png",
+                    "image/png", invalid.length, sha256(invalid), "RESTRICTED", Duration.ofDays(1), Map.of()), "rejected");
+            store.append("tenant-a", "principal-a", bad.uploadId(), 0, invalid);
+            assertThatThrownBy(() -> store.complete("tenant-a", "principal-a", bad.uploadId()))
+                    .isInstanceOf(IllegalStateException.class);
+            try (var connection = DriverManager.getConnection(environment.get("MEDIA_POSTGRES_JDBC_URL"));
+                 var expire = connection.prepareStatement(
+                         "UPDATE media_upload_sessions SET expires_at=? WHERE tenant_id=? AND upload_id IN (?,?)")) {
+                expire.setLong(1, System.currentTimeMillis() - 1000);
+                expire.setString(2, "tenant-a");
+                expire.setString(3, good.uploadId());
+                expire.setString(4, bad.uploadId());
+                assertThat(expire.executeUpdate()).isEqualTo(2);
+            }
+            try (var maintenance = new PostgresqlMediaPrivacyMaintenance(environment)) {
+                assertThat(maintenance.purgeExpired(java.time.Instant.now()).uploadsDeleted()).isEqualTo(2);
+            }
+            assertThat(store.upload("tenant-a", good.uploadId())).isEmpty();
+            assertThat(store.artifact("tenant-a", artifact.artifactId())).contains(artifact);
+            try (var connection = DriverManager.getConnection(environment.get("MEDIA_POSTGRES_JDBC_URL"));
+                 var query = connection.prepareStatement(
+                         "SELECT state,artifact_id FROM media_artifact_format_verifications WHERE tenant_id=? AND upload_id=?")) {
+                query.setString(1, "tenant-a");
+                query.setString(2, good.uploadId());
+                try (var row = query.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getString(1)).isEqualTo("SIGNATURE_MATCH");
+                    assertThat(row.getString(2)).isEqualTo(artifact.artifactId());
+                }
+                query.setString(2, bad.uploadId());
+                try (var row = query.executeQuery()) { assertThat(row.next()).isFalse(); }
+                try (var delete = connection.prepareStatement(
+                        "DELETE FROM media_artifacts WHERE tenant_id=? AND artifact_id=?")) {
+                    delete.setString(1, "tenant-a");
+                    delete.setString(2, artifact.artifactId());
+                    assertThat(delete.executeUpdate()).isEqualTo(1);
+                }
+                query.setString(2, good.uploadId());
+                try (var row = query.executeQuery()) { assertThat(row.next()).isFalse(); }
+            }
+        });
+    }
+
+    @Test
     void deliveryPackageAbortIsExactAttemptScopedAndReplaySafe() throws Exception {
         withStore((store, admin, bucket, environment) -> {
             String tenant = "tenant-delivery-abort";

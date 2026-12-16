@@ -328,6 +328,17 @@ public final class PostgresqlMediaPrivacyMaintenance implements MediaPrivacyMain
                         remove.setLong(4, staleFinalizingBefore);
                         removedUpload = remove.executeUpdate();
                     }
+                    if (removedUpload == 1) {
+                        // Successful verifications belong to the artifact, whose lifetime may
+                        // exceed the upload. Rejections have no artifact and expire with it.
+                        try (PreparedStatement rejected = connection.prepareStatement(
+                                "DELETE FROM media_artifact_format_verifications "
+                                        + "WHERE tenant_id=? AND upload_id=? AND artifact_id IS NULL")) {
+                            rejected.setString(1, upload.tenantId());
+                            rejected.setString(2, upload.uploadId());
+                            rejected.executeUpdate();
+                        }
+                    }
                     connection.commit();
                     chunksDeleted += removedChunks;
                     uploadsDeleted += removedUpload;
