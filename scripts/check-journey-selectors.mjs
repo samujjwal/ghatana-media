@@ -147,6 +147,15 @@ export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) 
 
     const validMethodSelectors = methodSelectors.filter((selector) =>
       selector && typeof selector.class === 'string' && typeof selector.method === 'string');
+    // Validate every override before computing the union. Array.some stops at
+    // the first true value, which otherwise hides malformed later selectors.
+    for (const selector of validMethodSelectors) {
+      for (const key of ['needsLocalModel', 'needsChromium', 'needsNode', 'needsFfmpeg']) {
+        if (selector[key] !== undefined && typeof selector[key] !== 'boolean') {
+          err(`${id}: ${key} method requirement must be boolean (${selector.class}.${selector.method})`);
+        }
+      }
+    }
     const exactSelectors = validMethodSelectors.length > 0
       ? validMethodSelectors.map(({ class: fqcn, method }) => `${fqcn}.${method}`)
       : list;
@@ -156,9 +165,6 @@ export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) 
     // class selectors continue to use the class-level requirements.
     const selectedRequirement = (selector, key) => {
       const methodValue = selector?.[key];
-      if (methodValue !== undefined && typeof methodValue !== 'boolean') {
-        err(`${id}: ${key} method requirement must be boolean`);
-      }
       return methodValue ?? classes[selector.class]?.[key] ?? false;
     };
     const expectOr = (key) => validMethodSelectors.length > 0

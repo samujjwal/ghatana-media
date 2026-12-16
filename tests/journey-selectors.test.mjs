@@ -397,6 +397,16 @@ test('journey flags must match the selected method requirements', () => {
   assert.ok(check(m).errors.some((e) => e.startsWith('J-24: needsChromium')));
 });
 
+test('validates later method requirements even when an earlier method already needs the resource', () => {
+  for (const key of ['needsLocalModel', 'needsChromium', 'needsNode', 'needsFfmpeg']) {
+    const m = clone(manifest);
+    const j = m.journeys.find((x) => x.id === 'J-08');
+    j.testMethods[0][key] = true;
+    j.testMethods[1][key] = 'false';
+    assert.ok(check(m).errors.some((e) => e.startsWith(`J-08: ${key} method requirement must be boolean`)), key);
+  }
+});
+
 test('cpu-only selection contains no class that needs a local model', () => {
   const { selectors, journeys } = check(manifest);
   const cpu = selectors.get('cpu-only');
