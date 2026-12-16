@@ -254,6 +254,22 @@ class CapacityProfileTest(unittest.TestCase):
         resources.samples[-1] = (1, 1_000_000, 1024, 102, 3277)
         self.assertFalse(resources.finish(1)["withinLimits"])
 
+    def test_halted_window_does_not_count_unoffered_arrivals_as_rejections(self):
+        class Driver:
+            halted = threading.Event()
+
+            def read(self, job, index):
+                return 1.0
+
+            def cancel(self, job):
+                raise RuntimeError("unknown cancellation")
+
+        result = profile.run_window(Driver(), ["job"], 20, 20)
+        for surface in result.values():
+            self.assertEqual(surface["scheduled"], surface["offered"] + surface["notOffered"])
+            self.assertGreater(surface["notOffered"], 0)
+            self.assertEqual(surface["offered"], sum(surface[k] for k in ("succeeded", "failed", "rejected", "unknown")))
+
     def test_local_client_reuses_connection_and_never_replays_failed_mutation(self):
         class Response:
             status = 200

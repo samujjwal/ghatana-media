@@ -270,7 +270,8 @@ class Backend:
 
 def run_window(backend, lanes, count, rate):
     """Offer both surfaces at fixed rate with bounded workers and no queued requests."""
-    results = {name: {"offered": count, "succeeded": 0, "failed": 0, "rejected": 0, "unknown": 0,
+    results = {name: {"scheduled": count, "offered": 0, "notOffered": 0,
+                      "succeeded": 0, "failed": 0, "rejected": 0, "unknown": 0,
                       "peakInFlight": 0}
                for name in ("status", "admission")}
     samples = {"status": [], "admission": []}
@@ -307,6 +308,11 @@ def run_window(backend, lanes, count, rate):
     start = time.monotonic()
     with futures.ThreadPoolExecutor(max_workers=64 + len(lanes)) as pool:
         for index in range(count):
+            if backend.halted.is_set():
+                with lock:
+                    for kind in results:
+                        results[kind]["notOffered"] += count - index
+                break
             arrival = start + index / rate
             delay = arrival - time.monotonic()
             if delay > 0:
@@ -316,8 +322,12 @@ def run_window(backend, lanes, count, rate):
                 # if the prior replacement is still active.
                 key = (kind, index if kind == "status" else index % len(lanes))
                 with lock:
+                    if backend.halted.is_set():
+                        results[kind]["notOffered"] += 1
+                        continue
+                    results[kind]["offered"] += 1
                     lane_busy = key in active_lanes
-                    if backend.halted.is_set() or lane_busy or not slots[kind].acquire(blocking=False):
+                    if lane_busy or not slots[kind].acquire(blocking=False):
                         results[kind]["rejected"] += 1
                         continue
                     active_lanes.add(key)
