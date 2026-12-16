@@ -96,6 +96,10 @@ def run(state, shared):
         finally:
             command(["docker", "network", "connect", network, prom])
             disconnected = False
+        # Docker can republish the ephemeral loopback port after a network reconnect.
+        address = command(compose + ["port", "prometheus", "9090"])
+        if not re.fullmatch(r"127\.0\.0\.1:[0-9]+", address):
+            raise RuntimeError("Prometheus must bind loopback after reconnect")
         wait("private launcher scrape recovered", healthy)
         firing = {row[:2] for row in receipts() if row not in before and row[2] == "firing"}
         wait("private receiver persisted matching resolution",
