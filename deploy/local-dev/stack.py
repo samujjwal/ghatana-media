@@ -469,7 +469,7 @@ def _compose_process_environment() -> dict[str, str]:
     # owner-only .env. An inherited shell value must never redirect a delivery
     # or replace its protected receiver secrets.
     for name in list(env):
-        if name in DELIVERY_RECEIVER_ENV_DEFAULTS or name.startswith(("MEDIA_DOCUMENT_INTELLIGENCE_", "DOCUMENT_INTELLIGENCE_")) or name in {
+        if name in DELIVERY_RECEIVER_ENV_DEFAULTS or name.startswith(("MEDIA_CAPTURE_GRPC_", "MEDIA_DOCUMENT_INTELLIGENCE_", "DOCUMENT_INTELLIGENCE_")) or name in {
                 "MEDIA_ROOT", "MEDIA_LOCAL_DEV_ROOT", "COMPOSE_PROJECT_NAME"}:
             env.pop(name, None)
     return env
@@ -496,6 +496,8 @@ def _env_values(state: pathlib.Path) -> dict[str, str]:
         key, sep, value = line.partition("=")
         if not sep or not re.fullmatch(r"[A-Z0-9_]+", key):
             raise StackError("private Compose environment is invalid")
+        if key.startswith("MEDIA_CAPTURE_GRPC_") and key in values:
+            raise StackError("duplicate capture setting")
         values[key] = value
     return values
 
@@ -3129,6 +3131,53 @@ def _transcode_override(state: pathlib.Path, env: dict[str, str]) -> pathlib.Pat
     return COMPOSE_FILE.with_name("compose.transcode.yml")
 
 
+def _capture_grpc_overrides(state: pathlib.Path, env: dict[str, str]) -> list[str]:
+    """Select only fully pinned modalities. No caller-selected credential paths."""
+    prefix = "MEDIA_CAPTURE_GRPC_"
+    settings = {k.removeprefix(prefix): v for k, v in env.items() if k.startswith(prefix)}
+    if not settings:
+        return []
+    if env.get("MEDIA_LOCAL_DEV_ROOT") != str(state.resolve()) or (state / ".env").stat().st_uid != os.getuid():
+        raise StackError("capture requires the current owner's private target")
+    host = settings.pop("HOST", "")
+    try:
+        ipaddress.ip_address(host)
+        valid_host = "%" not in host
+    except ValueError:
+        valid_host = (len(host) <= 253 and not re.fullmatch(r"[0-9.]+", host)
+                      and all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+                              for label in host.split(".")))
+    if not valid_host:
+        raise StackError("invalid capture peer host")
+    for name, default, maximum in (("PORT", "", 65535), ("TIMEOUT_MS", "5000", 30000)):
+        value = settings.pop(name, default)
+        if not re.fullmatch(r"[1-9][0-9]{0,4}", value) or int(value) > maximum:
+            raise StackError("invalid capture peer " + name)
+    files = ["compose.capture-grpc.yml"]
+    for kind in ("AUDIO", "VIDEO"):
+        if any(key.startswith(kind + "_") for key in settings):
+            for field in ("SOURCE_REF", "SOURCE_VERSION", "CLOCK_EPOCH"):
+                value = settings.pop(kind + "_" + field, "")
+                if not re.fullmatch(r"[A-Za-z0-9._~:/@%+,-]+", value):
+                    raise StackError("missing or invalid capture pin " + kind + "_" + field)
+            files.append("compose.capture-grpc-" + kind.lower() + ".yml")
+    if settings or len(files) == 1:
+        raise StackError("unknown capture setting or missing source pins")
+    directory = state / "secrets"
+    if directory.is_symlink() or not directory.is_dir() or directory.stat().st_mode & 0o077 \
+            or directory.stat().st_uid != os.getuid():
+        raise StackError("capture requires a private target secrets directory")
+    for name in ("trust-roots", "client-cert", "client-key"):
+        path = directory / ("media-capture-grpc-" + name + ".pem")
+        if path.is_symlink() or not path.is_file() or not os.access(path, os.R_OK):
+            raise StackError("missing or unsafe capture PEM " + name)
+        info = path.stat(follow_symlinks=False)
+        if (not info.st_size or info.st_uid != os.getuid() or info.st_mode & 0o022
+                or (name == "client-key" and stat.S_IMODE(info.st_mode) not in (0o400, 0o600))):
+            raise StackError("unsafe capture PEM permissions or size " + name)
+    return [arg for file in files for arg in ("-f", str(COMPOSE_FILE.with_name(file)))]
+
+
 def _grounded_model_root(state: pathlib.Path, env: dict[str, str]) -> pathlib.Path | None:
     enabled = env.get("MEDIA_DEV_GROUNDED_MODELS_ENABLED", "false")
     if enabled == "false":
@@ -3190,6 +3239,7 @@ def _start_grounded_sidecar(compose: list[str], env: dict[str, str]) -> None:
 def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     target = _load_json(state / "target.json")
     env = _env_values(state)
+    capture_overrides = _capture_grpc_overrides(state, env)
     if _ensure_delivery_receiver_env_defaults(env):
         _save_env(state, env)
     _validate_delivery_receiver_configuration(env)
@@ -3219,6 +3269,8 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     compose = _compose_args(state, shared_root,
                             owner_policy_snapshot=owner_policy_snapshot is not None,
                             source_rights_allowlist=source_rights_allowlist is not None)
+    index = compose.index("-p")
+    compose[index:index] = capture_overrides
     if transcode_override:
         index = compose.index("-p")
         compose[index:index] = ["-f", str(transcode_override)]

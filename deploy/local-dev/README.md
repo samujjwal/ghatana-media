@@ -380,18 +380,28 @@ This check does not measure provider quality or qualify load budgets.
 
 ### Optional private capture peer
 
-Leave all `MEDIA_CAPTURE_GRPC_` variables unset to disable remote capture.
-For an authorized peer, provide these settings to the launcher process.
-Use absolute, read-only mounted PEM files and a private client key (0400 or
-0600 on POSIX, no symlink). The peer certificate must match the configured host.
+Remote capture is disabled by default. For an authorized peer, configure only
+the selected target’s owner-only `.env` (0600). The local stack ignores inherited
+`MEDIA_CAPTURE_GRPC_` shell variables. Leave all settings with that prefix
+absent to disable capture.
 
-- `MEDIA_CAPTURE_GRPC_HOST`, `MEDIA_CAPTURE_GRPC_PORT` and optional
-  `MEDIA_CAPTURE_GRPC_TIMEOUT_MS` (1–30000, default 5000).
-- `MEDIA_CAPTURE_GRPC_TRUST_ROOTS`, `MEDIA_CAPTURE_GRPC_CLIENT_CERT` and
-  `MEDIA_CAPTURE_GRPC_CLIENT_KEY`.
-- For each enabled modality, set `SOURCE_REF`, `SOURCE_VERSION` and
-  `CLOCK_EPOCH` with the prefix `MEDIA_CAPTURE_GRPC_AUDIO_` or
-  `MEDIA_CAPTURE_GRPC_VIDEO_` from the exact source binding.
+- Set `MEDIA_CAPTURE_GRPC_HOST` to a DNS name or IP address matching the peer
+  certificate and `MEDIA_CAPTURE_GRPC_PORT` to 1–65535. The optional
+  `MEDIA_CAPTURE_GRPC_TIMEOUT_MS` accepts 1–30000 and defaults to 5000.
+- Supply all three exact binding values `SOURCE_REF`, `SOURCE_VERSION` and
+  `CLOCK_EPOCH` with the prefix `MEDIA_CAPTURE_GRPC_AUDIO_`,
+  `MEDIA_CAPTURE_GRPC_VIDEO_` or both. Omit all keys for an unused modality.
+  Use literal values without quoting or shell substitution. Pins accept ASCII
+  letters, digits and `._~:/@%+,-`.
+
+Provision the peer trust roots, client certificate chain and private client key
+as `media-capture-grpc-trust-roots.pem`, `media-capture-grpc-client-cert.pem`
+and `media-capture-grpc-client-key.pem` in the target’s private `secrets/`
+directory (0700). Use owner-held regular files without symlinks, group or
+other write access. The key must have mode 0400 or 0600. Do not set credential
+paths in `.env`. On the next managed `up`, the stack mounts only those three
+peer files read-only under `/run/secrets/` and passes their paths to the
+launcher. It rejects incomplete configurations before starting services.
 
 After opening and connecting a canonical session, the host calls
 `MediaRuntime.captureAudioSource` or `captureVideoSource` with tenant,

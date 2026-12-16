@@ -99,6 +99,80 @@ class LocalStackTest(unittest.TestCase):
                     stack._check_execution_target(state, state.parent)
 
 
+    def _capture_target(self, state, kinds=("AUDIO",)):
+        env = {"MEDIA_LOCAL_DEV_ROOT": str(state.resolve()), "MEDIA_CAPTURE_GRPC_HOST": "peer.example.test",
+               "MEDIA_CAPTURE_GRPC_PORT": "443"}
+        for kind in kinds:
+            prefix = "MEDIA_CAPTURE_GRPC_" + kind + "_"
+            env.update({prefix + "SOURCE_REF": "capture://device/session@v4",
+                        prefix + "SOURCE_VERSION": "artifact@v4", prefix + "CLOCK_EPOCH": "clock-v2"})
+        stack._save_env(state, env)
+        for name in ("trust-roots", "client-cert", "client-key"):
+            stack._write_private(state / "secrets" / ("media-capture-grpc-" + name + ".pem"), "test-only")
+        return stack._env_values(state)
+
+    def test_capture_grpc_disabled_and_shell_cannot_supply_or_replace_settings(self):
+        with mock.patch.dict(os.environ, {"MEDIA_CAPTURE_GRPC_HOST": "wrong.test",
+                                          "MEDIA_CAPTURE_GRPC_VIDEO_SOURCE_REF": "wrong",
+                                          "MEDIA_CAPTURE_GRPC_CLIENT_KEY": "/wrong"}):
+            self.assertFalse(any(key.startswith("MEDIA_CAPTURE_GRPC_")
+                                 for key in stack._compose_process_environment()))
+            self.assertEqual(stack._capture_grpc_overrides(pathlib.Path("."), {}), [])
+
+    def test_capture_grpc_modalities_select_only_their_pins_and_fixed_read_only_mounts(self):
+        for kinds in (("AUDIO",), ("VIDEO",), ("AUDIO", "VIDEO")):
+            with self.subTest(kinds=kinds), tempfile.TemporaryDirectory() as temp:
+                state = pathlib.Path(temp)
+                env = self._capture_target(state, kinds)
+                args = stack._capture_grpc_overrides(state, env)
+                self.assertEqual(args[::2], ["-f"] * (1 + len(kinds)))
+                files = [pathlib.Path(arg) for arg in args[1::2]]
+                merged = "".join(path.read_text() for path in files)
+                for kind in ("AUDIO", "VIDEO"):
+                    for field in ("SOURCE_REF", "SOURCE_VERSION", "CLOCK_EPOCH"):
+                        self.assertEqual("MEDIA_CAPTURE_GRPC_" + kind + "_" + field in merged, kind in kinds)
+                self.assertEqual(merged.count("read_only: true"), 3)
+                self.assertEqual(merged.count("create_host_path: false"), 3)
+                for name in ("trust-roots", "client-cert", "client-key"):
+                    file = "media-capture-grpc-" + name + ".pem"
+                    self.assertIn("source: ${MEDIA_LOCAL_DEV_ROOT:?}/secrets/" + file, merged)
+                    self.assertIn("target: /run/secrets/" + file, merged)
+
+    def test_capture_grpc_invalid_or_partial_configuration_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp)
+            env = self._capture_target(state)
+            for field, value in (("HOST", "user@host"), ("HOST", "https://peer"), ("HOST", "host:80"),
+                                 ("PORT", "0"), ("PORT", "65536"), ("TIMEOUT_MS", "30001"),
+                                 ("TIMEOUT_MS", "0"), ("VIDEO_CLOCK_EPOCH", "v2"), ("AUDIO_SOURCE_REF", ""),
+                                 ("AUDIO_SOURCE_VERSION", "${USER}"), ("CLIENT_KEY", "/tmp/key")):
+                with self.subTest(field=field, value=value), self.assertRaises(stack.StackError):
+                    stack._capture_grpc_overrides(state, {**env, "MEDIA_CAPTURE_GRPC_" + field: value})
+            with self.assertRaises(stack.StackError):
+                stack._capture_grpc_overrides(state, {k: v for k, v in env.items() if "_AUDIO_" not in k})
+            with self.assertRaises(stack.StackError):
+                stack._capture_grpc_overrides(state, {**env, "MEDIA_LOCAL_DEV_ROOT": "/other"})
+
+    def test_capture_grpc_refuses_unprotected_key_symlink_and_missing_pem(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp)
+            env = self._capture_target(state)
+            key = state / "secrets/media-capture-grpc-client-key.pem"
+            key.chmod(0o644)
+            with self.assertRaises(stack.StackError):
+                stack._capture_grpc_overrides(state, env)
+            key.chmod(0o400)
+            self.assertTrue(stack._capture_grpc_overrides(state, env))
+            key.unlink()
+            with self.assertRaises(stack.StackError):
+                stack._capture_grpc_overrides(state, env)
+            key.symlink_to("media-capture-grpc-client-cert.pem")
+            with self.assertRaises(stack.StackError):
+                stack._capture_grpc_overrides(state, env)
+            (state / ".env").chmod(0o644)
+            with self.assertRaises(stack.StackError):
+                stack._env_values(state)
+
     def test_grounded_models_require_private_target_di_and_pinned_assets(self):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(pathlib.Path, "home", return_value=pathlib.Path(temp)):
             state = pathlib.Path(temp).resolve()

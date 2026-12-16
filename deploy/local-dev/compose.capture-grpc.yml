@@ -1,0 +1,28 @@
+services:
+  media:
+    environment:
+      MEDIA_CAPTURE_GRPC_HOST: "${MEDIA_CAPTURE_GRPC_HOST:?}"
+      MEDIA_CAPTURE_GRPC_PORT: "${MEDIA_CAPTURE_GRPC_PORT:?}"
+      MEDIA_CAPTURE_GRPC_TIMEOUT_MS: "${MEDIA_CAPTURE_GRPC_TIMEOUT_MS:-5000}"
+      MEDIA_CAPTURE_GRPC_TRUST_ROOTS: /run/secrets/media-capture-grpc-trust-roots.pem
+      MEDIA_CAPTURE_GRPC_CLIENT_CERT: /run/secrets/media-capture-grpc-client-cert.pem
+      MEDIA_CAPTURE_GRPC_CLIENT_KEY: /run/secrets/media-capture-grpc-client-key.pem
+    volumes:
+      - type: bind
+        source: ${MEDIA_LOCAL_DEV_ROOT:?}/secrets/media-capture-grpc-trust-roots.pem
+        target: /run/secrets/media-capture-grpc-trust-roots.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIA_LOCAL_DEV_ROOT:?}/secrets/media-capture-grpc-client-cert.pem
+        target: /run/secrets/media-capture-grpc-client-cert.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIA_LOCAL_DEV_ROOT:?}/secrets/media-capture-grpc-client-key.pem
+        target: /run/secrets/media-capture-grpc-client-key.pem
+        read_only: true
+        bind:
+          create_host_path: false

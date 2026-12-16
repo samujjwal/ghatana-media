@@ -1952,6 +1952,95 @@ describe("MediaCanonicalClient artifact inspection", () => {
 describe("MediaCanonicalClient stream operations", () => {
   const initialSession = { state: "OPEN", lastSequence: -1, bufferedBytes: 0, version: 1, acknowledgementRevision: 0 };
 
+  const captureRequest = {
+    correlationId: "corr-capture", streamKind: "VIDEO", maximumBufferedBytes: 1_048_576,
+    leaseDuration: "PT30S", clockDomainRef: "device-clock:v2",
+    governanceContext: {
+      purpose: "media.stream.video.capture", residency: "local", allowedRegions: ["local"],
+      retentionPolicy: "service-default", externalProcessingAllowed: false, biometricProcessingAllowed: false,
+    },
+  } as const;
+
+  it("opens, connects and pulls a single server-pinned capture batch with an exact decimal cursor", async () => {
+    const result = { disposition: "BACKPRESSURED", acknowledgedFrames: 1, lastSourceCursor: "9007199254740993" };
+    const { calls, fetchImpl } = recordedFetch(url => {
+      if (url.endsWith("/streams/capture")) return jsonResponse({
+        session: session({ ...initialSession, streamKind: "VIDEO" }), connectionToken,
+      }, 201);
+      if (url.endsWith("/connect")) return jsonResponse(session({ streamKind: "VIDEO", lastSequence: -1 }));
+      return jsonResponse(result);
+    });
+    const client = clientWith(fetchImpl);
+    const opened = await client.openCaptureStream(captureRequest);
+    const id = opened.session.sessionId;
+    await client.connectStream(id, opened.connectionToken);
+    await expect(client.captureStreamBatch(id, opened.connectionToken, 0)).resolves.toEqual(result);
+    expect(calls).toHaveLength(3);
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      ...captureRequest, tenantId: "tenant-1", principalId: "principal-1", metadata: {},
+    });
+    expect(calls[2]!.url).toBe("https://media.example.test/api/v1/streams/sess-1/capture/0");
+    expect(calls[2]!.init.method).toBe("POST");
+    expect(calls[2]!.init.body).toBeUndefined();
+    const headers = new Headers(calls[2]!.init.headers);
+    expect(headers.get("X-Stream-Token")).toBe(connectionToken);
+    expect(headers.has("Content-Type")).toBe(false);
+    expect(headers.has("Idempotency-Key")).toBe(false);
+  });
+
+  it("rejects invalid camera pins and unsafe Media sequences before dispatch", async () => {
+    const { calls, fetchImpl } = recordedFetch(() => jsonResponse({}));
+    const client = clientWith(fetchImpl);
+    for (const extra of [{ streamKind: "MULTIMODAL" }, { clockDomainRef: "x/y" }, { sourceRef: "from-client" }]) {
+      await expect(client.openCaptureStream({ ...captureRequest, ...extra } as never)).rejects.toThrow();
+    }
+    for (const sequence of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(client.captureStreamBatch("sess-1", connectionToken, sequence)).rejects.toThrow();
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each(["DENIED", "REVOKED", "GAP", "LEASE_EXPIRED", "UNKNOWN", "NOT_ADMITTED", "OUTCOME_UNKNOWN", "EOS"])(
+    "preserves a typed %s batch outcome without retrying", async disposition => {
+      const result = { disposition, acknowledgedFrames: 0, lastSourceCursor: "-1" };
+      const { calls, fetchImpl } = recordedFetch(() => jsonResponse(result));
+      await expect(clientWith(fetchImpl).captureStreamBatch("sess-1", connectionToken, 7)).resolves.toEqual(result);
+      expect(calls).toHaveLength(1);
+    });
+
+  it.each([{ lastSourceCursor: 42 }, { lastSourceCursor: "01" }, { lastSourceCursor: "9223372036854775808" },
+    { lastSourceCursor: "-1" }, { acknowledgedFrames: 0 }, { acknowledgedFrames: 129 }, { unexpected: true },
+    { disposition: "SUCCESS" }])("keeps malformed batch acknowledgements ambiguous (%j)", async extra => {
+    const { calls, fetchImpl } = recordedFetch(() => jsonResponse({
+      disposition: "ACCEPTED", acknowledgedFrames: 1, lastSourceCursor: "17", ...extra,
+    }));
+    await expect(clientWith(fetchImpl).captureStreamBatch("sess-1", connectionToken, 1))
+      .rejects.toBeInstanceOf(MediaOperationAmbiguousError);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("does not replay capture opens or pulls after a lost response", async () => {
+    const { calls, fetchImpl } = recordedFetch(() => { throw new Error("response lost"); });
+    const client = clientWith(fetchImpl);
+    await expect(client.openCaptureStream(captureRequest)).rejects.toMatchObject({
+      name: "MediaOperationAmbiguousError", path: "/api/v1/streams/capture",
+    });
+    await expect(client.captureStreamBatch("sess-1", connectionToken, 1)).rejects.toMatchObject({
+      name: "MediaOperationAmbiguousError", path: "/api/v1/streams/sess-1/capture/1",
+    });
+    expect(calls).toHaveLength(2);
+  });
+
+  it.each([[409, "MEDIA_STATE_CONFLICT"], [404, "STREAM_NOT_FOUND"], [503, "CAPTURE_UNAVAILABLE"]] as const)(
+    "preserves an explicit no-effect capture rejection %s", async (status, code) => {
+      const { calls, fetchImpl } = recordedFetch(() => jsonResponse({
+        error: { code, message: "capture refused", retryable: false }, meta: { correlationId: "corr-1" },
+      }, status));
+      await expect(clientWith(fetchImpl).captureStreamBatch("sess-1", connectionToken, 1))
+        .rejects.toMatchObject({ name: "MediaClientError", statusCode: status, detail: { code } });
+      expect(calls).toHaveLength(1);
+    });
+
   it("opens a stream and returns the one-time token with a scoped session", async () => {
     const { fetchImpl, calls } = recordedFetch(() =>
       jsonResponse({ session: session(initialSession), connectionToken }, 201));

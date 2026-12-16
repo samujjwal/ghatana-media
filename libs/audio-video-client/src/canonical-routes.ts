@@ -22,6 +22,8 @@ export const canonicalMediaHttpRoutes = Object.freeze({
   getFinalRenderJob: "/api/v2/jobs/{jobId}",
   cancelJob: "/api/v1/jobs/{jobId}/cancel",
   openStream: "/api/v1/streams",
+  openCaptureStream: "/api/v1/streams/capture",
+  captureStreamBatch: "/api/v1/streams/{sessionId}/capture/{sequence}",
   getStream: "/api/v1/streams/{sessionId}",
   connectStream: "/api/v1/streams/{sessionId}/connect",
   submitStreamFrame: "/api/v1/streams/{sessionId}/frames/{sequence}",

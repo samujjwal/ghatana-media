@@ -457,6 +457,56 @@ export interface OpenMediaStreamRequest {
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
+export interface OpenMediaCaptureStreamRequest extends Omit<OpenMediaStreamRequest, "streamKind"> {
+  readonly streamKind: "AUDIO" | "VIDEO";
+  readonly clockDomainRef?: string | null;
+  readonly governanceContext?: {
+    readonly consentId?: string;
+    readonly purpose: string;
+    readonly residency: string;
+    readonly allowedRegions: readonly string[];
+    readonly externalProcessingAllowed: boolean;
+    readonly biometricProcessingAllowed: boolean;
+    readonly retentionPolicy: string;
+    readonly providerRetentionAllowed?: boolean;
+    readonly biometricProcessingBasis?: string;
+    readonly classification?: "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | "RESTRICTED";
+    readonly biometricSensitivity?: "NONE" | "DERIVED" | "TEMPLATE";
+    readonly automationRisk?: "ASSISTIVE" | "DECISION_SUPPORT" | "CONSEQUENTIAL";
+  };
+}
+
+const CAPTURE_DISPOSITIONS = [
+  "ACCEPTED", "GAP", "DENIED", "REVOKED", "LEASE_EXPIRED", "UNKNOWN", "NOT_ADMITTED",
+  "BACKPRESSURED", "OUTCOME_UNKNOWN", "EOS",
+] as const;
+
+export interface StreamCaptureBatchResult {
+  readonly disposition: typeof CAPTURE_DISPOSITIONS[number];
+  readonly acknowledgedFrames: number;
+  /** Signed int64 decimal. "-1" means this batch acknowledged no source frame. */
+  readonly lastSourceCursor: string;
+}
+
+export function parseStreamCaptureBatchResult(input: unknown): StreamCaptureBatchResult {
+  const value = asRecord(input, "Capture batch");
+  exactFields(value, ["disposition", "acknowledgedFrames", "lastSourceCursor"], [], "Capture batch");
+  const { disposition, acknowledgedFrames, lastSourceCursor } = value;
+  if (!CAPTURE_DISPOSITIONS.some(candidate => candidate === disposition)
+    || typeof acknowledgedFrames !== "number" || !Number.isInteger(acknowledgedFrames)
+    || acknowledgedFrames < 0 || acknowledgedFrames > 128
+    || typeof lastSourceCursor !== "string" || !/^(?:-1|0|[1-9][0-9]{0,18})$/u.test(lastSourceCursor)
+    || BigInt(lastSourceCursor) > 9223372036854775807n
+    || (acknowledgedFrames === 0) !== (lastSourceCursor === "-1")
+    || BigInt(lastSourceCursor) < BigInt(acknowledgedFrames - 1)
+    || (acknowledgedFrames === 0 && (disposition === "ACCEPTED" || disposition === "BACKPRESSURED"))) {
+    throw new TypeError("Invalid capture batch disposition, frame count or source cursor.");
+  }
+  return Object.freeze({
+    disposition: disposition as StreamCaptureBatchResult["disposition"], acknowledgedFrames, lastSourceCursor,
+  });
+}
+
 const JOB_TYPES = new Set(["TRANSCODE", "SPEECH_TO_TEXT", "TEXT_TO_SPEECH", "VISION", "MULTIMODAL"]);
 const JOB_STATUSES = new Set(["ACCEPTED", "RUNNING", "OUTCOME_UNKNOWN", "COMPLETED", "FAILED", "CANCELLED"]);
 const CANCELLATION_STATES = new Set(["CANCEL_REQUESTED", "ALREADY_TERMINAL", "UNKNOWN_OUTCOME"]);
@@ -2779,9 +2829,28 @@ export class MediaCanonicalClient {
     request: OpenMediaStreamRequest,
     signal?: AbortSignal,
   ): Promise<CanonicalStreamRegistration> {
+    return this.openStreamAt(canonicalMediaHttpRoutes.openStream, request, signal);
+  }
+
+  /** Open the server-pinned source at sequence zero. Connect before pulling a batch. */
+  public async openCaptureStream(
+    request: OpenMediaCaptureStreamRequest, signal?: AbortSignal,
+  ): Promise<CanonicalStreamRegistration> {
+    return this.openStreamAt(canonicalMediaHttpRoutes.openCaptureStream, request, signal);
+  }
+
+  private async openStreamAt(
+    route: typeof canonicalMediaHttpRoutes.openStream | typeof canonicalMediaHttpRoutes.openCaptureStream,
+    request: OpenMediaStreamRequest | OpenMediaCaptureStreamRequest, signal?: AbortSignal,
+  ): Promise<CanonicalStreamRegistration> {
     const principalId = this.requirePrincipalId("stream open");
     const allowed = new Set(["correlationId", "streamKind", "providerHint",
       "maximumBufferedBytes", "leaseDuration", "metadata"]);
+    const capture = route === canonicalMediaHttpRoutes.openCaptureStream;
+    if (capture) {
+      allowed.add("clockDomainRef");
+      allowed.add("governanceContext");
+    }
     if (!request || Object.keys(request).some((key) => !allowed.has(key))) {
       throw new Error("Stream open contains fields outside the canonical request.");
     }
@@ -2793,7 +2862,14 @@ export class MediaCanonicalClient {
     if (!request.leaseDuration.trim()) throw new Error("leaseDuration ISO-8601 duration is required.");
     const correlationId = safeIdentityHeader("correlationId", request.correlationId);
     if (!correlationId) throw new Error("correlationId is required.");
+    const { clockDomainRef, governanceContext } = capture ? request as OpenMediaCaptureStreamRequest : {};
+    if (capture && (request.streamKind === "MULTIMODAL"
+      || (clockDomainRef != null && (typeof clockDomainRef !== "string"
+        || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(clockDomainRef))))) {
+      throw new TypeError("Capture requires AUDIO or VIDEO and a valid clockDomainRef.");
+    }
     const body = {
+      ...(capture ? { clockDomainRef, governanceContext } : {}),
       tenantId: this.tenantId,
       principalId,
       correlationId,
@@ -2822,7 +2898,10 @@ export class MediaCanonicalClient {
     let requestId: string | undefined;
     try {
       registration = await this.transport.request(
-        "POST", "/api/v1/streams", body, parser, signal, {},
+        "POST", route, body, { parseWithStatus: (input, status) => {
+          if (capture && status !== 201) throw new TypeError("Expected capture registration status 201.");
+          return parser.parse(input);
+        } }, signal, {},
         (id) => { dispatched = true; requestId = id; },
       );
       const opened = this.assertSessionScope(registration.session, principalId);
@@ -2832,12 +2911,44 @@ export class MediaCanonicalClient {
         throw new TypeError("Canonical Media stream registration does not bind the requested stream and initial checkpoint.");
       }
     } catch (failure) {
+      if (capture && failure instanceof MediaClientError && failure.statusCode === 503
+        && failure.detail.code === "CAPTURE_UNAVAILABLE") throw failure;
       if (dispatched && !isDefinitiveClientRejection(failure)) {
-        throw new MediaOperationAmbiguousError("/api/v1/streams", failure, { requestId });
+        throw new MediaOperationAmbiguousError(route, failure, { requestId });
       }
       throw failure;
     }
     return registration;
+  }
+
+  /** Pull once at the exact next Media sequence. Reconcile a lost response with getStream before proceeding. */
+  public async captureStreamBatch(
+    sessionId: string, connectionToken: string, sequence: number, signal?: AbortSignal,
+  ): Promise<StreamCaptureBatchResult> {
+    this.requirePrincipalId("stream capture");
+    const requested = safePathSegment("sessionId", sessionId);
+    const token = this.requireStreamToken(connectionToken);
+    if (!Number.isSafeInteger(sequence) || sequence < 0) throw new TypeError("Invalid capture sequence.");
+    const route = canonicalMediaHttpRoutes.captureStreamBatch
+      .replace("{sessionId}", encodeURIComponent(requested)).replace("{sequence}", String(sequence));
+    let requestId: string | undefined;
+    try {
+      return await this.transport.request("POST", route, undefined, {
+        parseWithStatus(input, status) {
+          if (status !== 200) throw new TypeError("Expected capture batch status 200.");
+          return parseStreamCaptureBatchResult(input);
+        },
+      }, signal, { "X-Stream-Token": token }, id => { requestId = id; });
+    } catch (failure) {
+      if (failure instanceof MediaClientError && (
+        failure.statusCode === 409 && failure.detail.code === "MEDIA_STATE_CONFLICT"
+        || failure.statusCode === 404 && failure.detail.code === "STREAM_NOT_FOUND"
+        || failure.statusCode === 503 && failure.detail.code === "CAPTURE_UNAVAILABLE")) throw failure;
+      if (requestId !== undefined && !isDefinitiveClientRejection(failure)) {
+        throw new MediaOperationAmbiguousError(route, failure, { requestId });
+      }
+      throw failure;
+    }
   }
 
   /** GET /api/v1/streams/{sessionId} — session read without the token. */
