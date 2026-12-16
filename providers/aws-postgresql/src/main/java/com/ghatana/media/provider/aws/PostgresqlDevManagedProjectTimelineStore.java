@@ -11,6 +11,7 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
 import com.ghatana.media.runtime.internal.MediaWorkspaceSelectionStore;
 import com.ghatana.media.production.timeline.StoryboardSceneGraphResolver;
 import com.ghatana.media.production.timeline.StoryboardPlanner;
+import com.ghatana.media.production.timeline.ProjectSceneGraphBinding;
 
 import java.util.List;
 import java.util.Objects;
@@ -20,6 +21,7 @@ import java.util.Optional;
 final class PostgresqlDevManagedProjectTimelineStore
         implements ManagedProjectTimelineStore, MediaWorkspaceSelectionStore,
         StoryboardSceneGraphResolver.Authority, StoryboardSceneGraphResolver.CandidateAuthority,
+        ProjectSceneGraphBinding.Authority,
         StoryboardPlanner.ScenePlanAuthority, StoryboardPlanner.ScenePlanReadAuthority,
         StoryboardPlanner.ScenePlanReplayReadAuthority {
     private final PostgresqlProjectTimelineStore timelineStore;
@@ -54,6 +56,10 @@ final class PostgresqlDevManagedProjectTimelineStore
     @Override public StoryboardSceneGraphResolver.CandidateResult resolveCandidate(Actor actor,
             StoryboardSceneGraphResolver.CandidateRequest request) {
         return timelineStore.resolveCandidate(actor, request);
+    }
+    @Override public Revision bind(Actor actor, ProjectSceneGraphBinding.Request request,
+                                   ProjectSceneGraphBinding.CurrentSourceAuthority rights) {
+        return timelineStore.bind(actor, request, rights);
     }
     @Override public StoryboardPlanner.SavedPlan append(Actor actor, StoryboardPlanner.ScenePlan plan,
             String expectedProjectHeadRevisionId, String expectedParentSemanticVersion, String requestId) {
