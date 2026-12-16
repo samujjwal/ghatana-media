@@ -276,6 +276,8 @@ observations without a corresponding SDK method remain unadvertised here.
 | `getJobByRequest` | `getMediaJob` | `GET /api/v1/jobs/{jobId}?requestId={requestId}` |
 | `cancelJob` | `cancelMediaJob` | `POST /api/v1/jobs/{jobId}/cancel` |
 | `openStream` | `openMediaStream` | `POST /api/v1/streams` |
+| `openCaptureStream` | `openMediaCaptureStream` | `POST /api/v1/streams/capture` |
+| `captureStreamBatch` | `captureMediaStreamBatch` | `POST /api/v1/streams/{sessionId}/capture/{sequence}` |
 | `getStream` | `getMediaStream` | `GET /api/v1/streams/{sessionId}` |
 | `connectStream` | `connectMediaStream` | `POST /api/v1/streams/{sessionId}/connect` |
 | `submitStreamFrame` | `submitMediaStreamFrame` | `POST /api/v1/streams/{sessionId}/frames/{sequence}` |
@@ -287,6 +289,38 @@ artifact-version inspection have no admitted method-to-route binding. They
 remain `NOT_ADMITTED`; they do not dispatch to similarly named legacy paths.
 The route-parity test checks the exported method inventory against the current
 OpenAPI and route manifest.
+
+## Continuing capture after a lost response
+
+For a server-pinned AUDIO or VIDEO capture session, retain the connected
+checkpoint immediately before a pull. Keep the token in memory and out of
+logs and browser storage. The first checkpoint can come from `connectStream`.
+For later batches, refresh it with `getStream`.
+
+```ts
+const checkpoint = await client.getStream(sessionId);
+const attemptedSequence = checkpoint.lastSequence + 1;
+const batch = await client.captureStreamBatch(sessionId, connectionToken, attemptedSequence);
+```
+
+If the response is lost, offer a separate **Continue capture** action.
+On that action, use the checkpoint and sequence from the uncertain pull.
+
+```ts
+const nextBatch = await client.captureStreamBatch(sessionId, connectionToken, {
+  resumeAfter: checkpoint,
+  attemptedSequence,
+});
+```
+
+This action reads the scoped session again. It sends at most one new pull,
+using the committed Media sequence plus one, only after confirming progress
+within a single batch on the same source version and connected lease.
+An unchanged checkpoint, expired lease, full buffer, uncertain finality or
+changed session stops the action. If another response is lost, inspect the
+session again. Never loop over the recovery call or use the decimal
+`lastSourceCursor` as a Media sequence. The server remains responsible for
+checking the current source, authorization and lease on each pull.
 
 ## Canonical upload-session read
 

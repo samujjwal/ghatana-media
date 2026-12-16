@@ -481,6 +481,14 @@ const CAPTURE_DISPOSITIONS = [
   "BACKPRESSURED", "OUTCOME_UNKNOWN", "EOS",
 ] as const;
 
+/** Explicit continuation after losing the response to one capture batch. */
+export interface CaptureStreamRecovery {
+  /** Connected checkpoint read immediately before the uncertain pull. */
+  readonly resumeAfter: CanonicalStreamSession;
+  /** The Media sequence sent in that pull, never the provider source cursor. */
+  readonly attemptedSequence: number;
+}
+
 export interface StreamCaptureBatchResult {
   readonly disposition: typeof CAPTURE_DISPOSITIONS[number];
   readonly acknowledgedFrames: number;
@@ -2921,13 +2929,41 @@ export class MediaCanonicalClient {
     return registration;
   }
 
-  /** Pull once at the exact next Media sequence. Reconcile a lost response with getStream before proceeding. */
+  /** Pull once. Explicit recovery first requires durable progress past the uncertain sequence. */
   public async captureStreamBatch(
-    sessionId: string, connectionToken: string, sequence: number, signal?: AbortSignal,
+    sessionId: string, connectionToken: string, position: number | CaptureStreamRecovery, signal?: AbortSignal,
   ): Promise<StreamCaptureBatchResult> {
-    this.requirePrincipalId("stream capture");
+    const principal = this.requirePrincipalId("stream capture");
     const requested = safePathSegment("sessionId", sessionId);
     const token = this.requireStreamToken(connectionToken);
+    let sequence: number;
+    if (typeof position === "number") {
+      sequence = position;
+    } else {
+      const { resumeAfter, attemptedSequence } = position;
+      const before = this.assertSessionScope(parseCanonicalStreamSession(resumeAfter), principal);
+      const pin = before.metadata["capture.grpc.versionDigest"];
+      if (before.sessionId !== requested || before.streamKind === "MULTIMODAL"
+        || before.state !== "CONNECTED" || before.closedAt !== null || before.finality !== "NONE"
+        || typeof pin !== "string" || !/^[a-f0-9]{64}$/u.test(pin)
+        || !Number.isSafeInteger(attemptedSequence) || attemptedSequence !== before.lastSequence + 1) {
+        throw new TypeError("Invalid capture recovery checkpoint or attempted sequence.");
+      }
+      // A GET failure is not an ambiguous mutation. Keep it outside the dispatch catch.
+      const current = await this.getStream(requested, signal);
+      const progress = current.lastSequence - before.lastSequence;
+      if (current.state !== "CONNECTED" || current.closedAt !== null || current.finality !== "NONE"
+        || current.streamKind !== before.streamKind || current.providerId !== before.providerId
+        || current.createdAt !== before.createdAt || current.maximumBufferedBytes !== before.maximumBufferedBytes
+        || current.metadata["capture.grpc.versionDigest"] !== pin
+        || current.reconnectCount !== before.reconnectCount || current.leaseExpiresAt !== before.leaseExpiresAt
+        || !(Date.parse(current.leaseExpiresAt) > Date.now()) || current.bufferedBytes >= current.maximumBufferedBytes
+        || progress < 1 || progress > 128 || current.version <= before.version
+        || current.acknowledgementRevision - before.acknowledgementRevision !== progress) {
+        throw new Error("Capture progress is unconfirmed or the session changed. No batch was sent.");
+      }
+      sequence = current.lastSequence + 1;
+    }
     if (!Number.isSafeInteger(sequence) || sequence < 0) throw new TypeError("Invalid capture sequence.");
     const route = canonicalMediaHttpRoutes.captureStreamBatch
       .replace("{sessionId}", encodeURIComponent(requested)).replace("{sequence}", String(sequence));

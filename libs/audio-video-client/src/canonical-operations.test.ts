@@ -1988,6 +1988,72 @@ describe("MediaCanonicalClient stream operations", () => {
     expect(headers.has("Idempotency-Key")).toBe(false);
   });
 
+  const pinned = {
+    leaseExpiresAt: "2099-01-01T00:00:00Z",
+    metadata: { "capture.grpc.versionDigest": "a".repeat(64) },
+  };
+  const recovery = { resumeAfter: session(pinned), attemptedSequence: 1 };
+  const advanced = { ...pinned, lastSequence: 3, version: 8, acknowledgementRevision: 7 };
+
+  it("recovers a lost multi-frame response by reading the committed sequence once before a new pull", async () => {
+    const result = { disposition: "ACCEPTED", acknowledgedFrames: 1, lastSourceCursor: "9007199254740993" };
+    const { calls, fetchImpl } = recordedFetch(url => {
+      if (url.endsWith("/capture/1")) throw new Error("response lost");
+      if (url.endsWith("/sess-1")) return jsonResponse(session(advanced));
+      return jsonResponse(result);
+    });
+    const client = clientWith(fetchImpl);
+    await expect(client.captureStreamBatch("sess-1", connectionToken, 1))
+      .rejects.toBeInstanceOf(MediaOperationAmbiguousError);
+    expect(calls).toHaveLength(1);
+    await expect(client.captureStreamBatch("sess-1", connectionToken, recovery)).resolves.toEqual(result);
+    expect(calls.map(({ url, init }) => [init.method, new URL(url).pathname])).toEqual([
+      ["POST", "/api/v1/streams/sess-1/capture/1"], ["GET", "/api/v1/streams/sess-1"],
+      ["POST", "/api/v1/streams/sess-1/capture/4"],
+    ]);
+    expect(new Headers(calls[1]!.init.headers).has("X-Stream-Token")).toBe(false);
+    expect(new Headers(calls[2]!.init.headers).get("X-Stream-Token")).toBe(connectionToken);
+  });
+
+  it.each([
+    { ...pinned }, { ...advanced, acknowledgementRevision: 6 }, { ...advanced, version: 2 },
+    { ...advanced, principalId: "other" }, { ...advanced, sessionId: "other" },
+    { ...advanced, metadata: { "capture.grpc.versionDigest": "b".repeat(64) } },
+    { ...advanced, reconnectCount: 1 }, { ...advanced, providerId: "other" },
+    { ...advanced, finality: "UNKNOWN" }, { ...advanced, state: "DRAINING" },
+    { ...advanced, state: "DEGRADED" }, { ...advanced, bufferedBytes: 1_048_576 },
+    { ...advanced, lastSequence: 129, acknowledgementRevision: 133 },
+  ])("stops recovery before dispatch on uncertain or changed readback %j", async current => {
+    const { calls, fetchImpl } = recordedFetch(() => jsonResponse(session(current)));
+    await expect(clientWith(fetchImpl).captureStreamBatch("sess-1", connectionToken, recovery)).rejects.toThrow();
+    expect(calls.map(call => call.init.method)).toEqual(["GET"]);
+  });
+
+  it("refuses expired leases and never replays a recovery pull after a second lost response", async () => {
+    const expired = "2020-01-01T00:00:00Z";
+    const { calls, fetchImpl } = recordedFetch((_, init) => {
+      if (init.method === "POST") throw new Error("lost response");
+      return jsonResponse(session({ ...advanced, ...(calls.length === 1 ? { leaseExpiresAt: expired } : {}) }));
+    });
+    const client = clientWith(fetchImpl);
+    await expect(client.captureStreamBatch("sess-1", connectionToken, {
+      ...recovery, resumeAfter: session({ ...pinned, leaseExpiresAt: expired }),
+    })).rejects.toThrow(/No batch was sent/);
+    await expect(client.captureStreamBatch("sess-1", connectionToken, recovery)).rejects.toMatchObject({
+      name: "MediaOperationAmbiguousError", path: "/api/v1/streams/sess-1/capture/4",
+    });
+    expect(calls.map(call => call.init.method)).toEqual(["GET", "GET", "POST"]);
+  });
+
+  it("rejects an unpinned, foreign or mismatched prior checkpoint before recovery", async () => {
+    const { calls, fetchImpl } = recordedFetch(() => jsonResponse({}));
+    for (const invalid of [{ ...recovery, attemptedSequence: 0 }, { ...recovery, resumeAfter: session() },
+      { ...recovery, resumeAfter: session({ ...pinned, tenantId: "other" }) }]) {
+      await expect(clientWith(fetchImpl).captureStreamBatch("sess-1", connectionToken, invalid)).rejects.toThrow();
+    }
+    expect(calls).toHaveLength(0);
+  });
+
   it("rejects invalid camera pins and unsafe Media sequences before dispatch", async () => {
     const { calls, fetchImpl } = recordedFetch(() => jsonResponse({}));
     const client = clientWith(fetchImpl);
