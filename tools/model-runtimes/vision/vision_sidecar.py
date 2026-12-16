@@ -260,14 +260,15 @@ def grounded_observations(prompt, groups):
     offered = {item: kind for kind, ids in groups.items() for item in ids}
     observations = {kind: {} for kind in groups}
     for line in lines[1:-3]:
-        match = re.fullmatch(r"([A-Za-z][A-Za-z0-9._:-]{0,63}) \[([0-9]+\.[0-9]{2}(?:-[0-9]+\.[0-9]{2})?s)\] "
+        match = re.fullmatch(r"([A-Za-z][A-Za-z0-9._:-]{0,63}) \[(-?[0-9]+\.[0-9]{2}(?:--?[0-9]+\.[0-9]{2})?s)\] "
                              r"(speech|frame caption|object|on-screen text): ([^\r\n]+)", line)
         if not match:
             raise ValueError("invalid grounded observation")
         item, timecode, label, text = match.groups()
         kind = labels[label]
+        time_range = re.fullmatch(r"-?[0-9]+\.[0-9]{2}--?[0-9]+\.[0-9]{2}s", timecode) is not None
         if offered.get(item) != kind or item in observations[kind] or len(text) > 180 \
-                or (label == "speech") != ("-" in timecode) or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in text):
+                or (label == "speech") != time_range or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in text):
             raise ValueError("invalid grounded observation binding")
         observations[kind][item] = {"id": item, "time": timecode, "kind": label, "text": text}
     if any(set(observations[kind]) != set(ids) for kind, ids in groups.items()):

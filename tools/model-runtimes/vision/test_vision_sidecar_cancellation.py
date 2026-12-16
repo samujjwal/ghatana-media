@@ -60,6 +60,10 @@ class QwenCpuProfileTest(unittest.TestCase):
         question, observations = sidecar.grounded_observations(prompt, groups)
         self.assertEqual(question, "What is said and visible?")
         self.assertEqual(observations["frame"], [{"id": "F0", "time": "0.50s", "kind": "frame caption", "text": "frame-only"}])
+        negative = prompt.replace("0.00-1.00s", "-1.00--0.25s").replace("0.50s", "-0.50s")
+        _, negative_observations = sidecar.grounded_observations(negative, groups)
+        self.assertEqual(negative_observations["speech"][0]["time"], "-1.00--0.25s")
+        self.assertEqual(negative_observations["frame"][0]["time"], "-0.50s")
         for invalid in (prompt.replace("F0 [", "X0 ["), prompt.replace("frame caption", "speech"),
                         prompt.replace("T0 [0.00-1.00s]", "T0 [0.00s]"),
                         prompt.replace("\n\nQuestion:", "\nT0 [0.00-1.00s] speech: duplicate\n\nQuestion:"),
