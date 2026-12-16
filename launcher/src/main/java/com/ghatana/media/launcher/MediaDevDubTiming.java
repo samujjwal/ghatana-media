@@ -202,27 +202,40 @@ final class MediaDevDubTiming {
             throw new IllegalArgumentException("not a RIFF/WAVE file");
         }
         ByteBuffer buffer = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN);
+        long riffSize = buffer.getInt(4) & 0xffffffffL;
+        if (riffSize + 8 != wav.length) {
+            throw new IllegalArgumentException("WAV RIFF length does not match the complete file");
+        }
         boolean formatSeen = false;
-        for (int at = 12; at + 8 <= wav.length; ) {
+        int dataOffset = -1;
+        int dataLength = 0;
+        for (int at = 12; at < wav.length; ) {
+            if (wav.length - at < 8) throw new IllegalArgumentException("WAV chunk header is truncated");
             String id = ascii(wav, at);
             long size = buffer.getInt(at + 4) & 0xffffffffL;
             int body = at + 8;
+            long next = body + size + (size & 1);
+            if (next > wav.length) throw new IllegalArgumentException("WAV chunk is truncated");
             if ("fmt ".equals(id)) {
-                if (size < 16 || buffer.getShort(body) != 1 || buffer.getShort(body + 2) != 1
-                        || buffer.getInt(body + 4) != SAMPLE_RATE || buffer.getShort(body + 14) != 16) {
+                if (formatSeen || size < 16 || buffer.getShort(body) != 1 || buffer.getShort(body + 2) != 1
+                        || buffer.getInt(body + 4) != SAMPLE_RATE || buffer.getInt(body + 8) != SAMPLE_RATE * 2
+                        || buffer.getShort(body + 12) != 2 || buffer.getShort(body + 14) != 16) {
                     throw new IllegalArgumentException("WAV is not mono 24 kHz PCM16");
                 }
                 formatSeen = true;
             } else if ("data".equals(id)) {
-                if (!formatSeen) throw new IllegalArgumentException("WAV data precedes its format");
-                int length = (int) Math.min(size, wav.length - body);
-                short[] samples = new short[length / 2];
-                for (int i = 0; i < samples.length; i++) samples[i] = buffer.getShort(body + i * 2);
-                return samples;
+                if (!formatSeen || dataOffset >= 0 || size == 0 || (size & 1) != 0) {
+                    throw new IllegalArgumentException("WAV data must contain complete PCM16 frames after its format");
+                }
+                dataOffset = body;
+                dataLength = (int) size;
             }
-            at = (int) Math.min(Integer.MAX_VALUE, body + size + (size & 1));
+            at = (int) next;
         }
-        throw new IllegalArgumentException("WAV has no data chunk");
+        if (dataOffset < 0) throw new IllegalArgumentException("WAV has no data chunk");
+        short[] samples = new short[dataLength / 2];
+        for (int i = 0; i < samples.length; i++) samples[i] = buffer.getShort(dataOffset + i * 2);
+        return samples;
     }
 
     private static String ascii(byte[] bytes, int at) {

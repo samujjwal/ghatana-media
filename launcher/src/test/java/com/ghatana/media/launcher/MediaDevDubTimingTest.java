@@ -136,6 +136,24 @@ class MediaDevDubTimingTest {
     }
 
     @Test
+    void rejectsIncompleteOrInconsistentPcmRatherThanReturningTruncatedAudio() {
+        byte[] wav = MediaDevDubTiming.encodeWav(new short[] {1, 2, 3});
+        byte[] truncated = java.util.Arrays.copyOf(wav, wav.length - 2);
+        byte[] oversizedData = wav.clone();
+        java.nio.ByteBuffer.wrap(oversizedData).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(40, 100);
+        byte[] oddData = wav.clone();
+        java.nio.ByteBuffer.wrap(oddData).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(40, 5);
+        byte[] invalidAlignment = wav.clone();
+        java.nio.ByteBuffer.wrap(invalidAlignment).order(java.nio.ByteOrder.LITTLE_ENDIAN).putShort(32, (short) 1);
+        byte[] invalidRate = wav.clone();
+        java.nio.ByteBuffer.wrap(invalidRate).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(28, 1);
+        for (byte[] invalid : java.util.List.of(truncated, oversizedData, oddData, invalidAlignment, invalidRate)) {
+            assertThatThrownBy(() -> MediaDevDubTiming.decodeWav(invalid))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
     void aProvenanceCommentChunkMakesBytesDifferWithoutTouchingTheSamples() throws Exception {
         short[] samples = {0, 5, -5, 1000, 0};
         byte[] plain = MediaDevDubTiming.encodeWav(samples);
