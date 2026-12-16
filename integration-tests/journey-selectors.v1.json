@@ -1161,7 +1161,7 @@
     {
       "id": "J-20",
       "taskId": "media.dev.outcome-durable-job-recovery",
-      "taskState": "OPEN",
+      "taskState": "VERIFIED",
       "runnable": true,
       "selectorCount": 2,
       "classes": [
@@ -1294,7 +1294,7 @@
     {
       "id": "J-24",
       "taskId": "media.dev.outcome-structured-command-batch",
-      "taskState": "OPEN",
+      "taskState": "VERIFIED",
       "runnable": true,
       "selectorCount": 1,
       "classes": [
@@ -1367,7 +1367,7 @@
     {
       "id": "J-27",
       "taskId": "media.dev.outcome-provider-outage-safe-path",
-      "taskState": "OPEN",
+      "taskState": "VERIFIED",
       "runnable": true,
       "selectorCount": 1,
       "classes": [
