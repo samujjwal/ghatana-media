@@ -268,9 +268,13 @@ export function describeVoiceFailure(error: unknown): VoiceFailure {
     const value = host.details?.[key];
     return Array.isArray(value) ? value.join(", ") : "";
   };
-  if (host.status === 0 || code === "OUTCOME_UNKNOWN" || code === "SPEECH_OUTCOME_UNKNOWN") {
+  if (code === "SPEECH_OUTCOME_UNKNOWN" || code === "REQUEST_OUTCOME_UNKNOWN") {
+    return { code, tone: "unknown", text: "The host cannot confirm this request. No verified audio was received. "
+      + "The request cannot start synthesis again; ask the host operator to reconcile its outcome." };
+  }
+  if (host.status === 0 || code === "OUTCOME_UNKNOWN") {
     return { code, tone: "unknown", text: "The outcome is unknown: no verified audio was received and nothing is claimed. "
-      + "Press Synthesize again; the same request identifier is reused so the host never creates a second clip." };
+      + "Press Synthesize again to check the same request identifier without creating a second request." };
   }
   switch (code) {
     case "LOCALE_NOT_ADMITTED":

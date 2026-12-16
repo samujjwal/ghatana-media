@@ -392,7 +392,7 @@ describe("VoiceSynthesisPanel", () => {
     const newHostSynthesis = deferred<DevVoiceHostResponse>();
     const oldHost = fakePort({
       synthesize: vi.fn()
-        .mockRejectedValueOnce(new DevVoiceHostError("SPEECH_OUTCOME_UNKNOWN", 503, "not observed"))
+        .mockRejectedValueOnce(new DevVoiceHostError("OUTCOME_UNKNOWN", 0, "not observed"))
         .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request }))),
     });
     const newHost = fakePort({ synthesize: vi.fn(() => newHostSynthesis.promise) },
@@ -543,7 +543,7 @@ describe("VoiceSynthesisPanel", () => {
 
   it("reuses the same request identifier for an unchanged retry after an unknown outcome", async () => {
     const synthesize = vi.fn()
-      .mockImplementationOnce(() => Promise.reject(new DevVoiceHostError("SPEECH_OUTCOME_UNKNOWN", 503, "ended")))
+      .mockImplementationOnce(() => Promise.reject(new DevVoiceHostError("OUTCOME_UNKNOWN", 0, "not observed")))
       .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request })));
     const port = fakePort({ synthesize });
     await mounted(port);
@@ -563,7 +563,7 @@ describe("VoiceSynthesisPanel", () => {
 
   it("retains the unknown request identifier when another input is dispatched in between", async () => {
     const synthesize = vi.fn()
-      .mockRejectedValueOnce(new DevVoiceHostError("SPEECH_OUTCOME_UNKNOWN", 503, "ended"))
+      .mockRejectedValueOnce(new DevVoiceHostError("OUTCOME_UNKNOWN", 0, "not observed"))
       .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request })))
       .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request })));
     const port = fakePort({ synthesize });
@@ -584,6 +584,24 @@ describe("VoiceSynthesisPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
     await waitFor(() => expect(synthesize).toHaveBeenCalledTimes(3));
     expect((synthesize.mock.calls[2]![0] as DevVoiceSynthesisRequest).requestId).toBe(originalRequestId);
+  });
+
+  it.each(["SPEECH_OUTCOME_UNKNOWN", "REQUEST_OUTCOME_UNKNOWN"])("does not redispatch a durably fenced %s after input changes", async (code) => {
+    const synthesize = vi.fn()
+      .mockRejectedValueOnce(new DevVoiceHostError(code, 503, "ended"))
+      .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request })));
+    await mounted(fakePort({ synthesize }));
+    type("Fenced input.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(document.querySelector('[data-failure-tone="unknown"]')).toBeTruthy());
+    type("Different input.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+    type("Fenced input.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(document.querySelector('[data-failure-tone="unknown"]')).toBeTruthy());
+    expect(synthesize).toHaveBeenCalledTimes(2);
+    expect(document.querySelector("[data-synthesis-result]")).toBeNull();
   });
 
   it("allocates a fresh identifier when returning to an earlier successful input", async () => {
@@ -969,6 +987,9 @@ describe("devVoiceSynthesis parsing", () => {
 
   it("describes an unobserved outcome as unknown, never as success", () => {
     expect(describeVoiceFailure(new DevVoiceHostError("OUTCOME_UNKNOWN", 0, "x")).tone).toBe("unknown");
-    expect(describeVoiceFailure(new DevVoiceHostError("SPEECH_OUTCOME_UNKNOWN", 503, "x")).text).toContain("same request identifier");
+    expect(describeVoiceFailure(new DevVoiceHostError("OUTCOME_UNKNOWN", 0, "x")).text).toContain("same request identifier");
+    const fenced = describeVoiceFailure(new DevVoiceHostError("REQUEST_OUTCOME_UNKNOWN", 503, "x"));
+    expect(fenced.tone).toBe("unknown");
+    expect(fenced.text).toContain("cannot start synthesis again");
   });
 });

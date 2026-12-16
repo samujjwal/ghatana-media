@@ -19,7 +19,7 @@ type CapabilitiesState =
   | { readonly phase: "loading" }
   | { readonly phase: "failed"; readonly failure: VoiceFailure }
   | { readonly phase: "loaded"; readonly capabilities: VoiceCapabilities };
-type Attempt = { readonly requestId: string; readonly pending: Set<symbol>; unknown: boolean; known: boolean };
+type Attempt = { readonly requestId: string; readonly pending: Set<symbol>; unknown: boolean; known: boolean; fenced?: VoiceFailure };
 type AttemptHistory = { currentFingerprint: string | null; readonly unresolvedByFingerprint: Map<string, Attempt> };
 type ActiveAttempt = { readonly owner: DevVoiceSynthesisPort; readonly fingerprint: string; readonly requestId: string };
 type Synthesis = { readonly view: VoiceSynthesisView; readonly via: "created" | "replayed" | "reopened"; readonly requestId: string; readonly scope: "text" | "phrase" };
@@ -244,6 +244,12 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
         attemptsByVoice.current.set(owner, history);
       }
       const unresolved = history.unresolvedByFingerprint.get(fingerprint) ?? null;
+      // A server-side fence is durable. Repeating this request cannot dispatch
+      // again; preserve its outcome across edits and host switches.
+      if (unresolved?.fenced) {
+        setFailure(unresolved.fenced);
+        return;
+      }
       const active = currentAttempt.current;
       const requestId = unresolved?.requestId
         ?? (history.currentFingerprint === fingerprint && active?.owner === owner && active.fingerprint === fingerprint
@@ -266,6 +272,10 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
         && error.code === "INVALID_CONFIGURATION" && error.status === 0;
       const described = dispatched && !invalidConfiguration ? describeVoiceFailure(error) : null;
       if (dispatched && history && fingerprint && attempt) {
+        if (error instanceof DevVoiceHostError
+          && (error.code === "SPEECH_OUTCOME_UNKNOWN" || error.code === "REQUEST_OUTCOME_UNKNOWN")) {
+          attempt.fenced = described ?? undefined;
+        }
         settleAttempt(history, fingerprint, attempt, operation,
           !invalidConfiguration && described?.tone === "unknown" ? "unknown" : "known");
       }
