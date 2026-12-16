@@ -186,15 +186,16 @@ class MediaProviderPolicyDeniedFinalityPostgresIT {
             String artifactId;
             String artifactVersion;
             String jobId;
-            try (MediaRuntime runtime = runtime(root, providers)) {
+            ProcessingJobRequest request;
+            try (MediaRuntime runtime = runtimeWithS3Artifacts(root, providers)) {
                 var artifact = uploadFixture(runtime, tenant, principal, runId);
                 artifactId = artifact.artifactId();
                 artifactVersion = "sha256:" + artifact.sha256();
-                var accepted = runtime.submit(new ProcessingJobRequest(
+                request = new ProcessingJobRequest(
                         requestId, tenant, principal, "outage-correlation-" + runId,
                         artifactId, artifactVersion, JobType.VISION,
-                        "fixture-provider-transport-outage", Map.of(), governance()),
-                        authenticated(tenant, principal));
+                        "fixture-provider-transport-outage", Map.of(), governance());
+                var accepted = runtime.submit(request, authenticated(tenant, principal), "workspace-" + tenant);
                 jobId = accepted.jobId();
                 ProcessingJob unknown = awaitTerminal(runtime, tenant, principal, jobId);
 
@@ -210,7 +211,7 @@ class MediaProviderPolicyDeniedFinalityPostgresIT {
                 assertThat(unknownOutboxRows(tenant, jobId)).isGreaterThanOrEqualTo(1);
             }
 
-            try (MediaRuntime restarted = runtime(root, providers)) {
+            try (MediaRuntime restarted = runtimeWithS3Artifacts(root, providers)) {
                 ProcessingJob recovered = restarted.job(tenant, principal,
                         readJobId(tenant, requestId)).orElseThrow();
                 assertThat(recovered.jobId()).isEqualTo(jobId);
@@ -218,7 +219,16 @@ class MediaProviderPolicyDeniedFinalityPostgresIT {
                 assertThat(recovered.failureCode()).isEqualTo("PROCESSING_OUTCOME_UNKNOWN");
                 assertThat(recovered.artifactId()).isEqualTo(artifactId);
                 assertThat(recovered.expectedArtifactVersion()).isEqualTo(artifactVersion);
+                // An exact authenticated retry after reconstruction must return the original unknown job.
+                // Reading it alone would not exercise the durable submission idempotency path.
+                ProcessingJob replay = restarted.submit(request, authenticated(tenant, principal), "workspace-" + tenant);
+                assertThat(replay.jobId()).isEqualTo(jobId);
+                assertThat(replay.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
+                assertThat(replay.failureCode()).isEqualTo("PROCESSING_OUTCOME_UNKNOWN");
+                assertThat(replay.result()).containsEntry("providerOutcome", "UNKNOWN")
+                        .doesNotContainKey("fallback").doesNotContainKey("result");
                 assertThat(postgresAttemptState(tenant, jobId)).isEqualTo("OUTCOME_UNKNOWN");
+                assertThat(postgresAttemptCount(tenant, jobId)).isEqualTo(1);
                 assertThat(unknownOutboxRows(tenant, jobId)).isGreaterThanOrEqualTo(1);
                 assertThat(providerDispatches).hasValue(1);
                 assertThat(fallbackCalls).hasValue(0);
@@ -234,9 +244,19 @@ class MediaProviderPolicyDeniedFinalityPostgresIT {
     }
 
     private static MediaRuntime runtime(java.nio.file.Path root, List<MediaProcessingProvider> providers) {
+        return runtime(root, providers, new LocalMediaRuntimeSupport.FileArtifactStore(root));
+    }
+
+    private static MediaRuntime runtimeWithS3Artifacts(
+            java.nio.file.Path root, List<MediaProcessingProvider> providers) {
+        return runtime(root, providers, new com.ghatana.media.provider.aws.S3PostgresqlMediaArtifactStore());
+    }
+
+    private static MediaRuntime runtime(java.nio.file.Path root, List<MediaProcessingProvider> providers,
+            com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore artifacts) {
         var config = new MediaRuntimeConfig(true, "test", 8_093, 1_024, 1_024, 1_048_576,
                 Duration.ofSeconds(10), 4, "", "", false, false, root);
-        return new MediaRuntime(config, new LocalMediaRuntimeSupport.FileArtifactStore(root),
+        return new MediaRuntime(config, artifacts,
                 new PostgresqlMediaJobStore(), new LocalMediaRuntimeSupport.StreamStore(), consentAuthority(),
                 MediaSemanticRedactionRuntime.disabled(config.jobTimeout()), MediaLifecyclePublisher.disabled(),
                 providers, List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(),
@@ -245,11 +265,11 @@ class MediaProviderPolicyDeniedFinalityPostgresIT {
 
     private static com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact uploadFixture(
             MediaRuntime runtime, String tenant, String principal, String runId) throws Exception {
-        byte[] bytes = ("provider-effect-" + runId).getBytes(StandardCharsets.UTF_8);
+        byte[] bytes = ("{\"fixture\":\"provider-effect-" + runId + "\"}").getBytes(StandardCharsets.UTF_8);
         String sha = java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        var session = runtime.beginUpload(new UploadRequest(tenant, principal, "fixture.bin",
-                "application/octet-stream", bytes.length, sha, "INTERNAL", Duration.ofHours(1), Map.of()),
-                "upload-" + runId);
+        var session = runtime.beginUpload(new UploadRequest(tenant, principal, "fixture.json",
+                "application/json", bytes.length, sha, "INTERNAL", Duration.ofHours(1), Map.of()),
+                "upload-" + runId, authenticated(tenant, principal), "upload-correlation-" + runId, "workspace-" + tenant);
         runtime.appendChunk(tenant, principal, session.uploadId(), 0, bytes);
         return runtime.completeUpload(tenant, principal, session.uploadId());
     }
@@ -360,7 +380,8 @@ class MediaProviderPolicyDeniedFinalityPostgresIT {
                         com.ghatana.media.runtime.MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                         com.ghatana.media.runtime.MediaSourceAuthorizationContracts
                                 .HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
-                        "", "fixture-source-clock", 0, now.minusSeconds(1), now.plusSeconds(300));
+                        "", "fixture-source-clock", 0, now.minusSeconds(1), now.plusSeconds(300),
+                        request.sourceVersionId());
                 return new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Decision(
                         com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Status.ALLOWED, evidence);
             }
@@ -418,6 +439,20 @@ class MediaProviderPolicyDeniedFinalityPostgresIT {
             try (var rows = statement.executeQuery()) {
                 assertThat(rows.next()).isTrue();
                 return rows.getString(1);
+            }
+        }
+    }
+
+    private static int postgresAttemptCount(String tenant, String jobId) throws Exception {
+        try (var connection = java.sql.DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, jobId);
+            try (var rows = statement.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                return rows.getInt(1);
             }
         }
     }
