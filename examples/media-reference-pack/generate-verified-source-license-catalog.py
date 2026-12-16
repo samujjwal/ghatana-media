@@ -10,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent.parent
+J06 = REPO / "test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1"
 J07 = ROOT / "j07-licensed-kenney-v1"
 J17 = ROOT / "j17-licensed-kenney-v1"
 J18 = ROOT / "j18-licensed-v1"
@@ -40,28 +41,30 @@ def entry(
     catalog_version: str = CATALOG_VERSION,
     source_url: str, source_asset_sha: str, source_file_shas: list[str], archive_sha: str,
     prepared_sha: str, evidence_ref: str, evidence_sha: str, purposes: list[str],
-    required_attribution: str = "",
+    preparation_manifest: Path, required_attribution: str = "", requires_human_consent: bool | None = None,
 ) -> dict[str, object]:
     record: dict[str, object] = {
-        "id": entry_id,
+        "allowedProcessingPurposes": purposes,
         "catalogVersion": catalog_version,
-        "sourceOwner": source_owner,
-        "publisher": publisher,
+        "expiresAt": CATALOG_ENTRY_EXPIRY,
+        "id": entry_id,
+        **({"requiresHumanConsent": requires_human_consent} if requires_human_consent is not None else {}),
         "licenseId": license_id,
         "licenseVersion": license_version,
-        "sourceUrl": source_url,
-        "upstreamAssetSha256": source_asset_sha,
-        "upstreamFileSha256s": sorted(set(source_file_shas)),
         "preparedArtifactSha256": prepared_sha,
-        "verificationEvidenceRef": evidence_ref,
-        "verificationEvidenceSha256": evidence_sha,
+        "publisher": publisher,
         "requiredAttribution": required_attribution,
         "scope": "PROCESSING",
-        "allowedProcessingPurposes": purposes,
-        "expiresAt": CATALOG_ENTRY_EXPIRY,
+        "sourceOwner": source_owner,
+        "sourceUrl": source_url,
+        **({"upstreamArchiveSha256": archive_sha} if archive_sha else {}),
+        "upstreamAssetSha256": source_asset_sha,
+        "upstreamFileSha256s": source_file_shas,
+        "verificationEvidenceRef": evidence_ref,
+        "verificationEvidenceSha256": evidence_sha,
+        "preparationManifestRef": "repo:" + preparation_manifest.relative_to(REPO).as_posix(),
+        "preparationManifestSha256": sha256(preparation_manifest),
     }
-    if archive_sha:
-        record["upstreamArchiveSha256"] = archive_sha
     return record
 
 
@@ -74,6 +77,7 @@ def j07_entries() -> list[dict[str, object]]:
     result = []
     for item in manifest["files"]:
         result.append(entry(
+            preparation_manifest=J07 / "manifest.json",
             entry_id=f"kenney-music-jingles-j07-{Path(item['path']).stem}",
             source_owner="Kenney Vleugels", publisher="Kenney", license_id=license_info["id"],
             license_version=license_info["version"], source_url=upstream["url"],
@@ -94,6 +98,7 @@ def j17_entries() -> list[dict[str, object]]:
         license_info = licenses[source["pack"]]
         evidence = J17 / license_info["licenseTextPath"]
         result.append(entry(
+            preparation_manifest=J17 / "manifest.json",
             entry_id=f"kenney-{source['pack']}-j17-{stem['role']}",
             source_owner="Kenney Vleugels", publisher="Kenney", license_id=license_info["id"],
             license_version=license_info["version"], source_url=source["sourceUrl"],
@@ -270,6 +275,7 @@ def j18_entries() -> list[dict[str, object]]:
             raise ValueError(f"unsupported J-18 license: {license_id}")
 
         result.append(entry(
+            preparation_manifest=prepared / "manifest.json",
             entry_id=item["proposedCatalogEntryId"], source_owner=source_owner, publisher=publisher,
             license_id=license_id, license_version=license_version, catalog_version="1.0",
             source_url=source_url, source_asset_sha=source_asset_sha, source_file_shas=source_file_shas,
@@ -296,17 +302,28 @@ def j19_entries() -> list[dict[str, object]]:
         "the degraded source was encoded as H.264/AVC at CRF 32."
     )
     result = []
-    for input_name, item in manifest["preparedInputs"].items():
-        role = "reference" if input_name == "losslessReference" else "degraded-source"
+    # The no-human-consent classification applies only to these reviewed silent clips.
+    reviewed = {
+        "losslessReference": ("reference", "36105a975fb0fc2f0bd932e0ab2e33a6a39ccab6febfd6b5782676e7b15f61e3"),
+        "degradedSource": ("degraded-source", "f8130cdbccae06da5267122719ad1a919fbbcb461f1334bd396c4599f4bf7e43"),
+    }
+    if manifest["preparedInputs"].keys() != reviewed.keys():
+        raise ValueError("unexpected J-19 source roles")
+    for input_name, (role, digest) in reviewed.items():
+        item = manifest["preparedInputs"][input_name]
+        if item["sha256"] != digest:
+            raise ValueError("unreviewed J-19 grounding source")
+        verify_digest(J19 / item["file"], digest)
         result.append(entry(
+            preparation_manifest=J19 / "provenance.json",
             entry_id=f"blender-big-buck-bunny-j19-{role}", source_owner="Blender Foundation",
             publisher="Xiph.org", license_id="CC-BY-3.0", license_version="3.0 Unported",
-            catalog_version="1.2",
+            catalog_version="1.3", requires_human_consent=False,
             source_url=source["sourceSequenceUrl"], source_asset_sha=source_manifest_sha256,
-            source_file_shas=source_files, archive_sha="", prepared_sha=item["sha256"],
+            source_file_shas=sorted(set(source_files)), archive_sha="", prepared_sha=item["sha256"],
             evidence_ref=(license_info["creatorLicenseStatementUrl"]
                           + ";repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt"),
-            evidence_sha=sha256(evidence), purposes=["video.optimize", "video.enhance", "video.compare"],
+            evidence_sha=sha256(evidence), purposes=["video.optimize", "video.enhance", "video.compare", "grounded-answer"],
             required_attribution=required_attribution,
         ))
     return result
@@ -319,12 +336,13 @@ def j08_entries() -> list[dict[str, object]]:
     evidence = J08 / "ATTRIBUTION.txt"
     prepared = manifest["preparedInputs"]["degradedSource"]
     return [entry(
+        preparation_manifest=J08 / "provenance.json",
         entry_id="blender-big-buck-bunny-j08-restoration-source",
         source_owner="Blender Foundation", publisher="Xiph.org",
         license_id="CC-BY-3.0", license_version="3.0 Unported", catalog_version="1.0",
         source_url=source["sourceSequenceUrl"],
         source_asset_sha=source["upstreamManifest"]["sha256"],
-        source_file_shas=source["upstreamFrameSha256s"], archive_sha="",
+        source_file_shas=sorted(set(source["upstreamFrameSha256s"])), archive_sha="",
         prepared_sha=prepared["sha256"],
         evidence_ref=(license_info["creatorLicenseStatementUrl"]
                       + ";repo:test-fixtures/journeys/J-08/big-buck-bunny-360p-02401-02448-restoration/ATTRIBUTION.txt"),
@@ -334,37 +352,84 @@ def j08_entries() -> list[dict[str, object]]:
     )]
 
 
-def j10_entries() -> list[dict[str, object]]:
+def frame_entries() -> list[dict[str, object]]:
     manifest = json.loads((J19 / "provenance.json").read_text(encoding="utf-8"))
     source = manifest["source"]
     license_info = source["license"]
-    frame = next(item for item in source["frames"] if item["sourceFrameNumber"] == 2401)
     evidence = J19 / "ATTRIBUTION.txt"
-    source_checksums = J19 / "SOURCE_SHA256SUMS"
-    required_attribution = (
-        f"{source['title']} frame 02401; {license_info['attribution']}. "
-        f"Source frame from Xiph.org: {source['sourceSequenceUrl']}. "
-        f"Licensed under CC BY 3.0: {license_info['url']}. "
-        "Changes made: source PNG was resized and composited into deterministic authored-template scenes; "
-        "the template/version and seed are recorded in the scene-run provenance."
+    frames = {item["sourceFrameNumber"]: item for item in source["frames"]}
+
+    def frame_entry(number: int, identifier: str, version: str, purposes: list[str], changes: str):
+        frame = frames[number]
+        verify_digest(J19 / frame["file"], frame["sha256"])
+        attribution = (
+            f"{source['title']} frame {number:05d}; {license_info['attribution']}. "
+            f"Source frame from Xiph.org: {source['sourceSequenceUrl']}. "
+            f"Licensed under CC BY 3.0: {license_info['url']}. Changes made: {changes}"
+        )
+        return entry(
+            preparation_manifest=J19 / "provenance.json", entry_id=identifier,
+            source_owner="Blender Foundation", publisher="Xiph.org", license_id="CC-BY-3.0",
+            license_version="3.0 Unported", catalog_version=version,
+            source_url=source["sourceSequenceUrl"], source_asset_sha=sha256(J19 / "SOURCE_SHA256SUMS"),
+            source_file_shas=[frame["sha256"]], archive_sha="", prepared_sha=frame["sha256"],
+            evidence_ref=(license_info["creatorLicenseStatementUrl"]
+                          + ";repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt"),
+            evidence_sha=sha256(evidence), purposes=purposes, required_attribution=attribution,
+        )
+
+    return [
+        frame_entry(2401, "blender-big-buck-bunny-j10-reference-frame-02401", "1.3",
+                    ["reference-scene.set", "reference-scene.run"],
+                    "source PNG was resized and composited into deterministic authored-template scenes; "
+                    "the template/version and seed are recorded in the scene-run provenance."),
+        frame_entry(2402, "blender-big-buck-bunny-storyboard-frame-02402", "1.0",
+                    ["media.project.source-asset.attach", "media.project.render"],
+                    "the source PNG is used unchanged as the storyboard input; the renderer resizes and "
+                    "composites it according to the persisted scene plan, with the exact plan version, "
+                    "source version, operation, and transformation recorded in output provenance."),
+    ]
+
+
+def j06_entries() -> list[dict[str, object]]:
+    path = J06 / "provenance.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    work = manifest["work"]
+    use = manifest["permittedUse"]
+    if use["scope"] != "PROCESSING" or use["purposes"] != ["grounded-answer"]:
+        raise ValueError("J-06 must preserve the local grounding-only scope")
+    video, subtitles = work["sourceFiles"]
+    if video["role"] != "video" or subtitles["role"] != "official-English-subtitles":
+        raise ValueError("unexpected J-06 source roles")
+    prepared = manifest["preparedArtifact"]
+    verify_digest(J06 / prepared["path"], prepared["sha256"])
+    verify_digest(J06 / "sources" / subtitles["fileName"], subtitles["sha256"])
+    evidence = J06 / use["rightsEvidenceFile"]
+    attribution = (
+        f"{work['title']} © {work['year']} {work['sourceOwner']}. Licensed under CC BY 3.0 Unported. "
+        f"Source: {video['url']} and official English subtitles {subtitles['url']}. "
+        "Changes: concatenated the 00:00:21–00:00:45 dialogue excerpt with the complete 00:09:58–00:11:51 "
+        "closing credit sequence; burned in the matching official subtitle cues; resized 1280×534 to 960×400; "
+        "encoded H.264/AAC; retained source audio only for the dialogue excerpt. The complete credit sequence "
+        "and its CC BY 3.0 card are retained. Local DEV technical verification only; no claim of Ghatana "
+        "ownership or performer commercial/production rights."
     )
-    return [entry(
-        entry_id="blender-big-buck-bunny-j10-reference-frame-02401",
-        source_owner="Blender Foundation", publisher="Xiph.org", license_id="CC-BY-3.0",
-        license_version="3.0 Unported", catalog_version="1.3",
-        source_url=source["sourceSequenceUrl"], source_asset_sha=sha256(source_checksums),
-        source_file_shas=[frame["sha256"]], archive_sha="", prepared_sha=frame["sha256"],
-        evidence_ref=(license_info["creatorLicenseStatementUrl"]
-                      + ";repo:test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt"),
-        evidence_sha=sha256(evidence), purposes=["reference-scene.set", "reference-scene.run"],
-        required_attribution=required_attribution,
-    )]
+    record = entry(
+        preparation_manifest=path, entry_id="blender-tears-of-steel-j06-cross-modal-source",
+        source_owner=work["sourceOwner"], publisher=work["publisher"], license_id=work["license"]["id"],
+        license_version=work["license"]["version"], source_url=video["url"], source_asset_sha=video["sha256"],
+        source_file_shas=[video["sha256"], subtitles["sha256"]], archive_sha="", prepared_sha=prepared["sha256"],
+        evidence_ref="repo:" + evidence.relative_to(REPO).as_posix(), evidence_sha=sha256(evidence),
+        purposes=use["purposes"], requires_human_consent=True, required_attribution=attribution,
+    )
+    return [record]
 
 
 def main() -> None:
-    entries = [*j07_entries(), *j17_entries(), *j18_entries(), *j19_entries(), *j08_entries(), *j10_entries()]
+    entries = [*j07_entries(), *j17_entries(), *j18_entries(), *j19_entries(), *j08_entries(),
+               *frame_entries(), *j06_entries()]
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(json.dumps({"schemaVersion": 1, "entries": entries}, indent=2, sort_keys=True) + "\n",
+    OUTPUT.write_text(json.dumps({"entries": entries, "schemaVersion": 2}, indent=2, ensure_ascii=False) + "\n",
                       encoding="utf-8")
 
 
