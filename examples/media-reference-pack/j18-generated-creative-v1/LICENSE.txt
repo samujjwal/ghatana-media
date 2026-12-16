@@ -1,0 +1,13 @@
+The original programmatic credit graphic and original narration text are dedicated
+to the public domain under CC0 1.0 Universal to the extent the project contributors
+hold rights in them.
+
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The graphic contains attribution for Big Buck Bunny. The underlying video remains
+subject to CC BY 3.0, as described in the referenced J18 licensed source pack.
+https://creativecommons.org/licenses/by/3.0/
+
+The synthetic narration uses the Kokoro-82M stock voice identified in the manifest.
+The model is published under Apache-2.0. The model, font and runtime are not bundled.
+This statement does not establish rights in third-party material or human consent.

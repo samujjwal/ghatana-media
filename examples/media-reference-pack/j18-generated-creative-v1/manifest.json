@@ -1,0 +1,53 @@
+{
+  "boundary": "Machine-authored graphic and synthetic stock narration. No owner authorship, human consent, registered rights, review or J18 acceptance is asserted.",
+  "clock": {
+    "bitsPerSample": 16,
+    "channels": 1,
+    "sampleFrames": 192000,
+    "sampleRate": 24000
+  },
+  "files": [
+    {
+      "contentType": "image/png",
+      "path": "generated-credit.png",
+      "sha256": "02eab0c6eaae16f2abbbcdc25be66d862838afe49b9bc8209ab4b07f6266d9da",
+      "sizeBytes": 8191
+    },
+    {
+      "contentType": "audio/wav",
+      "path": "stock-narration.wav",
+      "sha256": "8a498be225f2e634f800f15fabcbb62773099a31617d5cd2f17dfa6dab0f1662",
+      "sizeBytes": 384044
+    }
+  ],
+  "generator": {
+    "fontSha256": "e1d733afbbfce842a1b43dced0c9885a76a4e67290dc7e690c4e9b76ebfc7d23",
+    "path": "prepare-j18-generated-credit.py",
+    "sha256": "b28dffd33aba358345b1fdbb932bb1b283470f7e37224a79194ef23ae5fa5ff0"
+  },
+  "ownerAuthored": false,
+  "satisfiesPxd299OwnerOverlay": false,
+  "schemaVersion": "ghatana.media.j18-generated-creative.v1",
+  "scope": "DEV_ONLY_MACHINE_AUTHORED_ALTERNATIVE",
+  "sourcePack": {
+    "path": "examples/media-reference-pack/j18-licensed-v1/prepared/manifest.json",
+    "sha256": "a7b588e9b58f0237b98b1f856642f2ec5f844ade63f9d6bd59a63d3db62dba0d"
+  },
+  "speechInterval": {
+    "endSampleExclusive": 135000,
+    "startSample": 6000,
+    "text": "Big Buck Bunny is by the Blender Foundation. The music and tone are from Kenney."
+  },
+  "voice": {
+    "cloning": false,
+    "files": {
+      "config.json": "5abb01e2403b072bf03d04fde160443e209d7a0dad49a423be15196b9b43c17f",
+      "kokoro-v1_0.pth": "496dba118d1a58f5f3db2efc88dbdc216e0483fc89fe6e47ee1f2c53f18ad1e4",
+      "voices/af_heart.pt": "0ab5709b8ffab19bfd849cd11d98f75b60af7733253ad0d67b12382a102cb4ff"
+    },
+    "modelId": "hexgrad/Kokoro-82M",
+    "revision": "f3ff3571791e39611d31c381e3a41a3af07b4987",
+    "spdxLicense": "Apache-2.0",
+    "voice": "af_heart"
+  }
+}
