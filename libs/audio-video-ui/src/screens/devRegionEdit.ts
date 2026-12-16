@@ -159,6 +159,11 @@ function sameArtifact(left: ArtifactIdentity, right: ArtifactIdentity): boolean 
   return left.artifactId === right.artifactId && left.artifactVersionId === right.artifactVersionId && left.sha256 === right.sha256;
 }
 
+function referencesArtifact(value: unknown, expected: ArtifactIdentity): boolean {
+  return isRecord(value) && value.artifactId === expected.artifactId
+    && value.artifactVersionId === expected.artifactVersionId && value.sha256 === expected.sha256;
+}
+
 export function parseRegionLineage(response: DevRegionEditHostResponse, expectedLineageId?: string): RegionLineageView {
   const bad = (): never => { throw new DevRegionEditHostError("INVALID_RESPONSE", response.status, "The host returned an invalid lineage view."); };
   const body = response.body;
@@ -260,6 +265,18 @@ export function parseRegionOutcome(
   if (mutation && (version.requestId !== mutation.requestId || version.kind !== mutation.kind
       || version.parentVersionNumber !== mutation.baseVersion)) {
     throw new DevRegionEditHostError("REGION_EDIT_OUTCOME_UNKNOWN", response.status, "The returned version does not match the submitted mutation.");
+  }
+  if (version.kind === "EDIT") {
+    const manifest = body.manifest;
+    const base = lineage.versions[version.parentVersionNumber! - 1];
+    if (!isRecord(manifest) || manifest.schema !== "media.dev.region-edit-manifest.v1" || manifest.scope !== "DEV_ONLY"
+      || manifest.lineageId !== lineage.lineageId || manifest.requestId !== version.requestId
+      || manifest.baseVersionNumber !== version.parentVersionNumber || !base
+      || !referencesArtifact(manifest.source, lineage.versions[0]!) || !referencesArtifact(manifest.base, base)
+      || !referencesArtifact(manifest.video, version)) {
+      throw new DevRegionEditHostError("REGION_EDIT_OUTCOME_UNKNOWN", response.status,
+        "The returned manifest does not match the exact lineage, request and video versions.");
+    }
   }
   const manifest = version.kind === "EDIT" ? parseManifest(body.manifest, bad) : null;
   return { lineage, version, manifest, replayed: body.replayed === true };

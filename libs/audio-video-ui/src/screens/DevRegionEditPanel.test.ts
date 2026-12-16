@@ -23,6 +23,10 @@ const version = (n: number, kind: string, c: string, extra: Record<string, unkno
 const lineageBody = (versions: Record<string, unknown>[], undo: boolean, extra: Record<string, unknown> = {}): unknown => ({
   scope: "DEV_ONLY", lineageId: "L1", headVersion: versions.length, undoAvailable: undo, headArtifact: versions.at(-1)?.artifact, versions, ...extra });
 const manifest = (): unknown => ({
+  schema: "media.dev.region-edit-manifest.v1", scope: "DEV_ONLY", lineageId: "L1", requestId: "region-req-1", baseVersionNumber: 1,
+  source: { artifactId: "art-a", artifactVersionId: versionId("a"), sha256: hex("a") },
+  base: { artifactId: "art-a", artifactVersionId: versionId("a"), sha256: hex("a") },
+  video: { artifactId: "art-b", artifactVersionId: versionId("b"), sha256: hex("b") },
   videoGeometry: { width: 64, height: 48, timeBase: { num: 1, den: 10240 } }, maskedFrames: 2, effect: { type: "PIXELATE" }, encoder: { crf: 0 },
   drift: { observations: 3, maxGapFrames: 2, maxCenterErrorPx: 1.5, meanCenterErrorPx: 1.5, minIou: 0.9 },
   verification: { ptsExact: true, outsideLossless: true, outsideMaxAbsDiff: 0, outsidePsnrDb: "INFINITE", insideChangedSamples: 40, frameCount: 3 },
@@ -80,6 +84,22 @@ describe("region edit parsers", () => {
     const wrongCount = editBody() as { manifest: { verification: { frameCount: number } } };
     wrongCount.manifest.verification.frameCount = 9;
     expect(() => parseRegionOutcome({ status: 201, body: wrongCount })).toThrow(DevRegionEditHostError);
+  });
+
+  it("refuses a manifest for another lineage, request, base or exact artifact version", () => {
+    for (const field of ["source", "base", "video"] as const) {
+      for (const key of ["artifactId", "artifactVersionId", "sha256"] as const) {
+        const body = editBody() as { manifest: Record<string, any> };
+        body.manifest[field][key] = "different";
+        expect(() => parseRegionOutcome({ status: 201, body }, "L1")).toThrow(DevRegionEditHostError);
+      }
+    }
+    for (const [key, value] of [["schema", "other"], ["scope", "PRODUCTION"], ["lineageId", "L2"],
+      ["requestId", "other"], ["baseVersionNumber", 2]] as const) {
+      const body = editBody() as { manifest: Record<string, unknown> };
+      body.manifest[key] = value;
+      expect(() => parseRegionOutcome({ status: 201, body }, "L1")).toThrow(DevRegionEditHostError);
+    }
   });
 
   it("rejects an undo with matching bytes but the wrong exact version, and a conflicting returned mutation", () => {
@@ -198,6 +218,22 @@ describe("DevRegionEditPanel", () => {
     expect((edit.mock.calls[0]![1] as { requestId: string }).requestId).toBe((edit.mock.calls[1]![1] as { requestId: string }).requestId);
   });
 
+  it("does not display a mismatched manifest and retries the same mutation identity", async () => {
+    const wrong = editBody() as { manifest: { video: { artifactVersionId: string } } };
+    wrong.manifest.video.artifactVersionId = "different-version";
+    const edit = vi.fn().mockImplementationOnce(() => ok(201, wrong)).mockImplementationOnce(() => ok(200, editBody(true)));
+    await withLineage(fakePort({ edit }));
+    fillEdit();
+    const apply = screen.getByRole("button", { name: "Apply edit" });
+    fireEvent.click(apply);
+    await waitFor(() => expect(document.querySelector("[data-failure-tone=unknown]")).toBeTruthy());
+    expect(document.querySelector("[data-region-result]")).toBeNull();
+    expect(document.querySelector("[data-version-number='2']")).toBeNull();
+    fireEvent.click(apply);
+    await waitFor(() => expect(document.querySelector("[data-region-result]")).toBeTruthy());
+    expect(edit.mock.calls[1]).toEqual(edit.mock.calls[0]);
+  });
+
   it("keeps the same undo request when the returned version belongs to another mutation", async () => {
     const bodyFor = (requestId: string, replayed = false): unknown => {
       const undone = version(3, "UNDO", "a", { requestId, restoresVersionNumber: 1 });
@@ -310,8 +346,9 @@ describe("DevRegionEditPanel", () => {
   it("plays the video only after the registered SHA-256 matches and draws the manifest mask", async () => {
     const bytes = new TextEncoder().encode("12345");
     const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
-    const body = editBody() as { versions: { artifact: Record<string, unknown> }[]; version: { artifact: Record<string, unknown> }; headArtifact: Record<string, unknown> };
+    const body = editBody() as { versions: { artifact: Record<string, unknown> }[]; version: { artifact: Record<string, unknown> }; headArtifact: Record<string, unknown>; manifest: { video: Record<string, unknown> } };
     for (const entry of [body.versions[1]!, body.version]) entry.artifact = { ...entry.artifact, sha256: sha, artifactVersionId: versionId("b") };
+    body.manifest.video.sha256 = sha;
     body.headArtifact = body.version.artifact;
     URL.createObjectURL = vi.fn(() => "blob:video") as never;
     URL.revokeObjectURL = vi.fn() as never;
