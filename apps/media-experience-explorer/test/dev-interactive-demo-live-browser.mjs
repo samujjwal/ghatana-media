@@ -61,7 +61,8 @@ for (const [name, dir] of Object.entries(config.packages)) {
   servers[name] = await serve(dir);
 }
 
-const browser = await chromium.launch({ headless: true });
+const chromiumBinary = process.env.MEDIA_DEV_CHROMIUM_BINARY;
+const browser = await chromium.launch({ headless: true, ...(chromiumBinary ? { executablePath: chromiumBinary } : {}) });
 const events = [];
 const emit = (event) => { events.push(event); };
 
@@ -344,7 +345,7 @@ try {
     await tampered.context.close();
   }
 
-  console.log(JSON.stringify({ event: "interactive-demo", ok: true, steps: events }));
+  console.log(JSON.stringify({ event: "interactive-demo", ok: true, browserVersion: browser.version(), steps: events }));
 } finally {
   await browser.close();
   for (const entry of Object.values(servers)) entry.server.close();
