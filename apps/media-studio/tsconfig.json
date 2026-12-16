@@ -26,6 +26,9 @@
       "@audio-video/client/canonical-operations": [
         "../../libs/audio-video-client/src/canonical-operations.ts"
       ],
+      "@audio-video/client/recorder-orchestrator": [
+        "../../libs/audio-video-client/src/recorder-orchestrator.ts"
+      ],
       "@audio-video/client/http-core": [
         "../../libs/audio-video-client/src/http-core.ts"
       ],

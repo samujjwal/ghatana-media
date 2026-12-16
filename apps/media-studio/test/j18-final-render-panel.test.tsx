@@ -1,0 +1,146 @@
+// @vitest-environment jsdom
+import React from "react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { MediaCanonicalClient, CanonicalFinalRenderJobReadback } from "@audio-video/client/canonical-operations";
+import type { PreparedJ18FinalRenderJob, FinalRenderJobAdmissionReceipt } from "@audio-video/client/recorder-orchestrator";
+import type { DevProject, DevProjectRevision } from "@audio-video/client/dev-project-timeline";
+import { J18FinalRenderPanel } from "../src/j18-final-render-panel";
+import { isAllowedMediaStudioRequest } from "../src/route-policy";
+
+const project: DevProject = { tenantId: "tenant-a", projectId: "project-a", workspaceId: "workspace-a",
+  ownerPrincipalId: "principal-a", title: "Cut", headRevisionId: "revision-1" };
+const revision: DevProjectRevision = { tenantId: "tenant-a", projectId: "project-a", revisionId: "revision-1", parentRevisionId: null, timelines: [] };
+const digest = `sha256:${"a".repeat(64)}`;
+const snapshot = `sha256:${"b".repeat(64)}`;
+const fingerprint = `sha256:${"c".repeat(64)}`;
+const clientOf = (client: object) => client as Pick<MediaCanonicalClient, "prepareJ18FinalRenderJob" | "submitPreparedFinalRenderJob" | "getFinalRenderJobReadback">;
+const props = { accessToken: "token-a", tenantId: "tenant-a", principalId: "principal-a", project, revision };
+function prepared(requestId: string, purposeRef: string): PreparedJ18FinalRenderJob {
+  return { requestId, purposeRef, authenticatedContext: { tenantId: "tenant-a", principalId: "principal-a" },
+    projectRevisionRef: { tenantId: "tenant-a", projectId: "project-a", revisionId: "revision-1" },
+    resolvedPlan: { planId: "plan-a", fingerprint }, profile: { profileRef: "profile-a", profileVersion: "v1" }, effectDigest: digest,
+    summary: { sourceCount: 2, durationFrames: 100, sourceSnapshotDigest: snapshot } } as unknown as PreparedJ18FinalRenderJob;
+}
+function admission(requestId: string): FinalRenderJobAdmissionReceipt {
+  return { operationRef: "media.operation.action.submit-render", operationVersion: 1, outcome: "REQUEST_ACKNOWLEDGED",
+    requestId, requestFingerprint: fingerprint, logicalJobId: "job-a", canonicalStatus: "QUEUED",
+    sourceSnapshotDigest: snapshot, renderProfileRef: "profile-a", renderProfileVersionRef: "profile-version-a", durableAdmissionReceipt: {} };
+}
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(r => { resolve = r; });
+  return { promise, resolve };
+}
+function setup() {
+  const prepare = vi.fn(async (_project: string, _revision: string, requestId: string, purpose: string) => prepared(requestId, purpose));
+  const submit = vi.fn(async (value: PreparedJ18FinalRenderJob) => admission(value.requestId));
+  const read = vi.fn<() => Promise<CanonicalFinalRenderJobReadback>>();
+  const client = clientOf({ prepareJ18FinalRenderJob: prepare, submitPreparedFinalRenderJob: submit, getFinalRenderJobReadback: read });
+  return { prepare, submit, read, client };
+}
+async function ready() {
+  fireEvent.click(screen.getByRole("button", { name: "Prepare final render" }));
+  await screen.findByText(digest);
+}
+function confirm() {
+  fireEvent.click(screen.getByRole("checkbox", { name: "Confirm the displayed effect digest" }));
+  fireEvent.click(screen.getByRole("button", { name: "Submit confirmed render" }));
+}
+afterEach(() => { cleanup(); sessionStorage.clear(); });
+
+describe("J18 final render submission", () => {
+  it("requires separate preparation and explicit digest confirmation, then reads publication independently", async () => {
+    const h = setup();
+    h.read.mockResolvedValue({ outcome: "OBSERVED", job: { status: "COMPLETED" },
+      readObservation: { effectFinality: "UNKNOWN" } } as unknown as CanonicalFinalRenderJobReadback);
+    render(<J18FinalRenderPanel {...props} client={h.client} />);
+    await ready();
+    expect(h.prepare).toHaveBeenCalledWith("project-a", "revision-1", expect.stringMatching(/^studio-j18-render:/u),
+      "studio:j18:final-render:v1", expect.any(AbortSignal), expect.any(Object));
+    expect((screen.getByRole("button", { name: "Submit confirmed render" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(h.submit).not.toHaveBeenCalled();
+    confirm();
+    await screen.findByText(/Acknowledgement does not establish publication/u);
+    expect(h.submit).toHaveBeenCalledOnce();
+    expect(h.submit).toHaveBeenCalledWith(expect.objectContaining({ effectDigest: digest }), { confirmed: true, effectDigest: digest }, expect.any(AbortSignal));
+    expect(h.read).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Read render outcome" }));
+    await screen.findByText("Job COMPLETED; effect UNKNOWN.");
+    expect(h.read).toHaveBeenCalledWith("job-a", expect.any(String), fingerprint, expect.any(AbortSignal));
+    h.read.mockResolvedValue({ outcome: "OBSERVED", job: { status: "COMPLETED" }, readObservation: { effectFinality: "PUBLISHED" },
+      j18MultitrackRenderResult: { sourceSnapshotDigest: snapshot, renderProfileRef: "profile-a",
+        renderProfileVersionRef: { profileVersionRef: "profile-version-a" }, projectRevisionRef: { tenantId: "tenant-a", projectId: "project-a", revisionId: "revision-1" },
+        artifactVersionRef: { artifactId: "output-a", versionId: "version-a" } } } as unknown as CanonicalFinalRenderJobReadback);
+    fireEvent.click(screen.getByRole("button", { name: "Read render outcome" }));
+    await screen.findByText("Published: output-a / version-a");
+  });
+
+  it("persists an unknown dispatch across remount and never retries it", async () => {
+    const h = setup();
+    h.submit.mockImplementation(async (value) => ({ outcome: "OUTCOME_UNKNOWN", requestId: value.requestId, automaticRetryAllowed: false } as never));
+    const view = render(<J18FinalRenderPanel {...props} client={h.client} />);
+    await ready(); confirm();
+    await screen.findByText(/Submission outcome unknown/u);
+    view.unmount();
+    render(<J18FinalRenderPanel {...props} client={h.client} />);
+    expect(screen.getByText(/Submission outcome unknown/u)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Prepare final render" })).toBeNull();
+    expect(h.submit).toHaveBeenCalledOnce();
+  });
+
+  it("fences stale preparations and in-flight submissions when the caller or revision changes", async () => {
+    const h = setup();
+    const pending = deferred<PreparedJ18FinalRenderJob>();
+    h.prepare.mockImplementationOnce(() => pending.promise);
+    const view = render(<J18FinalRenderPanel {...props} client={h.client} />);
+    fireEvent.click(screen.getByRole("button", { name: "Prepare final render" }));
+    const requestId = h.prepare.mock.calls[0]![2];
+    const signal = h.prepare.mock.calls[0]![4 as never] as unknown as AbortSignal;
+    view.rerender(<J18FinalRenderPanel {...props} principalId="principal-b" client={h.client} />);
+    await act(async () => pending.resolve(prepared(requestId, "studio:j18:final-render:v1")));
+    expect(signal.aborted).toBe(true);
+    expect(screen.queryByText(digest)).toBeNull();
+    expect(h.submit).not.toHaveBeenCalled();
+    view.rerender(<J18FinalRenderPanel {...props} client={h.client} />);
+    await ready();
+    const pendingSubmit = deferred<FinalRenderJobAdmissionReceipt>();
+    h.submit.mockImplementationOnce(() => pendingSubmit.promise);
+    confirm();
+    view.rerender(<J18FinalRenderPanel {...props} principalId="principal-b" client={h.client} />);
+    view.rerender(<J18FinalRenderPanel {...props} client={h.client} />);
+    expect(screen.getByText(/Submission outcome unknown/u)).toBeTruthy();
+    await act(async () => pendingSubmit.resolve(admission(requestId)));
+    expect(screen.getByText(/Submission outcome unknown/u)).toBeTruthy();
+    expect(h.submit).toHaveBeenCalledOnce();
+  });
+
+  it("rejects mismatched preparation and publication and allows only bounded proxy routes", async () => {
+    const h = setup();
+    h.prepare.mockImplementationOnce(async (_p, _r, id, purpose) => ({ ...prepared(id, purpose), purposeRef: "other" }));
+    render(<J18FinalRenderPanel {...props} client={h.client} />);
+    fireEvent.click(screen.getByRole("button", { name: "Prepare final render" }));
+    await screen.findByText(/Preparation or local request tracking is unavailable/u);
+    expect(h.submit).not.toHaveBeenCalled();
+    expect(isAllowedMediaStudioRequest("POST", "/api/v2/jobs")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/api/v2/jobs/job-a")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/api/v2/jobs/job-a")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/api/v2/jobs/job-a?requestId=x")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/api/v2/jobs/a%2Fb")).toBe(false);
+  });
+
+  it("does not display a published result for a different project revision", async () => {
+    const h = setup();
+    h.read.mockResolvedValue({ outcome: "OBSERVED", job: { status: "COMPLETED" }, readObservation: { effectFinality: "PUBLISHED" },
+      j18MultitrackRenderResult: { sourceSnapshotDigest: snapshot, renderProfileRef: "profile-a",
+        renderProfileVersionRef: { profileVersionRef: "profile-version-a" }, projectRevisionRef: { tenantId: "tenant-a", projectId: "other", revisionId: "revision-1" },
+        artifactVersionRef: { artifactId: "wrong-output", versionId: "version-a" } } } as unknown as CanonicalFinalRenderJobReadback);
+    render(<J18FinalRenderPanel {...props} client={h.client} />);
+    await ready(); confirm();
+    await screen.findByText(/Acknowledgement does not establish publication/u);
+    fireEvent.click(screen.getByRole("button", { name: "Read render outcome" }));
+    await screen.findByText(/Render outcome could not be confirmed/u);
+    expect(screen.queryByText(/Published: wrong-output/u)).toBeNull();
+    expect(h.submit).toHaveBeenCalledOnce();
+  });
+});

@@ -9,6 +9,7 @@ import type { MediaCanonicalClient } from "@audio-video/client/canonical-operati
 import { createMediaStudioDevProjectOutputsPort } from "./dev-project-outputs-client";
 import { matchesExactProjectRevision, matchesProjectHead } from "./project-readback";
 import { J18PreparationInspector } from "./j18-preparation-inspector";
+import { J18FinalRenderPanel } from "./j18-final-render-panel";
 
 const STUDIO_TIMELINE_SCOPE_NOTICE = "Media verifies the OIDC bearer and resolves current Shared workspace membership for each timeline operation. This editor remains DEV_ONLY and does not establish production authority.";
 
@@ -16,7 +17,7 @@ export interface MediaStudioProjectWorkspaceProps {
   readonly client: DevProjectTimelineWorkspacePort;
   readonly accessToken: string | null;
   readonly getAccessToken?: () => string | null | Promise<string | null>;
-  readonly canonicalClient?: Pick<MediaCanonicalClient, "prepareJ18FinalRenderJob"> | null;
+  readonly canonicalClient?: Pick<MediaCanonicalClient, "prepareJ18FinalRenderJob" | "submitPreparedFinalRenderJob" | "getFinalRenderJobReadback"> | null;
   readonly tenantId: string | null;
   readonly principalId: string | null;
   readonly projectReadbackBinding: MediaStudioProjectReadbackBinding;
@@ -196,6 +197,9 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
         <p>Current head: {project.headRevisionId}</p>
         <p>Read back exact revision: <span className="media-studio-project-revision-id" data-testid="readback-revision-id">{revision.revisionId}</span></p>
         {canonicalClient && <J18PreparationInspector client={canonicalClient} accessToken={accessToken}
+          getAccessToken={getAccessToken} tenantId={tenantId} principalId={principalId}
+          project={project} revision={revision} />}
+        {canonicalClient && <J18FinalRenderPanel client={canonicalClient} accessToken={accessToken}
           getAccessToken={getAccessToken} tenantId={tenantId} principalId={principalId}
           project={project} revision={revision} />}
         <DevProjectTimelineWorkspaceScreen key={timelineHeadRefreshVersion} client={client} outputs={outputs} project={project} revision={revision}

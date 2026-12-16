@@ -22,6 +22,7 @@ const j18PreparationQueryNames = new Set([
   "prepareRender", "requestId", "purposeRef", "maximumInputBytes", "maximumOutputBytes",
 ]);
 const uploadGet = route(`/api/v1/artifacts/uploads/${id}`);
+const canonicalRenderJobGet = route(`/api/v2/jobs/${encodedId}`);
 const uploadChunk = route(`/api/v1/artifacts/uploads/${id}/chunks/\\d+`);
 const uploadComplete = route(`/api/v1/artifacts/uploads/${id}/complete`);
 // Review clients encode colons in opaque IDs while project-timeline clients keep them raw.
@@ -101,6 +102,8 @@ export function isAllowedMediaStudioRequest(method: string, rawUrl: string): boo
   const exact = !hasQuery;
 
   if (path === "/api/v1/workspace-context") return method === "PUT" && exact;
+  if (path === "/api/v2/jobs") return method === "POST" && exact;
+  if (canonicalRenderJobGet.test(path)) return method === "GET" && exact && pathIdsAreCanonical(path);
   if (path === "/api/v1/projects") {
     const keys = [...parsed.searchParams.keys()];
     return method === "GET"

@@ -97,7 +97,8 @@ describe("Media Studio selected project workspace", () => {
       editTimeline: vi.fn(),
       restoreRevision: vi.fn(),
     };
-    const canonicalClient = { prepareJ18FinalRenderJob: vi.fn() } as unknown as Pick<MediaCanonicalClient, "prepareJ18FinalRenderJob">;
+    const canonicalClient = { prepareJ18FinalRenderJob: vi.fn(), submitPreparedFinalRenderJob: vi.fn(),
+      getFinalRenderJobReadback: vi.fn() } as unknown as Pick<MediaCanonicalClient, "prepareJ18FinalRenderJob" | "submitPreparedFinalRenderJob" | "getFinalRenderJobReadback">;
 
     render(<MediaStudioProjectWorkspace client={client} accessToken={null} tenantId={null} principalId={null}
       canonicalClient={canonicalClient}
