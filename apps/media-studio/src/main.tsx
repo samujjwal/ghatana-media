@@ -82,6 +82,9 @@ function App(): React.ReactElement {
   const [exactVersionRead, setExactVersionRead] = React.useState<ExactVersionReadState>({ state: "idle" });
   const [jobLookupRequest, setJobLookupRequest] = React.useState<{ readonly jobId: string; readonly sequence: number } | null>(null);
   const jobLookupSequence = React.useRef(0);
+  const inspectJob = React.useCallback((jobId: string) => {
+    setJobLookupRequest({ jobId, sequence: ++jobLookupSequence.current });
+  }, []);
   const [contextClient, setContextClient] = React.useState<MediaDevProjectTimelineClient | null>(null);
   const exactVersionReadController = React.useRef<AbortController | undefined>(undefined);
   const workspaceRequestEpoch = React.useRef(0);
@@ -415,7 +418,7 @@ function App(): React.ReactElement {
             canonicalClient={canonicalClient}
             projectReadbackBinding={projectReadbackBinding}
             principalId={context?.principalId ?? null} project={selected.project} revision={revision}
-            onRevisionObserved={onRevisionObserved} onAccessDenied={onProjectAccessDenied} />
+            onRevisionObserved={onRevisionObserved} onAccessDenied={onProjectAccessDenied} onInspectJob={inspectJob} />
         </React.Suspense>}
       </section>
       {context?.capabilities.artifactUpload && selectedWorkspaceId === context.selectedAuthorizedWorkspaceId && access === "resolved" && <section aria-label="Upload policy selection"><label>Classification <select value={classification} onChange={(event) => setClassification(event.target.value as typeof classification)}><option value="">Select classification</option><option value="PUBLIC">PUBLIC</option><option value="INTERNAL">INTERNAL</option><option value="CONFIDENTIAL">CONFIDENTIAL</option><option value="RESTRICTED">RESTRICTED</option></select></label><label>Retention duration (ISO-8601) <input value={retention} onChange={(event) => setRetention(event.target.value)} placeholder="e.g. PT24H" /></label></section>}
@@ -429,9 +432,7 @@ function App(): React.ReactElement {
       <JobStatusLookup key={jobLookupRequest?.sequence ?? 0} initialJobId={jobLookupRequest?.jobId ?? null}
         readClient={canonicalClient} tenantId={context?.tenantId ?? null}
         principalId={context?.principalId ?? null} data={jobStatusWorkflowData} context={contextPort} actionPort={actionPort} />
-      <JobListLookup readClient={canonicalClient} onInspectJob={(jobId) => {
-        setJobLookupRequest({ jobId, sequence: ++jobLookupSequence.current });
-      }} />
+      <JobListLookup readClient={canonicalClient} onInspectJob={inspectJob} />
       {completedArtifact && <p>Artifact {completedArtifact.artifactId} · SHA-256 {completedArtifact.sha256}</p>}
       {completedUpload && access === "resolved" && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && <section id="studio-exact-artifact-version" tabIndex={-1} aria-label="Exact artifact version inspection">
           <h2>Inspect exact artifact version</h2>

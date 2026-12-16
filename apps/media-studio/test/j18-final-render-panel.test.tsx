@@ -50,6 +50,20 @@ function confirm() {
 afterEach(() => { cleanup(); sessionStorage.clear(); });
 
 describe("J18 final render submission", () => {
+  it("hands only an acknowledged job to the existing status workspace on explicit navigation", async () => {
+    const h = setup();
+    const inspect = vi.fn();
+    render(<J18FinalRenderPanel {...props} client={h.client} onInspectJob={inspect} />);
+    expect(screen.queryByRole("button", { name: "Open job status" })).toBeNull();
+    await ready(); confirm();
+    const open = await screen.findByRole("button", { name: "Open job status" });
+    expect(inspect).not.toHaveBeenCalled();
+    fireEvent.click(open);
+    expect(inspect).toHaveBeenCalledExactlyOnceWith("job-a");
+    expect(h.submit).toHaveBeenCalledOnce();
+    expect(h.read).not.toHaveBeenCalled();
+  });
+
   it("requires separate preparation and explicit digest confirmation, then reads publication independently", async () => {
     const h = setup();
     h.read.mockResolvedValue({ outcome: "OBSERVED", job: { status: "COMPLETED" },
@@ -79,13 +93,16 @@ describe("J18 final render submission", () => {
   it("persists an unknown dispatch across remount and never retries it", async () => {
     const h = setup();
     h.submit.mockImplementation(async (value) => ({ outcome: "OUTCOME_UNKNOWN", requestId: value.requestId, automaticRetryAllowed: false } as never));
-    const view = render(<J18FinalRenderPanel {...props} client={h.client} />);
+    const inspect = vi.fn();
+    const view = render(<J18FinalRenderPanel {...props} client={h.client} onInspectJob={inspect} />);
     await ready(); confirm();
     await screen.findByText(/Submission outcome unknown/u);
     view.unmount();
-    render(<J18FinalRenderPanel {...props} client={h.client} />);
+    render(<J18FinalRenderPanel {...props} client={h.client} onInspectJob={inspect} />);
     expect(screen.getByText(/Submission outcome unknown/u)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Prepare final render" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open job status" })).toBeNull();
+    expect(inspect).not.toHaveBeenCalled();
     expect(h.submit).toHaveBeenCalledOnce();
   });
 

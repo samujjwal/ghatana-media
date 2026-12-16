@@ -25,6 +25,7 @@ export interface MediaStudioProjectWorkspaceProps {
   readonly revision: DevProjectRevision;
   readonly onRevisionObserved: (project: DevProject, revision: DevProjectRevision) => void;
   readonly onAccessDenied: (project: DevProject) => void;
+  readonly onInspectJob?: (jobId: string) => void;
 }
 
 /** Identifies the authenticated caller and exact project whose owner readback populated this workspace. */
@@ -67,7 +68,7 @@ function sameRefreshAnnouncementBinding(left: RefreshAnnouncementBinding, right:
 }
 
 /** Composes the authenticated host's exact project readback with the existing DEV_ONLY timeline editor. */
-export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToken, canonicalClient, tenantId, principalId, projectReadbackBinding, project, revision, onRevisionObserved, onAccessDenied }: MediaStudioProjectWorkspaceProps): React.ReactElement {
+export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToken, canonicalClient, tenantId, principalId, projectReadbackBinding, project, revision, onRevisionObserved, onAccessDenied, onInspectJob }: MediaStudioProjectWorkspaceProps): React.ReactElement {
   const [refreshing, setRefreshing] = React.useState(false);
   const [refreshMessage, setRefreshMessage] = React.useState("");
   const [unknownHead, setUnknownHead] = React.useState(false);
@@ -201,7 +202,7 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
           project={project} revision={revision} />}
         {canonicalClient && <J18FinalRenderPanel client={canonicalClient} accessToken={accessToken}
           getAccessToken={getAccessToken} tenantId={tenantId} principalId={principalId}
-          project={project} revision={revision} />}
+          project={project} revision={revision} onInspectJob={onInspectJob} />}
         <DevProjectTimelineWorkspaceScreen key={timelineHeadRefreshVersion} client={client} outputs={outputs} project={project} revision={revision}
           onRevisionObserved={onRevisionObserved} scopeNotice={STUDIO_TIMELINE_SCOPE_NOTICE} />
         </>}

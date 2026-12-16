@@ -16,6 +16,8 @@ export interface J18FinalRenderPanelProps {
   readonly principalId: string | null;
   readonly project: DevProject;
   readonly revision: DevProjectRevision;
+  /** Open the existing caller-scoped job status workspace for an acknowledged job. */
+  readonly onInspectJob?: (jobId: string) => void;
 }
 
 type Binding = ReturnType<typeof bindingFor>;
@@ -186,6 +188,10 @@ export function J18FinalRenderPanel(props: J18FinalRenderPanelProps): React.Reac
     {state.kind === "unknown" && <p role="status">Submission outcome unknown for <code>{state.requestId}</code>. Do not resubmit; reconcile this request with the Media host.</p>}
     {state.kind === "ack" && <div>
       <p role="status">Request acknowledged for job <code>{state.admission.logicalJobId}</code>. Acknowledgement does not establish publication.</p>
+      {props.onInspectJob && ID.test(state.admission.logicalJobId) &&
+        <button type="button" onClick={() => props.onInspectJob?.(state.admission.logicalJobId)}>
+          Open job status
+        </button>}
       <button type="button" disabled={state.reading} onClick={() => void readback()}>Read render outcome</button>
       {state.readFailed && <p role="status">Render outcome could not be confirmed. Read it again to observe the same job.</p>}
       {state.readback && <p role="status">{state.readback.outcome === "OBSERVED"
