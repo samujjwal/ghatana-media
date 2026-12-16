@@ -2835,6 +2835,16 @@ class LocalStackTest(unittest.TestCase):
                 stack._restart_j06_media(pathlib.Path("/tmp/j06-test"))
             run.assert_not_called()
 
+    def test_j06_restart_recreates_current_managed_mounts(self):
+        def installed(state, env):
+            env["MEDIA_J06_CONTAINER"] = "a" * 64
+        state = pathlib.Path("/tmp/j06-test")
+        with (mock.patch.dict(os.environ, {"MEDIA_J06_CONTAINER": "a" * 64}),
+              mock.patch.object(stack, "_j06_installed_environment", side_effect=installed),
+              mock.patch.object(stack, "recreate_media_target") as recreate):
+            stack._restart_j06_media(state)
+            recreate.assert_called_once_with(state, (stack.MEDIA_ROOT.parent / "ghatana-shared").resolve(strict=True))
+
     def test_di_image_must_be_running_and_match_selected_build(self):
         expected = "sha256:" + "b" * 64
         with (mock.patch.object(stack, "_compose", return_value=subprocess.CompletedProcess([], 0, b"a"*64)),

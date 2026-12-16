@@ -4604,18 +4604,10 @@ def _restart_j06_media(state: pathlib.Path) -> None:
     _j06_installed_environment(state, env)
     if not expected or expected != env["MEDIA_J06_CONTAINER"]:
         raise StackError("J-06 selected Media container changed before restart")
-    private = _env_values(state)
-    root = _grounded_model_root(state, private)
-    _run(["docker", "restart", expected], timeout=120)
-    if root is not None:
-        shared = (MEDIA_ROOT.parent / "ghatana-shared").resolve(strict=True)
-        compose = _compose_args(state, shared)
-        compose.extend(["-f", str(COMPOSE_FILE.with_name("compose.grounded-models.yml"))])
-        runtime_env = _compose_process_environment()
-        runtime_env.update(GROUNDED_ROOT=str(root),
-                           GROUNDED_IMAGE=_di_image_id(_load_json(state / "target.json")["composeProject"]))
-        _start_grounded_sidecar(compose, runtime_env)
-    _wait_media_readiness("http://127.0.0.1:18090/health/ready", timeout=180)
+    # Recreate from the current managed Compose definition so new license-evidence
+    # mounts and the restarted sidecar's network namespace are applied together.
+    shared = (MEDIA_ROOT.parent / "ghatana-shared").resolve(strict=True)
+    recreate_media_target(state, shared)
 
 
 def recreate_media_target(state: pathlib.Path, shared: pathlib.Path) -> None:
@@ -5034,7 +5026,7 @@ def parser() -> argparse.ArgumentParser:
     warm = sub.add_parser("warm-qwen", help="load Qwen in the running DEV CPU sidecar without inference")
     warm.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     warm.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
-    sub.add_parser("restart-j06-media", help="restart only the launcher pinned by the installed J-06 check")
+    sub.add_parser("restart-j06-media", help="recreate the pinned J-06 launcher with current managed mounts")
     down = sub.add_parser("down", help="stop local containers without removing persistent volumes")
     down.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     down.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
