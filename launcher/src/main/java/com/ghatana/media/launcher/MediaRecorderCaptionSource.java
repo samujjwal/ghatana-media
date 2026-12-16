@@ -75,6 +75,12 @@ final class MediaRecorderCaptionSource {
                 || caption.sourceDurationTicks() != clock.encodedInterval().endExclusive()) {
             throw new SecurityException("Exact currently authorized caption capture clock is required");
         }
+        byte[] bytes = encodeCaption(caption);
+        return new Candidate(caption, capture, target, bytes, MediaDevProjectRenderRuntime.sha256Hex(bytes));
+    }
+
+    /** Encodes only captions whose complete cue content can be represented by the plain-text recorder. */
+    static byte[] encodeCaption(CaptionVersionSnapshot caption) {
         var cues = new ArrayList<MediaDevWebVtt.Cue>(caption.captionSegments().size());
         StringBuilder document = new StringBuilder("WEBVTT\n\n");
         long previousEnd = 0;
@@ -82,6 +88,9 @@ final class MediaRecorderCaptionSource {
             long start = exactMillis(segment.startTick(), caption.ticksPerSecond());
             long end = exactMillis(segment.endTick(), caption.ticksPerSecond());
             String text = segment.text();
+            if (segment.speakerLabel().isPresent()) {
+                throw new IllegalArgumentException("Speaker labels cannot be represented by the plain-text recorder");
+            }
             if (start < previousEnd || end <= start || text.length() > MediaDevWebVtt.MAX_CUE_TEXT_CHARS
                     || text.lines().anyMatch(String::isBlank) || text.endsWith("\n")
                     || text.codePoints().anyMatch(c -> c != '\n' && c != '\t' && Character.isISOControl(c))) {
@@ -99,7 +108,7 @@ final class MediaRecorderCaptionSource {
         if (!List.copyOf(cues).equals(MediaDevWebVtt.parse(bytes))) {
             throw new IllegalArgumentException("Recorder WebVTT readback differs from the exact prepared cues");
         }
-        return new Candidate(caption, capture, target, bytes, MediaDevProjectRenderRuntime.sha256Hex(bytes));
+        return bytes;
     }
 
     private static long exactMillis(long tick, long rate) {
