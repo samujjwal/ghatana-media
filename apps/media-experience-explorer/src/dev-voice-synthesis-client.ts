@@ -1,4 +1,4 @@
-import { DevVoiceHostError } from "@audio-video/ui/screens";
+import { DevVoiceHostError, parseVoiceSynthesisView } from "@audio-video/ui/screens";
 import type {
   DevVoiceHostResponse, DevVoiceSynthesisPort, DevVoiceTimelinePlacement, DevVoiceTimelineRequest,
 } from "@audio-video/ui/screens";
@@ -116,9 +116,26 @@ export function createDevVoiceSynthesisClient(options: {
     throw new DevVoiceHostError(code, response.status, message, details);
   }
 
+  // The timeline graph stores an artifact/version reference. Resolve the speech
+  // record before using its duration or claiming that a saved clip matches it.
+  // This is a provenance check only. The timeline service still authorizes edits.
+  async function verifySpeechSource(request: DevVoiceTimelineRequest): Promise<void> {
+    if (!TIMELINE_CLIP_ID.test(request.artifactId)) {
+      throw new DevVoiceHostError("INVALID_REQUEST", 400, "The voice artifact identity is invalid.");
+    }
+    const response = await call("GET", `/dev/v1/speech/outputs/${encodeURIComponent(request.artifactId)}`, undefined, false);
+    const view = parseVoiceSynthesisView(response, request.artifactId);
+    if (view.artifact.artifactVersionId !== request.artifactVersionId || view.artifact.sha256 !== request.sha256
+      || view.durationMillis !== request.durationMillis || view.sampleRate !== request.sampleRate) {
+      throw new DevVoiceHostError("REVISION_CONFLICT", 409,
+        "The requested voice version, digest or audio timing differs from the registered speech output.");
+    }
+  }
+
   async function readTimelinePlacement(request: DevVoiceTimelineRequest, targetProject: string,
                                        revisionId: string): Promise<DevVoiceTimelinePlacement> {
     try {
+      await verifySpeechSource(request);
       const context = await timeline.getContext();
       const { revision } = await timeline.getRevision(targetProject, revisionId);
       if (revision.tenantId !== context.tenantId || revision.projectId !== targetProject || revision.revisionId !== revisionId) {
@@ -159,6 +176,7 @@ export function createDevVoiceSynthesisClient(options: {
     try {
       const timelineEditId = await timelineEditRequestId(request.clipId);
       const ticks = voiceTicks(request);
+      await verifySpeechSource(request);
       const clipFor = (start: number): DevTimelineClip => ({
         clipId: request.clipId, sceneId: VOICE_SCENE_ID, trackId: VOICE_TRACK_ID,
         source: { artifactId: request.artifactId, artifactVersionId: request.artifactVersionId },

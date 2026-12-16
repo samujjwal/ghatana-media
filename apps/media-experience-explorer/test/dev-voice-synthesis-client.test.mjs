@@ -77,10 +77,18 @@ async function loadClient(targetFailure, requests) {
   const output = ts.transpileModule(await readFile(sourcePath, "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
+  const voiceModule = ts.transpileModule(await readFile(resolve(import.meta.dirname,
+    "../../../libs/audio-video-ui/src/screens/devVoiceSynthesis.ts"), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const voiceSandbox = { exports: {}, require: () => ({}) };
+  vm.runInNewContext(voiceModule, voiceSandbox);
   const sandbox = {
     exports: {},
     require(specifier) {
-      if (specifier === "@audio-video/ui/screens") return { DevVoiceHostError: FakeVoiceError };
+      if (specifier === "@audio-video/ui/screens") return {
+        DevVoiceHostError: FakeVoiceError, parseVoiceSynthesisView: voiceSandbox.exports.parseVoiceSynthesisView,
+      };
       if (specifier === "@audio-video/client/dev-project-timeline") {
         return { MediaDevProjectTimelineClient: FakeTimelineClient, MediaDevProjectTimelineError: FakeTimelineError };
       }
@@ -95,6 +103,22 @@ async function loadClient(targetFailure, requests) {
   return sandbox.exports.createDevVoiceSynthesisClient;
 }
 
+async function speechFetch(url, init) {
+  assert.equal(init.method, "GET");
+  const id = decodeURIComponent(new URL(url).pathname.split("/").at(-1));
+  const body = {
+    schema: "media.dev.speech-output.v1", scope: "DEV_ONLY", outputId: id,
+    artifact: { artifactId: id, artifactVersionId: id === "audio" ? "v1" : "version-1",
+      sha256: "a".repeat(64), contentType: "audio/wav", sizeBytes: 48044 },
+    lineage: { speechSchema: "media.dev.speech-output.v1", scope: "DEV_ONLY", kind: "LOCAL_TTS_AUDIO",
+      voice: "stock", locale: "en-US", requestId: "request-1",
+      model: { modelId: "model", revision: "revision", weightsSha256: "b".repeat(64),
+        manifestSha256: "c".repeat(64), licenseSpdx: "Apache-2.0" },
+      audio: { durationMillis: 1000, sampleRate: 24000, channels: 1, bitsPerSample: 16, voiceCloning: "NOT_SUPPORTED" } },
+  };
+  return { ok: true, status: 200, json: async () => body };
+}
+
 test("timeline mutation retries replay bounded request ids after ambiguous responses", async () => {
   for (const targetFailure of ["createProject", "createTimeline", "editTimeline"]) {
     const requests = { createProject: [], createTimeline: [], editTimeline: [] };
@@ -102,7 +126,7 @@ test("timeline mutation retries replay bounded request ids after ambiguous respo
     const client = createClient({
       origin: "http://127.0.0.1:4173",
       bearerToken: () => "dev-token",
-      fetch: async () => { throw new Error("Unexpected direct HTTP request in timeline fixture"); },
+      fetch: speechFetch,
     });
     const request = {
       clipId: "voice-synthesis-request-1",
@@ -110,7 +134,7 @@ test("timeline mutation retries replay bounded request ids after ambiguous respo
       artifactVersionId: "version-1",
       sha256: "a".repeat(64),
       durationMillis: 1000,
-      sampleRate: 48000,
+      sampleRate: 24000,
     };
 
     await assert.rejects(client.addToTimeline(request), (error) => error.code === "OUTCOME_UNKNOWN");
@@ -139,7 +163,7 @@ test("timeline mutation retries replay bounded request ids after ambiguous respo
 test("voice placement replay refuses replaced sources and moved clips without overwriting", async () => {
   const requests = { createProject: [], createTimeline: [], editTimeline: [], timelines: [] };
   const createClient = await loadClient(null, requests);
-  const client = createClient({ origin: "http://127.0.0.1:4173", bearerToken: () => "token", fetch: async () => assert.fail("unexpected request") });
+  const client = createClient({ origin: "http://127.0.0.1:4173", bearerToken: () => "token", fetch: speechFetch });
   const request = { clipId: "clip-1", artifactId: "audio", artifactVersionId: "v1",
     sha256: "a".repeat(64), durationMillis: 1000, sampleRate: 24000 };
   await client.addToTimeline(request);
@@ -160,7 +184,7 @@ test("voice placement replay refuses replaced sources and moved clips without ov
 test("a lost revision read never claims success and exact recovery never reissues the edit", async () => {
   const requests = { createProject: [], createTimeline: [], editTimeline: [] };
   const createClient = await loadClient("getRevision", requests);
-  const options = { origin: "http://127.0.0.1:4173", bearerToken: () => "token", fetch: async () => assert.fail("unexpected write") };
+  const options = { origin: "http://127.0.0.1:4173", bearerToken: () => "token", fetch: speechFetch };
   const client = createClient(options);
   const request = { clipId: "clip-1", artifactId: "audio", artifactVersionId: "v1",
     sha256: "a".repeat(64), durationMillis: 1000, sampleRate: 24000 };
@@ -185,11 +209,29 @@ test("a mismatched persisted graph after edit is unknown and sub-frame clips nev
   const requests = { createProject: [], createTimeline: [], editTimeline: [],
     adjustRead: (revision) => ({ ...revision, timelines: [] }) };
   const createClient = await loadClient(null, requests);
-  const client = createClient({ origin: "http://127.0.0.1:4173", bearerToken: () => "token", fetch: async () => assert.fail("unexpected request") });
+  const client = createClient({ origin: "http://127.0.0.1:4173", bearerToken: () => "token", fetch: speechFetch });
   const request = { clipId: "clip-1", artifactId: "audio", artifactVersionId: "v1",
     sha256: "a".repeat(64), durationMillis: 1000, sampleRate: 24000 };
   await assert.rejects(client.addToTimeline({ ...request, durationMillis: 40 }), (error) => error.code === "INVALID_DURATION");
   assert.equal(requests.createProject.length, 0);
   await assert.rejects(client.addToTimeline(request), (error) => error.code === "OUTCOME_UNKNOWN");
   assert.equal(requests.editTimeline.length, 1);
+});
+
+test("voice placement and saved-revision checks reject changed source metadata before project access", async () => {
+  const requests = { createProject: [], createTimeline: [], editTimeline: [] };
+  const createClient = await loadClient(null, requests);
+  const client = createClient({ origin: "http://127.0.0.1:4173", bearerToken: () => "token", fetch: speechFetch });
+  const request = { clipId: "clip-1", artifactId: "audio", artifactVersionId: "v1",
+    sha256: "a".repeat(64), durationMillis: 1000, sampleRate: 24000 };
+  for (const changed of [{ artifactVersionId: "v2" }, { sha256: "b".repeat(64) },
+    { durationMillis: 999 }, { sampleRate: 48000 }]) {
+    const invalid = { ...request, ...changed };
+    await assert.rejects(client.addToTimeline(invalid), (error) => error.code === "REVISION_CONFLICT");
+    await assert.rejects(client.readTimelinePlacement(invalid, "project-1", "revision-2"),
+      (error) => error.code === "REVISION_CONFLICT");
+  }
+  assert.equal(requests.createProject.length, 0);
+  assert.equal(requests.editTimeline.length, 0);
+  assert.equal(requests.reads, undefined);
 });
