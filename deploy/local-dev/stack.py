@@ -4769,7 +4769,8 @@ def parser() -> argparse.ArgumentParser:
     sub.add_parser("prepare-j06-source", help="upload and verify the licensed source without issuing consent")
     sub.add_parser("prepare-j28-source", help="register the generated spherical source with the scoped registrar")
     sub.add_parser("verify-j28-source", help="verify the exact spherical source and current rights")
-    sub.add_parser("verify-j28-installed", help="verify the installed spatial export and viewport")
+    j28 = sub.add_parser("verify-j28-installed", help="verify the installed spatial export and viewport")
+    j28.add_argument("--readback", action="store_true", help="read the previously verified result")
     sub.add_parser("prepare-j11-source", help="upload the generated video-only source without issuing rights")
     sub.add_parser("verify-j11-source", help="read back the exact J-11 source and its current rights")
     j10 = sub.add_parser("verify-j10-installed", help="verify the installed licensed reference-scene journey")
@@ -4855,12 +4856,37 @@ def main(argv: list[str] | None = None) -> int:
                 _write_private(binding_path, json.dumps({**uploaded, **owner_binding}) + "\n", 0o400)
             if args.command == "verify-j28-installed":
                 env["MEDIA_J28_BINDING_FILE"] = str(binding_path)
-                result = _run(["node", "apps/media-experience-explorer/test/dev-installed-spatial.mjs"],
-                              cwd=MEDIA_ROOT, env=env, timeout=900)
+                result_path = state / "j28-installed-binding.json"
+                saved = json.loads(_read_private(result_path, max_bytes=16384)) if result_path.exists() else None
+                if saved is not None and any(saved.get(k) != v for k, v in owner_binding.items()):
+                    raise StackError("J-28 result does not match the selected owner and target")
+                if args.readback and saved is None:
+                    raise StackError("J-28 has no previously verified result")
+                env["MEDIA_J28_RESULT_FILE"] = str(result_path)
+                command = ["node", "apps/media-experience-explorer/test/dev-installed-spatial.mjs"]
+                if args.readback:
+                    command.append("--readback")
+                result = _run(command, cwd=MEDIA_ROOT, env=env, timeout=900)
                 binding = json.loads(result.stdout)
-                if not all(isinstance(binding.get(key), str) for key in ("exportId", "version", "sha256")):
+                if (not all(isinstance(binding.get(key), str) for key in ("exportId", "version", "sha256"))
+                        or not all(isinstance(binding.get(key), dict) for key in ("report", "consumer", "demo"))
+                        or binding["report"].get("sourceArtifactId") != uploaded["artifactId"]
+                        or binding["report"].get("sourceVersionId") != uploaded["artifactVersionId"]
+                        or binding["report"].get("artifactId") != binding["exportId"]
+                        or binding["report"].get("artifactVersionId") != binding["version"]
+                        or binding["report"].get("sha256") != binding["sha256"]):
                     raise StackError("J-28 returned an invalid export")
-                print("J-28 exact spatial export, independent decode, orientation and replay verified.")
+                if args.readback:
+                    if binding != saved:
+                        raise StackError("J-28 readback differs from the verified result")
+                else:
+                    bound = {**binding, **owner_binding}
+                    if saved is not None and saved != bound:
+                        raise StackError("J-28 verified result changed")
+                    if saved is None:
+                        _write_private(result_path, json.dumps(bound, sort_keys=True) + "\n", 0o400, exclusive=True)
+                print("J-28 exact spatial export, independent decode, orientation and consumer readback verified."
+                      if not args.readback else "J-28 exact export, demo and local consumer package read back.")
             else:
                 print("J-28 exact spherical source and current rights verified.")
         elif args.command in {"prepare-j11-source", "verify-j11-source"}:

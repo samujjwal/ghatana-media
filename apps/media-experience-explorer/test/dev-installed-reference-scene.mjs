@@ -100,7 +100,7 @@ print(hashlib.sha256(argb).hexdigest())`;
   for (const purpose of ['reference-scene.set', 'reference-scene.run']) {
     assert.equal(rights.processingAdmissionByPurpose[purpose].verdict, 'ADMITTED');
   }
-  const set = await call(base + '/reference-sets', 'POST', { requestId: key + '-set', name: 'Licensed frame',
+  const set = await call(base + '/reference-sets', 'POST', { requestId: key + '-bound-set-v1', name: 'Licensed frame',
     references: [{ referenceId: 'hero', artifactId: artifact.artifactId,
       artifactVersionId: metadata.artifactVersionId }] }, [200, 201]);
   const request = { requestId: key + '-bound-run-v1', mode: 'TEMPLATE', referenceSetId: set.referenceSetId,

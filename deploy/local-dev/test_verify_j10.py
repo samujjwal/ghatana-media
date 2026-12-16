@@ -45,7 +45,7 @@ class ReferenceSceneVerificationTest(unittest.TestCase):
             stack._write_private(state / "j10-reference-binding.json", json.dumps(old), 0o400)
             def owner(_state, env, _journey):
                 env.update(MEDIA_J10_PRINCIPAL="owner", MEDIA_J10_WORKSPACE="workspace")
-            new = dict(bindingRevision=1, runId="new", referenceSetId="set", sourceId="source", sourceVersion="version")
+            new = dict(bindingRevision=1, runId="new", referenceSetId="new-set", sourceId="source", sourceVersion="version")
             with (mock.patch.object(stack, "_installed_owner_environment", side_effect=owner),
                   mock.patch.object(stack, "_run", return_value=subprocess.CompletedProcess([], 0, json.dumps(new).encode(), b"")) as command):
                 with self.assertRaisesRegex(stack.StackError, "candidate-bound"):
@@ -54,6 +54,8 @@ class ReferenceSceneVerificationTest(unittest.TestCase):
                 verify_j10.run(state, "owner")
             saved = stack._load_json(state / "j10-reference-binding.json")
             self.assertEqual(saved["previousRunId"], "old")
+            self.assertEqual(saved["previousReferenceSetId"], "set")
+            self.assertEqual(saved["referenceSetId"], "new-set")
             self.assertEqual(saved["runId"], "new")
 
     def test_failure_does_not_record_a_pass(self):

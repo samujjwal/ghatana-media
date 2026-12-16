@@ -26,7 +26,10 @@ class J28LocalConsumerTest(unittest.TestCase):
                        "frames": 20, "width": 640, "height": 320}
 
     def test_readback_and_replay(self):
+        with self.assertRaisesRegex(ValueError, "missing"):
+            consumer.receive(self.state, self.report, self.content, readback=True)
         receipt = consumer.receive(self.state, self.report, self.content)
+        self.assertEqual(consumer.receive(self.state, self.report, self.content, readback=True), receipt)
         self.assertEqual(consumer.receive(self.state, self.report, self.content), receipt)
         with zipfile.ZipFile(self.state / "j28-consumer" / (receipt["packageKey"] + ".zip")) as package:
             self.assertEqual(package.read("spatial.mp4"), self.content)

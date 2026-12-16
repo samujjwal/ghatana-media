@@ -44,11 +44,12 @@ def run(state, username, readback=False):
         if binding.get("bindingRevision") != 1:
             raise stack.StackError("J-10 returned no candidate-bound continuity revision")
         if saved is not None:
-            same_source = all(saved.get(key) == binding[key] for key in ("referenceSetId", "sourceId", "sourceVersion"))
-            if not same_source or (saved.get("bindingRevision") == 1 and saved.get("runId") != binding["runId"]):
+            same_source = all(saved.get(key) == binding[key] for key in ("sourceId", "sourceVersion"))
+            same_result = all(saved.get(key) == binding[key] for key in ("referenceSetId", "runId"))
+            if not same_source or (saved.get("bindingRevision") == 1 and not same_result):
                 raise stack.StackError("J-10 changed the existing source or request binding")
         if saved is None or saved.get("bindingRevision") != 1:
-            previous = {"previousRunId": saved["runId"]} if saved else {}
+            previous = {"previousRunId": saved["runId"], "previousReferenceSetId": saved["referenceSetId"]} if saved else {}
             stack._write_private(binding_file, json.dumps({**binding, **owner, **previous}) + "\n", 0o400,
                                  exclusive=saved is None)
     print("J-10 authored template, exact stored PNG pixels, replay and typed unavailability verified."

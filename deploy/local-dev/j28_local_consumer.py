@@ -21,7 +21,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def receive(state, report, content):
+def receive(state, report, content, *, readback=False):
     target = json.loads((state / "target.json").read_text())["targetBindingRef"]
     if (not re.fullmatch(r"sha256:[a-f0-9]{64}", target) or report.get("target") != target
             or report.get("schema") != "media.dev.spatial-conversion-report.v1"
@@ -38,6 +38,8 @@ def receive(state, report, content):
             or not re.fullmatch(r"[a-f0-9]{64}", str(report.get("videoPacketSha256")))):
         raise ValueError("invalid or unbound spatial download")
     directory = state / "j28-consumer"
+    if readback and not directory.is_dir():
+        raise ValueError("consumer storage is missing")
     directory.mkdir(mode=0o700, exist_ok=True)
     if directory.is_symlink() or directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
         raise ValueError("consumer storage is not private")
@@ -54,6 +56,8 @@ def receive(state, report, content):
     expected = package.getvalue()
     if destination.is_symlink():
         raise ValueError("consumer package is a symbolic link")
+    if readback and not destination.exists():
+        raise ValueError("consumer package is missing")
     if not destination.exists():
         fd, temporary = tempfile.mkstemp(dir=directory)
         try:
@@ -86,13 +90,15 @@ def receive(state, report, content):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--readback", action="store_true")
     args = parser.parse_args()
     import sys
     try:
         header = sys.stdin.buffer.readline(16385)
         if len(header) > 16384 or not header.endswith(b"\n"):
             raise ValueError("invalid report header")
-        result = receive(args.state.resolve(strict=True), json.loads(header), sys.stdin.buffer.read(MAX_BYTES + 1))
+        result = receive(args.state.resolve(strict=True), json.loads(header), sys.stdin.buffer.read(MAX_BYTES + 1),
+                         readback=args.readback)
         print(json.dumps(result, sort_keys=True))
     except (ValueError, OSError, KeyError) as error:
         parser.exit(1, "J-28 local consumer failed: " + str(error) + "\n")

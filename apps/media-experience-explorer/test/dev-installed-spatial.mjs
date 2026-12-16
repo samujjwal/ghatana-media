@@ -35,9 +35,36 @@ async function run() {
         + response.status + ' ' + (error.error?.code ?? ''));
     }
     if (response.status === 204) return null;
-    return path.includes('/content?') ? Buffer.from(await response.arrayBuffer()) : response.json();
+    return path.includes('/content?') || path.endsWith('/package.zip')
+      ? Buffer.from(await response.arrayBuffer()) : response.json();
   }
   await call('/api/v1/workspace-context', 'PUT', { workspaceId: env.MEDIA_J28_WORKSPACE }, 204);
+  if (process.argv.includes('--readback')) {
+    const saved = JSON.parse(readFileSync(env.MEDIA_J28_RESULT_FILE, 'utf8'));
+    assert.equal(saved.principal, binding.principal);
+    assert.equal(saved.workspace, binding.workspace);
+    assert.equal(saved.target, binding.target);
+    const { report, consumer, demo } = saved;
+    assert.equal(report.sourceArtifactId, binding.artifactId);
+    assert.equal(report.sourceVersionId, binding.artifactVersionId);
+    assert.equal(report.sourceSha256, digest);
+    const exported = await call('/dev/v1/spatial/exports/' + encodeURIComponent(report.artifactId));
+    assert.equal(exported.artifact.artifactVersionId, report.artifactVersionId);
+    assert.equal(exported.artifact.sha256, report.sha256);
+    const query = new URLSearchParams({ versionId: report.artifactVersionId, version: 'sha256:' + report.sha256 });
+    const bytes = await call('/dev/v1/artifacts/' + encodeURIComponent(report.artifactId) + '/content?' + query,
+      'GET', undefined, 206, { Range: 'bytes=0-' + (report.sizeBytes - 1) });
+    assert.equal(sha(bytes), report.sha256);
+    const packageBytes = await call('/dev/v1/interactive-demos/' + encodeURIComponent(demo.demoId) + '/package.zip');
+    assert.equal(sha(packageBytes), demo.zipSha256);
+    const receipt = JSON.parse(execFileSync('python3', ['deploy/local-dev/j28_local_consumer.py',
+      '--state', dirname(env.MEDIA_J28_BINDING_FILE), '--readback'], {
+      input: Buffer.concat([Buffer.from(JSON.stringify(report) + '\n'), bytes]), timeout: 30000,
+    }).toString());
+    assert.deepEqual(receipt, consumer);
+    console.log(JSON.stringify(saved));
+    return;
+  }
   const sourceRef = { artifactId: binding.artifactId, artifactVersionId: binding.artifactVersionId };
   // The historical export predates format admission. This distinct, declared initial view
   // produces a new verifiable output while preserving the original completed request.
@@ -46,6 +73,9 @@ async function run() {
     declaration: { projection: 'EQUIRECTANGULAR', stereoMode: 'MONO',
       initialView: { yawDegrees: 10, pitchDegrees: 0, rollDegrees: 0 } } };
   const result = await call('/dev/v1/spatial/exports', 'POST', request, [200, 201]);
+  const denied = await call('/dev/v1/spatial/exports', 'POST',
+    { ...request, requestId: key + '-denied', declaration: { ...request.declaration, projection: 'UNKNOWN' } }, 422);
+  assert.equal(denied.error.code, 'PROJECTION_NOT_SUPPORTED');
   assert.equal(result.lineage.source.artifactId, sourceRef.artifactId);
   assert.equal(result.lineage.source.artifactVersionId, sourceRef.artifactVersionId);
   assert.equal(result.lineage.source.sha256, digest);
@@ -133,6 +163,6 @@ async function run() {
   const demo = await verifyInteractive(call, token, owner.tenant,
     { artifactId: result.exportId, artifactVersionId: artifact.artifactVersionId }, artifact.sha256, key);
   console.log(JSON.stringify({ exportId: result.exportId, version: artifact.artifactVersionId,
-    sha256: artifact.sha256, consumer: receipt, demo }));
+    sha256: artifact.sha256, consumer: receipt, demo, report }));
 }
 run().catch(error => { console.error('J-28 spatial check failed:', error.message); process.exitCode = 1; });
