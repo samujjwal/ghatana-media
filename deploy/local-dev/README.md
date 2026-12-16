@@ -87,6 +87,18 @@ purpose, provider, retention and expiry consumed by that operation.
   Common Voice access under the accepted corpus terms. Run the prescribed load
   tiers on their named host profiles only.
 
+- For J-23 and J-29, the device custodian must qualify non-extractable browser
+  key storage and supply the selected capture device, source version, clock and
+  recovery authority. A browser refusing key export tests only one property.
+- For J-25, the authenticated Tools server operator must bind the verified user
+  and workspace to the authorization decision and install the Media service
+  behind the Tools interceptor. Follow the [adapter contract](../../adapters/agent-tools-media/README.md).
+  The capture listener cannot supply that authority.
+- For archived exports, the retention custodian must designate immutable storage,
+  read access and retention period. Verify all 42 exported digests after upload
+  and migrate consumers before requesting removal. Keep the source copies until
+  removal is explicitly approved.
+
 Keep credentials, reviewer decisions and signing keys out of source control and
 test fixtures. The transcode and reconciliation roles are described separately below.
 

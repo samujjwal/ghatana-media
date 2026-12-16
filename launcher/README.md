@@ -37,7 +37,7 @@ This uses the installed application and provider libraries. The generated
 
 Set `VISION_CAPABILITY_PROFILE=OCR_ONLY` and the required `DI_*` endpoint/provider/model configuration to select the Document Intelligence consumer path. The launcher runtime must also be configured and admitted through the normal `MEDIA_*` environment settings. Missing factory/runtime/rights or DI admission remains fail-closed. This entrypoint does not itself qualify a DI worker, OCR quality, or source rights.
 
-The current runtime-backed scene-text source does not admit DI pixel dispatch: the source-rights probe does not expose the separate external-processing consent revalidation or bind trusted boundary, region and retention facts for the exact DI destination. The server can start, but an OCR request remains denied until the owning runtime supplies that authority. The current frame source also handles still images only; video-frame OCR remains unqualified.
+The runtime-backed scene-text source can dispatch to the pinned local DI worker only with current source authority for the exact version, purpose, provider, region and retention policy. A still image uses frame zero. For video, the bounded extractor checks the exact frame ordinal and presentation time before cropping. Human sources also require applicable current consent. External DI dispatch remains disabled because the source probe cannot revalidate external-processing consent.
 
 The Vision module's own `installDist` remains a development-only distribution and does not contain the launcher factory. Use the launcher distribution when starting Vision as a standalone process that requires the canonical Media runtime port.
 
