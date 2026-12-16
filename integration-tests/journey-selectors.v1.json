@@ -1242,7 +1242,7 @@
     {
       "id": "J-22",
       "taskId": "media.dev.outcome-acknowledged-delivery",
-      "taskState": "OPEN",
+      "taskState": "VERIFIED",
       "runnable": true,
       "selectorCount": 3,
       "classes": [
