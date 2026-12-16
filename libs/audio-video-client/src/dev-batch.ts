@@ -82,7 +82,7 @@ export interface BatchItemResult {
 }
 
 export interface BatchRunReport {
-  readonly document: Record<string, unknown> & { readonly summary: { readonly success: boolean } };
+  readonly document: Record<string, unknown> & { readonly summary: { readonly success: boolean; readonly readOnly?: boolean } };
   readonly exitCode: number;
 }
 
@@ -436,6 +436,63 @@ function classifyError(outcome: BatchItemOutcome, error: Record<string, unknown>
   return { status: 'OUTCOME_UNKNOWN', finality: 'UNKNOWN', exitCode: 10 };
 }
 
+/** Inspect a saved batch report using only exact job reads. No item is submitted or cancelled. */
+export async function inspectBatch(
+  items: readonly BatchItem[], saved: unknown, options: {
+    readonly planFingerprint: string; readonly tenantId: string; readonly principalId: string;
+    readonly readJob: (jobId: string, requestId: string) => Promise<BatchItemOutcome>;
+    readonly signal?: AbortSignal;
+  },
+): Promise<BatchRunReport> {
+  if (!isRecord(saved) || saved.schemaVersion !== BATCH_RESULT_SCHEMA_VERSION
+    || saved.commandId !== BATCH_COMMAND_ID || saved.planFingerprint !== options.planFingerprint
+    || saved.batchId !== options.planFingerprint || !Array.isArray(saved.items) || saved.items.length !== items.length) {
+    fail('BATCH_REPORT_INVALID', 'Saved report does not match the confirmed batch plan.');
+  }
+  const seen = new Set<string>();
+  const prior = saved.items as unknown[];
+  for (const [index, item] of items.entries()) {
+    const row = prior[index];
+    if (!isRecord(row) || row.id !== item.id || row.command !== item.command
+      || row.requestId !== item.options['request-id']
+      || !['SUCCESS', 'ERROR', 'OUTCOME_UNKNOWN', 'NOT_RUN'].includes(String(row.status))
+      || (row.jobId !== undefined && (!safeJobId(row.jobId) || seen.has(String(row.jobId))))
+      || (row.status === 'NOT_RUN' && row.jobId !== undefined)
+      || (row.status === 'SUCCESS' && !safeJobId(row.jobId))) {
+      fail('BATCH_REPORT_INVALID', 'Saved report has an invalid item identity.');
+    }
+    if (typeof row.jobId === 'string') seen.add(row.jobId);
+  }
+  const observations: Record<string, unknown>[] = [];
+  for (const [index, item] of items.entries()) {
+    const row = prior[index] as Record<string, unknown>;
+    const base = { id: item.id, command: item.command, requestId: item.options['request-id'] };
+    if (row.status === 'NOT_RUN') { observations.push({ ...base, status: 'NOT_RUN', finality: null }); continue; }
+    const jobId = safeJobId(row.jobId);
+    let job: Record<string, unknown> | undefined;
+    if (jobId && !options.signal?.aborted) {
+      try {
+        const response = await options.readJob(jobId, base.requestId);
+        const result = parseObject(response.stdout.trim());
+        if (response.exitCode === 0 && response.stderr.trim() === ''
+          && result?.schemaVersion === 'media.cli-result.v1'
+          && result.commandId === 'media.cli.local-development.job.get'
+          && isRecord(result.job) && validJobIdentity(result.job, item, options.tenantId, options.principalId)
+          && result.job.jobId === jobId) job = result.job;
+      } catch { /* failed reads do not settle an accepted job */ }
+    }
+    const finality = job?.status === 'COMPLETED' || job?.status === 'FAILED' || job?.status === 'CANCELLED'
+      ? job.status : 'UNKNOWN';
+    observations.push({ ...base, ...(jobId ? { jobId } : {}),
+      status: finality === 'COMPLETED' ? 'SUCCESS' : finality === 'UNKNOWN' ? 'OUTCOME_UNKNOWN' : 'ERROR',
+      finality, ...(job ? { job } : {}) });
+  }
+  const success = observations.every(row => row.status === 'SUCCESS');
+  return { document: { schemaVersion: 'media.cli-batch-inspection.v1', commandId: 'media.cli.local-development.batch.inspect',
+    planFingerprint: options.planFingerprint, items: observations,
+    summary: { success, readOnly: true } }, exitCode: success ? 0 : 10 };
+}
+
 /** Runs job submissions sequentially. Nothing is rolled back or automatically cancelled. */
 export async function runBatch(
   items: readonly BatchItem[],
@@ -539,7 +596,7 @@ export async function runBatch(
         },
         resume: {
           requestId: item.options['request-id'],
-          instruction: 'Re-run the unchanged batch file with the same confirmation fingerprint and request ID to reconcile this job.',
+          instruction: 'Save this report and use batch inspect with the unchanged plan and confirmation. Do not resubmit the batch.',
         },
       });
       stoppedAt = item.id;
@@ -569,7 +626,7 @@ export async function runBatch(
       ...(classification.status === 'OUTCOME_UNKNOWN' ? {
         resume: {
           requestId: item.options['request-id'],
-          instruction: 'Re-run the unchanged batch file with the same confirmation fingerprint and request ID to reconcile this job.',
+          instruction: 'Save this report for batch inspect. If no job ID is known, resolve the original request through the host before any further submission.',
         },
       } : {}),
     });

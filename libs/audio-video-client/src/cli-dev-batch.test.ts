@@ -552,6 +552,21 @@ globalThis.fetch = async (input, init = {}) => {
       items: [{ id: 'item-a', requestId: 'request-restart', status: 'OUTCOME_UNKNOWN', finality: 'UNKNOWN', jobId: 'job-restart' }],
     });
 
+    const reportPath = join(directory, 'restart-report.json');
+    await writeFile(reportPath, unknown.stdout);
+    const inspected = await invokeChild(['--import', fixture, devBin, 'batch', 'inspect',
+      '--endpoint', endpoint, '--tenant', 'tenant-a', '--principal', 'principal-a',
+      '--file', plan.planPath, '--confirm-sha256', plan.fingerprint, '--report', reportPath], {
+      RESTART_STATE: statePath, RESTART_LOG: requestsPath, RESTART_STATUS: 'COMPLETED',
+    });
+    expect(inspected.status).toBe(0);
+    expect(JSON.parse(inspected.stdout)).toMatchObject({
+      schemaVersion: 'media.cli-batch-inspection.v1', summary: { success: true, readOnly: true },
+      items: [{ id: 'item-a', requestId: 'request-restart', jobId: 'job-restart', status: 'SUCCESS', finality: 'COMPLETED' }],
+    });
+    const afterInspection = (await readFile(requestsPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(afterInspection.filter(request => request.method === 'POST')).toHaveLength(1);
+
     const completed = await invokePlan(plan.planPath, plan.fingerprint, fixture, {
       RESTART_STATE: statePath, RESTART_LOG: requestsPath, RESTART_STATUS: 'COMPLETED',
     });

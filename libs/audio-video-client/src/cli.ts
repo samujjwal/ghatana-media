@@ -32,6 +32,7 @@ import {
   parseBatch,
   readBatchFileBytes,
   runBatch,
+  inspectBatch,
 } from './dev-batch.js';
 import type { BatchItem, BatchItemOutcome } from './dev-batch.js';
 
@@ -52,6 +53,7 @@ const LOCAL_DEVELOPMENT_COMMAND_IDS: Readonly<Record<string, string>> = {
   'job cancel': 'media.cli.local-development.job.cancel',
   'job reconcile-recovered-outcome': 'media.cli.local-development.job.reconcile-recovered-outcome',
   'batch run': BATCH_COMMAND_ID,
+  'batch inspect': 'media.cli.local-development.batch.inspect',
 };
 const DEV_RENDER_EXPORT_COMMANDS: ReadonlySet<string> = new Set(['project render', 'project render-get', 'export create', 'export get']);
 const DEV_MUTATING_COMMANDS: ReadonlySet<string> = new Set([
@@ -71,7 +73,7 @@ const DEV_TYPED_ERROR_CODES: Readonly<Record<number, ReadonlySet<string>>> = {
 };
 const DEV_TYPED_422_PATTERN = /^(?:RENDER|EXPORT|TIMELINE|TRACK|SOURCE)_[A-Z0-9_]{1,56}$/u;
 const PRODUCTION_USAGE = 'Usage: ghatanamedia-api artifact inspect --endpoint URL --tenant ID --principal ID --artifact ID | job get --endpoint URL --tenant ID --principal ID --job ID [--request-id ID] | job list --endpoint URL --tenant ID --principal ID --request-json JSON_OBJECT (NOT_ADMITTED) | job reconcile-recovered-outcome --request-json JSON_OBJECT (NOT_ADMITTED) | job submit --endpoint URL --tenant ID --principal ID --artifact ID --request-id ID [--job-type TYPE] [--provider-hint ID] | job cancel --endpoint URL --tenant ID --principal ID --job ID --request-id ID --expected-version N [--reason USER_REQUEST|POLICY_CHANGE|ADMINISTRATIVE_STOP]';
-const LOCAL_DEVELOPMENT_USAGE = 'Usage: ghatanamedia-api-dev artifact upload --endpoint LOOPBACK_URL --tenant ID --principal ID --file PATH --content-type TYPE --classification CLASS --retention PERIOD --idempotency-key KEY | artifact inspect --endpoint LOOPBACK_URL --tenant ID --principal ID --artifact ID | artifact get --endpoint LOOPBACK_URL --tenant ID --principal ID --request-json {"artifactId":"ID","artifactVersionId":"OPAQUE_VERSION_ID"} | job get --endpoint LOOPBACK_URL --tenant ID --principal ID --job ID [--request-id ID] [--await-finality-ms N] | job submit --endpoint LOOPBACK_URL --tenant ID --principal ID --artifact ID --request-id ID [--job-type TYPE] [--provider-hint ID] [--await-finality-ms N] | job cancel --endpoint LOOPBACK_URL --tenant ID --principal ID --job ID --request-id ID [--expected-version N] | job reconcile-recovered-outcome --endpoint LOOPBACK_URL --tenant ID --principal ID --request-json {"jobId":"ID","requestId":"ID","expectedJobVersion":N} | batch run --endpoint LOOPBACK_URL --tenant ID --principal ID --file PATH --confirm-sha256 sha256:HEX';
+const LOCAL_DEVELOPMENT_USAGE = 'Usage: ghatanamedia-api-dev artifact upload --endpoint LOOPBACK_URL --tenant ID --principal ID --file PATH --content-type TYPE --classification CLASS --retention PERIOD --idempotency-key KEY | artifact inspect --endpoint LOOPBACK_URL --tenant ID --principal ID --artifact ID | artifact get --endpoint LOOPBACK_URL --tenant ID --principal ID --request-json {"artifactId":"ID","artifactVersionId":"OPAQUE_VERSION_ID"} | job get --endpoint LOOPBACK_URL --tenant ID --principal ID --job ID [--request-id ID] [--await-finality-ms N] | job submit --endpoint LOOPBACK_URL --tenant ID --principal ID --artifact ID --request-id ID [--job-type TYPE] [--provider-hint ID] [--await-finality-ms N] | job cancel --endpoint LOOPBACK_URL --tenant ID --principal ID --job ID --request-id ID [--expected-version N] | job reconcile-recovered-outcome --endpoint LOOPBACK_URL --tenant ID --principal ID --request-json {"jobId":"ID","requestId":"ID","expectedJobVersion":N} | batch run --endpoint LOOPBACK_URL --tenant ID --principal ID --file PATH --confirm-sha256 sha256:HEX | batch inspect --endpoint LOOPBACK_URL --tenant ID --principal ID --file PATH --confirm-sha256 sha256:HEX --report PATH';
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_REQUEST_TIMEOUT_MS = 300_000;
 const MAX_ENDPOINT_URL_CHARS = 8_192;
@@ -87,7 +89,7 @@ const MEDIA_OIDC_AUDIENCES: ReadonlySet<string> = new Set(['ghatana-media']);
 // OIDC preflight only checks bounded local claim shape; the Media host verifies
 // signatures and current route authority. Batch items still reach that host gate.
 const MEDIA_OIDC_PREFLIGHT_COMMANDS: ReadonlySet<string> = new Set([
-  'artifact upload', 'artifact inspect', 'artifact get', 'job get', 'batch run',
+  'artifact upload', 'artifact inspect', 'artifact get', 'job get', 'batch run', 'batch inspect',
 ]);
 const MAX_OIDC_TOKEN_CHARS = 16_384;
 const MAX_OIDC_AUDIENCE_COUNT = 8;
@@ -379,6 +381,7 @@ function hasLocalDevelopmentIdentityClaims(
       // DEV batch items retain the job-submit permission check. OIDC batch items
       // are forwarded under the batch identity check; the host decides authority.
       'batch run': [],
+      'batch inspect': [],
       'project render': ['media:project:dev:write', 'media:artifact:read', 'media:artifact:create'],
       'project render-get': ['media:project:dev:read'],
       'export create': ['media:delivery:dev:export', 'media:artifact:read'],
@@ -848,8 +851,8 @@ async function uploadArtifact(
   }
 }
 
-async function dispatchBatchItem(
-  item: BatchItem,
+async function runBatchCliCommand(
+  args: readonly string[],
   common: readonly string[],
   token: string,
   signal: AbortSignal,
@@ -863,7 +866,7 @@ async function dispatchBatchItem(
   process.stdout.write = ((chunk: unknown) => { stdout += String(chunk); return true; }) as typeof process.stdout.write;
   process.stderr.write = ((chunk: unknown) => { stderr += String(chunk); return true; }) as typeof process.stderr.write;
   try {
-    await run([...item.command.split(' '), ...common, ...item.flags], token, 'local-development', signal, true);
+    await run([...args, ...common], token, 'local-development', signal, true);
     return { exitCode: Number(process.exitCode ?? 0), stdout, stderr };
   } finally {
     process.stdout.write = realOut;
@@ -872,16 +875,22 @@ async function dispatchBatchItem(
   }
 }
 
+async function dispatchBatchItem(item: BatchItem, common: readonly string[], token: string, signal: AbortSignal): Promise<BatchItemOutcome> {
+  return runBatchCliCommand([...item.command.split(' '), ...item.flags], common, token, signal);
+}
+
 interface BatchInvocation {
   readonly endpoint: string;
   readonly tenant: string;
   readonly principal: string;
   readonly file: string;
   readonly confirmation: string;
+  readonly report?: string;
 }
 
-function parseBatchInvocation(argv: readonly string[]): BatchInvocation {
+function parseBatchInvocation(argv: readonly string[], inspect: boolean): BatchInvocation {
   const allowed = new Set(['--endpoint', '--tenant', '--principal', '--file', '--confirm-sha256']);
+  if (inspect) allowed.add('--report');
   const values = new Map<string, string>();
   for (let index = 2; index < argv.length; index += 2) {
     const option = argv[index];
@@ -891,7 +900,7 @@ function parseBatchInvocation(argv: readonly string[]): BatchInvocation {
     }
     values.set(option, value);
   }
-  for (const required of ['--endpoint', '--tenant', '--principal', '--file', '--confirm-sha256']) {
+  for (const required of ['--endpoint', '--tenant', '--principal', '--file', '--confirm-sha256', ...(inspect ? ['--report'] : [])]) {
     if (!values.has(required)) throw new Error(`Missing required option ${required}.`);
   }
   for (const option of ['--tenant', '--principal']) {
@@ -905,15 +914,17 @@ function parseBatchInvocation(argv: readonly string[]): BatchInvocation {
     principal: values.get('--principal')!,
     file: values.get('--file')!,
     confirmation: values.get('--confirm-sha256')!,
+    ...(inspect ? { report: values.get('--report')! } : {}),
   };
 }
 
 async function runBatchCommand(argv: readonly string[], token: string | undefined): Promise<void> {
-  const commandIds = { 'batch run': BATCH_COMMAND_ID };
-  const command = 'batch run';
+  const inspect = argv[1] === 'inspect';
+  const command = inspect ? 'batch inspect' : 'batch run';
+  const commandIds = { [command]: inspect ? 'media.cli.local-development.batch.inspect' : BATCH_COMMAND_ID };
   let invocation: BatchInvocation;
   try {
-    invocation = parseBatchInvocation(argv);
+    invocation = parseBatchInvocation(argv, inspect);
   } catch (error) {
     writeError('INVALID_INVOCATION', `${error instanceof Error ? error.message : 'Invalid invocation'} ${LOCAL_DEVELOPMENT_USAGE}`,
       {}, 2, command, commandIds);
@@ -998,13 +1009,22 @@ async function runBatchCommand(argv: readonly string[], token: string | undefine
   const onInterrupt = () => controller.abort();
   process.on('SIGINT', onInterrupt);
   try {
-    const report = await runBatch(items, {
-      planFingerprint,
-      tenantId: invocation.tenant,
-      principalId: invocation.principal,
-      signal: controller.signal,
-      dispatch: item => dispatchBatchItem(item, common, bearerToken, controller.signal),
-    });
+    let saved: unknown;
+    if (inspect) {
+      try { saved = JSON.parse(decodeBatchFile(await readBatchFileBytes(invocation.report!))) as unknown; }
+      catch { writeError('BATCH_REPORT_INVALID', 'Saved batch report could not be safely read.', {}, 2, command, commandIds); return; }
+    }
+    const context = { planFingerprint, tenantId: invocation.tenant, principalId: invocation.principal, signal: controller.signal };
+    let report;
+    try {
+      report = inspect
+        ? await inspectBatch(items, saved, { ...context, readJob: (jobId, requestId) =>
+          runBatchCliCommand(['job', 'get', '--job', jobId, '--request-id', requestId], common, bearerToken, controller.signal) })
+        : await runBatch(items, { ...context, dispatch: item => dispatchBatchItem(item, common, bearerToken, controller.signal) });
+    } catch (error) {
+      if (error instanceof BatchValidationError) { writeError(error.code, error.message, {}, 2, command, commandIds); return; }
+      throw error;
+    }
     if (containsCredential(report.document, bearerToken)) {
       writeError('INVALID_MEDIA_RESPONSE', 'Batch output contained credential material and was withheld.', {}, 1, command, commandIds);
       return;
@@ -1024,7 +1044,7 @@ async function run(
   fromBatchRun = false,
 ): Promise<void> {
   const command = `${argv[0] ?? ''} ${argv[1] ?? ''}`;
-  if (channel === 'local-development' && command === 'batch run') {
+  if (channel === 'local-development' && (command === 'batch run' || command === 'batch inspect')) {
     await runBatchCommand(argv, token);
     return;
   }

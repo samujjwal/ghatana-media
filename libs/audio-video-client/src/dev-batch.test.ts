@@ -6,6 +6,7 @@ import {
   decodeBatchFile,
   parseBatch,
   runBatch,
+  inspectBatch,
   type BatchItem,
   type BatchItemOutcome,
   type BatchItemResult,
@@ -306,5 +307,38 @@ describe('DEV_ONLY J-24 job submission batch', () => {
       { id: 'first', status: 'NOT_RUN', finality: null, exitCode: null },
       { id: 'second', status: 'NOT_RUN', finality: null, exitCode: null },
     ]);
+  });
+});
+
+describe('read-only batch inspection', () => {
+  it('rejects mismatched plans before reading and never dispatches unknown or unrun items', async () => {
+    const items = parsed(validItem('first', 'request-1'), validItem('second', 'request-2'));
+    const saved = { schemaVersion: BATCH_RESULT_SCHEMA_VERSION, commandId: 'media.cli.local-development.batch.run',
+      planFingerprint: runOptions.planFingerprint, batchId: runOptions.planFingerprint,
+      items: [
+        { id: 'first', command: 'job submit', requestId: 'request-1', status: 'OUTCOME_UNKNOWN', jobId: 'job-request-1' },
+        { id: 'second', command: 'job submit', requestId: 'request-2', status: 'NOT_RUN' },
+      ] };
+    const reads: string[] = [];
+    const readJob = async (jobId: string) => {
+      reads.push(jobId);
+      return outcome({ ...jobResult(items[0]!), commandId: 'media.cli.local-development.job.get' });
+    };
+    await expect(inspectBatch(items, { ...saved, planFingerprint: 'wrong' }, { ...runOptions, readJob })).rejects.toBeInstanceOf(BatchValidationError);
+    expect(reads).toEqual([]);
+    const result = await inspectBatch(items, saved, { ...runOptions, readJob });
+    expect(reads).toEqual(['job-request-1']);
+    expect(result.document.items).toMatchObject([
+      { id: 'first', status: 'SUCCESS', finality: 'COMPLETED' }, { id: 'second', status: 'NOT_RUN' },
+    ]);
+    const mismatched = await inspectBatch(items, saved, { ...runOptions, readJob: async () =>
+      outcome({ ...jobResult(items[0]!), commandId: 'media.cli.local-development.job.get',
+        job: { ...jobResult(items[0]!).job, principalId: 'other' } }) });
+    expect(mismatched.document.items).toMatchObject([{ status: 'OUTCOME_UNKNOWN', finality: 'UNKNOWN' }, { status: 'NOT_RUN' }]);
+    const noIdentity = await inspectBatch(items, { ...saved, items: [
+      { ...saved.items[0], jobId: undefined }, saved.items[1],
+    ] }, { ...runOptions, readJob });
+    expect(noIdentity.document.items).toMatchObject([{ status: 'OUTCOME_UNKNOWN' }, { status: 'NOT_RUN' }]);
+    expect(reads).toEqual(['job-request-1']);
   });
 });
