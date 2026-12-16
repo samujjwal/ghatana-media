@@ -67,12 +67,13 @@ describe("DevVerifiedContent", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("CONTENT_TOO_LARGE"));
     expect(reader.readArtifactContent).not.toHaveBeenCalled();
   });
-  it("downloads only verified bytes as an attachment link, and GLB offers download but no preview", async () => {
+  it("downloads verified GLB bytes even when the skeletal preview does not support them", async () => {
     const clicks: Array<{ href: string; download: string }> = [];
     const artifact = await art("model/gltf-binary");
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { clicks.push({ href: this.href, download: this.download }); });
     render(React.createElement(DevVerifiedContent, { reader: okReader("model/gltf-binary"), artifact, kind: "glb" }));
-    expect(screen.queryByRole("button", { name: /^Preview/u })).toBeNull();
+    click(/^Preview GLB/u);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("supported bounded skeletal profile"));
     click(/^Download GLB/u);
     await waitFor(() => expect(clicks).toHaveLength(1));
     expect(clicks[0]).toEqual({ href: "blob:fixture/0", download: "art-1.glb" });

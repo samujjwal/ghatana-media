@@ -1,4 +1,6 @@
 import React from "react";
+import { readSpatialGlb, type SpatialPreview } from "./spatialGlbPreview";
+import { SpatialSkeletonPreview } from "./SpatialSkeletonPreview";
 import {
   describeContentFailure, readVerifiedContent,
   type DevArtifactContentReader, type DigestFunction, type RegisteredArtifact, type VerifiedContent,
@@ -14,7 +16,7 @@ export interface DevVerifiedContentProps {
   readonly kind: DevContentKind;
   /** Optional human-facing identity for multiple versions shown together, such as source A and candidate B. */
   readonly displayName?: string;
-  /** GLB, JSON and WebVTT are download-only (a browser cannot preview it here). */
+  /** JSON and WebVTT are download-only. GLB preview supports the bounded skeletal profile. */
   readonly previewable?: boolean;
   readonly locked?: boolean;
   /** Test seam; defaults to the browser's SHA-256. */
@@ -28,11 +30,13 @@ type Phase = "idle" | "loading" | "verified" | "failed";
  * Preview and Download for one registered artifact version. The content is read with the bearer token in a header,
  * and is shown or saved only after its SHA-256 equals the registered one. Mount it keyed by artifact version.
  */
-export function DevVerifiedContent({ reader, artifact, kind, displayName, previewable = kind !== "glb" && kind !== "json" && kind !== "vtt", locked = false, digest, maxBytes }: DevVerifiedContentProps): React.ReactElement {
+export function DevVerifiedContent({ reader, artifact, kind, displayName, previewable = kind !== "json" && kind !== "vtt", locked = false, digest, maxBytes }: DevVerifiedContentProps): React.ReactElement {
   const [phase, setPhase] = React.useState<Phase>("idle");
   const [message, setMessage] = React.useState("Content not loaded.");
   const [failure, setFailure] = React.useState<string | null>(null);
   const [url, setUrl] = React.useState<string | null>(null);
+  const [spatial, setSpatial] = React.useState<SpatialPreview | null>(null);
+  const [previewError, setPreviewError] = React.useState<string | null>(null);
   const verified = React.useRef<VerifiedContent | null>(null);
   const urlRef = React.useRef<string | null>(null);
   const alive = React.useRef(true);
@@ -62,6 +66,19 @@ export function DevVerifiedContent({ reader, artifact, kind, displayName, previe
     if (phase === "loading") return;
     const content = await verify();
     if (!content || !alive.current) return;
+    if (kind === "glb") {
+      try {
+        setSpatial(readSpatialGlb(content.bytes));
+        setPreviewError(null);
+        setPhase("verified");
+        setMessage(`GLB bytes verified against the registered version: SHA-256 ${content.sha256} (${content.bytes.byteLength} bytes).`);
+      } catch {
+        setSpatial(null);
+        setPreviewError("This GLB does not match the supported bounded skeletal profile. Download remains available.");
+        setPhase("verified");
+      }
+      return;
+    }
     if (!urlRef.current) {
       urlRef.current = URL.createObjectURL(new Blob([content.bytes as BlobPart], { type: content.contentType }));
       setUrl(urlRef.current);
@@ -100,5 +117,7 @@ export function DevVerifiedContent({ reader, artifact, kind, displayName, previe
     {phase === "verified" && url && kind === "gif" && <img src={url} alt={`Preview of registered GIF ${artifact.artifactId}`} data-verified-preview="gif" />}
     {phase === "verified" && url && kind === "mp4" && <video src={url} controls preload="metadata" aria-label={`Preview of registered MP4 ${artifact.artifactId}`} data-verified-preview="mp4" />}
     {phase === "verified" && url && kind === "wav" && <audio src={url} controls preload="metadata" aria-label={`Preview of ${contentName} ${artifact.artifactId}`} data-verified-preview="wav" />}
+    {previewError && <p role="alert">{previewError}</p>}
+    {spatial && kind === "glb" && <SpatialSkeletonPreview model={spatial} />}
   </section>;
 }
