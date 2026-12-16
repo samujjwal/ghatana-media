@@ -109,7 +109,7 @@ class MediaProviderPolicyDeniedFinalityPostgresIT {
                         requestId, tenant, principal, "correlation-" + runId,
                         artifactId, artifactVersion, JobType.VISION,
                         "", Map.of(), governance()),
-                        authenticated(tenant, principal));
+                        authenticated(tenant, principal), "workspace-" + tenant);
                 acceptedJobId = accepted.jobId();
                 ProcessingJob unknown = awaitTerminal(firstRuntime, tenant, principal, accepted.jobId());
 
@@ -187,7 +187,7 @@ class MediaProviderPolicyDeniedFinalityPostgresIT {
             String artifactVersion;
             String jobId;
             ProcessingJobRequest request;
-            try (MediaRuntime runtime = runtimeWithS3Artifacts(root, providers)) {
+            try (MediaRuntime runtime = runtime(root, providers)) {
                 var artifact = uploadFixture(runtime, tenant, principal, runId);
                 artifactId = artifact.artifactId();
                 artifactVersion = "sha256:" + artifact.sha256();
@@ -211,7 +211,7 @@ class MediaProviderPolicyDeniedFinalityPostgresIT {
                 assertThat(unknownOutboxRows(tenant, jobId)).isGreaterThanOrEqualTo(1);
             }
 
-            try (MediaRuntime restarted = runtimeWithS3Artifacts(root, providers)) {
+            try (MediaRuntime restarted = runtime(root, providers)) {
                 ProcessingJob recovered = restarted.job(tenant, principal,
                         readJobId(tenant, requestId)).orElseThrow();
                 assertThat(recovered.jobId()).isEqualTo(jobId);
@@ -244,19 +244,9 @@ class MediaProviderPolicyDeniedFinalityPostgresIT {
     }
 
     private static MediaRuntime runtime(java.nio.file.Path root, List<MediaProcessingProvider> providers) {
-        return runtime(root, providers, new LocalMediaRuntimeSupport.FileArtifactStore(root));
-    }
-
-    private static MediaRuntime runtimeWithS3Artifacts(
-            java.nio.file.Path root, List<MediaProcessingProvider> providers) {
-        return runtime(root, providers, new com.ghatana.media.provider.aws.S3PostgresqlMediaArtifactStore());
-    }
-
-    private static MediaRuntime runtime(java.nio.file.Path root, List<MediaProcessingProvider> providers,
-            com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore artifacts) {
         var config = new MediaRuntimeConfig(true, "test", 8_093, 1_024, 1_024, 1_048_576,
                 Duration.ofSeconds(10), 4, "", "", false, false, root);
-        return new MediaRuntime(config, artifacts,
+        return new MediaRuntime(config, new com.ghatana.media.provider.aws.S3PostgresqlMediaArtifactStore(),
                 new PostgresqlMediaJobStore(), new LocalMediaRuntimeSupport.StreamStore(), consentAuthority(),
                 MediaSemanticRedactionRuntime.disabled(config.jobTimeout()), MediaLifecyclePublisher.disabled(),
                 providers, List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(),
