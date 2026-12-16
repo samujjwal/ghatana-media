@@ -527,6 +527,15 @@ The source file digest must match the exact registered artifact version.
 The peer pin and index provide routing and integrity only. Each read also
 requires the current canonical session, workspace, source-processing rights
 and a configured, current consent authority. Missing authority fails closed.
+The installed path currently admits sealed DEV_ONLY procedural master WAVs.
+Their stereo 48 kHz PCM ranges must cover the source in order, with transport
+milliseconds matching the sample clock. The exact source-rights record must
+identify the session owner and workspace, bind the same clock evidence, and
+authorize `stream:AUDIO` for the selected purpose in `local` with no provider
+retention. The procedural master source-rights command verifies the original
+report and WAV under the authenticated source owner. Nonhuman sources use
+`ORIGINAL_NONHUMAN` and `NOT_APPLICABLE_HUMAN_CONSENT` only when verified.
+Video remains unavailable until a native PTS authority is installed.
 Provision certificates and source rights through the existing deployment and
 rights authorities before enabling the service.
 

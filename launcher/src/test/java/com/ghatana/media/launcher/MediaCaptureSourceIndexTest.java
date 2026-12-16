@@ -4,6 +4,9 @@ import com.ghatana.media.capture.v1.Decision;
 import com.ghatana.media.capture.v1.Scope;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRightsConsentContracts;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
 import java.nio.charset.StandardCharsets;
@@ -82,24 +85,54 @@ class MediaCaptureSourceIndexTest {
                 .isInstanceOf(IllegalStateException.class);
     }
 
+    @Test void nativePcmClockRejectsInventedTimesMissingSamplesAndChangedEpoch() throws Exception {
+        byte[] wav = MediaDevAudioWav.write(new MediaDevAudioWav.Pcm(48_000, 2, new short[192]));
+        String digest = hash(wav);
+        Path file = Files.write(directory.resolve("clock.wav"), wav);
+        String clock = MediaDevSourceClockEvidence.clockId(digest, 96);
+        Scope scope = Scope.newBuilder().setKind(Scope.Kind.AUDIO).setClockEpoch(clock).setSequenceStart(0).build();
+        String firstHash = hash(java.util.Arrays.copyOfRange(wav, 44, 236));
+        String secondHash = hash(java.util.Arrays.copyOfRange(wav, 236, 428));
+        var first = new CaptureGrpcProvider.Segment(44, 192, firstHash, 0, null);
+        var second = new CaptureGrpcProvider.Segment(236, 192, secondHash, 1, null);
+        var source = new CaptureGrpcProvider.Source(scope, 0, file, List.of(first, second), true);
+        assertThat(MediaCapturePcmClock.verify(source, digest)).isEqualTo(new MediaCapturePcmClock(clock, 96));
+        var wrongTime = new CaptureGrpcProvider.Segment(236, 192, secondHash, 2, null);
+        assertThatThrownBy(() -> MediaCapturePcmClock.verify(
+                new CaptureGrpcProvider.Source(scope, 0, file, List.of(first, wrongTime), true), digest))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> MediaCapturePcmClock.verify(
+                new CaptureGrpcProvider.Source(scope, 0, file, List.of(first), true), digest))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> MediaCapturePcmClock.verify(
+                new CaptureGrpcProvider.Source(scope.toBuilder().setClockEpoch("other").build(), 0, file,
+                        List.of(first, second), true), digest)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> MediaCapturePcmClock.verify(
+                new CaptureGrpcProvider.Source(scope, 0, file, List.of(first, second), false), digest))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test void canonicalSourceRightsAndConsentAreRecheckedForTheExactArtifact() throws Exception {
         byte[] peer = "test-peer".getBytes(StandardCharsets.UTF_8);
         var certificate = mock(X509Certificate.class);
         when(certificate.getEncoded()).thenReturn(peer);
-        Path source = Files.write(directory.resolve("source.pcm"), new byte[]{1, 2, 3, 4});
+        byte[] wav = MediaDevAudioWav.write(new MediaDevAudioWav.Pcm(48_000, 2, new short[]{1, 2, 3, 4}));
+        Path source = Files.write(directory.resolve("source.wav"), wav);
         String digest = hash(Files.readAllBytes(source));
+        String clock = MediaDevSourceClockEvidence.clockId(digest, 2);
+        String clockRef = "sha256:" + "a".repeat(64);
         Path index = Files.writeString(directory.resolve("index.json"), """
                 {"schemaVersion":"media.capture.source-index.v1","sources":[{
                   "peerSha256":"%s","tenant":"tenant","principal":"principal","workspace":"workspace",
                   "session":"session","purpose":"capture","source":"artifact","version":"version",
-                  "clockEpoch":"clock","kind":"AUDIO","sequenceStart":0,"firstCursor":10,
+                  "clockEpoch":"%s","kind":"AUDIO","sequenceStart":0,"firstCursor":10,
                   "file":"%s","fileSha256":"%s","sealed":true,
-                  "frames":[{"offset":0,"length":4,"sha256":"%s","transportMillis":0}]
+                  "frames":[{"offset":44,"length":8,"sha256":"%s","transportMillis":0}]
                 }]}
-                """.formatted(hash(peer), source, digest, digest));
+                """.formatted(hash(peer), clock, source, digest, hash(java.util.Arrays.copyOfRange(wav, 44, 52))));
         Scope scope = Scope.newBuilder().setTenant("tenant").setPrincipal("principal").setWorkspace("workspace")
                 .setSession("session").setPurpose("capture").setSource("artifact").setVersion("version")
-                .setClockEpoch("clock").setKind(Scope.Kind.AUDIO).setSequenceStart(0).build();
+                .setClockEpoch(clock).setKind(Scope.Kind.AUDIO).setSequenceStart(0).build();
         var runtime = mock(MediaRuntime.class);
         var session = mock(StreamSession.class);
         var artifact = mock(MediaArtifact.class);
@@ -108,7 +141,7 @@ class MediaCaptureSourceIndexTest {
         when(session.metadata()).thenReturn(Map.of("capture.grpc.versionDigest", hash("version".getBytes(StandardCharsets.UTF_8)),
                 "governance.purpose", "capture"));
         when(session.sourceRef()).thenReturn("artifact");
-        when(session.clockDomainRef()).thenReturn("clock");
+        when(session.clockDomainRef()).thenReturn(clock);
         when(runtime.streamWorkspaceId("tenant", "principal", "session")).thenReturn(Optional.of("workspace"));
         when(runtime.captureSourceConsentAllowed(session)).thenReturn(true);
         when(runtime.artifact("tenant", "principal", new MediaArtifactVersionReference("artifact", "version")))
@@ -116,20 +149,49 @@ class MediaCaptureSourceIndexTest {
         when(artifact.artifactId()).thenReturn("artifact");
         when(artifact.versionId()).thenReturn("version");
         when(artifact.sha256()).thenReturn(digest);
+        when(artifact.metadata()).thenReturn(Map.of("masterSchema", MediaDevMasterRuntime.SCHEMA_MASTER,
+                "kind", MediaDevMasterRuntime.KIND_WAV, "scope", "DEV_ONLY", "sourceClockId", clock,
+                "sourceClockTicksPerSecond", 48_000, "sourceDurationTicks", 2,
+                "sourceClockEvidenceRef", clockRef, "sourceClockMappingEvidenceRef", clockRef));
+        var sourceRights = mock(MediaSourceRightsAdministration.class);
+        var record = nonhumanRecord("tenant", "artifact", "version", digest, "principal", "workspace", "capture", clockRef, null);
+        when(sourceRights.ready()).thenReturn(true);
+        when(sourceRights.record("tenant", "artifact", "version")).thenReturn(Optional.of(record));
         var request = new MediaRightsConsentContracts.ResolutionRequest("tenant", "artifact", "version", digest,
                 MediaRightsConsentContracts.Scope.PROCESSING, "capture");
         when(rights.resolve(request)).thenReturn(
                 new MediaRightsConsentContracts.Resolution(MediaRightsConsentContracts.Verdict.ADMITTED,
                         Set.of(), List.of("test-attestation"), "test"));
-        var authority = MediaCaptureSourceIndex.load(index, hash(Files.readAllBytes(index)), runtime, rights);
+        var authority = MediaCaptureSourceIndex.load(index, hash(Files.readAllBytes(index)), runtime, rights, sourceRights);
         assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.AUTHORIZED);
         verify(rights).resolve(request);
+        when(sourceRights.record("tenant", "artifact", "version")).thenReturn(Optional.of(
+                nonhumanRecord("tenant", "artifact", "version", digest, "principal", "workspace", "capture", clockRef,
+                        java.time.Instant.now())));
+        assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+        when(sourceRights.record("tenant", "artifact", "version")).thenReturn(Optional.of(
+                nonhumanRecord("tenant", "artifact", "version", digest, "principal", "workspace", "capture",
+                        "sha256:" + "b".repeat(64), null)));
+        assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+        when(sourceRights.record("tenant", "artifact", "version")).thenReturn(Optional.of(record));
         when(rights.resolve(request)).thenReturn(
                 new MediaRightsConsentContracts.Resolution(MediaRightsConsentContracts.Verdict.REVOKED,
                         Set.of(), List.of(), "test"));
         assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
         when(runtime.captureSourceConsentAllowed(session)).thenReturn(false);
         assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+    }
+
+    static MediaSourceRightsAdministration.SourceRecord nonhumanRecord(String tenant, String artifact, String version,
+            String digest, String principal, String workspace, String purpose, String clockRef, java.time.Instant revoked) {
+        var now = java.time.Instant.now();
+        return new MediaSourceRightsAdministration.SourceRecord(tenant, artifact, version, digest, principal, principal,
+                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT, "",
+                Set.of("stream:audio"), Set.of(purpose),
+                Set.of(new MediaSourceRightsAdministration.OperationPurposePair("stream:audio", purpose)),
+                Set.of("local"), Set.of(ProviderDataRetention.NONE), clockRef, "report-ref", principal,
+                now, now.plusSeconds(300), 0, revoked, workspace, "");
     }
 
     private static String hash(byte[] bytes) throws Exception {

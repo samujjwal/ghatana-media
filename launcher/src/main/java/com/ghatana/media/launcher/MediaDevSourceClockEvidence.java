@@ -61,9 +61,7 @@ final class MediaDevSourceClockEvidence {
             generator.put("thirdPartyMaterial", false);
             generators.add(Map.copyOf(generator));
         }
-        String clockId = "pcm-sample-clock:v1:" + sha256(
-                (wavSha256 + "\u0000" + PCM_RATE_HZ + "\u0000" + frames)
-                        .getBytes(StandardCharsets.UTF_8));
+        String clockId = clockId(wavSha256, frames);
         Map<String, Object> receipt = new LinkedHashMap<>();
         receipt.put("schema", RECEIPT_SCHEMA);
         receipt.put("sourceSha256", wavSha256);
@@ -110,6 +108,14 @@ final class MediaDevSourceClockEvidence {
 
     static String clockId(Map<String, Object> receipt) {
         return string(receipt.get("clockId"), "clockId");
+    }
+
+    static String clockId(String wavSha256, long frames) {
+        if (wavSha256 == null || !wavSha256.matches("[0-9a-f]{64}") || frames < 1) {
+            throw new IllegalArgumentException("Invalid PCM clock source");
+        }
+        return "pcm-sample-clock:v1:" + sha256(
+                (wavSha256 + "\u0000" + PCM_RATE_HZ + "\u0000" + frames).getBytes(StandardCharsets.UTF_8));
     }
 
     static String evidenceRef(Map<String, Object> receipt) {

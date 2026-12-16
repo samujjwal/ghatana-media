@@ -6,13 +6,13 @@ import com.ghatana.media.capture.v1.VideoTiming;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
-import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.CertificateEncodingException;
@@ -94,9 +94,7 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                 throw new IllegalArgumentException("Capture source must be inside the indexed source directory");
             }
             String fileSha256 = text(entry, "fileSha256");
-            if (!fileSha256.matches("[a-f0-9]{64}") || !fileSha256.equals(fileDigest(file))) {
-                throw new SecurityException("Capture source does not match the pinned artifact digest");
-            }
+            if (!fileSha256.matches("[a-f0-9]{64}")) throw new IllegalArgumentException("Invalid source digest");
             long fileSize = Files.size(file);
             JsonNode frames = entry.get("frames");
             if (!frames.isArray() || frames.size() > MAX_FRAMES - count) throw new IllegalArgumentException("Invalid frames");
@@ -125,7 +123,7 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                 segments.add(new CaptureGrpcProvider.Segment(offset, length, text(frame, "sha256"),
                         number(frame, "transportMillis"), timing));
             }
-            verifySegments(file, segments);
+            verifySegments(file, segments, fileSha256);
             var source = new CaptureGrpcProvider.Source(scope, number(entry, "firstCursor"), file, segments,
                     bool(entry, "sealed"));
             if (sources.putIfAbsent(scope, new Entry(peer, fileSha256, source)) != null) {
@@ -136,9 +134,21 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
     }
 
     static MediaCaptureSourceIndex load(Path index, String expectedSha256, MediaRuntime runtime,
-                                        RightsConsentResolver rights) throws IOException {
+                                        RightsConsentResolver rights, MediaSourceRightsAdministration sourceRights) throws IOException {
         Objects.requireNonNull(rights, "configured source rights resolver");
-        return load(index, expectedSha256, (scope, fileSha256) -> {
+        Objects.requireNonNull(sourceRights, "configured source rights administration");
+        var indexData = load(index, expectedSha256, (scope, digest) -> false);
+        Map<Scope, MediaCapturePcmClock> clocks = new HashMap<>();
+        for (var entry : indexData.sources.entrySet()) {
+            if (entry.getKey().getKind() == Scope.Kind.AUDIO) {
+                clocks.put(entry.getKey(), MediaCapturePcmClock.verify(entry.getValue().source(), entry.getValue().fileSha256()));
+            }
+        }
+        return new MediaCaptureSourceIndex(indexData.sources, (scope, fileSha256) -> {
+            var clock = clocks.get(scope);
+            // Video requires a native, independently registered PTS authority. A caller-supplied
+            // video index alone cannot establish one.
+            if (clock == null || !sourceRights.ready()) return false;
             var session = runtime.stream(scope.getTenant(), scope.getPrincipal(), scope.getSession()).orElse(null);
             if (!(session != null && MediaGrpcCapture.configuredSession(session)
                     && MediaGrpcCapture.matchesVersion(session, scope.getVersion())
@@ -150,12 +160,40 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                     && runtime.captureSourceConsentAllowed(session))) return false;
             var artifact = runtime.artifact(scope.getTenant(), scope.getPrincipal(),
                     new MediaArtifactVersionReference(scope.getSource(), scope.getVersion())).orElse(null);
-            return artifact != null && fileSha256.equals(artifact.sha256())
+            if (artifact == null || !fileSha256.equals(artifact.sha256())) return false;
+            var metadata = artifact.metadata();
+            if (metadata == null || !MediaDevMasterRuntime.SCHEMA_MASTER.equals(metadata.get("masterSchema"))
+                    || !MediaDevMasterRuntime.KIND_WAV.equals(metadata.get("kind")) || !"DEV_ONLY".equals(metadata.get("scope"))
+                    || !clock.clockId().equals(metadata.get("sourceClockId"))
+                    || !exactLong(metadata.get("sourceClockTicksPerSecond"), MediaDevSourceClockEvidence.PCM_RATE_HZ)
+                    || !exactLong(metadata.get("sourceDurationTicks"), clock.durationTicks())) return false;
+            Object clockRef = metadata.get("sourceClockEvidenceRef");
+            if (!(clockRef instanceof String ref) || !ref.matches("sha256:[a-f0-9]{64}")
+                    || !ref.equals(metadata.get("sourceClockMappingEvidenceRef"))) return false;
+            var record = sourceRights.record(scope.getTenant(), scope.getSource(), scope.getVersion()).orElse(null);
+            return record != null && !record.revoked() && !record.expiredAt(java.time.Instant.now())
+                    && record.tenantId().equals(scope.getTenant()) && record.artifactId().equals(scope.getSource())
+                    && record.sourceVersion().equals(scope.getVersion()) && record.sourceSha256().equals(fileSha256)
+                    && record.principalId().equals(scope.getPrincipal()) && record.sourceOwnerId().equals(scope.getPrincipal())
+                    && record.sourceWorkspaceId().equals(scope.getWorkspace())
+                    && record.sourceKind() == MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN
+                    && record.humanConsentDisposition() == MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT
+                    && record.consentDecisionId().isEmpty() && ref.equals(record.sourceClockEvidenceRef())
+                    && record.allowedOperationPurposePairs().contains(new MediaSourceRightsAdministration.OperationPurposePair(
+                            "stream:" + scope.getKind().name(), scope.getPurpose()))
+                    && record.allowedRegions().contains("local")
+                    && record.allowedProviderRetentions().contains(ProviderDataRetention.NONE)
                     && rights.resolve(new ResolutionRequest(scope.getTenant(), artifact.artifactId(),
                             artifact.versionId(), artifact.sha256(),
                             com.ghatana.media.runtime.MediaRightsConsentContracts.Scope.PROCESSING,
                             scope.getPurpose())).admitted();
         });
+    }
+
+    private static boolean exactLong(Object value, long expected) {
+        if (!(value instanceof Number number)) return false;
+        try { return new java.math.BigDecimal(number.toString()).longValueExact() == expected; }
+        catch (NumberFormatException | ArithmeticException invalid) { return false; }
     }
 
     @Override public CaptureGrpcProvider.Access resolve(X509Certificate peer, Scope requested) {
@@ -189,39 +227,38 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
         return path;
     }
 
-    private static String fileDigest(Path path) throws IOException {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            try (var stream = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
-                byte[] buffer = new byte[64 * 1024];
-                for (int size; (size = stream.read(buffer)) != -1;) digest.update(buffer, 0, size);
-            }
-            return HexFormat.of().formatHex(digest.digest());
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException(impossible);
-        }
-    }
-
-    /** Check the indexed byte ranges at installation; the provider also rechecks each range on disclosure. */
-    private static void verifySegments(Path path, List<CaptureGrpcProvider.Segment> segments) throws IOException {
-        try (var file = FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+    /** Bind each frame to the same byte stream that establishes the complete source digest. */
+    private static void verifySegments(Path path, List<CaptureGrpcProvider.Segment> segments, String expectedFileSha256)
+            throws IOException {
+        try (var file = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+            var whole = MessageDigest.getInstance("SHA-256");
             var digest = MessageDigest.getInstance("SHA-256");
-            var buffer = ByteBuffer.allocate(64 * 1024);
+            byte[] buffer = new byte[64 * 1024];
+            long offset = 0;
             for (var segment : segments) {
+                while (offset < segment.offset()) {
+                    int read = file.read(buffer, 0, (int) Math.min(buffer.length, segment.offset() - offset));
+                    if (read <= 0) throw new IOException("Capture source range is incomplete");
+                    whole.update(buffer, 0, read);
+                    offset += read;
+                }
                 digest.reset();
-                long offset = segment.offset();
                 int remaining = segment.length();
                 while (remaining > 0) {
-                    buffer.clear().limit(Math.min(buffer.capacity(), remaining));
-                    int read = file.read(buffer, offset);
+                    int read = file.read(buffer, 0, Math.min(buffer.length, remaining));
                     if (read <= 0) throw new IOException("Capture source range is incomplete");
-                    digest.update(buffer.array(), 0, read);
+                    digest.update(buffer, 0, read);
+                    whole.update(buffer, 0, read);
                     offset += read;
                     remaining -= read;
                 }
                 if (!MessageDigest.isEqual(HexFormat.of().parseHex(segment.sha256()), digest.digest())) {
                     throw new SecurityException("Capture frame does not match the pinned source bytes");
                 }
+            }
+            for (int read; (read = file.read(buffer)) != -1;) whole.update(buffer, 0, read);
+            if (!MessageDigest.isEqual(HexFormat.of().parseHex(expectedFileSha256), whole.digest())) {
+                throw new SecurityException("Capture source does not match the pinned artifact digest");
             }
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);
