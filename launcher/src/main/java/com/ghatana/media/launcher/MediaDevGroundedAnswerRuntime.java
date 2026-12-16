@@ -112,6 +112,10 @@ public final class MediaDevGroundedAnswerRuntime {
         long[] framePts(Source source, MediaDevGroundedClock clock) throws IOException;
     }
 
+    /** Allowlisted result metadata only, never source pixels, recognized text or policy internals. */
+    record EmptySceneTextFrame(int ordinal, long pts, String timebase, long ptsUs, int width, int height,
+                               String frameSha256, String cropSha256) { }
+
     /** One child's attempt outcome. */
     enum ChildStatus { COMPLETED, UNAVAILABLE, FAILED, OUTCOME_UNKNOWN, TIMED_OUT }
 
@@ -122,8 +126,14 @@ public final class MediaDevGroundedAnswerRuntime {
      */
     record ChildResult(String kind, ChildStatus status, MediaDevGroundedClock.Pin pin,
                        List<MediaDevGroundedEvidence.Item> items, Map<String, Object> model, String reason,
-                       int droppedItems, byte[] frameForQuestion) {
+                       int droppedItems, byte[] frameForQuestion, List<EmptySceneTextFrame> emptySceneTextFrames) {
+        ChildResult(String kind, ChildStatus status, MediaDevGroundedClock.Pin pin,
+                    List<MediaDevGroundedEvidence.Item> items, Map<String, Object> model, String reason,
+                    int droppedItems, byte[] frameForQuestion) {
+            this(kind, status, pin, items, model, reason, droppedItems, frameForQuestion, List.of());
+        }
         ChildResult {
+            emptySceneTextFrames = List.copyOf(emptySceneTextFrames);
             items = items == null ? List.of() : List.copyOf(items);
             model = model == null ? Map.of() : model;
             reason = reason == null ? "" : reason;
@@ -468,14 +478,28 @@ public final class MediaDevGroundedAnswerRuntime {
             long totalDiDropped = (long) documentIntelligence.droppedItems()
                     + documentIntelligence.items().size() - acceptedText.size();
             droppedByChild.put("DOCUMENT_INTELLIGENCE", totalDiDropped);
+            List<EmptySceneTextFrame> emptyFrames = documentIntelligence.emptySceneTextFrames();
             documentIntelligence = new ChildResult(documentIntelligence.kind(), documentIntelligence.status(),
                     documentIntelligence.pin(), acceptedText, documentIntelligence.model(),
                     acceptedText.isEmpty() ? "NO_VALID_SCENE_TEXT_EVIDENCE" : documentIntelligence.reason(),
                     (int) Math.min(MAX_CHILD_DROPPED_ITEMS, totalDiDropped), null);
             if (acceptedText.isEmpty()) {
+                Map<String, Object> details = new LinkedHashMap<>();
+                details.put("children", childViews(List.of(documentIntelligence), List.of(), droppedByChild));
+                if (!emptyFrames.isEmpty() && totalDiDropped == 0 && artifact.principalId().equals(principalId)) {
+                    // This readback is only for a completed, empty recognition. Failed or filtered rows cannot
+                    // establish the absence of text. Recheck the owner and source before disclosing digests.
+                    context.authorize(MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE);
+                    requireRights(tenantId, artifact);
+                    children.revalidateSource(artifact, source.authenticatedPrincipal());
+                    details.put("sceneText", Map.of("requestId", request.requestId(),
+                            "artifactId", artifact.artifactId(), "artifactVersionId", artifact.versionId(),
+                            "sha256", artifact.sha256(), "roi", "FULL_FRAME", "observationCount", 0,
+                            "frames", emptyFrames));
+                }
                 throw new GroundedRefusedException(422, "GROUNDED_NO_EVIDENCE",
                         "Document Intelligence completed without valid on-screen text evidence; no answer was produced",
-                        Map.of("children", childViews(List.of(documentIntelligence), List.of(), droppedByChild)));
+                        details);
             }
         }
         if (documentIntelligence.status() != ChildStatus.COMPLETED) {

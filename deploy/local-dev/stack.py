@@ -130,6 +130,7 @@ MAX_LIFETIME_SECONDS = 3600
 
 TEST_SELECTORS = {
     "j06-installed": "com.ghatana.media.integration.MediaDevInstalledGroundedAnswerIT",
+    "vision-di-installed-bbb": "com.ghatana.media.integration.MediaDevInstalledBbbSceneTextIT",
     "j23-faults": "com.ghatana.media.integration.MediaDevExplorerOfflineReconnectLiveIT",
     "j23-installed": "com.ghatana.media.integration.MediaDevInstalledOfflineEditIT",
     "first-use": "com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT",
@@ -4063,22 +4064,24 @@ def _verify_installed_dispatch(state: pathlib.Path, shared: pathlib.Path) -> dic
 
 
 def _installed_owner_environment(state: pathlib.Path, env: dict[str, str], journey: str, *, prepare: bool = False) -> None:
-    if journey not in {"J06", "J23", "J26"}:
+    if journey not in {"J06", "J23", "J26", "A6"}:
         raise StackError("unknown installed journey")
+    needs_di = journey in {"J06", "A6"}
     target = _load_json(state / "target.json")
     shared = (MEDIA_ROOT.parent / "ghatana-shared").resolve(strict=True)
     if (target.get("mediaRoot") != str(MEDIA_ROOT) or target.get("sharedRoot") != str(shared)
-            or target.get("tenant") != "media-local" or (journey == "J06" and not _document_intelligence_enabled(state))):
+            or target.get("tenant") != "media-local" or (needs_di and not _document_intelligence_enabled(state))):
         raise StackError("selected installed Media target or required profile missing")
     username = env.get(f"MEDIA_{journey}_OWNER_USERNAME", "")
     if not username:
         raise StackError(f"explicitly select MEDIA_{journey}_OWNER_USERNAME")
     membership = _owner_workspace_request(state, username)
-    if journey == "J06" and "media.operation.multimodal-analysis.v1" not in membership["scopes"]:
-        raise StackError("J-06 requires a current owner multimodal workspace grant")
-    for key in (() if prepare or journey != "J06" else (f"MEDIA_{journey}_SOURCE_ID", f"MEDIA_{journey}_SOURCE_VERSION")):
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", env.get(key, "")):
-            raise StackError(f"J-06 needs {key} for the exact registered and consented source")
+    if needs_di and "media.operation.multimodal-analysis.v1" not in membership["scopes"]:
+        raise StackError(f"{journey} requires a current owner multimodal workspace grant")
+    if needs_di and not (journey == "J06" and prepare):
+        for key in (f"MEDIA_{journey}_SOURCE_ID", f"MEDIA_{journey}_SOURCE_VERSION"):
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", env.get(key, "")):
+                raise StackError(f"{journey} needs {key} for the exact registered source")
     owner_file = state / "owners" / (hashlib.sha256(username.encode()).hexdigest()[:16] + ".json")
     owner = _load_json(owner_file)
     if (owner.get("username") != username or owner.get("issuer") != ISSUER
@@ -4088,7 +4091,7 @@ def _installed_owner_environment(state: pathlib.Path, env: dict[str, str], journ
         raise StackError("installed target selected owner and membership do not match")
     _check_execution_target(state, shared)
     _preflight_compose_ports(state, shared)
-    if journey == "J06":
+    if needs_di:
         _verify_di_container(state, shared, _di_image_id(target["composeProject"]))
     containers = _verify_installed_dispatch(state, shared)
     # Require positive ownership of both listeners before sending any credentials.
@@ -4139,6 +4142,10 @@ def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None 
         if state is None:
             raise StackError("J-23 needs the selected installed target")
         _installed_owner_environment(state, env, "J23")
+    if selector == "vision-di-installed-bbb":
+        if state is None:
+            raise StackError("A6 needs the selected installed target")
+        _installed_owner_environment(state, env, "A6")
     if selector == "j06-installed":
         if state is None:
             raise StackError("J-06 needs the selected installed target")
@@ -4332,7 +4339,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in {"monitor", "up", "owner", "lifecycle-subscriber", "down", "restart-j06-media", "status"}:
             _check_execution_target(state, shared_root, pin=args.command != "status")
         elif args.command == "test" and (args.selector in LICENSED_SOURCE_TEST_SELECTORS
-                or args.selector in {"j23-installed", "j06-installed", "J-23", "J-06", "J-07", "J-17", "J-19"}):
+                or args.selector in {"j23-installed", "j06-installed", "vision-di-installed-bbb", "J-23", "J-06", "J-07", "J-17", "J-19"}):
             _check_execution_target(state, shared_root, pin=True)
         if args.command == "init":
             init_target(state, shared_root, new_local_target=args.new_local_target)

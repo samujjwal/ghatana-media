@@ -2242,6 +2242,32 @@ class LocalStackTest(unittest.TestCase):
                     "MEDIA_J06_OWNER_USERNAME": "test", "MEDIA_J06_SOURCE_ID": "source"})
             docker.assert_not_called()
 
+    def test_installed_bbb_di_requires_separate_owner_exact_version_and_current_multimodal_scope(self):
+        state = pathlib.Path("/tmp/installed-bbb")
+        target = {"mediaRoot": str(stack.MEDIA_ROOT), "tenant": "media-local",
+                  "sharedRoot": str((stack.MEDIA_ROOT.parent / "ghatana-shared").resolve())}
+        env = {"MEDIA_J06_OWNER_USERNAME": "other", "MEDIA_J06_SOURCE_VERSION": "other"}
+        with (mock.patch.object(stack, "_load_json", return_value=target),
+              mock.patch.object(stack, "_document_intelligence_enabled", return_value=True) as enabled,
+              mock.patch.object(stack, "_owner_workspace_request") as membership,
+              mock.patch.object(stack, "_check_execution_target") as target_check):
+            with self.assertRaisesRegex(stack.StackError, "MEDIA_A6_OWNER_USERNAME"):
+                stack._installed_owner_environment(state, env, "A6")
+            env.update(MEDIA_A6_OWNER_USERNAME="owner", MEDIA_A6_SOURCE_ID="bbb")
+            membership.return_value = {"scopes": stack.PRE_MULTIMODAL_OWNER_SCOPES}
+            with self.assertRaisesRegex(stack.StackError, "multimodal workspace grant"):
+                stack._installed_owner_environment(state, env, "A6")
+            membership.return_value = {"scopes": stack.OWNER_SCOPES}
+            with self.assertRaisesRegex(stack.StackError, "MEDIA_A6_SOURCE_VERSION"):
+                stack._installed_owner_environment(state, env, "A6", prepare=True)
+            enabled.return_value = False
+            with self.assertRaisesRegex(stack.StackError, "required profile"):
+                stack._installed_owner_environment(state, env, "A6")
+            target_check.assert_not_called()
+        command = stack._selector_gradle_command("vision-di-installed-bbb")
+        self.assertIn(":services:media:integration-tests:test", command)
+        self.assertIn("com.ghatana.media.integration.MediaDevInstalledBbbSceneTextIT", command)
+
     def test_installed_offline_edit_requires_its_own_selected_owner_and_checks_the_listener(self):
         state = pathlib.Path("/tmp/j23-selected")
         owner = {"username": "offline-owner", "subject": "person", "tenant": "media-local",
@@ -2992,6 +3018,7 @@ sys.exit(7)
         self.assertRegex(example, r"(?m)^MEDIA_RIGHTS_DEV_ENABLED=false$")
         self.assertNotIn("MEDIA_OIDC_JWKS_URI: http://keycloak", source)
         self.assertIn("MEDIA_TIMELINE_DB_URL", source)
+        self.assertIn('MEDIA_DEV_TIMELINE_EDIT_RECEIPT_ENABLED: "true"', source)
         self.assertIn("media-dev-entrypoint", source)
         self.assertIn("MEDIA_DEV_RENDER_FFMPEG: /usr/bin/ffmpeg", source)
         dockerfile = (STACK_PATH.parent / "Media.Dockerfile").read_text()

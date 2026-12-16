@@ -130,6 +130,24 @@ from the registered artifact and run `python3 stack.py test j06-installed`.
 This check restarts the pinned Media launcher and rejoins its vision sidecar
 to verify durable replay. Schedule it when that interruption is acceptable.
 
+### Installed Document Intelligence check on Big Buck Bunny
+
+For an independent A6 check, use the already registered J-19 degraded MP4
+with catalog entry `blender-big-buck-bunny-j19-degraded-source` and the
+current owner-issued VISION policy for its exact version and `grounded-answer`
+purpose. Set `MEDIA_A6_OWNER_USERNAME`, `MEDIA_A6_SOURCE_ID`, and
+`MEDIA_A6_SOURCE_VERSION` (the immutable version ID), then run
+`python3 stack.py test vision-di-installed-bbb` with the matching FFmpeg
+and Chromium installations. The selector uses the pinned installed launcher
+and DI image. It does not upload a clip, modify grants, or restart services.
+
+The silent excerpt has no visible writing. The check requires three completed
+DI reads with exact source, ordinal, PTS, full-frame BMP and PNG crop hashes,
+zero observations and zero drops. The existing grounded-answer route must
+still return `422 GROUNDED_NO_EVIDENCE` before speech, vision or answer
+generation. This verifies empty-result handling independently of positive
+text recognition and J-06.
+
 ### Installed J-23 offline scene edits
 
 Set `MEDIA_J23_OWNER_USERNAME` to the selected project owner and point
@@ -138,6 +156,12 @@ Set `MEDIA_J23_OWNER_USERNAME` to the selected project owner and point
 Media checkout against the configured private target. The selector creates
 a dedicated empty project and leaves the committed revisions for readback.
 It uses two PKCE sessions, offline reload, explicit replay and a competing edit.
+The final edit deliberately loses its committed response and first receipt
+lookup. After reload the browser must verify the original request against the
+read-only receipt and current revision without resending the edit. The private
+Compose launcher enables this with `MEDIA_DEV_TIMELINE_EDIT_RECEIPT_ENABLED`.
+An older installation returning 404 on receipt lookup must keep the draft
+unresolved until the updated launcher configuration is running.
 It never attaches a source file. A device authority must separately qualify
 browser key custody. The disposable `j23-faults` selector covers the destructive
 fault cases without changing the installed project. The combined `J-23` selector

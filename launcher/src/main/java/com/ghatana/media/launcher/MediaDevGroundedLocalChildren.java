@@ -152,6 +152,7 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                     "modelVersion", "PP-OCRv5-local-en", "workerCapabilityVersion", "document-intelligence-worker.v1");
             int dropped = 0;
             int frameIndex = 0;
+            List<MediaDevGroundedAnswerRuntime.EmptySceneTextFrame> emptyFrames = new ArrayList<>();
             for (int frameNumber : chosen) {
                 long ptsTicks = ptsList[frameNumber];
                 long ptsUs = MediaDevGroundedClock.ticksToMicros(ptsTicks,
@@ -169,6 +170,14 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                 }
                 SourceFrameResolution sourceFrame = ((SourceFrameResolved) frameOutcome).metadata();
                 if (sourceFrame.frameNumber() != frameNumber || sourceFrame.ptsUs() != ptsUs
+                        || !sourceFrame.sourceTimestampKnown() || sourceFrame.sourcePts() != ptsTicks
+                        || sourceFrame.timeBaseNumerator() != clock.video().timebaseNum()
+                        || sourceFrame.timeBaseDenominator() != clock.video().timebaseDen()
+                        || !sourceFrame.tenantId().equals(source.artifact().tenantId())
+                        || !sourceFrame.principalId().equals(source.authenticatedPrincipal().principalId())
+                        || !sourceFrame.sourceArtifactId().equals(source.artifact().artifactId())
+                        || !sourceFrame.sourceSha256().equals(source.artifact().sha256())
+                        || !roi.equals(sourceFrame.roi())
                         || sourceFrame.frameWidth() != clock.video().width()
                         || sourceFrame.frameHeight() != clock.video().height()
                         || !sourceFrame.sourceVersion().equals(source.artifact().version().value())
@@ -188,15 +197,34 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                         com.ghatana.audio.video.vision.scenetext.DocumentIntelligenceV1.Cancellation.none());
                 if (outcome instanceof Rejected rejected) return rejectedDocumentIntelligence(rejected);
                 Recognized recognized = (Recognized) outcome;
-                if (!recognized.sourceVersion().equals(source.artifact().version().value())
+                var binding = recognized.videoFrameBinding();
+                var provenance = recognized.provenance();
+                if (!model.get("providerRef").equals(provenance.providerRef())
+                        || !model.get("providerVersion").equals(provenance.providerVersion())
+                        || !model.get("modelRef").equals(provenance.modelRef().orElse(null))
+                        || !model.get("modelVersion").equals(provenance.modelVersion().orElse(null))) {
+                    return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
+                            MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "DOCUMENT_INTELLIGENCE_PROVENANCE_MISMATCH");
+                }
+                if (!operationId.equals(recognized.operationId())
+                        || !source.artifact().tenantId().equals(recognized.tenantId())
+                        || !recognized.sourceVersion().equals(source.artifact().version().value())
                         || !recognized.sourceArtifactId().equals(source.artifact().artifactId())
                         || !recognized.frameId().equals(Integer.toString(frameNumber))
                         || recognized.ptsUs() != ptsUs
-                        || recognized.videoFrameBinding() == null
-                        || !recognized.videoFrameBinding().frameSha256().equals(sourceFrame.frameSha256())
-                        || !recognized.videoFrameBinding().cropSha256().equals(sourceFrame.cropSha256())) {
+                        || binding == null || binding.frameNumber() != frameNumber || binding.sourcePts() != ptsTicks
+                        || binding.timeBaseNumerator() != clock.video().timebaseNum()
+                        || binding.timeBaseDenominator() != clock.video().timebaseDen()
+                        || !binding.roi().equals(roi) || !binding.sourceSha256().equals(source.artifact().sha256())
+                        || !binding.frameSha256().equals(sourceFrame.frameSha256())
+                        || !binding.cropSha256().equals(sourceFrame.cropSha256())) {
                     return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
                             MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "SOURCE_FRAME_BINDING_MISMATCH");
+                }
+                if (recognized.observations().isEmpty()) {
+                    emptyFrames.add(new MediaDevGroundedAnswerRuntime.EmptySceneTextFrame(
+                            frameNumber, ptsTicks, clock.video().timebase(), ptsUs, binding.frameWidth(),
+                            binding.frameHeight(), binding.frameSha256(), binding.cropSha256()));
                 }
                 MediaDevGroundedEvidence.Frame frame = new MediaDevGroundedEvidence.Frame(ptsTicks,
                         clock.video().timebase(), sourceFrame.frameWidth(), sourceFrame.frameHeight(), frameNumber);
@@ -215,7 +243,8 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
             }
             return new MediaDevGroundedAnswerRuntime.ChildResult("DOCUMENT_INTELLIGENCE",
                     MediaDevGroundedAnswerRuntime.ChildStatus.COMPLETED, pin, items, model,
-                    items.isEmpty() ? "NO_SCENE_TEXT_DETECTED" : "", dropped, null);
+                    items.isEmpty() ? "NO_SCENE_TEXT_DETECTED" : "", dropped, null,
+                    emptyFrames.size() == chosen.size() ? emptyFrames : List.of());
         } catch (MediaDevGroundedClock.ClockBindingException refused) {
             throw refused;
         } catch (IOException failure) {

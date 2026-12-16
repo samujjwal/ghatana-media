@@ -518,6 +518,34 @@ class MediaDevGroundedAnswerTest {
     }
 
     @Test
+    void emptyCropMetadataRequiresCurrentOwnerRightsEvenAfterRecognition() throws Exception {
+        Fixture f = new Fixture(Verdict.ADMITTED);
+        try {
+            f.children.documentIntelligenceItems = List.of();
+            f.children.emptyFrames = List.of(new MediaDevGroundedAnswerRuntime.EmptySceneTextFrame(
+                    0, 0, "1/90000", 0, 640, 360, "a".repeat(64), "b".repeat(64)));
+            var empty = f.ask("empty-readback", false);
+            assertThat(empty.statusCode()).isEqualTo(422);
+            var details = castMap(castMap(map(empty).get("error")).get("details"));
+            var sceneText = castMap(details.get("sceneText"));
+            assertThat(sceneText).containsEntry("artifactId", f.source.artifactId())
+                    .containsEntry("artifactVersionId", f.source.versionId())
+                    .containsEntry("sha256", f.source.sha256()).containsEntry("observationCount", 0)
+                    .containsEntry("roi", "FULL_FRAME").containsEntry("requestId", "empty-readback");
+            assertThat(castList(sceneText.get("frames")).getFirst()).containsOnlyKeys("ordinal", "pts", "ptsUs",
+                    "timebase", "width", "height", "frameSha256", "cropSha256");
+            f.children.afterRecognition = () -> f.verdict.set(Verdict.REVOKED);
+            var revoked = f.ask("revoked-empty-readback", false);
+            assertThat(revoked.statusCode()).isEqualTo(403);
+            assertThat(new String(revoked.body())).contains("RIGHTS_REVOKED").doesNotContain("cropSha256", "sceneText");
+            assertThat(f.registrations.get()).isZero();
+            assertThat(f.children.answerCalls.get()).isZero();
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
     void completedDocumentIntelligenceWithoutAcceptedTextRefusesBeforeLocalModels() throws Exception {
         Frame frame = new Frame(0, "1/90000", 640, 360, 0);
         Frame wrongDimensions = new Frame(0, "1/90000", 1280, 720, 0);
@@ -894,6 +922,8 @@ class MediaDevGroundedAnswerTest {
         void overrideVision(MediaDevGroundedClock.Pin pin) { visionPin = pin; visionOverridden = true; }
         long sttSegmentStartMicros = 3_500_000L;
         Runnable afterVision = () -> { };
+        Runnable afterRecognition = () -> { };
+        List<MediaDevGroundedAnswerRuntime.EmptySceneTextFrame> emptyFrames = List.of();
         RuntimeException answerFailure;
         String reply = "{\"claims\":[{\"text\":\"The speaker greets the viewer\",\"evidence\":[\"T0\"]},"
                 + "{\"text\":\"The screen shows GHATANA\",\"evidence\":[\"D0\",\"F0\"]}]}";
@@ -912,9 +942,10 @@ class MediaDevGroundedAnswerTest {
                     ? List.of(new Item("T0", Kind.FRAME_TEXT, 0, 0, frame,
                             new Box(40, 40, 300, 50), "GHATANA", "fixture-document-intelligence"))
                     : documentIntelligenceItems;
+            afterRecognition.run();
             return new MediaDevGroundedAnswerRuntime.ChildResult("DOCUMENT_INTELLIGENCE",
                     documentIntelligenceStatus, documentIntelligencePin, items,
-                    Map.of("id", "fixture-document-intelligence"), "", 0, null);
+                    Map.of("id", "fixture-document-intelligence"), "", 0, null, emptyFrames);
         }
 
         @Override public MediaDevGroundedAnswerRuntime.ChildResult speech(MediaDevGroundedAnswerRuntime.Source source,
