@@ -45,7 +45,7 @@ class MediaDevGroundedFrameSentencesTest {
     void guidedSelectionPrefersCorroboratedExtractOverFullCaption() {
         var clock = new MediaDevGroundedClock("container-clock:fixture", 0L, 10_000_000L,
                 new MediaDevGroundedClock.Stream(0, 1, 90_000, 0, 0, 640, 360, 0),
-                new MediaDevGroundedClock.Stream(1, 1, 48_000, 144_000, 3_000_000L, 0, 0, 48_000));
+                new MediaDevGroundedClock.Stream(1, 1, 48_000, 0, 0L, 0, 0, 48_000));
         var original = caption("A silver bicycle moves forward. It is beside a blue wall.");
         var items = new ArrayList<Item>();
         items.add(original);
