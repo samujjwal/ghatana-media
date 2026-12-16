@@ -23,18 +23,18 @@
       "journeys": 30
     },
     "byState": {
-      "VERIFIED": 67,
-      "OPEN": 35,
+      "VERIFIED": 69,
+      "OPEN": 33,
       "OPTIONAL_DEFERRED_NO_CORE_BLOCKER": 1
     },
     "byWorkStartReadiness": {
-      "ALREADY_VERIFIED_AS_REPORTED": 67,
+      "ALREADY_VERIFIED_AS_REPORTED": 69,
       "OPTIONAL_DOWNSTREAM": 1,
       "READY_ENGINEERING_REAL_POSITIVE_INPUT_WHEN_AVAILABLE": 6,
       "READY_FOR_INDEPENDENT_ENGINEERING": 3,
-      "READY_SCENARIO_DESIGN_AND_NEGATIVE_TESTS": 15,
+      "READY_SCENARIO_DESIGN_AND_NEGATIVE_TESTS": 14,
       "SAFE_PREPARATION_NOW_DELETION_HELD": 1,
-      "WAITING_ON_EXACT_DEPENDENCY": 10
+      "WAITING_ON_EXACT_DEPENDENCY": 9
     },
     "archiveCandidates": 42,
     "archiveBytes": 428652561
@@ -1374,7 +1374,7 @@
     {
       "id": "media.dev.tracked-region-reversible-edits",
       "group": "creative",
-      "state": "OPEN",
+      "state": "VERIFIED",
       "where": [
         "modules/production/timeline",
         "modules/vision/vision-service",
@@ -1387,15 +1387,15 @@
         "media.dev.project-timeline-engine",
         "media.dev.vision-model-and-geometry"
       ],
-      "verificationEvidence": "2026-12-15: 213072edb rechecks exact source and track processing rights before output commit and on replay. Focused real FFmpeg HTTP rights regression 1/1 passed. Qualified track and owner rights remain open.\n2026-12-15 FFmpeg-backed projectApplyAndRestoreAfterHostReopenRequireExactOwnerReceipt passed. The project UI and proxy checks passed with 20 focused panel tests. Managed J-11 subsequently exercised durable project CAS and exact undo in Chromium with PostgreSQL and S3 after restart. Current owner rights and detector qualification remain open.\n2026-11-08: ReversibleRegionEditEngine.undo validates target/current revision identity and rejects a non-head target before rights lookup; store CAS remains the concurrent-race guard. ReversibleRegionEditEngineTest PASS 22/22. Trusted Vision tracking, exact VFR mapping, rendered pixels, canonical project CAS and restart remain open.\n2026-11-10 FULL DEV_SOURCE_COMPOSITE selectors pass `ReversibleRegionEditEngineTest` 22/22, `VideoFrameExtractorProcessTest` 62/62, and `ReversibleTrackedRegionRecoveryIntegrationTest` 2/2 (86 total; zero skips/failures/errors). Local engine/frame fixtures only; canonical CAS/restart, trusted tracking and project VFR mapping remain open.2026-12-14 transform singularity guard: `AffineTransform.preservesArea` now compares exact finite IEEE-754 coefficient products when rounded products are equal/overflowed, avoiding an FMA residual that treated a rank-one matrix with all linear terms `0.1` as invertible. `ReversibleRegionEditEngineTest` PASS 22/22 with JDK 27 / Gradle 9.8.2; the regression rejects before rights lookup; `git diff --check` passed. Local transform integrity only; trusted tracking, project-bound VFR mapping/rendering, canonical durable CAS/restart and J-11 admission remain open.\n",
-      "workStartReadiness": "WAITING_ON_EXACT_DEPENDENCY",
+      "verificationEvidence": "2026-12-16: J11 installed source-bound track/edit/project CAS and undo passed with actual Florence and FFmpeg, owner-scoped policy and durable PostgreSQL/S3. Exact output 608426b7-8b8d-4c67-9953-0facfdedee38@av1_6ae003d472504c0384afc5519b81a2df, SHA-256 d8595302b8941281690ce6d8052a0ffef98b3009989127964d91c4bc5f3efade. The source-specific track score is not population model qualification. Existing MediaDevRegionMaskTest and MediaDevRegionEditHttpTest cover VFR, drift, pixel boundaries, stale CAS and rights refresh.\n\nHistorical verification:\n2026-12-15: 213072edb rechecks exact source and track processing rights before output commit and on replay. Focused real FFmpeg HTTP rights regression 1/1 passed. Qualified track and owner rights remain open.\n2026-12-15 FFmpeg-backed projectApplyAndRestoreAfterHostReopenRequireExactOwnerReceipt passed. The project UI and proxy checks passed with 20 focused panel tests. Managed J-11 subsequently exercised durable project CAS and exact undo in Chromium with PostgreSQL and S3 after restart. Current owner rights and detector qualification remain open.\n2026-11-08: ReversibleRegionEditEngine.undo validates target/current revision identity and rejects a non-head target before rights lookup; store CAS remains the concurrent-race guard. ReversibleRegionEditEngineTest PASS 22/22. Trusted Vision tracking, exact VFR mapping, rendered pixels, canonical project CAS and restart remain open.\n2026-11-10 FULL DEV_SOURCE_COMPOSITE selectors pass `ReversibleRegionEditEngineTest` 22/22, `VideoFrameExtractorProcessTest` 62/62, and `ReversibleTrackedRegionRecoveryIntegrationTest` 2/2 (86 total; zero skips/failures/errors). Local engine/frame fixtures only; canonical CAS/restart, trusted tracking and project VFR mapping remain open.2026-12-14 transform singularity guard: `AffineTransform.preservesArea` now compares exact finite IEEE-754 coefficient products when rounded products are equal/overflowed, avoiding an FMA residual that treated a rank-one matrix with all linear terms `0.1` as invertible. `ReversibleRegionEditEngineTest` PASS 22/22 with JDK 27 / Gradle 9.8.2; the regression rejects before rights lookup; `git diff --check` passed. Local transform integrity only; trusted tracking, project-bound VFR mapping/rendering, canonical durable CAS/restart and J-11 admission remain open.\n",
+      "workStartReadiness": "ALREADY_VERIFIED_AS_REPORTED",
       "integrationPrerequisites": [
         "media.dev.project-timeline-engine",
         "media.dev.vision-model-and-geometry"
       ],
       "startApproval": "AUTHORIZED_ORDINARY_MEDIA_ENGINEERING",
       "externalRightsAndQualifiedEffectsNotImplied": true,
-      "progress": "Local engine checks source identity/clock, drift, transforms, stale CAS and exact undo; no local gap was found. Next: trusted Vision tracking, project-bound VFR mapping/rendering and canonical durable CAS/restart authority; J-11 remains NOT_ADMITTED.\n2026-12-14 readiness: local transform, source clock, drift, stale CAS, and undo checks are complete with no new owner-free engine gap found. Waiting for trusted Vision tracking, project-bound VFR mapping, current source rights, and canonical durable CAS/restart; task remains OPEN."
+      "progress": "VERIFIED for the isolated development tracked-region workflow. The exact Florence T0002 track had 7 observations and mean IoU 0.9273 against independently generated geometry. The lossless edit preserved all 360 PTS, changed 238679 samples inside 19 masks and none outside. Project CAS, source rights, undo and exact original bytes/metadata survived managed restart. VFR PTS interpolation, drift bounds, stale/concurrent editors and revoked rights are covered by the focused region tests. The installed clip was CFR. General Florence qualification remains OPEN."
     },
     {
       "id": "media.dev.dubbing-and-translation",
@@ -2073,7 +2073,7 @@
     {
       "id": "media.dev.outcome-reversible-tracked-edit",
       "group": "journeys",
-      "state": "OPEN",
+      "state": "VERIFIED",
       "where": [
         "integration-tests",
         "modules/integration-tests",
@@ -2086,14 +2086,14 @@
         "media.dev.tracked-region-reversible-edits"
       ],
       "journeyId": "J-11",
-      "workStartReadiness": "READY_SCENARIO_DESIGN_AND_NEGATIVE_TESTS",
+      "workStartReadiness": "ALREADY_VERIFIED_AS_REPORTED",
       "integrationPrerequisites": [
         "media.dev.tracked-region-reversible-edits"
       ],
       "startApproval": "AUTHORIZED_ORDINARY_MEDIA_ENGINEERING",
       "externalRightsAndQualifiedEffectsNotImplied": true,
-      "progress": "NEXT: Use qualified tracks and source rights to render the exact project revision; independently compare pixels and PTS and reopen undo. Reuse local manifest binding checks.\nEarlier notes:\nJ-11 DEV_ONLY passed project CAS, exact clip and source readback after launcher restart, and stale and revoked action refusal. Test identities do not establish owner-bound action authority or qualified tracking and rendered-output acceptance.",
-      "verificationEvidence": "2026-12-15: 89ac04ebf binds the edit manifest to exact source/base/output artifact IDs, versions and digests before displaying masks. Mismatch stays unknown and retains the request ID. Focused UI 22/22 and typecheck PASS. Qualified source/track authority remains OPEN.\n2026-12-15: 213072edb refuses revoked track rights on replay and reauthorizes at output and lineage commit. Focused FFmpeg HTTP regression 1/1 passed. Owner qualification remains open.\n2026-12-15 Managed J-11 passed both exact methods with zero skips, failures or errors using Chromium, Florence, FFmpeg and isolated Shared OIDC, PostgreSQL and S3. Pixelate preserved PTS on 21 masked frames, changed 209201 inside samples and changed none outside. Ground-truth centre error reached 1.803 px for pixelate and 10.112 px at lossy held ends. Exact graph and original bytes survived undo and restart. Generated source and test authority only.\n2026-11-15 J-11 increment (743a5bbc0..8dedca2ad): DEV_ONLY /dev/v1/region-edits on the real launcher; tracks come only from the durable vision.track ledger row of the real Florence-2 lane (uploaded tracks refused 422 TRACK_PROVENANCE_UNVERIFIED); blur/pixelate/fill rendered by real ffmpeg as new immutable versions with a version compare-and-set (V042 media_dev_region_edit_versions) and exact undo. Measured on a 22-frame VFR clip: mask vs analytic ground truth max centre error 1.8 px, min IoU 0.77; lossless edit leaves outside-mask samples bit-exact (max diff 0); every frame PTS equals the source; source bytes unchanged; undo returns identical sha256/bytes/metadata. Fault suite: stale base 409, concurrent editors exactly one 201, missing/revoked rights 403 incl. replay and undo, foreign tenant 404, encoder and launcher kill register exactly once on retry. Limits: single-stream yuv420p up to 720p/600 frames; a losing concurrent edit leaves orphan rendered artifacts; uses the shared GPU for tracking. Combined check 2026-11-15 on the J-19+J-11 stack: runtime-contracts 314/314, launcher 585/585, aws-postgresql 290/290, and MediaDevQualityOptimizationIT, MediaDevRegionEditIT, MediaDevExplorerRegionEditLiveIT, MediaDevSimulationIT, MediaDevAnimationIT 5/5, zero skips. TEST principals and synthetic inputs only; productionEligible false. Task remains OPEN.\nReal Chromium and the local vision runtime verified tracked editing, undo, reopened exact-head video after restart, refusal of stale lineage, and revocation. The UI rejects mutation responses whose artifact or version diverges from the authoritative lineage and verifies reopened bytes before playback. Focused UI tests passed 16/16. This covers the local development host.\nThe region editor binds load, create, edit and undo results to the requested lineage, and refresh uses the displayed lineage despite draft input changes. Chromium passed 1/1, rejecting wrong lineage before content fetch and verifying exact restart readback, undo and rights revocation. Seventeen UI tests and typecheck passed."
+      "progress": "VERIFIED for isolated development J-11. The authenticated source-free driver selected an independently scored real track, rendered and checked exact pixels/PTS, attached and applied the immutable output through project CAS, reconciled a discarded response and replay, restarted, restored the original revision and rejected a stale apply. A real in-flight cancellation left its lineage at version 1. Unauthenticated denial and rights-revocation regressions passed. No production or global detector qualification is claimed.",
+      "verificationEvidence": "2026-12-16: real J11 installed driver passed refresh-track, refresh-edit, cancel, reopen, attach, apply, undo and verify. Track 5804b82a-ccd2-4eb1-bc9b-eab98d5b78f5@av1_fea6d985e31848ed908b431744f46a8a, T0002, 7 observations, independent mean IoU 0.9273. Project c5fd5e18-b711-456f-b4f1-5d5feb0a7da7 applied d711f4f7-6fdf-4382-ac19-71d794d5e2ce and restored 52c129cc-a37e-4a7d-8262-f3a294eb879d after managed restart. Exact output pixel/PTS checks passed; cancellation left head 1. General vision model qualification remains OPEN.\n\nHistorical verification:\n2026-12-15: 89ac04ebf binds the edit manifest to exact source/base/output artifact IDs, versions and digests before displaying masks. Mismatch stays unknown and retains the request ID. Focused UI 22/22 and typecheck PASS. Qualified source/track authority remains OPEN.\n2026-12-15: 213072edb refuses revoked track rights on replay and reauthorizes at output and lineage commit. Focused FFmpeg HTTP regression 1/1 passed. Owner qualification remains open.\n2026-12-15 Managed J-11 passed both exact methods with zero skips, failures or errors using Chromium, Florence, FFmpeg and isolated Shared OIDC, PostgreSQL and S3. Pixelate preserved PTS on 21 masked frames, changed 209201 inside samples and changed none outside. Ground-truth centre error reached 1.803 px for pixelate and 10.112 px at lossy held ends. Exact graph and original bytes survived undo and restart. Generated source and test authority only.\n2026-11-15 J-11 increment (743a5bbc0..8dedca2ad): DEV_ONLY /dev/v1/region-edits on the real launcher; tracks come only from the durable vision.track ledger row of the real Florence-2 lane (uploaded tracks refused 422 TRACK_PROVENANCE_UNVERIFIED); blur/pixelate/fill rendered by real ffmpeg as new immutable versions with a version compare-and-set (V042 media_dev_region_edit_versions) and exact undo. Measured on a 22-frame VFR clip: mask vs analytic ground truth max centre error 1.8 px, min IoU 0.77; lossless edit leaves outside-mask samples bit-exact (max diff 0); every frame PTS equals the source; source bytes unchanged; undo returns identical sha256/bytes/metadata. Fault suite: stale base 409, concurrent editors exactly one 201, missing/revoked rights 403 incl. replay and undo, foreign tenant 404, encoder and launcher kill register exactly once on retry. Limits: single-stream yuv420p up to 720p/600 frames; a losing concurrent edit leaves orphan rendered artifacts; uses the shared GPU for tracking. Combined check 2026-11-15 on the J-19+J-11 stack: runtime-contracts 314/314, launcher 585/585, aws-postgresql 290/290, and MediaDevQualityOptimizationIT, MediaDevRegionEditIT, MediaDevExplorerRegionEditLiveIT, MediaDevSimulationIT, MediaDevAnimationIT 5/5, zero skips. TEST principals and synthetic inputs only; productionEligible false. Task remains OPEN.\nReal Chromium and the local vision runtime verified tracked editing, undo, reopened exact-head video after restart, refusal of stale lineage, and revocation. The UI rejects mutation responses whose artifact or version diverges from the authoritative lineage and verifies reopened bytes before playback. Focused UI tests passed 16/16. This covers the local development host.\nThe region editor binds load, create, edit and undo results to the requested lineage, and refresh uses the displayed lineage despite draft input changes. Chromium passed 1/1, rejecting wrong lineage before content fetch and verifying exact restart readback, undo and rights revocation. Seventeen UI tests and typecheck passed."
     },
     {
       "id": "media.dev.outcome-two-dimensional-animation",

@@ -1,5 +1,7 @@
 # Media implementation plan for Luna
 
+**2026-12-16 B4/J-11:** The tracked-region component and J-11 journey are verified in the isolated development target. The selected real track scored 0.9273 mean IoU against independent geometry. Lossless pixel/PTS checks, project CAS, cancellation, replay, restart and exact undo passed. The installed clip was CFR, with VFR and drift covered by focused tests. General Florence qualification remains open. See the original register for exact bindings.
+
 **Implementation resumed at the owner’s request.** The register currently has 62 verified and 40 open core tasks, plus one optional deferred task. No task is complete merely because a local fixture passes.
 
 ## Autonomous completion policy

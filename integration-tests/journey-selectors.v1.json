@@ -878,7 +878,7 @@
     {
       "id": "J-11",
       "taskId": "media.dev.outcome-reversible-tracked-edit",
-      "taskState": "OPEN",
+      "taskState": "VERIFIED",
       "runnable": true,
       "selectorCount": 2,
       "classes": [
