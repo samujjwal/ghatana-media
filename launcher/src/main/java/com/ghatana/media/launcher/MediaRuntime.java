@@ -2620,6 +2620,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     .filter(value -> value.versionId().equals(request.inputs().source().versionId()))
                     .filter(value -> value.contentType().equals(candidate.sourceContentType()))
                     .filter(value -> value.expiresAt().isAfter(clock.instant()))
+                    .filter(this::recorderOutputPublished)
                     .orElse(null);
             if (source == null) {
                 return canonicalTranscodeRejection(requestId, "SOURCE_NOT_FOUND_OR_STALE",

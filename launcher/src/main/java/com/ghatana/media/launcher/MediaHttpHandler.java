@@ -2628,12 +2628,17 @@ public final class MediaHttpHandler implements HttpHandler {
         }
 
         var sourceReference = request.inputs().source();
-        MediaArtifact source = runtime.artifact(tenantId, principal.principalId(), sourceReference)
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "Canonical transcode source artifact version is unavailable"));
+        // The immutable workspace attribution is owner-scoped. Resolve current membership first;
+        // the runtime then reads and validates the exact live source before admission.
         String sourceWorkspace = runtime.artifactWorkspaceId(
-                        tenantId, principal.principalId(), source.artifactId(), source.versionId())
-                .orElseThrow(WorkspaceProducerAuthorityUnavailableException::new);
+                        tenantId, principal.principalId(), sourceReference.artifactId(), sourceReference.versionId())
+                .orElseGet(() -> {
+                    // Preserve the existing missing-source response on the failure path only.
+                    if (runtime.artifact(tenantId, principal.principalId(), sourceReference).isEmpty()) {
+                        throw new IllegalArgumentException("Canonical transcode source artifact version is unavailable");
+                    }
+                    throw new WorkspaceProducerAuthorityUnavailableException();
+                });
         String workspaceId = requireCurrentWorkspaceProducerAuthority(
                 exchange, sourceWorkspace, MediaSharedWorkspaceMembership.SUBMIT_JOB_SCOPE);
         MediaSecurityFilter.VerifiedOidcBearer userBearer = MediaSecurityFilter.verifiedOidcBearer(exchange);

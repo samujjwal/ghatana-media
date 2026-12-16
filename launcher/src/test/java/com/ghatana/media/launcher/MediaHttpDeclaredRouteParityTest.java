@@ -155,10 +155,10 @@ class MediaHttpDeclaredRouteParityTest {
             assertThat(jobs.list(TENANT, 100)).isEmpty();
             assertThat(jobWriteEffects).hasValue(0);
             assertThat(providerEffects).hasValue(0);
-            org.mockito.Mockito.verify(artifactStore, org.mockito.Mockito.never()).artifact(
+            org.mockito.Mockito.verify(artifactStore).artifact(
                     org.mockito.ArgumentMatchers.eq(TENANT),
-                    org.mockito.ArgumentMatchers.any(MediaArtifactVersionReference.class));
-            org.mockito.Mockito.verify(artifactStore, org.mockito.Mockito.never()).lifecycleWorkspaceId(
+                    org.mockito.ArgumentMatchers.eq(new MediaArtifactVersionReference("source-1", "source-v1")));
+            org.mockito.Mockito.verify(artifactStore).lifecycleWorkspaceId(
                     org.mockito.ArgumentMatchers.eq(TENANT), org.mockito.ArgumentMatchers.anyString(),
                     org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
         } finally {
@@ -167,7 +167,32 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     @Test
-    void canonicalTranscodeCandidateIsRejectedBeforeSourceReadOrWorkspaceResolution() throws Exception {
+    void canonicalTranscodeResolvesExactWorkspaceWithoutAnExtraSourceMetadataRead() throws Exception {
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        when(runtime.readyForRequest()).thenReturn(true);
+        when(runtime.config()).thenReturn(new MediaRuntimeConfig(true, "local", 8093,
+                4_096, 2_048, 4_096, Duration.ofSeconds(2), 2, "", "", true, false,
+                Files.createTempDirectory("media-transcode-workspace-read-")));
+        MediaNativeLifecycleFeedService feed = mock(MediaNativeLifecycleFeedService.class);
+        when(runtime.nativeLifecycleFeed()).thenReturn(feed);
+        when(runtime.artifactWorkspaceId(TENANT, PRINCIPAL, "source-1", "source-v1"))
+                .thenReturn(Optional.of("workspace-a"));
+        ExchangeResult response = request(new MediaHttpHandler(runtime), "POST", "/api/v2/jobs", true,
+                null, pxd291TranscodeCandidate(), Map.of("Content-Type", "application/json"));
+
+        assertThat(response.status()).as(response.body()).isEqualTo(503);
+        org.mockito.Mockito.verify(runtime).artifactWorkspaceId(TENANT, PRINCIPAL, "source-1", "source-v1");
+        org.mockito.Mockito.verify(runtime, org.mockito.Mockito.never()).artifact(
+                org.mockito.ArgumentMatchers.eq(TENANT), org.mockito.ArgumentMatchers.eq(PRINCIPAL),
+                org.mockito.ArgumentMatchers.any(MediaArtifactVersionReference.class));
+        org.mockito.Mockito.verify(runtime, org.mockito.Mockito.never()).submitCanonicalTranscodeJob(
+                org.mockito.ArgumentMatchers.any(MediaCanonicalJobSubmitRequest.TranscodeRequest.class),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void canonicalTranscodeResolvesCurrentWorkspaceBeforeRuntimeAdmission() throws Exception {
         String workspace = "workspace-source-owner";
         String bearerToken;
         String principalId = oidcPrincipalId();
@@ -178,20 +203,21 @@ class MediaHttpDeclaredRouteParityTest {
         bearerToken = signedOidcJwt(permissions, signingKey);
 
         MediaRuntime runtime = mock(MediaRuntime.class);
-        when(runtime.ready()).thenReturn(true);
+        when(runtime.readyForRequest()).thenReturn(true);
         when(runtime.config()).thenReturn(new MediaRuntimeConfig(true, "local", 8093,
                 4_096, 2_048, 4_096, Duration.ofSeconds(2), 2, "", "", true, false,
                 Files.createTempDirectory("media-canonical-transcode-route-")));
-        when(runtime.nativeLifecycleFeed()).thenReturn(mock(MediaNativeLifecycleFeedService.class));
-        var source = new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact(
-                TENANT, principalId, "source-1", "source-v1", "source.wav", "audio/wav", 16,
-                "a".repeat(64), "source-object", "INTERNAL", CLOCK.instant(), CLOCK.instant().plusSeconds(600), Map.of());
-        when(runtime.artifact(org.mockito.ArgumentMatchers.eq(TENANT),
-                org.mockito.ArgumentMatchers.eq(principalId),
-                org.mockito.ArgumentMatchers.any(MediaArtifactVersionReference.class)))
-                .thenReturn(Optional.of(source));
+        MediaNativeLifecycleFeedService feed = mock(MediaNativeLifecycleFeedService.class);
+        when(runtime.nativeLifecycleFeed()).thenReturn(feed);
         when(runtime.artifactWorkspaceId(TENANT, principalId, "source-1", "source-v1"))
                 .thenReturn(Optional.of(workspace));
+        when(runtime.submitCanonicalTranscodeJob(
+                org.mockito.ArgumentMatchers.any(MediaCanonicalJobSubmitRequest.TranscodeRequest.class),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(workspace),
+                org.mockito.ArgumentMatchers.anyString())).thenReturn(Map.of(
+                        "outcome", "REJECTED", "operationRef", MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                        "operationVersion", 1, "requestId", "transcode-1",
+                        "error", Map.of("code", "SOURCE_NOT_FOUND_OR_STALE", "message", "Source unavailable")));
 
         var membershipGateway = new LifecycleAllowedGateway(CLOCK);
         MediaHttpHandler mediaHandler = new MediaHttpHandler(runtime)
@@ -205,19 +231,18 @@ class MediaHttpDeclaredRouteParityTest {
         ExchangeResult response = request(handler, "POST", "/api/v2/jobs", false, bearerToken,
                 pxd291TranscodeCandidate(), Map.of("Content-Type", "application/json"));
 
-        assertThat(response.status()).as(response.body()).isEqualTo(400);
-        assertThat(response.body()).contains("INVALID_REQUEST").doesNotContain("INTERNAL_ERROR");
-        assertThat(membershipGateway.resolvedRequest).isNull();
+        assertThat(response.status()).as(response.body()).isEqualTo(422);
+        assertThat(response.body()).contains("SOURCE_NOT_FOUND_OR_STALE").doesNotContain("INTERNAL_ERROR");
+        assertThat(membershipGateway.resolvedRequest).isNotNull();
+        assertThat(membershipGateway.resolvedRequest.workspaceId()).isEqualTo(workspace);
+        assertThat(membershipGateway.resolvedBearer).isEqualTo(bearerToken);
         org.mockito.Mockito.verify(runtime, org.mockito.Mockito.never()).artifact(
                 org.mockito.ArgumentMatchers.eq(TENANT), org.mockito.ArgumentMatchers.eq(principalId),
                 org.mockito.ArgumentMatchers.any(MediaArtifactVersionReference.class));
-        org.mockito.Mockito.verify(runtime, org.mockito.Mockito.never()).artifactWorkspaceId(
-                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
-                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
-        org.mockito.Mockito.verify(runtime, org.mockito.Mockito.never()).submitCanonicalTranscodeJob(
+        org.mockito.Mockito.verify(runtime).submitCanonicalTranscodeJob(
                 org.mockito.ArgumentMatchers.any(MediaCanonicalJobSubmitRequest.TranscodeRequest.class),
                 org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString(),
-                org.mockito.ArgumentMatchers.any());
+                org.mockito.ArgumentMatchers.eq(bearerToken));
     }
 
     @Test
@@ -263,8 +288,9 @@ class MediaHttpDeclaredRouteParityTest {
     void canonicalJobSubmitRequiresApplicationJsonBeforeReadingTheBody() throws Exception {
         var root = Files.createTempDirectory("media-canonical-job-submit-content-type-");
         MediaRuntime runtime = mock(MediaRuntime.class);
-        when(runtime.ready()).thenReturn(true);
-        when(runtime.nativeLifecycleFeed()).thenReturn(mock(MediaNativeLifecycleFeedService.class));
+        when(runtime.readyForRequest()).thenReturn(true);
+        MediaNativeLifecycleFeedService feed = mock(MediaNativeLifecycleFeedService.class);
+        when(runtime.nativeLifecycleFeed()).thenReturn(feed);
         when(runtime.config()).thenReturn(new MediaRuntimeConfig(true, "local", 8093,
                 4_096, 2_048, 4_096, Duration.ofSeconds(2), 2, "", "", true, false, root));
         MediaHttpHandler handler = new MediaHttpHandler(runtime);
@@ -317,6 +343,7 @@ class MediaHttpDeclaredRouteParityTest {
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider())));
         // This selector isolates HTTP result mapping; native-lifecycle readiness is covered by its own route tests.
         org.mockito.Mockito.doReturn(true).when(runtime).ready();
+        org.mockito.Mockito.doReturn(true).when(runtime).readyForRequest();
         try {
             String body = MediaCanonicalJobSubmitRequestTest.validCanonicalRenderRequestJson(TENANT);
             ExchangeResult response = request(new MediaHttpHandler(runtime), "POST", "/api/v2/jobs", true,
@@ -1623,14 +1650,12 @@ class MediaHttpDeclaredRouteParityTest {
             MediaHttpHandler handler = new MediaHttpHandler(runtime);
             ExchangeResult baseline = request(handler, "GET", "/api/v1/unmatched", true);
             assertThat(baseline.status()).isEqualTo(404);
-            int readinessChecksForDispatch = readinessChecks.get();
-
             readinessChecks.set(0);
             ExchangeResult result = request(handler, "GET", "/api/v1/providers?cursor=x", true);
 
             assertThat(result.status()).isEqualTo(400);
             assertThat(result.body()).contains("INVALID_REQUEST");
-            assertThat(readinessChecks).hasValue(readinessChecksForDispatch);
+            assertThat(readinessChecks).hasValue(0);
         } finally {
             runtime.close();
         }
@@ -1778,7 +1803,8 @@ class MediaHttpDeclaredRouteParityTest {
                 .replace("{aggregateRef}", "missing-aggregate")
                 .replace("{sessionId}", "missing-stream")
                 .replace("{sequence}", "0")
-                .replace("{captionVersionId}", "missing-caption");
+                .replace("{captionVersionId}", "missing-caption")
+                .replaceAll("\\{[A-Za-z][A-Za-z0-9]*\\}", "missing-id");
     }
 
     @Test
