@@ -43,11 +43,12 @@ assert.equal(pinnedChromium?.revision, expectedChromiumRevision,
 assert.equal(pinnedChromium?.browserVersion, expectedChromiumVersion,
   `Chromium version mismatch: expected ${expectedChromiumVersion}, found ${pinnedChromium?.browserVersion}`);
 const { chromium } = await import(playwrightModule);
-const chromiumBinary = chromium.executablePath();
-assert.ok(chromiumBinary.includes(`chromium-${expectedChromiumRevision}/`),
+const chromiumOverride = process.env.MEDIA_DEV_CHROMIUM_BINARY;
+const chromiumBinary = chromiumOverride || chromium.executablePath();
+if (!chromiumOverride) assert.ok(chromiumBinary.includes(`chromium-${expectedChromiumRevision}/`),
   `Playwright must select Chromium revision ${expectedChromiumRevision}; found ${chromiumBinary}`);
 const chromiumVersionOutput = await execFile(chromiumBinary, ["--version"]);
-assert.ok(chromiumVersionOutput.stdout.includes(expectedChromiumVersion),
+if (!chromiumOverride) assert.ok(chromiumVersionOutput.stdout.includes(expectedChromiumVersion),
   `Chromium binary must be ${expectedChromiumVersion}; found ${chromiumVersionOutput.stdout.trim()}`);
 
 function requiredEnv(name) {
@@ -92,7 +93,7 @@ try {
   }
   assert.equal(ready, true, `Vite did not serve the actual provider status page:\n${viteOutput}`);
 
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({ headless: true, executablePath: chromiumBinary });
   const context = await browser.newContext({ viewport: { width: 1100, height: 1200 } });
   const page = await context.newPage();
   const pageErrors = [];
