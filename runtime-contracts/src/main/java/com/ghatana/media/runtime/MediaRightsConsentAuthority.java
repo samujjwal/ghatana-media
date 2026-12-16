@@ -1058,13 +1058,25 @@ public final class MediaRightsConsentAuthority implements RightsConsentResolver 
                             && (request.operation().equalsIgnoreCase(
                                     MediaSourceAuthorizationContracts.GROUNDED_ANSWER_OPERATION)
                                 && request.purpose().equals(MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE)
-                                || licensedLocalTranscode(request));
+                                || licensedLocalTranscode(request) || licensedLocalRecordingRender(request));
                 };
                 return source.preparedArtifactSha256().equals(rightsRequest.contentSha256())
                         && source.artifactOwnerPrincipalId().equals(request.principalId())
                         && source.sourceOwner().equals(evidence.sourceOwnerId())
                         && source.allowedProcessingPurposes().contains(request.purpose())
                         && workspaceMatches;
+            }
+
+            /** The canonical recorder derives the exact FFmpeg banner from its measured local toolchain. */
+            private boolean licensedLocalRecordingRender(MediaSourceAuthorizationContracts.Request request) {
+                return request.operation().equals(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION)
+                        && request.purpose().equals(MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE)
+                        && request.providerId().equals("ffmpeg/filter_complex+libx264+aac")
+                        && request.providerVersion().startsWith("ffmpeg version ")
+                        && request.providerVersion().length() <= 120
+                        && request.processingBoundary() == MediaRuntimeContracts.ProcessingBoundary.LOCAL
+                        && request.processingRegion().equals("local")
+                        && request.providerRetention() == MediaRuntimeContracts.ProviderDataRetention.NONE;
             }
 
             private boolean licensedLocalTranscode(MediaSourceAuthorizationContracts.Request request) {

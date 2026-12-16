@@ -736,6 +736,7 @@ class MediaRightsConsentAuthorityTest {
                 "Big Buck Bunny; Blender Foundation; CC BY 3.0; source frame 02401.",
                 Set.of(MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE,
                         MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE,
+                        MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE,
                         MediaSourceAuthorizationContracts.GROUNDED_ANSWER_PURPOSE,
                         MediaTranscodeSubmissionSnapshot.CAPABILITY_REF));
         AuthenticatedPrincipal registrar = new AuthenticatedPrincipal(
@@ -770,6 +771,21 @@ class MediaRightsConsentAuthorityTest {
         assertThat(diGate.resolve(diRequest, who(UPLOADER)).status())
                 .as("current exact-version license purpose can admit its DI destination through source policy")
                 .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+
+        for (String provider : List.of("ffmpeg/filter_complex+libx264+aac", "other-provider")) {
+            var render = new MediaSourceAuthorizationContracts.Request(TENANT, UPLOADER, ARTIFACT,
+                    new MediaRuntimeContracts.ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                    MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                    MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE, provider,
+                    "ffmpeg version 8.1.4", MediaRuntimeContracts.ProcessingBoundary.LOCAL,
+                    "local", MediaRuntimeContracts.ProviderDataRetention.NONE, VERSION);
+            var renderGate = MediaRightsConsentAuthority.gate(delegate(new MediaSourceAuthorizationContracts.Decision(
+                    MediaSourceAuthorizationContracts.Status.ALLOWED, licensedEvidence(render, licenseId))), authority);
+            assertThat(renderGate.resolve(render, who(UPLOADER)).status())
+                    .as("licensed recording render requires the canonical local FFmpeg provider")
+                    .isEqualTo(provider.equals("ffmpeg/filter_complex+libx264+aac")
+                            ? MediaSourceAuthorizationContracts.Status.ALLOWED : MediaSourceAuthorizationContracts.Status.DENIED);
+        }
 
         for (String provider : List.of("local-ffmpeg-transcode", "other-provider")) {
             var transcode = new MediaSourceAuthorizationContracts.Request(TENANT, UPLOADER, ARTIFACT,

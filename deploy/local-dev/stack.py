@@ -4317,7 +4317,7 @@ def _verify_installed_dispatch(state: pathlib.Path, shared: pathlib.Path) -> dic
 
 
 def _installed_owner_environment(state: pathlib.Path, env: dict[str, str], journey: str, *, prepare: bool = False) -> None:
-    if journey not in {"J06", "J10", "J11", "J28", "J23", "J26", "A6"}:
+    if journey not in {"J06", "J10", "J11", "J18", "J28", "J23", "J26", "A6"}:
         raise StackError("unknown installed journey")
     needs_di = journey in {"J06", "A6"}
     target = _load_json(state / "target.json")
@@ -4381,7 +4381,7 @@ def _j23_clip_environment(state: pathlib.Path, env: dict[str, str]) -> None:
         if any(key in env and env[key] != value for key, value in values.items()):
             raise StackError("explicit J-23 clip inputs differ from the managed source binding")
         env.update(values)
-    # The owner selects the dedicated project, immutable source and empty track.
+    # The owner selects the dedicated project, immutable source and video track.
     # Validate before checking or contacting the installed services.
     for field in ("PROJECT_ID", "HEAD_REVISION", "TIMELINE_ID", "TRACK_ID", "SOURCE_ID", "SOURCE_VERSION"):
         key = "MEDIA_J23_CLIP_" + field
