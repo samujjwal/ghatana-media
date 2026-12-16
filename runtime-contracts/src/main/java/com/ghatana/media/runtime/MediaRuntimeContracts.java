@@ -3439,6 +3439,16 @@ public final class MediaRuntimeContracts {
                 UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId) {
             throw new UnsupportedOperationException("Attempt-scoped delivery package registration is not supported");
         }
+        /** Begins an output for an authenticated, currently fenced cross-modal dispatch. */
+        default UploadBeginResult beginCrossModalResult(UploadRequest request, String idempotencyKey,
+                String eventClassification, String originCorrelationId, String workspaceId, ProviderAttemptContext attempt) {
+            throw new UnsupportedOperationException("Attempt-scoped cross-modal registration is unavailable");
+        }
+        /** Completes only the output bound to the same authenticated dispatch and workspace. */
+        default ArtifactCompletionResult completeCrossModalResult(String tenantId, String principalId, String uploadId,
+                String eventClassification, String workspaceId, ProviderAttemptContext attempt) {
+            throw new UnsupportedOperationException("Attempt-scoped cross-modal completion is unavailable");
+        }
         /** Begins an exact private output upload that remains unregistered until the paired T05 job transaction. */
         default UploadSession beginReconciledDeliveryPackage(UploadRequest request, String attemptId) {
             throw new UnsupportedOperationException("Private reconciled delivery staging is not supported");

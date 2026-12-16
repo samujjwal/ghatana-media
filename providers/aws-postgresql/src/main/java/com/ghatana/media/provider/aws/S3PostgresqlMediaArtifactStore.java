@@ -8,6 +8,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceipt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.LiveSessionOutputParent;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactLineage;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactScanDecision;
@@ -83,6 +84,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore {
     private static final String CREDIT_UPLOAD_PREFIX = "recorder-credit-output:";
+    private static final String CROSS_MODAL_UPLOAD_PREFIX = "mm-result:";
     private static final String ABSOLUTE_EXPIRY_METADATA_KEY = "__mediaRuntimeAbsoluteExpiresAtEpochMillis";
     private static final int MIN_MULTIPART_PART_BYTES = 5 * 1024 * 1024;
     private static final int MAX_MULTIPART_PARTS = 10_000;
@@ -215,6 +217,36 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         }
         return beginInternal(request, idempotencyKey, eventClassification, originCorrelationId.trim(), true,
                 workspaceId);
+    }
+
+    @Override
+    public UploadBeginResult beginCrossModalResult(UploadRequest request, String idempotencyKey,
+            String eventClassification, String originCorrelationId, String workspaceId, ProviderAttemptContext attempt) {
+        validateUploadLifecycle(eventClassification, originCorrelationId);
+        validateCrossModalBinding(request.tenantId(), request.contentType(), request.metadata(),
+                idempotencyKey, workspaceId, attempt);
+        if (!"cross-modal-result.json".equals(request.fileName())) {
+            throw new SecurityException("Cross-modal result file name does not match its dispatch");
+        }
+        return beginInternal(request, idempotencyKey, eventClassification, originCorrelationId.trim(), false, workspaceId);
+    }
+
+    private static void validateCrossModalBinding(String tenantId, String contentType, Map<String, Object> metadata,
+            String key, String workspaceId, ProviderAttemptContext attempt) {
+        if (attempt == null || !attempt.tenantId().equals(tenantId) || workspaceId == null || workspaceId.isBlank()
+                || attempt.providerOperationId().isBlank() || attempt.providerReceiptId().isBlank()
+                || !(CROSS_MODAL_UPLOAD_PREFIX + sha256((attempt.jobId() + "\u0000" + attempt.requestFingerprint())
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8))).equals(key)
+                || !"application/json".equals(contentType) || !"multimodal-result".equals(metadata.get("purpose"))
+                || !"media.multimodal.result-content.cross-modal.v1".equals(metadata.get("contentSchemaRef"))
+                || !attempt.jobId().equals(metadata.get("parentJobId"))
+                || !attempt.requestFingerprint().equals(metadata.get("attemptRequestFingerprint"))
+                || !(metadata.get("requestFingerprint") instanceof String fingerprint && fingerprint.matches("sha256:[0-9a-f]{64}"))
+                || !(metadata.get("sourceRef") instanceof String source && !source.isBlank())
+                || !(metadata.get("specDigest") instanceof String digest && !digest.isBlank())
+                || !(metadata.get("requestedDimensions") instanceof List<?> dimensions && !dimensions.isEmpty())) {
+            throw new SecurityException("Cross-modal result does not match its exact dispatch");
+        }
     }
 
     @Override
@@ -495,6 +527,9 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     }
 
     private static void rejectReservedOwnerUpload(String key) {
+        if (key != null && key.strip().startsWith(CROSS_MODAL_UPLOAD_PREFIX)) {
+            throw new SecurityException("Cross-modal result upload is private to the dispatched parent");
+        }
         if (key != null && key.strip().startsWith(CREDIT_UPLOAD_PREFIX)) {
             throw new SecurityException("Recorder credit upload is private to the artifact owner");
         }
@@ -849,6 +884,16 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             throw new IllegalArgumentException("eventClassification is not admitted by the Media event contract");
         }
         return completeInternal(tenantId, principalId, uploadId, eventClassification, null, deadline);
+    }
+
+    @Override
+    public ArtifactCompletionResult completeCrossModalResult(String tenantId, String principalId, String uploadId,
+            String eventClassification, String workspaceId, ProviderAttemptContext attempt) {
+        if (!java.util.Set.of("INTERNAL", "CONFIDENTIAL", "RESTRICTED").contains(eventClassification)
+                || attempt == null || workspaceId == null || workspaceId.isBlank()) {
+            throw new SecurityException("Exact cross-modal completion authority is required");
+        }
+        return completeInternal(tenantId, principalId, uploadId, eventClassification, null, null, attempt, workspaceId);
     }
 
     @Override
@@ -1289,6 +1334,13 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     private ArtifactCompletionResult completeInternal(
             String tenantId, String principalId, String uploadId, String eventClassification,
             List<StagedArtifact> staged, MediaOperationDeadline deadline) {
+        return completeInternal(tenantId, principalId, uploadId, eventClassification, staged, deadline, null, null);
+    }
+
+    private ArtifactCompletionResult completeInternal(
+            String tenantId, String principalId, String uploadId, String eventClassification,
+            List<StagedArtifact> staged, MediaOperationDeadline deadline,
+            ProviderAttemptContext crossModalAttempt, String crossModalWorkspace) {
         ensureOpen();
         require(principalId, "principalId");
         if (deadline != null) {
@@ -1296,7 +1348,8 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             requireDeadlineScannerAvailable(deadline);
             deadline.requireRemainingNanos();
         }
-        FinalizationClaim claim = claimFinalization(tenantId, principalId, uploadId, staged != null, deadline);
+        FinalizationClaim claim = claimFinalization(tenantId, principalId, uploadId, staged != null, deadline,
+                crossModalAttempt, crossModalWorkspace);
         if (claim.existingArtifact() != null) {
             String uploadFinalKey = artifactKey(tenantId, uploadId, claim.row().expectedSha256());
             if (!claim.existingArtifact().objectReference().equals("s3://" + state.bucket() + "/" + uploadFinalKey)) {
@@ -2460,11 +2513,12 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     }
 
     private FinalizationClaim claimFinalization(String tenantId, String principalId, String uploadId, boolean privateStage) {
-        return claimFinalization(tenantId, principalId, uploadId, privateStage, null);
+        return claimFinalization(tenantId, principalId, uploadId, privateStage, null, null, null);
     }
 
     private FinalizationClaim claimFinalization(String tenantId, String principalId, String uploadId,
-                                                boolean privateStage, MediaOperationDeadline deadline) {
+            boolean privateStage, MediaOperationDeadline deadline, ProviderAttemptContext crossModalAttempt,
+            String crossModalWorkspace) {
         String token = UUID.randomUUID().toString();
         long now = System.currentTimeMillis();
         try (Connection connection = deadline == null ? state.connection() : state.connection(deadline)) {
@@ -2474,7 +2528,15 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                 if (row == null || !row.principalId().equals(principalId)) {
                     throw new IllegalArgumentException("Upload session not found");
                 }
-                if (!privateStage) rejectReservedOwnerUpload(row.idempotencyKey());
+                if (crossModalAttempt != null) {
+                    validateCrossModalBinding(tenantId, row.contentType(), row.metadata(), row.idempotencyKey(),
+                            crossModalWorkspace, crossModalAttempt);
+                    if (!java.util.Objects.equals(crossModalWorkspace, row.workspaceId())) {
+                        throw new SecurityException("Cross-modal completion workspace does not match its upload");
+                    }
+                } else if (!privateStage) {
+                    rejectReservedOwnerUpload(row.idempotencyKey());
+                }
                 if (row.status() == UploadStatus.COMPLETED && row.artifactId() != null) {
                     MediaArtifact artifact = artifactForUpdate(connection, tenantId, row.artifactId());
                     if (artifact == null) {
@@ -3321,7 +3383,8 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             Long finalizationStartedAt, String idempotencyKey, String requestFingerprint, String scanStatus,
             boolean deliveryPackage, String workspaceId) {
         String registrationScope() {
-            return deliveryPackage || idempotencyKey != null && idempotencyKey.startsWith(CREDIT_UPLOAD_PREFIX)
+            return deliveryPackage || idempotencyKey != null && (idempotencyKey.startsWith(CREDIT_UPLOAD_PREFIX)
+                    || idempotencyKey.startsWith(CROSS_MODAL_UPLOAD_PREFIX))
                     ? uploadId : "";
         }
         UploadSession session() {

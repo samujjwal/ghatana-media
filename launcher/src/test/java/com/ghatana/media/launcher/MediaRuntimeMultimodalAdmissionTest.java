@@ -79,7 +79,10 @@ class MediaRuntimeMultimodalAdmissionTest {
         // The authority and child providers are test fixtures. This exercises the real
         // runtime, orchestration, upload and typed readback without asserting model qualification.
         var store = new com.ghatana.media.provider.aws.PostgresqlMediaJobStore();
+        var artifacts = com.ghatana.media.provider.aws.SignedFixtureArtifactStore.create();
         var target = new java.util.concurrent.atomic.AtomicReference<MediaRuntime>();
+        var publicationResolutions = new AtomicInteger();
+        var publicationChecks = new AtomicInteger();
         var port = (com.ghatana.media.runtime.MediaProcessingRuntimePort) Proxy.newProxyInstance(
                 com.ghatana.media.runtime.MediaProcessingRuntimePort.class.getClassLoader(),
                 new Class<?>[] {com.ghatana.media.runtime.MediaProcessingRuntimePort.class}, (proxy, method, args) -> {
@@ -91,6 +94,7 @@ class MediaRuntimeMultimodalAdmissionTest {
                     resolve(com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext context,
                     com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext attempt,
                     List<ProcessingJob> children, int limit) {
+                publicationResolutions.incrementAndGet();
                 var actor = context.requireChildDispatcher().authenticatedPrincipal().orElse(null);
                 if (actor == null) return java.util.Optional.empty();
                 String source = com.ghatana.media.runtime.MediaArtifactVersionReference.from(context.artifact()).canonicalRef();
@@ -104,6 +108,7 @@ class MediaRuntimeMultimodalAdmissionTest {
                     com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext attempt,
                     MediaSourceAuthorizationContracts.AuthenticatedPrincipal actor,
                     com.ghatana.multimodal.engine.SourceGroundedCrossModalResultValidator.ResultContent content) {
+                publicationChecks.incrementAndGet();
                 return actor.tenantId().equals("tenant-a") && actor.principalId().equals("principal-a");
             }
             @Override public java.util.Optional<com.ghatana.multimodal.engine.SourceGroundedCrossModalResultPublisher.Admission>
@@ -128,7 +133,7 @@ class MediaRuntimeMultimodalAdmissionTest {
              var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_048_576, 4096, 1_048_576,
                         Duration.ofSeconds(20), 8, "", "", false, false, root),
-                com.ghatana.media.provider.aws.SignedFixtureArtifactStore.create(), store,
+                artifacts, store,
                 new LocalMediaRuntimeSupport.StreamStore(), null,
                 MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(20)), MediaLifecyclePublisher.disabled(),
                 List.of(provider, qualifiedFixtureChild(sttProvider()), qualifiedFixtureChild(visionProvider(Map.of("caption", "fixture")))),
@@ -154,6 +159,20 @@ class MediaRuntimeMultimodalAdmissionTest {
                         java.util.Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + 4096)));
             }
             var source = runtime.completeUpload(actor, upload.uploadId());
+            var forgedAttempt = new com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext(
+                    "tenant-a", "parent-a", "request-a", 1, 1, "a".repeat(64), "operation-a", "receipt-a");
+            var ordinary = new com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest(
+                    "tenant-a", "principal-a", "cross-modal-result.json", "application/json", 2,
+                    "b".repeat(64), "CONFIDENTIAL", Duration.ofMinutes(1), Map.of());
+            assertThatThrownBy(() -> artifacts.beginWithLifecycleIntent(ordinary, "mm-result:" + "b".repeat(64),
+                    "CONFIDENTIAL", "correlation-a", "workspace-a"))
+                    .isInstanceOf(SecurityException.class).hasMessageContaining("private");
+            assertThatThrownBy(() -> artifacts.beginCrossModalResult(ordinary, "mm-result:" + "b".repeat(64),
+                    "CONFIDENTIAL", "correlation-a", "workspace-a", forgedAttempt))
+                    .isInstanceOf(SecurityException.class).hasMessageContaining("exact dispatch");
+            assertThatThrownBy(() -> artifacts.completeCrossModalResult("tenant-a", "principal-a", upload.uploadId(),
+                    "CONFIDENTIAL", "workspace-a", forgedAttempt))
+                    .isInstanceOf(SecurityException.class).hasMessageContaining("exact dispatch");
             rights.register(new com.ghatana.media.runtime.MediaSourceRightsAdministration.RegisterRequest(
                     "tenant-a", "principal-a", source.artifactId(), source.versionId(), source.sha256(), "principal-a",
                     MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
@@ -192,6 +211,9 @@ class MediaRuntimeMultimodalAdmissionTest {
                     .isEqualTo(com.ghatana.multimodal.engine.SourceGroundedCrossModalResultValidator.ResultDisposition.ABSTAINED);
             assertThat(runtime.submit(request, actor, "workspace-a").jobId()).isEqualTo(submitted.jobId());
             assertThat(store.list("tenant-a", 100)).hasSize(3);
+            // Exercise the actual Tools host against this same isolated typed-result runtime.
+            new MediaJ25QualifiedHostProbe().verify(runtime, actor, source, root, sttParameters(),
+                    publicationResolutions, publicationChecks);
         }
     }
 

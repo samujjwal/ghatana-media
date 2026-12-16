@@ -12864,10 +12864,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 requireSourceRights.run();
             };
             guard.run();
-            var session = (artifactStore.supportsAtomicUploadStartedLifecycleEvent()
-                    ? artifactStore.beginWithLifecycleIntent(upload, key, acceptedEventClassification(upload.classification()),
-                            requireOriginCorrelationId(parent.correlationId()), workspace)
-                    : artifactStore.beginWithDisposition(upload, key, workspace)).session();
+            var session = artifactStore.beginCrossModalResult(upload, key,
+                    acceptedEventClassification(upload.classification()), requireOriginCorrelationId(parent.correlationId()),
+                    workspace, attempt).session();
             String id = session.uploadId();
             if (!workspace.equals(uploadWorkspaceId(tenant, principal, id).orElse(null))
                     || !upload.metadata().equals(session.metadata()) || !tenant.equals(session.tenantId())
@@ -12883,10 +12882,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         throw new SecurityException("Upload workspace is no longer current");
                     }
                     guard.run();
-                    MediaArtifact stored = artifactStore.supportsAtomicArtifactCompletedLifecycleEvent()
-                            ? artifactStore.completeWithLifecycleIntent(tenant, principal, id,
-                                    acceptedEventClassification(upload.classification())).artifact()
-                            : artifactStore.completeWithDisposition(tenant, principal, id).artifact();
+                    MediaArtifact stored = artifactStore.completeCrossModalResult(tenant, principal, id,
+                            acceptedEventClassification(upload.classification()), workspace, attempt).artifact();
                     if (!workspace.equals(artifactWorkspaceId(tenant, principal,
                             stored.artifactId(), stored.versionId()).orElse(null))
                             || stored.expiresAt().isAfter(source.expiresAt())) {
