@@ -38,6 +38,10 @@ export interface DevProviderEntry {
   readonly deviceKind: string;
   readonly deviceName: string;
   readonly deviceReported: boolean;
+  readonly artifactAdmission: string | null;
+  readonly qualityQualification: string | null;
+  readonly modelLoaded: boolean | null;
+  readonly voiceCloning: string | null;
   readonly productionEligible: false;
   readonly lastCheckedAt: string;
 }
@@ -75,6 +79,7 @@ export function parseDevProviderEntry(raw: unknown): DevProviderEntry {
   const digests: Record<string, string> = {};
   for (const [key, value] of Object.entries(digestsRaw)) digests[text(key, "digest name", 64)] = text(value, `digests.${key}`, 128);
   const device = row.device === undefined ? {} : record(row.device, "device");
+  const runtime = row.runtime === undefined ? {} : record(row.runtime, "runtime");
   return {
     providerId: text(row.providerId, "providerId", 64),
     kind: text(row.kind, "kind", 64),
@@ -92,6 +97,10 @@ export function parseDevProviderEntry(raw: unknown): DevProviderEntry {
     deviceKind: typeof device.kind === "string" ? device.kind : "UNREPORTED",
     deviceName: typeof device.name === "string" ? device.name : "",
     deviceReported: device.reported === true,
+    artifactAdmission: optionalText(runtime.artifactAdmission, "runtime.artifactAdmission", 128),
+    qualityQualification: optionalText(runtime.qualityQualification, "runtime.qualityQualification", 64),
+    modelLoaded: typeof runtime.modelLoaded === "boolean" ? runtime.modelLoaded : null,
+    voiceCloning: optionalText(runtime.voiceCloning, "runtime.voiceCloning", 64),
     productionEligible: false,
     lastCheckedAt: text(row.lastCheckedAt, "lastCheckedAt", 64),
   };
@@ -174,6 +183,7 @@ const REASON_TEXT: Readonly<Record<string, string>> = {
   PROBE_FAILED: "The probe itself failed.",
   OBSERVATION_EXPIRED: "The observation expired before all probes finished.",
   SIDECAR_HEALTH_MALFORMED: "The sidecar did not report the model load state.",
+  MODEL_NOT_LOADED: "The sidecar answered, but this model is not loaded.",
   RUNTIME_NOT_CONFIGURED: "The runtime executable is not configured.",
   RUNTIME_NOT_READY: "The verified runtime is not ready.",
   NO_PERSISTENT_WORKER_TO_PROBE: "There is no persistent worker, so nothing can be probed.",

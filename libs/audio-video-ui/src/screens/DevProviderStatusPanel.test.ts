@@ -61,6 +61,17 @@ describe("parseDevProviderCatalog", () => {
     expect(shortDigest("a".repeat(64))).toBe(`${"a".repeat(12)}…`);
     expect(describeDevProviderFailure(new DevProviderCatalogHostError("INVALID_RESPONSE", 200, "x")).text).toMatch(/nothing is shown as ready/u);
   });
+
+  it("keeps artifact admission, quality and model load separate from runtime readiness", () => {
+    const observed = parseDevProviderEntry(row({ runtime: {
+      artifactAdmission: "DEV_ONLY_ARTIFACT_IDENTITY_AND_LICENSE_ONLY",
+      qualityQualification: "NOT_QUALIFIED", modelLoaded: false,
+    } }));
+    expect(observed).toMatchObject({ state: "READY", qualityQualification: "NOT_QUALIFIED", modelLoaded: false,
+      artifactAdmission: "DEV_ONLY_ARTIFACT_IDENTITY_AND_LICENSE_ONLY", productionEligible: false });
+    expect(parseDevProviderEntry(row())).toMatchObject({ qualityQualification: null, modelLoaded: null });
+    expect(() => parseDevProviderEntry(row({ runtime: { qualityQualification: 123 } }))).toThrow();
+  });
 });
 
 describe("DevProviderStatusPanel", () => {
@@ -107,6 +118,15 @@ describe("DevProviderStatusPanel", () => {
     expect(screen.getAllByText("No").length).toBeGreaterThanOrEqual(5);
     expect(screen.queryByText("Yes")).toBeNull();
     expect(screen.getByRole("note").textContent).toMatch(/never substitutes a different model/u);
+  });
+
+  it("shows the observed qualification independently of the provider state", async () => {
+    const body = catalog([row({ runtime: { artifactAdmission: "DEV_ONLY_ARTIFACT_IDENTITY_AND_LICENSE_ONLY",
+      qualityQualification: "NOT_QUALIFIED" } })]);
+    render(React.createElement(DevProviderStatusPanel, { catalog: port(() => Promise.resolve({ status: 200, body })), live: false }));
+    await screen.findByText("READY");
+    expect(screen.getByText("NOT_QUALIFIED")).toBeTruthy();
+    expect(screen.getByText("DEV_ONLY_ARTIFACT_IDENTITY_AND_LICENSE_ONLY")).toBeTruthy();
   });
 
   it("is keyboard accessible: labelled region, labelled controls, disclosure per provider", async () => {

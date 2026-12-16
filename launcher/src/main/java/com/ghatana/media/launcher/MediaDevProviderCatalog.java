@@ -495,6 +495,7 @@ final class MediaDevProviderCatalog {
             Observation problem = installProblem(tts.install());
             if (problem != null) return problem;
             Observation.Builder identity = identityOf(tts.install());
+            identity.extras.put("artifactAdmission", tts.install().manifest().admission().scope());
             identity.extras.put("voiceCloning", String.valueOf(tts.install().manifest().voiceCloning()));
             if (tts.install().manifest().runtime() != null) {
                 identity.extras.put("runtimeVersion", tts.install().manifest().runtime().version());
@@ -614,6 +615,7 @@ final class MediaDevProviderCatalog {
                 LocalModelManifest.FileEntry weights = manifest.first(LocalModelManifest.FileRole.WEIGHTS);
                 if (weights != null) identity.digests.put("weightsSha256", weights.sha256());
                 identity.languages = manifest.verifiedLanguages();
+                if (manifest.admission() != null) identity.extras.put("artifactAdmission", manifest.admission().scope());
             }
             if (!admission.qualified()) {
                 boolean changed = everQualified && (LocalModelAdmission.NOT_ADMITTED_DIGEST.equals(admission.reasonCode())
@@ -642,6 +644,9 @@ final class MediaDevProviderCatalog {
                         identity.device = unreportedDevice("the sidecar did not report a device");
                     }
                     identity.extras.put("modelLoaded", loaded);
+                    if (!loaded) {
+                        yield identity.build(State.DEGRADED, "MODEL_NOT_LOADED", "");
+                    }
                     yield identity.build(health.elapsedMillis() > SLOW_PROBE.toMillis() ? State.DEGRADED : State.READY,
                             health.elapsedMillis() > SLOW_PROBE.toMillis() ? "PROBE_SLOW" : "VERIFIED_AND_PROBED", "");
                 }

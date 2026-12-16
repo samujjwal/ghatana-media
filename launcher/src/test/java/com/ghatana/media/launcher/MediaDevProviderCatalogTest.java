@@ -507,6 +507,13 @@ class MediaDevProviderCatalogTest {
             assertThat(ready.extras()).containsEntry("modelLoaded", true);
 
             String goodHealth = sidecar.body.get();
+            sidecar.body.set("{\"status\":\"UP\",\"floren2Loaded\":false,\"qwenLoaded\":true}");
+            Observation unloaded = florenceProbe.observe();
+            assertThat(unloaded.state()).isEqualTo(State.DEGRADED);
+            assertThat(unloaded.reason()).isEqualTo("MODEL_NOT_LOADED");
+            assertThat(unloaded.extras()).containsEntry("modelLoaded", false);
+            assertThat(new MediaDevProviderCatalog.VisionProbe(LocalProvider.QWEN, "MULTIMODAL_QA", engine, true)
+                    .observe().state()).isEqualTo(State.READY);
             for (String invalid : List.of("null", "{}", "not JSON", "{\"status\":\"DOWN\",\"floren2Loaded\":true}",
                     "{\"status\":\"DOWN\",\"status\":\"UP\",\"floren2Loaded\":true}", goodHealth + "{}")) {
                 sidecar.body.set(invalid);

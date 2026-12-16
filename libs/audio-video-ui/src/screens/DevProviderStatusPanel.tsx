@@ -148,9 +148,13 @@ function ProviderStatusObservation({ catalog, refreshIntervalMs = 5000, live: in
       <summary>{label(provider)}: model, licence notice, digests and languages</summary>
       <dl>
         <dt>Model</dt><dd>{provider.modelId ?? "none"}{provider.revision ? ` @ ${provider.revision}` : ""}</dd>
+        <dt>Artifact admission</dt><dd>{provider.artifactAdmission ?? "not reported"}</dd>
+        <dt>Quality qualification</dt><dd>{provider.qualityQualification ?? "not reported"}</dd>
+        {provider.modelLoaded !== null && <><dt>Model load state</dt><dd>{provider.modelLoaded ? "Loaded" : "Not loaded"}</dd></>}
         <dt>Production eligible</dt><dd>{provider.productionEligible ? "Yes" : "No"}</dd>
         <dt>Verified languages</dt><dd>{provider.verifiedLanguages.length ? provider.verifiedLanguages.join(", ") : "none listed"}</dd>
-        <dt>Voices</dt><dd>{provider.voices.length ? provider.voices.join(", ") : "none"}</dd>
+        <dt>Voice inventory</dt><dd>{provider.voices.length ? provider.voices.join(", ") : "none"}</dd>
+        {provider.voiceCloning !== null && <><dt>Voice cloning</dt><dd>{provider.voiceCloning}</dd></>}
         <dt>Digests</dt><dd>{Object.keys(provider.digests).length ? Object.entries(provider.digests).map(([name, value]) => <span key={name} className="ps-digest"><code title={value}>{name}: {shortDigest(value)}</code> </span>) : "none"}</dd>
         <dt>Licence notice</dt><dd>{provider.licenseNotice ?? "none"}</dd>
       </dl>
