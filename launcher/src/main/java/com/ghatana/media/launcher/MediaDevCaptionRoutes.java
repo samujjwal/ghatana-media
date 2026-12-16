@@ -28,6 +28,7 @@ import java.util.regex.Pattern;
  */
 final class MediaDevCaptionRoutes {
     static final String CORRECTIONS = "/dev/v1/captions/corrections";
+    static final String TRANSCRIPT_REVISIONS = "/dev/v1/captions/transcript-revisions";
     private static final Pattern ONE = Pattern.compile("^/dev/v1/captions/([^/]+)$");
     private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build()).build();
@@ -79,6 +80,14 @@ final class MediaDevCaptionRoutes {
         } catch (MediaDevCaptionRuntime.CaptionRefusedException failure) {
             if (failure.status() == 403) runtime.recordDeniedRequest();
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
+        } catch (MediaDevSpeechRuntime.SpeechRefusedException failure) {
+            if (failure.status() == 403) runtime.recordDeniedRequest();
+            out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
+        } catch (MediaDevSpeechRuntime.SpeechRequestReusedException failure) {
+            out.error(exchange, 409, "CAPTION_REQUEST_ID_REUSED", "Request identity was reused", Map.of());
+        } catch (MediaDevSpeechRuntime.SpeechRegistrationFailedException failure) {
+            out.error(exchange, 502, "CAPTION_REGISTRATION_FAILED",
+                    "Retry the same requestId to reconcile the revision", Map.of());
         } catch (MediaDevRequestLedger.LedgerRefusedException failure) {
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
         } catch (MediaDevCaptionRuntime.CaptionRegistrationFailedException failure) {
@@ -89,6 +98,28 @@ final class MediaDevCaptionRoutes {
 
     private void dispatch(HttpExchange exchange, String path, String method, String tenantId, String principalId,
                           int maxBody, MediaDevCreativeOutputRoutes.Responder out) throws IOException {
+        if (TRANSCRIPT_REVISIONS.equals(path)) {
+            if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
+            if (!MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")
+                    || !MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:create")) {
+                runtime.recordDeniedRequest();
+                out.error(exchange, 403, "ARTIFACT_PERMISSION_REQUIRED",
+                        "DEV_ONLY artifact read and create permissions are required", Map.of());
+                return;
+            }
+            Map<String, Object> body = body(exchange, maxBody);
+            requireKeys(body, Set.of("requestId", "baseArtifactId", "expectedVersionId", "correctedText"), Set.of(),
+                    "transcript revision request");
+            var request = new MediaDevCaptionRuntime.TranscriptRevisionRequest(
+                    string(body.get("requestId"), "requestId"), string(body.get("baseArtifactId"), "baseArtifactId"),
+                    string(body.get("expectedVersionId"), "expectedVersionId"), string(body.get("correctedText"), "correctedText"));
+            if (registrationContextResolver == null) throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+            var context = registrationContextResolver.sourceWorkspace(exchange, tenantId, principalId,
+                    request.requestId(), request.baseArtifactId(), request.expectedVersionId());
+            var result = captions.reviseTranscript(context, tenantId, principalId, request);
+            out.json(exchange, result.replayed() ? 200 : 201, view(tenantId, principalId, result));
+            return;
+        }
         if (CORRECTIONS.equals(path)) {
             if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
             if (!MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")

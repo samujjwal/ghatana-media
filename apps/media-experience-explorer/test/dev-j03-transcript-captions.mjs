@@ -122,12 +122,12 @@ try {
     artifactId, artifactVersionId, language: 'en' };
   function correctionFor(base) {
     let reference = manifest.referenceText;
-    // An already exact transcript still needs a genuine caption layout edit.
-    if (reference === base.cues.map(c => c.text).join(' ')) reference = reference.replace('. ', '.\n');
-    const cues = [{ startMillis: base.cues[0].startMillis, endMillis: base.cues.at(-1).endMillis, text: reference }];
-    assert.notEqual(cues[0].text, base.cues.map(c => c.text).join(' '));
-    return { requestId: 'j03-corr-' + sha(base.artifact.artifactId + ':' + base.artifact.artifactVersionId),
-      baseArtifactId: base.artifact.artifactId, expectedVersionId: base.artifact.artifactVersionId, cues };
+    // An already exact transcript can still receive a text-layout correction.
+    const original = base.cues.map(c => c.text).join(' ');
+    if (reference === original) reference = reference.replace(' ', '\n');
+    assert.notEqual(reference, original);
+    return { requestId: 'j03-transcript-rev-' + sha(base.artifact.artifactId + ':' + base.artifact.artifactVersionId),
+      baseArtifactId: base.artifact.artifactId, expectedVersionId: base.artifact.artifactVersionId, correctedText: reference };
   }
   if (mode === '--run' || mode === '--readback') {
     const stt = await call('/dev/v1/speech/transcriptions', 'POST', request,
@@ -140,14 +140,28 @@ try {
     assert.ok(base.cues.length);
     const correction = correctionFor(base);
     // Discard the first response as a client with an unknown outcome would; retry the same identity.
-    if (mode === '--run') await call('/dev/v1/captions/corrections', 'POST', correction, [200, 201]);
-    const replay = await call('/dev/v1/captions/corrections', 'POST', correction, [200]);
+    if (mode === '--run') await call('/dev/v1/captions/transcript-revisions', 'POST', correction, [200, 201]);
+    const replay = await call('/dev/v1/captions/transcript-revisions', 'POST', correction, [200]);
     assert.equal(replay.replayed, true);
     assert.equal(replay.lineage.parent.artifactId, machine.artifactId);
     assert.equal(replay.lineage.parent.artifactVersionId, machine.artifactVersionId);
     assert.equal(replay.lineage.source.artifactVersionId, artifactVersionId);
     assert.equal(replay.review.acceptedByAssignedReviewer, false);
-    assert.deepEqual(replay.cues, correction.cues);
+    assert.deepEqual(replay.cues, [{ startMillis: base.cues[0].startMillis,
+      endMillis: base.cues.at(-1).endMillis, text: correction.correctedText }]);
+    const revised = replay.lineage.transcript;
+    assert.notEqual(revised.artifactId, stt.transcript.artifact.artifactId);
+    const transcriptQuery = new URLSearchParams({ versionId: revised.artifactVersionId, version: 'sha256:' + revised.sha256 });
+    const transcriptResponse = await fetch('http://127.0.0.1:18090/dev/v1/artifacts/' + encodeURIComponent(revised.artifactId)
+      + '/content?' + transcriptQuery, { redirect: 'error', signal: AbortSignal.timeout(30000),
+        headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant } });
+    assert.equal(transcriptResponse.status, 200);
+    const transcriptBytes = Buffer.from(await transcriptResponse.arrayBuffer());
+    assert.equal(sha(transcriptBytes), revised.sha256);
+    const transcript = JSON.parse(transcriptBytes.toString('utf8'));
+    assert.equal(transcript.schema, 'media.dev.speech-transcript-revision.v1');
+    assert.equal(transcript.text, correction.correctedText);
+    assert.deepEqual(transcript.segments, replay.cues);
     let previousEnd = 0;
     for (const cue of replay.cues) {
       assert.ok(Number.isSafeInteger(cue.startMillis) && Number.isSafeInteger(cue.endMillis));
@@ -176,7 +190,7 @@ try {
       assert.ok(env.MEDIA_J03_MACHINE_ID && env.MEDIA_J03_MACHINE_VERSION);
       const base = await call('/dev/v1/captions/' + encodeURIComponent(env.MEDIA_J03_MACHINE_ID));
       assert.equal(base.artifact.artifactVersionId, env.MEDIA_J03_MACHINE_VERSION);
-      await call('/dev/v1/captions/corrections', 'POST', correctionFor(base), [403, 422]);
+      await call('/dev/v1/captions/transcript-revisions', 'POST', correctionFor(base), [403, 422]);
     }
     console.log(JSON.stringify({ artifactId, artifactVersionId, sha256: digest }));
   }

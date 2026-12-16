@@ -8,6 +8,7 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolv
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.stt.local.WebVttWriter;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -49,6 +50,8 @@ import java.util.Optional;
 public final class MediaDevCaptionRuntime {
     public static final String SCHEMA = "media.dev.caption-version.v1";
     public static final String KIND_CORRECTED = "LOCAL_CAPTION_USER_CORRECTED";
+    static final String KIND_REVISED_TRANSCRIPT = "LOCAL_STT_TRANSCRIPT_DEV_REVISED";
+    static final String LANE_REVISE_TRANSCRIPT = "captions.revise-transcript";
     public static final String REVIEW_REQUIRED_ENV = "MEDIA_DEV_CAPTION_REVIEW_REQUIRED";
     static final long MAX_MILLIS = 24L * 3_600_000L;
 
@@ -67,6 +70,17 @@ public final class MediaDevCaptionRuntime {
     /** Registered caption version with its durable lineage and parsed cues. */
     public record CaptionVersion(MediaArtifact artifact, Map<String, Object> lineage, List<MediaDevWebVtt.Cue> cues,
                                  boolean replayed) { }
+
+    /** A text edit over the complete recognizer interval, not a new alignment measurement. */
+    public record TranscriptRevisionRequest(String requestId, String baseArtifactId, String expectedVersionId,
+                                            String correctedText) {
+        public TranscriptRevisionRequest {
+            requestId = boundedId(requestId, "requestId");
+            baseArtifactId = boundedId(baseArtifactId, "baseArtifactId");
+            expectedVersionId = boundedId(expectedVersionId, "expectedVersionId");
+            Objects.requireNonNull(correctedText, "correctedText");
+        }
+    }
 
     /** Typed refusal; code and message never carry content. */
     public static final class CaptionRefusedException extends RuntimeException {
@@ -103,6 +117,7 @@ public final class MediaDevCaptionRuntime {
     private final RightsConsentResolver rights;
     private final MediaDevReviewRuntime reviews;
     private final MediaDevRequestLedger ledger;
+    private final MediaDevDubSupport revisionSupport;
     static final String LANE_CORRECT = "captions.correct";
 
     MediaDevCaptionRuntime(MediaRuntime runtime, MediaDevProjectRenderRuntime.OutputRegistrar registrar,
@@ -118,6 +133,7 @@ public final class MediaDevCaptionRuntime {
         this.registrar = Objects.requireNonNull(registrar, "registrar");
         this.rights = rights == null ? RightsConsentResolver.unavailable() : rights;
         this.reviews = reviews;
+        this.revisionSupport = new MediaDevDubSupport(runtime, registrar, this.rights);
     }
 
     static MediaDevCaptionRuntime compose(MediaRuntime runtime, RightsConsentResolver rights,
@@ -162,6 +178,200 @@ public final class MediaDevCaptionRuntime {
     }
 
     // ---- correct ----
+
+    /**
+     * Revise the complete machine transcript and derive a caption from that exact new artifact.
+     * The recognizer's enclosing interval is retained as a coarse window. No word alignment is
+     * inferred from the edited text. These are DEV artifacts, not canonical STT store revisions.
+     */
+    public CaptionVersion reviseTranscript(MediaDevProjectRenderRuntime.RegistrationContext context,
+            String tenantId, String principalId, TranscriptRevisionRequest request) {
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.CAPTION_DRAFT_WRITE_SCOPE);
+        context.authorize(MediaSharedWorkspaceMembership.CAPTION_VERSION_WRITE_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "transcript_revise", tenantId,
+                () -> reviseTranscriptAdmitted(context, tenantId, principalId, request));
+    }
+
+    private CaptionVersion reviseTranscriptAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
+            String tenantId, String principalId, TranscriptRevisionRequest request) {
+        MediaArtifact base = revisionSupport.exact(tenantId, principalId, request.baseArtifactId(), request.expectedVersionId());
+        if (!MediaDevSpeechRuntime.KIND_CAPTIONS.equals(base.metadata().get("kind")) || !isCaptionVersion(base)) {
+            throw new CaptionRefusedException(422, "CAPTION_BASE_NOT_SUPPORTED",
+                    "a transcript revision requires the original machine caption");
+        }
+        Map<String, Object> baseLineage = lineageOf(base);
+        Map<String, Object> source = map(baseLineage.get("source"));
+        if (source == null) throw invalidParent();
+        Map<String, Object> originalRef = requireExactTranscript(tenantId, principalId, baseLineage, source);
+        MediaArtifact original = revisionSupport.exact(tenantId, principalId,
+                str(originalRef.get("artifactId")), str(originalRef.get("artifactVersionId")));
+        revisionSupport.requireOutputWorkspace(context, base);
+        revisionSupport.requireOutputWorkspace(context, original);
+        String rightsEvidence = requireRights(tenantId, source);
+        List<MediaDevWebVtt.Cue> machineCues = parse(readExact(tenantId, principalId, base));
+        List<MediaDevWebVtt.Cue> revisedCues = revisedCues(machineCues, request.correctedText());
+        Map<String, Object> document = revisedTranscriptDocument(
+                revisionSupport.read(tenantId, principalId, original), machineCues, revisedCues.getFirst().text(),
+                request.requestId());
+        byte[] transcriptBytes = jsonBytes(document);
+        byte[] captionBytes = serialize(revisedCues);
+        String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.transcript.revise.v1",
+                base.artifactId(), base.versionId(), base.sha256(), original.sha256(), request.correctedText());
+        Runnable reauthorize = () -> {
+            revisionSupport.requireOutputWorkspace(context, base);
+            revisionSupport.requireOutputWorkspace(context, original);
+            if (!rightsEvidence.equals(requireRights(tenantId, source))) throw denied("RIGHTS_DECISION_STALE");
+            revisionSupport.exact(tenantId, principalId, base.artifactId(), base.versionId());
+            revisionSupport.exact(tenantId, principalId, original.artifactId(), original.versionId());
+        };
+        return ledger.run(tenantId, principalId, LANE_REVISE_TRANSCRIPT, request.requestId(), fingerprint,
+                outputs -> {
+                    if (outputs.size() != 2) throw MediaDevRequestLedger.outputUnavailable(LANE_REVISE_TRANSCRIPT);
+                    var captionRef = outputs.get(1);
+                    CaptionVersion result = reopen(tenantId, principalId, captionRef.artifactId())
+                            .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), captionRef))
+                            .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_REVISE_TRANSCRIPT));
+                    Map<String, Object> ref = map(result.lineage().get("transcript"));
+                    if (ref == null || !outputs.getFirst().artifactId().equals(ref.get("artifactId"))
+                            || !outputs.getFirst().versionId().equals(ref.get("artifactVersionId"))) {
+                        throw MediaDevRequestLedger.outputUnavailable(LANE_REVISE_TRANSCRIPT);
+                    }
+                    return result;
+                },
+                () -> {
+                    Map<String, Object> transcriptLineage = new LinkedHashMap<>();
+                    transcriptLineage.put("speechSchema", MediaDevSpeechRuntime.SCHEMA);
+                    transcriptLineage.put("scope", "DEV_ONLY");
+                    transcriptLineage.put("kind", KIND_REVISED_TRANSCRIPT);
+                    transcriptLineage.put("requestId", request.requestId());
+                    transcriptLineage.put("source", source);
+                    transcriptLineage.put("parent", MediaDevDubSupport.ref(original));
+                    transcriptLineage.put("language", baseLineage.get("language"));
+                    transcriptLineage.put("rightsDecision", rightsEvidence);
+                    transcriptLineage.put("editedByPrincipalId", principalId);
+                    transcriptLineage.put("timing", "COARSE_RECOGNIZER_INTERVAL_NO_WORD_ALIGNMENT");
+                    transcriptLineage.put("note", "DEV artifact revision by the authenticated principal; no canonical "
+                            + "transcript admission, verified human authorship, review or quality claim.");
+                    var transcript = registerRevisionOutput(context, base, "dev-transcript-revision:v1:",
+                            "transcript-revised.json", "application/json", transcriptBytes, transcriptLineage, reauthorize);
+                    Map<String, Object> lineage = new LinkedHashMap<>();
+                    lineage.put("captionSchema", SCHEMA);
+                    lineage.put("scope", "DEV_ONLY");
+                    lineage.put("kind", KIND_CORRECTED);
+                    lineage.put("requestId", request.requestId());
+                    Map<String, Object> parent = new LinkedHashMap<>(MediaDevDubSupport.ref(base));
+                    parent.put("kind", MediaDevSpeechRuntime.KIND_CAPTIONS);
+                    lineage.put("parent", parent);
+                    lineage.put("machineVersion", MediaDevDubSupport.ref(base));
+                    lineage.put("transcript", MediaDevDubSupport.ref(transcript.artifact()));
+                    lineage.put("transcriptArtifactId", transcript.artifact().artifactId());
+                    lineage.put("correctionNumber", 1);
+                    lineage.put("correctedByPrincipalId", principalId);
+                    lineage.put("source", source);
+                    lineage.put("language", baseLineage.get("language"));
+                    lineage.put("rightsDecision", rightsEvidence);
+                    lineage.put("cueCount", 1);
+                    lineage.put("edit", Edit.between(machineCues, revisedCues).view());
+                    lineage.put("note", "Caption rendered from the exact DEV transcript revision using its coarse "
+                            + "recognizer interval; not a reviewed or word-aligned caption.");
+                    var caption = registerRevisionOutput(context, base, "dev-caption:v1:",
+                            "captions-from-transcript.vtt", "text/vtt", captionBytes, lineage, reauthorize);
+                    return new CaptionVersion(caption.artifact(), lineage, revisedCues, caption.replayed());
+                },
+                result -> {
+                    Map<String, Object> ref = map(result.lineage().get("transcript"));
+                    return List.of(new OutputRef("transcript", str(ref.get("artifactId")), str(ref.get("artifactVersionId"))),
+                            new OutputRef("caption", result.artifact().artifactId(), result.artifact().versionId()));
+                },
+                () -> new CaptionRefusedException(409, "CAPTION_REQUEST_ID_REUSED",
+                        "this requestId was already used for a different transcript revision"));
+    }
+
+    private MediaDevProjectRenderRuntime.Registered registerRevisionOutput(
+            MediaDevProjectRenderRuntime.RegistrationContext context, MediaArtifact base, String keyPrefix,
+            String name, String contentType, byte[] bytes, Map<String, Object> lineage, Runnable reauthorize) {
+        Map<String, Object> metadata = new LinkedHashMap<>(lineage);
+        metadata.put("purpose", "caption-correction");
+        String digest = MediaDevProjectRenderRuntime.sha256Hex(bytes);
+        UploadRequest upload = new UploadRequest(context.tenantId(), context.principalId(), name, contentType,
+                bytes.length, digest, base.classification(), Duration.ofDays(30), metadata);
+        String key = keyPrefix + MediaDevProjectRenderRuntime.sha256Hex(
+                (context.tenantId() + "\u0000" + context.principalId() + "\u0000" + base.artifactId() + "\u0000"
+                        + base.versionId()).getBytes(StandardCharsets.UTF_8));
+        try {
+            context.authorize(MediaSharedWorkspaceMembership.CAPTION_VERSION_WRITE_SCOPE);
+            var result = registrar.register(context, upload, key, bytes, () -> {
+                context.authorize(MediaSharedWorkspaceMembership.CAPTION_DRAFT_WRITE_SCOPE);
+                context.authorize(MediaSharedWorkspaceMembership.CAPTION_VERSION_WRITE_SCOPE);
+                reauthorize.run();
+            });
+            if (!digest.equals(result.artifact().sha256())) throw invalidParent();
+            return result;
+        } catch (IllegalArgumentException conflict) {
+            if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
+                throw new CaptionRefusedException(409, "CAPTION_VERSION_CONFLICT",
+                        "this caption version already has a correction; reload the current version");
+            }
+            throw conflict;
+        } catch (CaptionRefusedException | MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException
+                 | MediaDevProjectRenderRuntime.SourceVersionUnavailableException refusal) {
+            throw refusal;
+        } catch (RuntimeException failure) {
+            throw new CaptionRegistrationFailedException(failure);
+        }
+    }
+
+    static List<MediaDevWebVtt.Cue> revisedCues(List<MediaDevWebVtt.Cue> machine, String correctedText) {
+        if (machine.isEmpty()) throw invalidParent();
+        validate(machine.stream().map(c -> new CueInput(c.startMillis(), c.endMillis(), c.text())).toList());
+        String original = String.join(" ", machine.stream().map(MediaDevWebVtt.Cue::text).toList());
+        if (correctedText.isBlank() || correctedText.equals(original)) {
+            throw new CaptionRefusedException(422, "TRANSCRIPT_UNCHANGED", "a distinct transcript text is required");
+        }
+        return validate(List.of(new CueInput(machine.getFirst().startMillis(), machine.getLast().endMillis(), correctedText)));
+    }
+
+    static Map<String, Object> revisedTranscriptDocument(byte[] original, List<MediaDevWebVtt.Cue> cues,
+            String text, String requestId) {
+        try {
+            var document = MediaDevDubSupport.JSON.readTree(original);
+            if (!"media.dev.speech-transcript.v1".equals(document.path("schema").asString(""))
+                    || document.path("language").asString("").isBlank()
+                    || !document.path("segments").isArray() || document.path("segments").isEmpty()
+                    || document.path("segments").size() > MediaDevWebVtt.MAX_CUES) {
+                throw invalidParent();
+            }
+            List<WebVttWriter.Cue> rendered = new ArrayList<>();
+            for (int i = 0; i < document.path("segments").size(); i++) {
+                var segment = document.path("segments").get(i);
+                if (!segment.path("startMillis").isIntegralNumber() || !segment.path("endMillis").isIntegralNumber()
+                        || !segment.path("text").isString()) throw invalidParent();
+                long start = segment.path("startMillis").longValue();
+                long end = segment.path("endMillis").longValue();
+                String segmentText = segment.path("text").asString("");
+                if (start < 0 || end <= start || end > MAX_MILLIS || segmentText.isBlank()) throw invalidParent();
+                rendered.add(new WebVttWriter.Cue(start, end, segmentText));
+            }
+            // The machine VTT uses this writer's escaping and ordered-window normalization.
+            // Compare its exact parsed projection rather than treating escaped text as transcript text.
+            if (!MediaDevWebVtt.parse(WebVttWriter.write(rendered)).equals(cues)) throw invalidParent();
+            return Map.of("schema", "media.dev.speech-transcript-revision.v1", "language",
+                    document.path("language").asString(""), "text", text,
+                    "segments", List.of(Map.of("startMillis", cues.getFirst().startMillis(),
+                            "endMillis", cues.getLast().endMillis(), "text", text)),
+                    "segmentTimeBase", "coarse enclosing recognizer interval; word alignment unavailable",
+                    "registration", Map.of("requestId", requestId));
+        } catch (CaptionRefusedException refused) {
+            throw refused;
+        } catch (RuntimeException malformed) {
+            throw invalidParent();
+        }
+    }
+
+    private static byte[] jsonBytes(Map<String, Object> document) {
+        return MediaDevDubSupport.JSON.writeValueAsBytes(document);
+    }
 
     public CaptionVersion correct(String tenantId, String principalId, CorrectionRequest request) {
         throw new MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException(
@@ -398,10 +608,11 @@ public final class MediaDevCaptionRuntime {
         }
         MediaArtifact transcript = runtime.artifact(tenantId, principalId,
                 new MediaArtifactVersionReference(id, version)).orElse(null);
+        boolean revised = transcript != null && KIND_REVISED_TRANSCRIPT.equals(transcript.metadata().get("kind"));
         if (transcript == null || !version.equals(transcript.versionId()) || !digest.equals(transcript.sha256())
                 || !"application/json".equals(transcript.contentType())
                 || !MediaDevSpeechRuntime.SCHEMA.equals(transcript.metadata().get("speechSchema"))
-                || !MediaDevSpeechRuntime.KIND_TRANSCRIPT.equals(transcript.metadata().get("kind"))
+                || !(MediaDevSpeechRuntime.KIND_TRANSCRIPT.equals(transcript.metadata().get("kind")) || revised)
                 || !source.equals(transcript.metadata().get("source"))
                 || !Objects.equals(lineage.get("language"), transcript.metadata().get("language"))
                 || MediaDevSpeechRuntime.KIND_CAPTIONS.equals(lineage.get("kind"))
@@ -409,7 +620,26 @@ public final class MediaDevCaptionRuntime {
             throw new CaptionRefusedException(422, "CAPTION_TRANSCRIPT_MISMATCH",
                     "the caption's exact transcript is unavailable or does not match its source");
         }
+        if (revised) requireRevisionParent(tenantId, principalId, transcript, source);
         return Map.of("artifactId", id, "artifactVersionId", version, "sha256", digest);
+    }
+
+    /** A DEV revision must retain the exact original machine transcript and source binding. */
+    private Map<String, Object> requireRevisionParent(String tenantId, String principalId, MediaArtifact revision,
+                                                      Map<String, Object> source) {
+        Map<String, Object> parent = map(revision.metadata().get("parent"));
+        if (parent == null || !(parent.get("artifactId") instanceof String id)
+                || !(parent.get("artifactVersionId") instanceof String version)
+                || !(parent.get("sha256") instanceof String digest)) throw invalidParent();
+        MediaArtifact original = revisionSupport.exact(tenantId, principalId, id, version);
+        if (!digest.equals(original.sha256())
+                || !MediaDevSpeechRuntime.SCHEMA.equals(original.metadata().get("speechSchema"))
+                || !MediaDevSpeechRuntime.KIND_TRANSCRIPT.equals(original.metadata().get("kind"))
+                || !source.equals(original.metadata().get("source"))
+                || !Objects.equals(revision.metadata().get("language"), original.metadata().get("language"))) {
+            throw invalidParent();
+        }
+        return parent;
     }
 
     /** Verify the immediate immutable parent and its shared source/transcript bindings on readback. */
@@ -429,9 +659,22 @@ public final class MediaDevCaptionRuntime {
         Map<String, Object> expectedMachine = KIND_CORRECTED.equals(parentKind)
                 ? map(parentLineage.get("machineVersion"))
                 : Map.of("artifactId", id, "artifactVersionId", version, "sha256", digest);
+        boolean transcriptMatches = Objects.equals(lineage.get("transcript"), parentLineage.get("transcript"));
+        if (!transcriptMatches && KIND_CORRECTED.equals(lineage.get("kind"))
+                && MediaDevSpeechRuntime.KIND_CAPTIONS.equals(parentKind)) {
+            Map<String, Object> transcriptRef = map(lineage.get("transcript"));
+            if (transcriptRef != null && transcriptRef.get("artifactId") instanceof String transcriptId
+                    && transcriptRef.get("artifactVersionId") instanceof String transcriptVersion) {
+                MediaArtifact revision = revisionSupport.exact(tenantId, principalId, transcriptId, transcriptVersion);
+                if (KIND_REVISED_TRANSCRIPT.equals(revision.metadata().get("kind"))) {
+                    transcriptMatches = Objects.equals(requireRevisionParent(tenantId, principalId, revision, source),
+                            parentLineage.get("transcript"));
+                }
+            }
+        }
         if (!isCaptionVersion(parent) || !digest.equals(parent.sha256()) || !Objects.equals(ref.get("kind"), parentKind)
                 || !source.equals(parentLineage.get("source"))
-                || !Objects.equals(lineage.get("transcript"), parentLineage.get("transcript"))
+                || !transcriptMatches
                 || machine == null || !machine.equals(expectedMachine)) {
             throw invalidParent();
         }
@@ -491,7 +734,11 @@ public final class MediaDevCaptionRuntime {
         } catch (IOException failure) {
             throw new IllegalStateException("caption artifact content could not be read", failure);
         }
-        return staged.toByteArray();
+        byte[] bytes = staged.toByteArray();
+        if (bytes.length != artifact.sizeBytes() || !artifact.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(bytes))) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
+        return bytes;
     }
 
     private static List<MediaDevWebVtt.Cue> parse(byte[] bytes) {

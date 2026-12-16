@@ -72,6 +72,71 @@ class MediaDevCaptionCorrectionHttpTest {
     };
 
     @Test
+    void transcriptRevisionChecksTheActualEscapedAndNormalizedMachineProjection() throws Exception {
+        var segments = List.of(Map.<String, Object>of("startMillis", 0, "endMillis", 2000, "text", "A & B"),
+                Map.<String, Object>of("startMillis", 1900, "endMillis", 4000, "text", "second"));
+        byte[] document = JSON.writeValueAsBytes(Map.of("schema", "media.dev.speech-transcript.v1",
+                "language", "en", "text", "A & B second", "segments", segments));
+        var cues = MediaDevWebVtt.parse(com.ghatana.stt.local.WebVttWriter.write(List.of(
+                new com.ghatana.stt.local.WebVttWriter.Cue(0, 2000, "A & B"),
+                new com.ghatana.stt.local.WebVttWriter.Cue(1900, 4000, "second"))));
+        assertThat(cues.getFirst().text()).isEqualTo("A &amp; B");
+        assertThat(cues.getLast().startMillis()).isEqualTo(2000);
+        assertThat(MediaDevCaptionRuntime.revisedTranscriptDocument(document, cues, "A and B second", "r-1"))
+                .containsEntry("text", "A and B second");
+        var mismatched = List.of(new MediaDevWebVtt.Cue(0, 2000, "different"), cues.getLast());
+        assertThatThrownBy(() -> MediaDevCaptionRuntime.revisedTranscriptDocument(document, mismatched, "edit", "r-1"))
+                .isInstanceOf(MediaDevCaptionRuntime.CaptionRefusedException.class);
+    }
+
+    @Test
+    void transcriptRevisionBindsTheNewCaptionToExactTextAndCoarseSourceWindow() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-transcript-revision-");
+        MediaRuntime runtime = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
+        HttpServer server = server(runtime);
+        try {
+            String base = base(server);
+            MediaArtifact machine = machineCaption(runtime, MACHINE_VTT);
+            String request = JSON.writeValueAsString(Map.of("requestId", "text-revision-1",
+                    "baseArtifactId", machine.artifactId(), "expectedVersionId", machine.versionId(),
+                    "correctedText", "And so, my fellow Americans, ask not what your country can do for you."));
+            String route = "/dev/v1/captions/transcript-revisions";
+            var response = send(base, "POST", route, request, OWNER, PERMISSIONS);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+            Map<String, Object> result = read(response.body());
+            Map<String, Object> lineage = object(result.get("lineage"));
+            Map<String, Object> revision = object(lineage.get("transcript"));
+            Map<String, Object> document = read(new String(content(runtime, (String) revision.get("artifactId")),
+                    StandardCharsets.UTF_8));
+            assertThat(document).containsEntry("schema", "media.dev.speech-transcript-revision.v1")
+                    .containsEntry("text", "And so, my fellow Americans, ask not what your country can do for you.");
+            assertThat((List<?>) document.get("segments")).hasSize(1);
+            assertThat(object(((List<?>) document.get("segments")).getFirst()))
+                    .containsEntry("startMillis", 0).containsEntry("endMillis", 4500);
+            String captionId = (String) result.get("captionId");
+            assertThat(MediaDevWebVtt.parse(content(runtime, captionId))).containsExactly(
+                    new MediaDevWebVtt.Cue(0, 4500, (String) document.get("text")));
+            var reopened = send(base, "GET", "/dev/v1/captions/" + captionId, null, OWNER, PERMISSIONS);
+            assertThat(reopened.statusCode()).as(reopened.body()).isEqualTo(200);
+            var replay = send(base, "POST", route, request, OWNER, PERMISSIONS);
+            assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
+            assertThat(read(replay.body())).containsEntry("captionId", captionId).containsEntry("replayed", true);
+            String changed = JSON.writeValueAsString(Map.of("requestId", "text-revision-1",
+                    "baseArtifactId", machine.artifactId(), "expectedVersionId", machine.versionId(),
+                    "correctedText", "Different text."));
+            assertCode(send(base, "POST", route, changed, OWNER, PERMISSIONS), 409, "CAPTION_REQUEST_ID_REUSED");
+            verdict.set(Verdict.REVOKED);
+            assertCode(send(base, "POST", route, request, OWNER, PERMISSIONS), 403, "RIGHTS_DECISION_REVOKED");
+            assertCode(send(base, "GET", "/dev/v1/captions/" + captionId, null, OWNER, PERMISSIONS),
+                    403, "RIGHTS_DECISION_REVOKED");
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void correctionCreatesNewVersionWithLineageAndNeverOverwritesOrForks() throws Exception {
         Path root = Files.createTempDirectory("media-dev-caption-http-");
         MediaRuntime runtime = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
@@ -376,8 +441,13 @@ class MediaDevCaptionCorrectionHttpTest {
         metadata.put("cueCount", 2);
         Map<String, Object> transcriptMetadata = new LinkedHashMap<>(metadata);
         transcriptMetadata.put("kind", MediaDevSpeechRuntime.KIND_TRANSCRIPT);
+        List<Map<String, Object>> segments = MediaDevWebVtt.parse(vtt.getBytes(StandardCharsets.UTF_8)).stream()
+                .map(cue -> Map.<String, Object>of("startMillis", cue.startMillis(), "endMillis", cue.endMillis(),
+                        "text", cue.text())).toList();
         MediaArtifact transcript = upload(runtime, "transcript.json", "application/json",
-                ("{\"text\":\"fixture transcript " + binding + "\"}").getBytes(StandardCharsets.UTF_8), transcriptMetadata);
+                JSON.writeValueAsBytes(Map.of("schema", "media.dev.speech-transcript.v1", "language", "en",
+                        "text", "fixture transcript " + binding, "segments", segments,
+                        "registration", Map.of("requestId", binding))), transcriptMetadata);
         metadata.put("transcriptArtifactId", transcript.artifactId());
         if (!binding.equals("missing")) {
             metadata.put("transcript", Map.of("artifactId", transcript.artifactId(),
