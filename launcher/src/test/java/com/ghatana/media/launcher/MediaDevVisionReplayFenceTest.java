@@ -8,10 +8,13 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
+import com.sun.net.httpserver.HttpExchange;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -20,12 +23,16 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.eq;
+import static org.mockito.Mockito.anyMap;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class MediaDevVisionReplayFenceTest {
     @Test
-    void missingReplayNeverDispatchesOrRegistersEvenWithAdmittedSource() {
+    void missingReplayNeverDispatchesOrRegistersEvenWithAdmittedSource() throws Exception {
         var runtime = mock(MediaRuntime.class);
         var engine = mock(LocalVisionEngine.class);
         var registrar = mock(MediaDevProjectRenderRuntime.OutputRegistrar.class);
@@ -57,6 +64,15 @@ class MediaDevVisionReplayFenceTest {
                     .isInstanceOfSatisfying(MediaDevRequestLedger.LedgerRefusedException.class,
                             failure -> assertThat(failure.code()).isEqualTo("REQUEST_REPLAY_UNAVAILABLE"));
         }
+        var exchange = mock(HttpExchange.class);
+        when(exchange.getAttribute(anyString())).thenReturn(Set.of("media:artifact:read", "media:artifact:create"));
+        String body = "{\"requestId\":\"request\",\"artifactId\":\"source\",\"artifactVersionId\":\""
+                + source.versionId() + "\",\"tasks\":[\"caption\"]}";
+        when(exchange.getRequestBody()).thenReturn(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+        var response = mock(MediaDevCreativeOutputRoutes.Responder.class);
+        var routes = new MediaDevVisionRoutes(vision, runtime, (ignored, tenant, actor, id, artifact, version) -> context);
+        routes.handle(exchange, MediaDevVisionRoutes.ANALYSES + "/replay", "POST", "tenant", "principal", 4096, response);
+        verify(response).error(eq(exchange), eq(503), eq("REQUEST_REPLAY_UNAVAILABLE"), anyString(), anyMap());
         verifyNoInteractions(engine, registrar);
     }
 }
