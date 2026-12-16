@@ -30,12 +30,18 @@ def make_snapshot(original, source, owner, project, catalog, *,
             or source["retention"] != "NONE" or "PAIR_V1:" not in source["pairs"]
             or OPERATION + "=" + PURPOSE not in pairs or not source["provenance"].startswith("verified-license:")):
         raise stack.StackError("the clip is not the current licensed J-23 source")
+    return append_project_rules(original, source, project, source_sha, rule_prefix, label, version_prefix)
+
+
+def append_project_rules(original, source, project, source_sha, rule_prefix, label, version_prefix):
+    """Append exact source and project decisions after the caller verifies source provenance."""
     if original.get("schemaVersion") != "media.policy-snapshot.v1" or not original.get("rules"):
         raise stack.StackError("an existing policy snapshot is required")
     for key in ("project", "head", "timeline", "timelineVersion", "track", "source", "version"):
         if not isinstance(project.get(key), str) or not project[key] or len(project[key]) > 128:
             raise stack.StackError("invalid dedicated project binding")
-    if project["source"] != source["artifact"] or project["version"] != source["version"] or project["sha256"] != source_sha:
+    if (project["source"] != source["artifact"] or project["version"] != source["version"]
+            or project["sha256"] != source_sha or source["sha256"] != source_sha):
         raise stack.StackError("project source binding differs from the licensed source")
     common = {"actorPrincipalId": source["principal"], "operation": OPERATION, "sourceVersion": source["version"],
               "sourceSha256": source_sha, "purpose": PURPOSE, "processingRegion": "local", "providerRetention": "NONE",
