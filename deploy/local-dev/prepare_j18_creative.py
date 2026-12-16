@@ -145,6 +145,22 @@ def prepare(state, shared, username, *, attach=False, refresh=False, restart=Fal
         print("Exact J-18 creative " + phase + " policy prepared. Activate it before the next step.")
 
 
+def render(state, shared, username, mode, argument=None):
+    stack._check_execution_target(state, shared, pin=True)
+    env = os.environ.copy()
+    env["MEDIA_J18_OWNER_USERNAME"] = username
+    stack._installed_owner_environment(state, env, "J18", prepare=True)
+    if not (state / "j18-creative-binding.json").is_file():
+        raise stack.StackError("prepare and attach the dedicated J-18 creative project first")
+    if mode == "submit" and not re.fullmatch(r"sha256:[0-9a-f]{64}", argument or ""):
+        raise stack.StackError("an explicit exact prepared effect digest is required")
+    command = ["node", "apps/media-experience-explorer/test/run-j18-creative-render.mjs", mode]
+    if argument is not None:
+        command.append(argument)
+    result = stack._run(command, cwd=stack.MEDIA_ROOT, env=env, timeout=180)
+    print(result.stdout.decode().strip())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", required=True, type=Path)
@@ -153,11 +169,25 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--attach", action="store_true", help="attach using the active exact policy")
     modes.add_argument("--refresh", action="store_true", help="inspect the current exact project head")
+    modes.add_argument("--render-prepare", action="store_true", help="prepare the exact canonical render")
+    modes.add_argument("--render-submit", metavar="EFFECT_DIGEST", help="submit only the explicitly confirmed effect")
+    modes.add_argument("--render-inspect", action="store_true", help="read canonical render finality")
+    modes.add_argument("--render-download", metavar="NEW_DIRECTORY", type=Path, help="download published MP4 and VTT")
     parser.add_argument("--restart", action="store_true", help="activate the prepared policy on the isolated Media target")
     args = parser.parse_args()
     try:
-        prepare(args.state_dir.resolve(), args.shared_root.resolve(), args.owner_username,
-                attach=args.attach, refresh=args.refresh, restart=args.restart)
+        state, shared = args.state_dir.resolve(), args.shared_root.resolve()
+        render_mode = ("prepare" if args.render_prepare else "submit" if args.render_submit is not None
+                       else "inspect" if args.render_inspect else "download" if args.render_download else None)
+        if render_mode:
+            if args.restart:
+                raise stack.StackError("activate policy separately before rendering")
+            argument = (args.render_submit if render_mode == "submit" else str(args.render_download.resolve())
+                        if render_mode == "download" else None)
+            render(state, shared, args.owner_username, render_mode, argument)
+        else:
+            prepare(state, shared, args.owner_username,
+                    attach=args.attach, refresh=args.refresh, restart=args.restart)
     except (stack.StackError, OSError, ValueError, KeyError) as error:
         parser.exit(1, "J-18 creative preparation failed: " + str(error) + "\n")
 

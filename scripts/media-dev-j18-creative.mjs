@@ -106,7 +106,7 @@ async function saveState(path, state) {
   }
 }
 
-async function loadPorts(config) {
+export async function loadPorts(config) {
   const dist = resolve(ROOT, "libs/audio-video-client/dist");
   const [operations, metadata, timeline, canonical, render] = await Promise.all([
     import(pathToFileURL(resolve(dist, "operations.js"))),
