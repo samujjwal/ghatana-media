@@ -1,5 +1,6 @@
 package com.ghatana.media.integration;
 
+import com.ghatana.media.production.rendering.ProtectedRecorderToolchain;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -670,6 +671,12 @@ class MediaDevTranslatedDubbedVideoIT {
         }
 
         static Live start() throws Exception {
+            // Match the production mux proof before loading the translation model or creating outputs.
+            Path ffmpegPath = Path.of(ffmpeg());
+            Path ffprobePath = Path.of(ffprobe());
+            ProtectedRecorderToolchain.prove(ffmpegPath, ffprobePath,
+                    sha256(Files.readAllBytes(ffmpegPath.toRealPath())),
+                    sha256(Files.readAllBytes(ffprobePath.toRealPath())));
             Live live = new Live();
             try {
                 live.startSidecar();
