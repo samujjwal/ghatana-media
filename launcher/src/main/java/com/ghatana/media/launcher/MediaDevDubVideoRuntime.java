@@ -117,7 +117,8 @@ final class MediaDevDubVideoRuntime {
             Path audioFile = stage(context, dub.audio().artifact(), work.resolve("dub.wav"), MediaDevDubVideoMuxer.MAX_OUTPUT_BYTES);
             Path captionsFile = stage(context, dub.captions().artifact(), work.resolve("captions.vtt"), MediaDevWebVtt.MAX_BYTES);
             Path output = work.resolve("dub.mp4");
-            Map<String, Object> measurements = muxer.mux(videoFile, sourceFile, audioFile, captionsFile, output, authorize);
+            String provenance = MediaDevRequestLedger.fingerprint(PURPOSE, context.tenantId(), context.principalId(), request.requestId());
+            Map<String, Object> measurements = muxer.mux(videoFile, sourceFile, audioFile, captionsFile, output, provenance, authorize);
             Map<String, Object> lineage = new LinkedHashMap<>();
             lineage.put("dubVideoSchema", SCHEMA);
             lineage.put("scope", "DEV_ONLY");

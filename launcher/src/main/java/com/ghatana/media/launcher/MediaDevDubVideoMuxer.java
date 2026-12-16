@@ -30,14 +30,15 @@ final class MediaDevDubVideoMuxer {
     }
 
     Map<String, Object> mux(Path video, Path sourceWav, Path dubbedWav, Path captions, Path output,
-                            Runnable authorize) throws IOException {
+                            String provenance, Runnable authorize) throws IOException {
         var tools = ProtectedRecorderToolchain.prove(ffmpeg, ffprobe, ffmpegPin, ffprobePin);
-        return muxVerified(tools.ffmpeg(), tools.ffprobe(), video, sourceWav, dubbedWav, captions, output, authorize);
+        return muxVerified(tools.ffmpeg(), tools.ffprobe(), video, sourceWav, dubbedWav, captions, output, provenance, authorize);
     }
 
     // Package visible for exercising real decode and mux with test tools. Production always proves the toolchain above.
     static Map<String, Object> muxVerified(Path ffmpeg, Path ffprobe, Path video, Path sourceWav, Path dubbedWav,
-                                            Path captions, Path output, Runnable authorize) throws IOException {
+                                            Path captions, Path output, String provenance, Runnable authorize) throws IOException {
+        if (provenance == null || !provenance.matches("[0-9a-f]{64}")) throw invalid("invalid request provenance");
         Path work = output.getParent();
         Map<String, Object> source = probe(ffprobe, video, "mov", work, authorize);
         Map<String, Object> sourceAudio = probe(ffprobe, sourceWav, "wav", work, authorize);
@@ -71,7 +72,8 @@ final class MediaDevDubVideoMuxer {
         run(List.of(ffmpeg.toString(), "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-f", "mov",
                 "-i", video.toString(), "-f", "wav", "-i", dubbedWav.toString(), "-f", "webvtt", "-i", captions.toString(),
                 "-map", "0:v:0", "-map", "1:a:0", "-map", "2:s:0", "-map_metadata", "-1", "-map_chapters", "-1",
-                "-c:v", "copy", "-c:a", "alac", "-c:s", "mov_text", "-movflags", "+faststart", "-f", "mp4",
+                "-c:v", "copy", "-c:a", "alac", "-c:s", "mov_text", "-metadata", "comment=media.dev.dub.video:" + provenance,
+                "-movflags", "+faststart", "-f", "mp4",
                 "-y", output.toString()), work, authorize, output, MAX_OUTPUT_BYTES, 1024);
         Map<String, Object> result = probe(ffprobe, output, "mov", work, authorize);
         Map<?, ?> outVideo = stream(result, "video");

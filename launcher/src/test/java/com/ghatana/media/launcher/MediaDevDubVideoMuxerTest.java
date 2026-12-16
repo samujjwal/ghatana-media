@@ -37,18 +37,21 @@ class MediaDevDubVideoMuxerTest {
                 BoundedProcessRunner.CancellationToken.NEVER, video, 1024 * 1024);
         assertTrue(generated.succeeded());
         var measured = MediaDevDubVideoMuxer.muxVerified(ffmpeg, ffprobe, video, source, dub, captions,
-                work.resolve("result.mp4"), () -> { });
+                work.resolve("result.mp4"), "0".repeat(64), () -> { });
         assertEquals("MATCHED", measured.get("audioReadback"));
         assertEquals("MATCHED", measured.get("videoReadback"));
         assertEquals("MATCHED", measured.get("captionReadback"));
+        MediaDevDubVideoMuxer.muxVerified(ffmpeg, ffprobe, video, source, dub, captions,
+                work.resolve("other.mp4"), "1".repeat(64), () -> { });
+        assertNotEquals(-1L, Files.mismatch(work.resolve("result.mp4"), work.resolve("other.mp4")));
         Files.write(source, MediaDevDubTiming.encodeWav(translated));
         assertThrows(IOException.class, () -> MediaDevDubVideoMuxer.muxVerified(ffmpeg, ffprobe, video, source, dub,
-                captions, work.resolve("rejected.mp4"), () -> { }));
+                captions, work.resolve("rejected.mp4"), "0".repeat(64), () -> { }));
     }
 
     @Test void productionMuxRejectsUnpinnedTools() {
         var muxer = new MediaDevDubVideoMuxer(Path.of("/usr/bin/ffmpeg"), Path.of("/usr/bin/ffprobe"), null, null);
         assertThrows(IOException.class, () -> muxer.mux(work.resolve("video"), work.resolve("source"),
-                work.resolve("dub"), work.resolve("captions"), work.resolve("output"), () -> { }));
+                work.resolve("dub"), work.resolve("captions"), work.resolve("output"), "0".repeat(64), () -> { }));
     }
 }
