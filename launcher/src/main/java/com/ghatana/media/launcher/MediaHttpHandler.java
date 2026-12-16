@@ -1824,51 +1824,63 @@ public final class MediaHttpHandler implements HttpHandler {
             }
             Matcher graphBinding = Pattern.compile("^/dev/v1/projects/([^/]+)/scene-graphs/bindings$").matcher(path);
             if (graphBinding.matches()) {
-                if (!"POST".equals(method)) { methodNotAllowed(exchange, "POST"); return; }
-                rejectQuery(exchange);
-                if (exchange.getRemoteAddress().getAddress() == null
-                        || !exchange.getRemoteAddress().getAddress().isLoopbackAddress()
-                        || !MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")) {
-                    error(exchange, 403, "ACCESS_DENIED", "Local artifact read authority is required", Map.of());
-                    return;
-                }
-                String projectId = decodePathSegment(graphBinding.group(1));
-                Project project = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
-                        projectId, MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
-                Map<String, Object> body = mapper.readValue(boundedBody(exchange, runtime.config().maximumBodyBytes()),
-                        new TypeReference<>() { });
-                if (body == null) throw new IllegalArgumentException("SceneGraph binding request is required");
-                requireExactKeys(body, Set.of("expectedHeadRevisionId", "timelineId", "requestId", "graphs"),
-                        "SceneGraph binding request");
-                String head = requiredString(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId");
-                String timelineId = requiredString(body.get("timelineId"), "timelineId");
-                if (devReferenceSceneRuntime == null) throw new IllegalStateException("reference scene authority unavailable");
-                var request = new ProjectSceneGraphBinding.Request(projectId, head, timelineId,
-                        requiredString(body.get("requestId"), "requestId"),
-                        sceneGraphDrafts(body.get("graphs"), tenantId, principalId, project.workspaceId()));
-                Revision base = devProjectTimeline.revision(tenantId, principalId, projectId, head);
-                var result = devProjectTimeline.bindSceneGraphs(tenantId, principalId, request, (actor, id, source) -> {
-                    for (TimelineSnapshot snapshot : base.timelines()) {
-                        List<Clip> matching = snapshot.graph().clips().stream().filter(clip -> clip.source().equals(source)).toList();
-                        if (!matching.isEmpty()) {
-                            requireCurrentTimelineSources(exchange, tenantId, principalId, project, head, base, snapshot,
-                                    matching.stream());
-                            return true;
-                        }
+                String bindingStage = "authority";
+                try {
+                    if (!"POST".equals(method)) { methodNotAllowed(exchange, "POST"); return; }
+                    rejectQuery(exchange);
+                    if (exchange.getRemoteAddress().getAddress() == null
+                            || !exchange.getRemoteAddress().getAddress().isLoopbackAddress()
+                            || !MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")) {
+                        error(exchange, 403, "ACCESS_DENIED", "Local artifact read authority is required", Map.of());
+                        return;
                     }
-                    return false;
-                });
-                var candidate = devProjectTimeline.resolveStoryboardCandidate(tenantId, principalId,
-                        new com.ghatana.media.production.timeline.StoryboardSceneGraphResolver.CandidateRequest(
-                                projectId, result.revisionId(), request.graphs().stream().map(graph ->
-                                new com.ghatana.media.production.timeline.StoryboardSceneGraphResolver.SceneGraphSelector(
-                                        projectId, graph.sceneGraphId(), graph.semanticVersion())).toList()));
-                if (candidate.resolution() != com.ghatana.media.production.timeline.StoryboardSceneGraphResolver.Resolution.RESOLVED_EXACT) {
-                    error(exchange, 503, "SCENE_GRAPH_READBACK_UNAVAILABLE", "Exact SceneGraph readback is unavailable", Map.of());
+                    String projectId = decodePathSegment(graphBinding.group(1));
+                    Project project = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                            projectId, MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
+                    Map<String, Object> body = mapper.readValue(boundedBody(exchange, runtime.config().maximumBodyBytes()),
+                            new TypeReference<>() { });
+                    if (body == null) throw new IllegalArgumentException("SceneGraph binding request is required");
+                    requireExactKeys(body, Set.of("expectedHeadRevisionId", "timelineId", "requestId", "graphs"),
+                            "SceneGraph binding request");
+                    String head = requiredString(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId");
+                    String timelineId = requiredString(body.get("timelineId"), "timelineId");
+                    if (devReferenceSceneRuntime == null) throw new IllegalStateException("reference scene authority unavailable");
+                    bindingStage = "provenance";
+                    var request = new ProjectSceneGraphBinding.Request(projectId, head, timelineId,
+                            requiredString(body.get("requestId"), "requestId"),
+                            sceneGraphDrafts(body.get("graphs"), tenantId, principalId, project.workspaceId()));
+                    bindingStage = "revision";
+                    Revision base = devProjectTimeline.revision(tenantId, principalId, projectId, head);
+                    bindingStage = "append";
+                    var result = devProjectTimeline.bindSceneGraphs(tenantId, principalId, request, (actor, id, source) -> {
+                        for (TimelineSnapshot snapshot : base.timelines()) {
+                            List<Clip> matching = snapshot.graph().clips().stream().filter(clip -> clip.source().equals(source)).toList();
+                            if (!matching.isEmpty()) {
+                                requireCurrentTimelineSources(exchange, tenantId, principalId, project, head, base, snapshot,
+                                        matching.stream());
+                                return true;
+                            }
+                        }
+                        return false;
+                    });
+                    bindingStage = "readback";
+                    var candidate = devProjectTimeline.resolveStoryboardCandidate(tenantId, principalId,
+                            new com.ghatana.media.production.timeline.StoryboardSceneGraphResolver.CandidateRequest(
+                                    projectId, result.revisionId(), request.graphs().stream().map(graph ->
+                                    new com.ghatana.media.production.timeline.StoryboardSceneGraphResolver.SceneGraphSelector(
+                                            projectId, graph.sceneGraphId(), graph.semanticVersion())).toList()));
+                    if (candidate.resolution() != com.ghatana.media.production.timeline.StoryboardSceneGraphResolver.Resolution.RESOLVED_EXACT) {
+                        error(exchange, 503, "SCENE_GRAPH_READBACK_UNAVAILABLE", "Exact SceneGraph readback is unavailable", Map.of());
+                        return;
+                    }
+                    json(exchange, 201, Map.of("revision", devRevisionView(result), "sceneGraphs", candidate.sceneGraphs(), "scope", "DEV_ONLY"));
                     return;
+                } catch (IllegalStateException failure) {
+                    // Report the fixed stage and exception types only. Graph contents and identities are private.
+                    System.getLogger(MediaHttpHandler.class.getName()).log(System.Logger.Level.WARNING,
+                            sceneGraphBindingFailureSummary(bindingStage, failure));
+                    throw failure;
                 }
-                json(exchange, 201, Map.of("revision", devRevisionView(result), "sceneGraphs", candidate.sceneGraphs(), "scope", "DEV_ONLY"));
-                return;
             }
             Matcher projectSourceMetadata = Pattern.compile(
                     "^/dev/v1/projects/([^/]+)/source-artifacts/([^/]+)/metadata$").matcher(path);
@@ -5095,6 +5107,14 @@ public final class MediaHttpHandler implements HttpHandler {
         return view;
     }
 
+
+    static String sceneGraphBindingFailureSummary(String stage, IllegalStateException failure) {
+        Throwable cause = failure.getCause();
+        String sqlState = cause instanceof java.sql.SQLException sql && sql.getSQLState() != null
+                && sql.getSQLState().matches("[A-Z0-9]{5}") ? sql.getSQLState() : "none";
+        return "DEV SceneGraph binding failed stage=" + stage + " type=" + failure.getClass().getSimpleName()
+                + " cause=" + (cause == null ? "none" : cause.getClass().getSimpleName()) + " sqlState=" + sqlState;
+    }
 
     private List<ProjectSceneGraphBinding.GraphDraft> sceneGraphDrafts(Object raw, String tenant, String principal,
                                                                      String workspace) {

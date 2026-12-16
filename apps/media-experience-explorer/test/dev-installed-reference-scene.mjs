@@ -19,6 +19,29 @@ async function run() {
   assert.equal(owner.username, env.MEDIA_J10_OWNER_USERNAME);
   const token = await signIn(owner);
   async function call(path, method = 'GET', body, expected = 200, extra = {}) {
+    // Graph binding is restricted to Media's own loopback interface. The installed
+    // target verifier pins this container before we send the OIDC token on stdin.
+    if (method === 'POST' && /^\/dev\/v1\/projects\/[a-f0-9-]+\/scene-graphs\/bindings$/.test(path)) {
+      const container = env.MEDIA_J10_CONTAINER;
+      assert.match(container ?? '', /^[a-f0-9]{64}$/);
+      const payload = Buffer.from(JSON.stringify(body));
+      const headers = Buffer.from(`POST ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${token}\r\n`
+        + `X-Tenant-Id: ${owner.tenant}\r\nContent-Type: application/json\r\nContent-Length: ${payload.length}\r\nConnection: close\r\n\r\n`);
+      const raw = execFileSync('docker', ['exec', '-i', container, 'nc', '-w', '120', '127.0.0.1', '8090'],
+        { input: Buffer.concat([headers, payload]), timeout: 130000, maxBuffer: 5 * 1024 * 1024 });
+      const split = raw.indexOf('\r\n\r\n');
+      assert.ok(split > 0 && split < 16384);
+      const responseHeaders = raw.subarray(0, split).toString('ascii');
+      const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(responseHeaders)?.[1]);
+      const length = Number(/\r\nContent-length: (\d+)/i.exec(responseHeaders)?.[1]);
+      const responseBody = raw.subarray(split + 4);
+      assert.equal(responseBody.length, length);
+      const result = { status, body: JSON.parse(responseBody) };
+      if (![expected].flat().includes(result.status)) {
+        throw new Error(method + ' ' + path + ' HTTP ' + result.status + ' ' + (result.body.error?.code ?? ''));
+      }
+      return result.body;
+    }
     const binary = Buffer.isBuffer(body);
     const response = await fetch('http://127.0.0.1:18090' + path, {
       method, redirect: 'error', signal: AbortSignal.timeout(120000),
@@ -28,7 +51,7 @@ async function run() {
     });
     if (![expected].flat().includes(response.status)) {
       const error = await response.json().catch(() => ({}));
-      throw new Error(method + ' ' + path.split('/').slice(0, 4).join('/') + ' HTTP '
+      throw new Error(method + ' ' + path.split('?')[0] + ' HTTP '
         + response.status + ' ' + (error.error?.code ?? ''));
     }
     if (response.status === 204) return null;
