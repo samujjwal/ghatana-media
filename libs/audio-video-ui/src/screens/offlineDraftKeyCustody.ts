@@ -56,10 +56,22 @@ export function assertOfflineDraftKeyScope(scope: OfflineDraftKeyScope): void {
   }
 }
 
+/** Capture each caller-owned field once before any asynchronous key or storage work. */
+export function snapshotOfflineDraftKeyScope(scope: OfflineDraftKeyScope): OfflineDraftKeyScope {
+  const bound = Object.freeze({
+    tenantId: scope?.tenantId, principalId: scope?.principalId, projectId: scope?.projectId,
+  });
+  assertOfflineDraftKeyScope(bound);
+  return bound;
+}
+
 /** Collision-free scope identity (length-prefixed, so field boundaries cannot be forged). */
 export function offlineDraftKeyId(scope: OfflineDraftKeyScope): string {
-  assertOfflineDraftKeyScope(scope);
-  return [scope.tenantId, scope.principalId, scope.projectId].map((part) => `${part.length}:${part}`).join("|");
+  return keyIdForSnapshot(snapshotOfflineDraftKeyScope(scope));
+}
+
+function keyIdForSnapshot(bound: OfflineDraftKeyScope): string {
+  return [bound.tenantId, bound.principalId, bound.projectId].map((part) => `${part.length}:${part}`).join("|");
 }
 
 /**
@@ -85,25 +97,28 @@ export class OfflineDraftKeyCustody {
 
   /** Returns the scope's existing key or generates one. A stored key whose scope differs is refused. */
   public async getOrCreate(scope: OfflineDraftKeyScope): Promise<CryptoKey> {
-    const keyId = offlineDraftKeyId(scope);
+    const bound = snapshotOfflineDraftKeyScope(scope);
+    const keyId = keyIdForSnapshot(bound);
     const existing = await this.read(keyId);
-    if (existing) return this.validated(existing, scope, keyId);
+    if (existing) return this.validated(existing, bound, keyId);
     const key = await this.cryptoApi.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
-    const record: StoredKey = { keyId, tenantId: scope.tenantId, principalId: scope.principalId, projectId: scope.projectId, key };
+    const record: StoredKey = { keyId, ...bound, key };
+    this.validated(record, bound, keyId);
     // add() (not put) so a concurrent tab that won the race keeps its key.
     if (!await this.add(record)) {
       const winner = await this.read(keyId);
       if (!winner) throw new OfflineDraftKeyCustodyError("STORE_FAILED");
-      return this.validated(winner, scope, keyId);
+      return this.validated(winner, bound, keyId);
     }
     return key;
   }
 
   /** Returns an existing key only; never creates one. */
   public async get(scope: OfflineDraftKeyScope): Promise<CryptoKey | undefined> {
-    const keyId = offlineDraftKeyId(scope);
+    const bound = snapshotOfflineDraftKeyScope(scope);
+    const keyId = keyIdForSnapshot(bound);
     const existing = await this.read(keyId);
-    return existing ? this.validated(existing, scope, keyId) : undefined;
+    return existing ? this.validated(existing, bound, keyId) : undefined;
   }
 
   /** Destroys the key, making every draft encrypted with it permanently unreadable. */
@@ -124,7 +139,8 @@ export class OfflineDraftKeyCustody {
     const key = record.key;
     const algorithm = key?.algorithm as (KeyAlgorithm & { readonly length?: number }) | undefined;
     const usages = key?.usages;
-    if (!key || algorithm?.name !== "AES-GCM" || algorithm.length !== 256 || key.extractable || key.type !== "secret"
+    if (!key || (typeof CryptoKey !== "undefined" && !(key instanceof CryptoKey))
+      || algorithm?.name !== "AES-GCM" || algorithm.length !== 256 || key.extractable !== false || key.type !== "secret"
       || usages?.length !== 2 || !usages.includes("encrypt") || !usages.includes("decrypt")) {
       throw new OfflineDraftKeyCustodyError("KEY_INVALID");
     }
@@ -161,9 +177,14 @@ export class OfflineDraftKeyCustody {
       const tx = db.transaction(STORE, "readwrite");
       const request = tx.objectStore(STORE).add(record);
       let duplicate = false;
-      request.onerror = (event) => { duplicate = request.error?.name === "ConstraintError"; if (duplicate) event.preventDefault(); };
-      tx.oncomplete = () => resolve(true);
-      tx.onabort = tx.onerror = () => duplicate ? resolve(false) : reject(new OfflineDraftKeyCustodyError("STORE_FAILED"));
+      request.onerror = (event) => {
+        if (request.error?.name !== "ConstraintError") return;
+        duplicate = true;
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      tx.oncomplete = () => resolve(!duplicate);
+      tx.onabort = tx.onerror = () => reject(new OfflineDraftKeyCustodyError("STORE_FAILED"));
     });
   }
 }

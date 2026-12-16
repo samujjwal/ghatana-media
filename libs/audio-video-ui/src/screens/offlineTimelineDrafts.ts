@@ -10,7 +10,7 @@ import {
   type DevTimelineEditReceipt,
   type EditDevTimelineRequest,
 } from "@audio-video/client/dev-project-timeline";
-import { OfflineDraftKeyCustody, offlineDraftKeyId, type OfflineDraftKeyScope } from "./offlineDraftKeyCustody";
+import { OfflineDraftKeyCustody, snapshotOfflineDraftKeyScope, type OfflineDraftKeyScope } from "./offlineDraftKeyCustody";
 
 /**
  * Offline drafts for the DEV_ONLY timeline workspace.
@@ -147,15 +147,17 @@ export class OfflineTimelineDrafts {
 
   /** Opens (creating if needed) the browser-held key and the per-principal encrypted store. */
   public static async open(options: OfflineDraftsControllerOptions): Promise<OfflineTimelineDrafts> {
-    const custody = new OfflineDraftKeyCustody({ indexedDB: options.indexedDB, crypto: options.crypto });
-    const key = await custody.getOrCreate(options.scope);
+    const { scope: requested, port, indexedDB, crypto, newId, now } = options;
+    const scope = snapshotOfflineDraftKeyScope(requested);
+    const bound = Object.freeze({ scope, port, indexedDB, crypto, newId, now });
+    const custody = new OfflineDraftKeyCustody({ indexedDB, crypto });
+    const key = await custody.getOrCreate(scope);
     // One database per (tenant, principal): another principal or tenant never even lists these rows.
-    offlineDraftKeyId(options.scope); // validates the exact scope
-    const principalDb = [options.scope.tenantId, options.scope.principalId].map((part) => `${part.length}:${part}`).join("|");
+    const principalDb = [scope.tenantId, scope.principalId].map((part) => `${part.length}:${part}`).join("|");
     const store = new IndexedDbOfflineEditStore({
-      indexedDB: options.indexedDB, databaseName: `ghatana-media-offline-drafts-v1:${principalDb}`,
+      indexedDB, databaseName: `ghatana-media-offline-drafts-v1:${principalDb}`,
     });
-    return new OfflineTimelineDrafts(options, new OfflineEditQueue({ store, encryptionKey: key }), store);
+    return new OfflineTimelineDrafts(bound, new OfflineEditQueue({ store, encryptionKey: key }), store);
   }
 
   public async close(): Promise<void> { await this.store.close(); }

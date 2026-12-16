@@ -50,6 +50,48 @@ async function rawStoreBytes(factory: IDBFactory): Promise<string> {
 }
 
 describe("offline key custody", () => {
+  it("keeps the original key scope across asynchronous creation and lookup", async () => {
+    const custody = new OfflineDraftKeyCustody({ indexedDB: new IDBFactory() });
+    const mutable = { ...scope };
+    const pending = custody.getOrCreate(mutable);
+    mutable.principalId = "principal-b";
+    const original = await pending;
+    expect(await custody.get(mutable)).toBeUndefined();
+    const lookup = { ...scope };
+    const reading = custody.get(lookup);
+    lookup.projectId = "project-b";
+    const restored = await reading;
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, original, new Uint8Array([42]));
+    expect(new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, restored!, sealed))).toEqual(new Uint8Array([42]));
+  });
+
+  it("concurrent first opens all use the key committed by the winning tab", async () => {
+    const indexedDB = new IDBFactory();
+    const keys = await Promise.all(Array.from({ length: 8 }, () =>
+      new OfflineDraftKeyCustody({ indexedDB }).getOrCreate(scope)));
+    const stored = await new OfflineDraftKeyCustody({ indexedDB }).get(scope);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, stored!, new Uint8Array([7]));
+    for (const key of keys) {
+      expect(new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, sealed))[0]).toBe(7);
+    }
+  });
+
+  it("refuses unsafe generated keys before they can be persisted or returned", async () => {
+    const algorithm = { name: "AES-GCM", length: 256 };
+    for (const unsafe of [
+      await crypto.subtle.generateKey(algorithm, true, ["encrypt", "decrypt"]),
+      { algorithm, extractable: false, type: "secret", usages: ["encrypt", "decrypt"] },
+    ]) {
+      const indexedDB = new IDBFactory();
+      const custody = new OfflineDraftKeyCustody({ indexedDB,
+        crypto: { subtle: { generateKey: async () => unsafe } } as unknown as Crypto });
+      await expect(custody.getOrCreate(scope)).rejects.toMatchObject({ code: "KEY_INVALID" });
+      expect(await new OfflineDraftKeyCustody({ indexedDB }).get(scope)).toBeUndefined();
+    }
+  });
+
   it("generates a non-extractable AES-GCM key per scope and reuses it", async () => {
     const idb = new IDBFactory();
     const custody = new OfflineDraftKeyCustody({ indexedDB: idb });
@@ -118,6 +160,30 @@ describe("offline key custody", () => {
 });
 
 describe("offline timeline drafts", () => {
+  it("keeps the draft database and replay port bound to the original opening scope", async () => {
+    const idb = new IDBFactory();
+    const owner = fixture();
+    const other = fixture();
+    const options = { indexedDB: idb, scope: { ...scope }, port: owner.port, newId: owner.newId };
+    const opening = OfflineTimelineDrafts.open(options);
+    options.scope.principalId = "principal-b";
+    options.scope.projectId = "project-b";
+    options.indexedDB = new IDBFactory();
+    options.port = other.port;
+    const drafts = await opening;
+    const draft = await drafts.capture({ timelineId: "timeline-main", edits: EDITS, baseRevisionId: "rev-1" });
+    await drafts.review(draft.editId);
+    expect(owner.port.getProject).toHaveBeenCalledWith(scope.projectId);
+    expect(other.port.getProject).not.toHaveBeenCalled();
+    await drafts.close();
+    const restored = await open(idb, owner.port);
+    expect(await restored.list()).toMatchObject([{ requestId: draft.requestId }]);
+    await restored.close();
+    const different = await open(idb, other.port, other.newId, options.scope);
+    expect(await different.list()).toEqual([]);
+    await different.close();
+  });
+
   it("encrypts drafts at rest, restores them after reopen, and sends nothing on capture", async () => {
     const idb = new IDBFactory(); const f = fixture();
     const drafts = await open(idb, f.port, f.newId);
