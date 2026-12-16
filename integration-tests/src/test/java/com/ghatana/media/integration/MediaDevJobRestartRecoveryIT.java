@@ -1689,11 +1689,23 @@ class MediaDevJobRestartRecoveryIT {
 
     @Test
     void providerAbsentAfterRestartLeavesAnHonestUnknownAndNeverReRunsOrGuessesTheOutput() throws Exception {
-        Fixture f = fixture(true);
+        Fixture f = null;
+        MediaDevIssuerHeadlessAuthFixture auth = null;
+        Path authWorkDirectory = Files.createTempDirectory("media-job-unknown-shared-auth-");
         Process launcher = null;
         try {
+            String authRun = UUID.randomUUID().toString().replace("-", "");
+            String tenant = "tenant-job-unknown-" + authRun;
+            auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, authWorkDirectory, authRun, tenant,
+                    "owner-job-unknown-" + authRun);
+            f = fixture(true, true, false, tenant, auth.principal());
+            auth.configure(f.environment);
+            installWorkspaceLifecyclePolicy(f, auth.workspace());
             launcher = start(f, true);
-            String owner = token(f.tenant, f.principal);
+            String owner = auth.token(List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+                    "media:job:create", "media:job:read", "media:job:cancel", "media:project:dev:read"), 840);
+            auth.assertExactSubmitScope(owner);
+            auth.selectWorkspaceContext(f.port, owner);
             Source c = upload(f, owner, 7);
             hold(f, "after-commit", c);
             String id = submit(f, owner, c, "u-" + f.run, Map.of()).path("jobId").asString();
@@ -1705,7 +1717,7 @@ class MediaDevJobRestartRecoveryIT {
 
             // The provider is not configured in the restarted process: it cannot prove anything, so it must not guess.
             launcher = start(f, false);
-            owner = token(f.tenant, f.principal);
+            auth.selectWorkspaceContext(f.port, owner);
             JsonNode unknown = awaitTerminal(f, owner, id, 150);
             assertThat(unknown.path("status").asString()).isEqualTo("OUTCOME_UNKNOWN");
             assertThat(unknown.path("failureCode").asString()).isEqualTo("PROCESSING_OUTCOME_UNKNOWN");
@@ -1716,7 +1728,7 @@ class MediaDevJobRestartRecoveryIT {
             // Even once the provider is back, a recorded UNKNOWN is never silently rewritten or re-dispatched.
             stop(launcher);
             launcher = start(f, true);
-            owner = token(f.tenant, f.principal);
+            auth.selectWorkspaceContext(f.port, owner);
             assertThat(get(f, owner, id)).isEqualTo(unknown);
             assertThat(attemptStates(f, id)).containsExactly("OUTCOME_UNKNOWN");
             try (Stream<Path> reached = Files.list(f.gate)) {
@@ -1725,7 +1737,14 @@ class MediaDevJobRestartRecoveryIT {
             }
         } finally {
             if (launcher != null) launcher.destroyForcibly();
-            cleanup(f);
+            try {
+                if (auth != null) auth.close();
+            } finally {
+                if (f != null) cleanup(f);
+                try (Stream<Path> paths = Files.walk(authWorkDirectory)) {
+                    paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
+                } catch (IOException ignored) { }
+            }
         }
     }
 

@@ -1163,7 +1163,7 @@
       "taskId": "media.dev.outcome-durable-job-recovery",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 1,
+      "selectorCount": 2,
       "classes": [
         "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT"
       ],
@@ -1190,6 +1190,14 @@
           "method": "killedLauncherJobsAreReconciledAcrossRestartWithoutRerunAndTheExplorerWatchesThem",
           "needsLocalModel": false,
           "needsChromium": true,
+          "needsNode": true,
+          "needsFfmpeg": true
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT",
+          "method": "providerAbsentAfterRestartLeavesAnHonestUnknownAndNeverReRunsOrGuessesTheOutput",
+          "needsLocalModel": false,
+          "needsChromium": false,
           "needsNode": true,
           "needsFfmpeg": true
         }

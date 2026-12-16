@@ -152,12 +152,17 @@ test('runner metadata reports exact selectors and scoped licensed-source environ
   assert.equal(j20.requirements.requiresVerifiedLicenseCatalog, false);
 });
 
-test('J-20 selects only the durable restart recovery journey method', () => {
+test('J-20 selects durable recovery and the provider-absent unknown fence', () => {
   const { errors, selectors } = check(manifest);
   assert.deepEqual(errors, []);
   assert.deepEqual(selectors.get('J-20'), [
     'com.ghatana.media.integration.MediaDevJobRestartRecoveryIT.killedLauncherJobsAreReconciledAcrossRestartWithoutRerunAndTheExplorerWatchesThem',
+    'com.ghatana.media.integration.MediaDevJobRestartRecoveryIT.providerAbsentAfterRestartLeavesAnHonestUnknownAndNeverReRunsOrGuessesTheOutput',
   ]);
+  const unknown = manifest.journeys.find((journey) => journey.id === 'J-20').testMethods[1];
+  assert.equal(unknown.needsChromium, false);
+  assert.equal(unknown.needsNode, true);
+  assert.equal(unknown.needsFfmpeg, true);
 });
 
 test('verified-license environment requirement must be boolean', () => {
