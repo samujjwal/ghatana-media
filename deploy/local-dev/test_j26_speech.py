@@ -143,6 +143,26 @@ class SpeechScopeTest(unittest.TestCase):
         with self.assertRaises(stack.StackError):
             speech.requests_for(self.base, 4, "unrelated.scope")
 
+    def test_legacy_restored_checkpoint_is_replayed_before_render_grant(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(stack, "_owner_workspace_request", return_value=self.base), \
+             mock.patch.object(stack, "_load_json", return_value=self.target), \
+             mock.patch.object(stack, "_apply_membership_grant", side_effect=self.admin):
+            state = pathlib.Path(tmp)
+            owners = state / "owners"
+            owners.mkdir()
+            self.admin(state, None, self.base, self.target)
+            grant, restore = speech.requests_for(self.base, 8)
+            self.applied[grant["requestId"]] = grant
+            self.applied[restore["requestId"]] = restore
+            self.revision = 10
+            stem = hashlib.sha256(b"chosen").hexdigest()[:16]
+            stack._write_private(owners / (stem + speech.JOURNALS[speech.SCOPE]), json.dumps({
+                **self.target, "state": "RESTORED", "grant": grant, "restore": restore}))
+            with speech.temporary_scope(state, "chosen", speech.RENDER_SCOPE):
+                self.assertEqual(self.revision, 11)
+            self.assertEqual(self.revision, 12)
+
 
 if __name__ == "__main__":
     unittest.main()

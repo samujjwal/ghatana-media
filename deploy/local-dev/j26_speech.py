@@ -154,7 +154,11 @@ def temporary_scope(state, username, scope=SCOPE):
                 journal = json.loads(stack._read_private(previous))
                 validate_journal(journal, base, target, prior_scope)
                 history.append((int(journal["grant"]["expectedRevision"]), previous, journal))
-        for expected, path, journal in sorted(history, key=lambda item: item[0]):
+        for index, (expected, path, journal) in enumerate(sorted(history, key=lambda item: item[0])):
+            # Older runners retained only the latest completed speech cycle. Its
+            # restored command is independently replayed through Shared below.
+            if index == 0 and expected > revision and journal.get("state") == "RESTORED":
+                revision = expected
             require(expected == revision, "temporary membership history has an unverified revision gap")
             if journal.get("state") == "RESTORED":
                 stack._apply_membership_grant(state, shared, journal["restore"], target)
