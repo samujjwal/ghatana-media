@@ -163,6 +163,16 @@ public final class LocalVisionEngine {
 
     /** Answer with a caller-selected bounded generation budget. */
     public Map<String, Object> ask(byte[] image, String imageSha256, String question, int maxNewTokens) {
+        return ask(image, imageSha256, question, maxNewTokens, false);
+    }
+
+    /** Request the versioned grounded-claims syntax from the local sidecar. */
+    public Map<String, Object> askGrounded(byte[] image, String imageSha256, String question, int maxNewTokens) {
+        return ask(image, imageSha256, question, maxNewTokens, true);
+    }
+
+    private Map<String, Object> ask(byte[] image, String imageSha256, String question, int maxNewTokens,
+                                    boolean groundedClaims) {
         requireImage(image);
         if (maxNewTokens < 1 || maxNewTokens > 256) {
             throw new IllegalArgumentException("maxNewTokens must be between 1 and 256");
@@ -173,11 +183,15 @@ public final class LocalVisionEngine {
         }
         LocalModelAdmission.Admission admission = qwen.evaluate();
         if (!admission.qualified()) throw new NotAdmittedException(QWEN_MODEL_ID, admission.reasonCode());
-        LocalVisionSidecarClient.AskResponse response = client.ask(image, question, maxNewTokens);
+        LocalVisionSidecarClient.AskResponse response = client.ask(image, question, maxNewTokens, groundedClaims);
         Map<String, Object> out = base("IMAGE_QUESTION", admission, imageSha256, response.width(), response.height());
         if (!response.executionProfile().isEmpty()) {
             @SuppressWarnings("unchecked") Map<String, Object> model = (Map<String, Object>) out.get("model");
             model.put("executionProfile", response.executionProfile());
+        }
+        if (!response.generationContract().isEmpty()) {
+            @SuppressWarnings("unchecked") Map<String, Object> model = (Map<String, Object>) out.get("model");
+            model.put("generationContract", response.generationContract());
         }
         out.put("question", question);
         out.put("answer", clean(response.answer()));

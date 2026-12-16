@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { checkGroundedLineage } from './installed-grounded-lineage.mjs';
+import { checkGeneratedGroundTruth } from './installed-j06-ground-truth.mjs';
 import { client, issuer, signIn } from './installed-owner-pkce.mjs';
 const sha = data => createHash('sha256').update(data).digest('hex');
 const media = 'http://127.0.0.1:18090';
@@ -19,6 +20,7 @@ function validateDocument(document, source, request, frames) {
   assert.equal(document.answerModel.id, 'Qwen/Qwen2.5-VL-7B-Instruct');
   assert.equal(document.answerModel.executionProfile,
     bbb ? process.env.MEDIA_A6_EXPECTED_QWEN_PROFILE : process.env.MEDIA_J06_EXPECTED_QWEN_PROFILE);
+  assert.equal(document.answerModel.generationContract, 'grounded-claims-v1');
   assert.equal(document.evidenceCompleteness, 'COMPLETE');
   for (const name of ['artifactId', 'artifactVersionId', 'sha256']) assert.equal(document.source[name], source[name]);
   assert.deepEqual(document.children.map(child => child.kind).sort(), ['DOCUMENT_INTELLIGENCE', 'STT', 'VISION']);
@@ -68,6 +70,10 @@ function validateDocument(document, source, request, frames) {
     }
   }
   assert.ok(cited.has('FRAME_TEXT') && cited.has('TRANSCRIPT_SEGMENT') && (cited.has('FRAME') || cited.has('FRAME_OBJECT')));
+  if (!bbb) {
+    const manifest = JSON.parse(readFileSync('examples/media-reference-pack/j06-generated-grounded-v1/manifest.json', 'utf8'));
+    checkGeneratedGroundTruth(document, manifest, source.sha256);
+  }
 }
 
 const bbb = process.argv[2] === '--prepare-a6-source';
@@ -185,7 +191,8 @@ async function run() {
       sha256: digest }));
     return;
   }
-  const request = { requestId: 'j06-' + sha(source.artifactId + ':' + source.artifactVersionId + ':' + digest),
+  const request = { requestId: (bbb ? 'a6-structured-v1-' : 'j06-structured-v1-')
+      + sha(source.artifactId + ':' + source.artifactVersionId + ':' + digest),
     artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
     question: 'What is said, what is visible and what text is printed? Cite speech, frame and on-screen text separately.',
     allowPartial: false, language: 'en' };

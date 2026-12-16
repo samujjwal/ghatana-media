@@ -94,6 +94,32 @@ class LocalVisionEngineTest {
     }
 
     @Test
+    void groundedAnswersRequireTheRequestedGenerationContract() throws Exception {
+        var request = new java.util.concurrent.atomic.AtomicReference<String>();
+        var response = new java.util.concurrent.atomic.AtomicReference<>(
+                "{\"answer\":\"{\\\"claims\\\":[]}\",\"imageSize\":{\"width\":640,\"height\":480},"
+                        + "\"executionProfile\":\"qwen-cpu-fp32\",\"generationContract\":\"grounded-claims-v1\"}");
+        try (var sidecar = new LocalVisionTestFixtures.FakeSidecar((path, body) -> {
+            request.set(body);
+            return response.get();
+        })) {
+            var engine = engine(sidecar, true);
+            byte[] png = LocalVisionTestFixtures.testImagePng();
+            var answer = engine.askGrounded(png, LocalVisionTestFixtures.sha256(png), "Question", 112);
+            assertThat(request.get()).contains("\"responseFormat\":\"grounded-claims-v1\"", "\"maxNewTokens\":112");
+            assertThat(((Map<?, ?>) answer.get("model")).get("generationContract")).isEqualTo("grounded-claims-v1");
+            response.set("{\"answer\":\"plain\",\"imageSize\":{}}");
+            assertThatThrownBy(() -> engine.askGrounded(png, LocalVisionTestFixtures.sha256(png), "Question", 112))
+                    .isInstanceOfSatisfying(LocalVisionSidecarClient.SidecarRejectedException.class,
+                            e -> assertThat(e.code()).isEqualTo("MALFORMED_RESPONSE"));
+            response.set("{\"answer\":\"plain\",\"imageSize\":{},\"generationContract\":\"grounded-claims-v1\"}");
+            assertThatThrownBy(() -> engine.askGrounded(png, LocalVisionTestFixtures.sha256(png), "Question", 112))
+                    .isInstanceOfSatisfying(LocalVisionSidecarClient.SidecarRejectedException.class,
+                            e -> assertThat(e.code()).isEqualTo("MALFORMED_RESPONSE"));
+        }
+    }
+
+    @Test
     void genericOcrIsNotAdmittedBeforeTheSidecarIsCalled() throws Exception {
         try (var sidecar = new LocalVisionTestFixtures.FakeSidecar((path, body) -> ANALYZE_RESPONSE)) {
             var engine = engine(sidecar, true);

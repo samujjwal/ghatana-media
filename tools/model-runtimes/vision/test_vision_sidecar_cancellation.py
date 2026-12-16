@@ -1,6 +1,7 @@
 """Model-free checks for Vision sidecar cancellation and image orientation."""
 import http.client
 import base64
+import contextlib
 import io
 import importlib.util
 import json
@@ -24,6 +25,40 @@ TOKEN = "test-token-for-local-sidecar-cancellation"
 
 
 class QwenCpuProfileTest(unittest.TestCase):
+    def test_grounded_prefill_slices_only_generated_tokens(self):
+        seen = {}
+        class Inputs(dict):
+            def to(self, device):
+                return self
+        class Output:
+            def __getitem__(self, index):
+                seen["slice"] = index
+                return "generated-tokens"
+        class Processor:
+            def apply_chat_template(self, *args, **kwargs):
+                return "assistant-prompt\n"
+            def __call__(self, **kwargs):
+                seen["text"] = kwargs["text"]
+                return Inputs(input_ids=types.SimpleNamespace(shape=(1, 7)))
+            def batch_decode(self, tokens, **kwargs):
+                seen["tokens"] = tokens
+                return ['{"text":"blue","evidence":["T0"]}]}']
+        class Model:
+            def generate(self, **kwargs):
+                seen["budget"] = kwargs["max_new_tokens"]
+                return Output()
+        engine = sidecar.Engines("f", "q", "cpu", 1024, "fp32")
+        engine._qwen = (Model(), Processor())
+        with patch.dict(sys.modules, {"torch": types.SimpleNamespace(inference_mode=contextlib.nullcontext)}):
+            result = engine.ask(object(), "question", 112, response_format="grounded-claims-v1")
+        self.assertEqual(seen["text"], ['assistant-prompt\n{"claims":['])
+        self.assertEqual(seen["slice"], (slice(None), slice(7, None)))
+        self.assertEqual(seen["tokens"], "generated-tokens")
+        self.assertEqual(seen["budget"], 112)
+        self.assertEqual(json.loads(result), {"claims": [{"text": "blue", "evidence": ["T0"]}]})
+        with self.assertRaises(ValueError):
+            engine.ask(object(), "question", 112, response_format="unknown")
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux resource limits")
     def test_optional_linux_address_space_ceiling_never_raises_existing_limits(self):
         import resource

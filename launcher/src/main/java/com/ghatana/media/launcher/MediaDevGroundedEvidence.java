@@ -30,7 +30,7 @@ final class MediaDevGroundedEvidence {
     /** Florence boxes are in rounded pixel space; one pixel of slack. */
     static final double BOX_TOLERANCE_PX = 1.0;
     static final int PROMPT_BUDGET = 1000;
-    static final int MAX_ANSWER_TOKENS = 80;
+    static final int MAX_ANSWER_TOKENS = 112;
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
     private MediaDevGroundedEvidence() { }
@@ -77,7 +77,7 @@ final class MediaDevGroundedEvidence {
 
     static Prompt prompt(String question, List<Item> items) {
         String head = "Use only the evidence. Return JSON only, up to 3 brief claims, one per relevant modality. "
-                + "Use at most 8 words per claim. Cite exact IDs: "
+                + "Cover speech, frame and on-screen text when supported. Use at most 8 words per claim. Cite exact IDs: "
                 + "{\"claims\":[{\"text\":\"...\",\"evidence\":[\"T0\"]}]}. "
                 + "If unsupported return {\"claims\":[]}.\n"
                 + "Question: " + oneLine(question, 220) + "\nEvidence:\n";
