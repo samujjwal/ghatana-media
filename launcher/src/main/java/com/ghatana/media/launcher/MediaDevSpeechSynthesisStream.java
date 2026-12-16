@@ -5,11 +5,16 @@ import com.ghatana.stt.local.LocalSpeechException;
 import com.ghatana.stt.local.PcmWav;
 
 import java.io.ByteArrayOutputStream;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Base64;
 import java.util.Map;
+import javax.sound.sampled.AudioFileFormat;
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioSystem;
+import javax.sound.sampled.UnsupportedAudioFileException;
 
 /** Delivers bounded PCM chunks from one registered synthesis result. */
 final class MediaDevSpeechSynthesisStream {
@@ -53,10 +58,39 @@ final class MediaDevSpeechSynthesisStream {
                 }
             };
             authorized.run();
-            return new MediaDevSpeechSynthesisStream(output, PcmWav.decode(bytes.toByteArray()), authorized);
-        } catch (IOException | LocalSpeechException failure) {
+            return new MediaDevSpeechSynthesisStream(output, decodeRegisteredPcm(bytes.toByteArray(), output.lineage()), authorized);
+        } catch (IOException | UnsupportedAudioFileException | LocalSpeechException failure) {
             throw unavailable();
         }
+    }
+
+    /** The stream must disclose the registered mono PCM, without implicit downmixing or resampling. */
+    private static PcmWav.Pcm decodeRegisteredPcm(byte[] wav, Map<String, Object> lineage)
+            throws IOException, UnsupportedAudioFileException, LocalSpeechException {
+        if (!AudioFileFormat.Type.WAVE.equals(AudioSystem.getAudioFileFormat(new ByteArrayInputStream(wav)).getType())) {
+            throw unavailable();
+        }
+        try (var stream = AudioSystem.getAudioInputStream(new ByteArrayInputStream(wav))) {
+            var format = stream.getFormat();
+            long frames = stream.getFrameLength();
+            if (!AudioFormat.Encoding.PCM_SIGNED.equals(format.getEncoding()) || format.getChannels() != 1
+                    || format.getSampleSizeInBits() != 16 || format.isBigEndian() || format.getSampleRate() != 24_000
+                    || format.getFrameSize() != 2 || frames < 1 || frames > wav.length / 2) {
+                throw unavailable();
+            }
+            PcmWav.Pcm pcm = PcmWav.decode(wav);
+            if (pcm.samples().length != frames || !(lineage.get("audio") instanceof Map<?, ?> audio)
+                    || !matchesNumber(audio.get("sampleRate"), 24_000) || !matchesNumber(audio.get("channels"), 1)
+                    || !matchesNumber(audio.get("bitsPerSample"), 16)
+                    || !matchesNumber(audio.get("durationMillis"), frames * 1000 / 24_000)) {
+                throw unavailable();
+            }
+            return pcm;
+        }
+    }
+
+    private static boolean matchesNumber(Object value, long expected) {
+        return value instanceof Number number && number.doubleValue() == expected;
     }
 
     void deliver(MediaDevSpeechStream.EventSink sink) throws IOException {
