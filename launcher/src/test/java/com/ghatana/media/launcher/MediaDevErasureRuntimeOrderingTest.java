@@ -10,6 +10,7 @@ import com.ghatana.media.runtime.MediaErasureContracts.LegalHold;
 import com.ghatana.media.runtime.MediaErasureContracts.LocalWork;
 import com.ghatana.media.runtime.MediaErasureContracts.Phase;
 import com.ghatana.media.runtime.MediaErasureContracts.ReceiptItem;
+import com.ghatana.media.runtime.MediaErasureContracts.SpeechSpoolRef;
 import com.ghatana.media.runtime.MediaErasureContracts.Tombstone;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import org.junit.jupiter.api.Test;
@@ -38,10 +39,12 @@ class MediaDevErasureRuntimeOrderingTest {
         Phase phase = Phase.DB_ERASED;
         List<ReceiptItem> completedWith;
         List<DeliveryRef> deliveries = List.of();
+        LocalWork work;
 
         ErasureOperation operation(Phase at) {
             return new ErasureOperation(TENANT, "e-1", PRINCIPAL, "root", at,
-                    new LocalWork(List.of("root", "child"), List.of("d".repeat(64)), deliveries), false);
+                    work == null ? new LocalWork(List.of("root", "child"), List.of("d".repeat(64)), deliveries) : work,
+                    false);
         }
 
         @Override public String authorityId() { return "recording"; }
@@ -182,6 +185,55 @@ class MediaDevErasureRuntimeOrderingTest {
         assertThat(runtime.resumeIncomplete()).isZero();
         assertThat(authority.open).hasSize(1);
         assertThat(authority.calls).containsExactly("objects");
+    }
+
+    @Test
+    void missingSpoolHandlersDoNotRunOtherLocalErasersOrCompleteTheReceipt() {
+        var speech = new SpeechSpoolRef(PRINCIPAL, "speech-1", "a".repeat(64));
+        var speechWork = new LocalWork(List.of("root"), List.of(), List.of(), List.of(speech), false);
+        var transcodeWork = new LocalWork(List.of("root"), List.of(), List.of(), List.of(), false, List.of("job-1"));
+        for (LocalWork work : List.of(speechWork, transcodeWork)) {
+            Recording authority = new Recording();
+            authority.work = work;
+            List<String> log = new ArrayList<>();
+            var unrelated = eraser("CACHE_TENANT_INVALIDATION", log, List.of(""), false);
+            var missing = new MediaDevErasureRuntime(authority, List.of(unrelated), "");
+
+            assertThatThrownBy(() -> missing.erase(TENANT, PRINCIPAL, "e-1", "root", AssuranceSource.DEV_ISSUED))
+                    .isInstanceOfSatisfying(ErasureRefusedException.class, refused -> {
+                        assertThat(refused.status()).isEqualTo(503);
+                        assertThat(refused.code()).isEqualTo("UNAVAILABLE");
+                    });
+            assertThat(authority.calls).containsExactly("begin", "objects");
+            assertThat(authority.receipt(TENANT, PRINCIPAL, "e-1")).isEmpty();
+            assertThat(log).isEmpty();
+
+            authority.open.add(authority.operation(Phase.OBJECTS_ERASED));
+            List<MediaDevErasureRuntime.LocalCopyEraser> restored = new ArrayList<>();
+            restored.add(unrelated);
+            if (work == speechWork) {
+                restored.add(eraser("LOCAL_SPOOL_ENTRY", log, List.of(), false));
+                restored.add(eraser("SPEECH_SPOOL_ABSENCE", log, List.of("b".repeat(64)), false));
+            } else {
+                restored.add(eraser("TRANSCODE_SPOOL_ENTRY", log, List.of("c".repeat(64)), false));
+            }
+            assertThat(new MediaDevErasureRuntime(authority, restored, "").resumeIncomplete()).isEqualTo(1);
+            assertThat(authority.calls).containsExactly("begin", "objects", "complete");
+        }
+    }
+
+    @Test
+    void speechDeletionWithoutItsAbsenceVerifierCannotComplete() {
+        Recording authority = new Recording();
+        authority.work = new LocalWork(List.of("root"), List.of(), List.of(),
+                List.of(new SpeechSpoolRef(PRINCIPAL, "speech-1", "a".repeat(64))), false);
+        List<String> log = new ArrayList<>();
+        var runtime = new MediaDevErasureRuntime(authority,
+                List.of(eraser("LOCAL_SPOOL_ENTRY", log, List.of(), false)), "");
+        assertThatThrownBy(() -> runtime.erase(TENANT, PRINCIPAL, "e-1", "root", AssuranceSource.DEV_ISSUED))
+                .isInstanceOf(ErasureRefusedException.class);
+        assertThat(log).isEmpty();
+        assertThat(authority.calls).containsExactly("begin", "objects");
     }
 
     @Test

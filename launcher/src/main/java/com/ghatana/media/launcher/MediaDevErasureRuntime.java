@@ -40,6 +40,9 @@ import java.util.function.Consumer;
 final class MediaDevErasureRuntime implements AutoCloseable {
     static final String ENV_ENABLED = "MEDIA_DEV_ERASURE_ENABLED";
     private static final String DELIVERED_OBJECT = "DELIVERED_OBJECT";
+    private static final String TRANSCODE_SPOOL_ENTRY = "TRANSCODE_SPOOL_ENTRY";
+    private static final String LOCAL_SPOOL_ENTRY = "LOCAL_SPOOL_ENTRY";
+    private static final String SPEECH_SPOOL_ABSENCE = "SPEECH_SPOOL_ABSENCE";
     /**
      * DEV_ONLY fault injection used by the real-process tests: {@code AFTER_DB_ERASED} or {@code AFTER_OBJECTS_ERASED}
      * halts the JVM at that point of an erasure. Honored only in the dev profile.
@@ -86,7 +89,7 @@ final class MediaDevErasureRuntime implements AutoCloseable {
         List<LocalCopyEraser> erasers = new ArrayList<>();
         MediaDevSpeechSpool spool = MediaDevSpeechSpool.fromEnvironment(environment);
         erasers.add(new LocalCopyEraser() {
-            @Override public String kind() { return "LOCAL_SPOOL_ENTRY"; }
+            @Override public String kind() { return LOCAL_SPOOL_ENTRY; }
             @Override public List<String> erase(String tenantId, LocalWork work) {
                 if (work.unresolvedSpeechSpool()) {
                     throw new IllegalStateException("exact speech spool inventory is unavailable");
@@ -98,7 +101,7 @@ final class MediaDevErasureRuntime implements AutoCloseable {
         String transcodeRoot = environment.get(MediaDevFfmpegTranscodeProvider.SPOOL_ENV);
         if (transcodeRoot != null && !transcodeRoot.isBlank()) {
             erasers.add(new LocalCopyEraser() {
-                @Override public String kind() { return "TRANSCODE_SPOOL_ENTRY"; }
+                @Override public String kind() { return TRANSCODE_SPOOL_ENTRY; }
                 @Override public List<String> erase(String tenantId, LocalWork work) {
                     return work.transcodeOperationIds().stream().map(operation ->
                             MediaDevFfmpegTranscodeProvider.eraseTerminalCopy(Path.of(transcodeRoot), tenantId, operation)).toList();
@@ -137,7 +140,7 @@ final class MediaDevErasureRuntime implements AutoCloseable {
         // A resumed erasure may have removed every file before a crash. Confirm each exact key
         // after the other local handlers, independently of the number removed in this invocation.
         erasers.add(new LocalCopyEraser() {
-            @Override public String kind() { return "SPEECH_SPOOL_ABSENCE"; }
+            @Override public String kind() { return SPEECH_SPOOL_ABSENCE; }
             @Override public List<String> erase(String tenantId, LocalWork work) {
                 return work.speechSpoolRefs().stream().map(ref -> spool.verifyAbsent(tenantId, ref)).toList();
             }
@@ -235,6 +238,15 @@ final class MediaDevErasureRuntime implements AutoCloseable {
             throw new ErasureRefusedException(503, "UNAVAILABLE",
                     "Exact delivered-copy erasure is unavailable on this host", Map.of());
         }
+        if (!current.localWork().transcodeOperationIds().isEmpty() && !hasEraser(TRANSCODE_SPOOL_ENTRY)) {
+            throw new ErasureRefusedException(503, "UNAVAILABLE",
+                    "Exact transcode-copy erasure is unavailable on this host", Map.of());
+        }
+        if (!current.localWork().speechSpoolRefs().isEmpty()
+                && (!hasEraser(LOCAL_SPOOL_ENTRY) || !hasEraser(SPEECH_SPOOL_ABSENCE))) {
+            throw new ErasureRefusedException(503, "UNAVAILABLE",
+                    "Exact speech-copy erasure and readback are unavailable on this host", Map.of());
+        }
         List<ReceiptItem> local = new ArrayList<>();
         for (LocalCopyEraser eraser : erasers) {
             List<String> removed = eraser.erase(current.tenantId(), current.localWork());
@@ -244,6 +256,10 @@ final class MediaDevErasureRuntime implements AutoCloseable {
             }
         }
         return authority.complete(current, local);
+    }
+
+    private boolean hasEraser(String kind) {
+        return erasers.stream().anyMatch(eraser -> kind.equals(eraser.kind()));
     }
 
     private void crash(String point) {
