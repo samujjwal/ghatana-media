@@ -135,20 +135,29 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
 
     static MediaCaptureSourceIndex load(Path index, String expectedSha256, MediaRuntime runtime,
                                         RightsConsentResolver rights, MediaSourceRightsAdministration sourceRights) throws IOException {
+        return load(index, expectedSha256, runtime, rights, sourceRights, null);
+    }
+
+    static MediaCaptureSourceIndex load(Path index, String expectedSha256, MediaRuntime runtime,
+                                        RightsConsentResolver rights, MediaSourceRightsAdministration sourceRights,
+                                        Path ffprobe) throws IOException {
         Objects.requireNonNull(rights, "configured source rights resolver");
         Objects.requireNonNull(sourceRights, "configured source rights administration");
         var indexData = load(index, expectedSha256, (scope, digest) -> false);
         Map<Scope, MediaCapturePcmClock> clocks = new HashMap<>();
+        Map<Scope, MediaCaptureVideoClock> videoClocks = new HashMap<>();
         for (var entry : indexData.sources.entrySet()) {
             if (entry.getKey().getKind() == Scope.Kind.AUDIO) {
                 clocks.put(entry.getKey(), MediaCapturePcmClock.verify(entry.getValue().source(), entry.getValue().fileSha256()));
+            } else if (ffprobe != null) {
+                videoClocks.put(entry.getKey(), MediaCaptureVideoClock.verify(
+                        entry.getValue().source(), entry.getValue().fileSha256(), ffprobe));
             }
         }
         return new MediaCaptureSourceIndex(indexData.sources, (scope, fileSha256) -> {
             var clock = clocks.get(scope);
-            // Video requires a native, independently registered PTS authority. A caller-supplied
-            // video index alone cannot establish one.
-            if (clock == null || !sourceRights.ready()) return false;
+            var videoClock = videoClocks.get(scope);
+            if (clock == null && videoClock == null || !sourceRights.ready()) return false;
             var session = runtime.stream(scope.getTenant(), scope.getPrincipal(), scope.getSession()).orElse(null);
             if (!(session != null && MediaGrpcCapture.configuredSession(session)
                     && MediaGrpcCapture.matchesVersion(session, scope.getVersion())
@@ -162,11 +171,17 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                     new MediaArtifactVersionReference(scope.getSource(), scope.getVersion())).orElse(null);
             if (artifact == null || !fileSha256.equals(artifact.sha256())) return false;
             var metadata = artifact.metadata();
-            if (metadata == null || !MediaDevMasterRuntime.SCHEMA_MASTER.equals(metadata.get("masterSchema"))
-                    || !MediaDevMasterRuntime.KIND_WAV.equals(metadata.get("kind")) || !"DEV_ONLY".equals(metadata.get("scope"))
+            if (metadata == null || !"DEV_ONLY".equals(metadata.get("scope"))) return false;
+            if (clock != null && (!MediaDevMasterRuntime.SCHEMA_MASTER.equals(metadata.get("masterSchema"))
+                    || !MediaDevMasterRuntime.KIND_WAV.equals(metadata.get("kind"))
                     || !clock.clockId().equals(metadata.get("sourceClockId"))
                     || !exactLong(metadata.get("sourceClockTicksPerSecond"), MediaDevSourceClockEvidence.PCM_RATE_HZ)
-                    || !exactLong(metadata.get("sourceDurationTicks"), clock.durationTicks())) return false;
+                    || !exactLong(metadata.get("sourceDurationTicks"), clock.durationTicks()))) return false;
+            if (videoClock != null && (!videoClock.clockId().equals(metadata.get("sourceClockId"))
+                    || !exactLong(metadata.get("sourceClockTimebaseNumerator"), videoClock.numerator())
+                    || !exactLong(metadata.get("sourceClockTimebaseDenominator"), videoClock.denominator())
+                    || !exactLong(metadata.get("sourceDurationTicks"), videoClock.durationTicks())
+                    || !videoClock.evidenceRef().equals(metadata.get("sourceClockEvidenceRef")))) return false;
             Object clockRef = metadata.get("sourceClockEvidenceRef");
             if (!(clockRef instanceof String ref) || !ref.matches("sha256:[a-f0-9]{64}")
                     || !ref.equals(metadata.get("sourceClockMappingEvidenceRef"))) return false;

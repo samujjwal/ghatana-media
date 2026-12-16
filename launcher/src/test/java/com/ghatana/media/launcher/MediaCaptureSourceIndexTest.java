@@ -2,6 +2,7 @@ package com.ghatana.media.launcher;
 
 import com.ghatana.media.capture.v1.Decision;
 import com.ghatana.media.capture.v1.Scope;
+import com.ghatana.media.capture.v1.VideoTiming;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRightsConsentContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
@@ -17,10 +18,13 @@ import java.security.cert.X509Certificate;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -180,6 +184,56 @@ class MediaCaptureSourceIndexTest {
         assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
         when(runtime.captureSourceConsentAllowed(session)).thenReturn(false);
         assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+    }
+
+    @Test void nativeVideoClockRequiresExactDecodedPresentationTimingAndPackets() throws Exception {
+        Path ffmpeg = Path.of(System.getenv().getOrDefault("MEDIA_DEV_RENDER_FFMPEG", "/usr/bin/ffmpeg"));
+        Path ffprobe = Path.of(System.getenv().getOrDefault("MEDIA_DEV_RENDER_FFPROBE", "/usr/bin/ffprobe"));
+        Assumptions.assumeTrue(Files.isExecutable(ffmpeg) && Files.isExecutable(ffprobe));
+        Path file = directory.resolve("generated.mp4");
+        run(ffmpeg.toString(), "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=25",
+                "-frames:v", "3", "-c:v", "mpeg4", "-bf", "0", "-y", file.toString());
+        byte[] bytes = Files.readAllBytes(file);
+        String digest = hash(bytes);
+        var clock = MediaDevGroundedClock.parse(run(ffprobe.toString(), "-v", "error", "-of", "json", "-show_entries",
+                "format=start_time,duration:stream=index,codec_type,start_time,start_pts,time_base,width,height,sample_rate",
+                file.toString()), digest);
+        var json = tools.jackson.databind.json.JsonMapper.builder().build().readTree(run(ffprobe.toString(), "-v", "error",
+                "-of", "json", "-select_streams", "v:0", "-show_frames", "-show_entries",
+                "frame=pts,pkt_pos,pkt_size,key_frame:frame_side_data=", file.toString()));
+        var segments = new ArrayList<CaptureGrpcProvider.Segment>();
+        for (var f : json.path("frames")) {
+            long pts = f.path("pts").asLong();
+            int offset = Integer.parseInt(f.path("pkt_pos").asString());
+            int length = Integer.parseInt(f.path("pkt_size").asString());
+            var timing = VideoTiming.newBuilder().setTicks(pts).setNumerator(clock.video().timebaseNum())
+                    .setDenominator(clock.video().timebaseDen()).setKeyFrame(f.path("key_frame").asInt() == 1).build();
+            segments.add(new CaptureGrpcProvider.Segment(offset, length, hash(Arrays.copyOfRange(bytes, offset, offset + length)),
+                    pts * clock.video().timebaseNum() * 1000 / clock.video().timebaseDen(), timing));
+        }
+        var scope = Scope.newBuilder().setKind(Scope.Kind.VIDEO).setClockEpoch(clock.clockId()).setSequenceStart(0).build();
+        var source = new CaptureGrpcProvider.Source(scope, 0, file, segments, true);
+        var verified = MediaCaptureVideoClock.verify(source, digest, ffprobe);
+        assertThat(verified.clockId()).isEqualTo(clock.clockId());
+        assertThat(verified.evidenceRef()).matches("sha256:[0-9a-f]{64}");
+        assertThat(verified.durationTicks()).isPositive();
+        var first = segments.getFirst();
+        segments.set(0, new CaptureGrpcProvider.Segment(first.offset(), first.length(), first.sha256(), first.transportMillis(),
+                first.video().toBuilder().setTicks(1).build()));
+        assertThatThrownBy(() -> MediaCaptureVideoClock.verify(new CaptureGrpcProvider.Source(scope, 0, file, segments, true),
+                digest, ffprobe)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("native presentation");
+        assertThatThrownBy(() -> MediaCaptureVideoClock.verify(source, "0".repeat(64), ffprobe))
+                .isInstanceOf(SecurityException.class);
+        assertThatThrownBy(() -> MediaCaptureVideoClock.verify(new CaptureGrpcProvider.Source(scope, 0, file, source.frames(), false),
+                digest, ffprobe)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static byte[] run(String... command) throws Exception {
+        var process = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        byte[] result = process.getInputStream().readAllBytes();
+        assertThat(process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        assertThat(process.exitValue()).isZero();
+        return result;
     }
 
     static MediaSourceRightsAdministration.SourceRecord nonhumanRecord(String tenant, String artifact, String version,

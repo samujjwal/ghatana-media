@@ -45,7 +45,13 @@ final class MediaCaptureSourceServer implements AutoCloseable {
         }
         var sourceRights = administrations.getFirst();
         try {
-            var authority = MediaCaptureSourceIndex.load(index, required(environment, "INDEX_SHA256"), runtime, rights, sourceRights);
+            String configuredProbe = environment.getOrDefault(MediaDevProjectRenderRuntime.FFPROBE_ENV, "");
+            Path probe = configuredProbe.isBlank() ? null : Path.of(configuredProbe);
+            if (probe != null && (!probe.isAbsolute() || !Files.isRegularFile(probe) || !Files.isExecutable(probe))) {
+                throw new IllegalArgumentException("Invalid configured FFprobe for capture clock verification");
+            }
+            var authority = MediaCaptureSourceIndex.load(index, required(environment, "INDEX_SHA256"),
+                    runtime, rights, sourceRights, probe);
             return Optional.of(new MediaCaptureSourceServer(
                     CaptureGrpcProvider.start(port, roots, certificate, key, runtime, authority), sourceRights));
         } catch (IOException failure) {

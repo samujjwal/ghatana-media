@@ -6111,6 +6111,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         requireProductionSourceRightsAuthority(request.jobType());
         List<MediaProcessingProvider> providers = selectProcessingProviders(request);
         MediaProcessingProvider provider = providers.getFirst();
+        if (request.jobType() == JobType.MULTIMODAL
+                && (!(provider instanceof com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider multimodal)
+                    || !multimodal.admits(request, artifact, authenticated, clock.instant()))) {
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "MULTIMODAL",
+                    "current PXD-239 profile and method qualification is unavailable");
+        }
         // Opt-in provider contract check: refuse invalid parameters before any job, attempt or effect exists.
         provider.validateSubmission(request);
         MediaSourceAuthorizationContracts.Evidence sourceAuthorization = null;
@@ -6237,9 +6244,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "MULTIMODAL",
                     "canonical target operation binding is missing or differs from the validated multimodal operation");
         }
-        throw new MediaCapabilityNotAdmittedException(
-                MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "MULTIMODAL",
-                "PXD-239 profile and method resolution is unavailable; MULTIMODAL results remain NOT_ADMITTED");
+        // Only cross-modal has a typed publisher and an opt-in qualification authority.
+        // All other mapped operations remain closed until their own contracts are composed.
+        if (!"media.operation.capability.media-multimodal-analyze-cross-modal".equals(spec.operationRef())) {
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "MULTIMODAL",
+                    "PXD-239 profile and method resolution is unavailable for this operation");
+        }
     }
 
     private void launchDelegatedAcceptedJob(
@@ -6822,6 +6833,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                             operation));
             MediaSourceAuthorizationContracts.Request authorizationRequest =
                     sourceAuthorizationRequest(request, current, provider);
+            if (request.jobType() == JobType.MULTIMODAL
+                    && (!(provider instanceof com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider multimodal)
+                        || !multimodal.admits(request, current, authenticated, clock.instant()))) {
+                throw new SecurityException("Current multimodal qualification is unavailable");
+            }
             if (!expectedEvidence.matches(authorizationRequest)
                     || !expectedEvidence.currentAt(clock)) {
                 throw new MediaCapabilityNotAdmittedException(

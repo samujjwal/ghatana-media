@@ -145,7 +145,18 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
      * multimodal capability profile or qualification evidence, so production
      * admission remains closed even when every delegated child is available.
      */
-    @Override public boolean productionEligible() { return false; }
+    @Override public boolean productionEligible() {
+        return resultPublisher != null && resultPublisher.productionEligible();
+    }
+
+    /** Only an explicitly composed publisher can resolve current cross-modal qualification. */
+    public boolean admits(ProcessingJobRequest request,
+            com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact source,
+            com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal actor,
+            java.time.Instant now) {
+        return resultPublisher != null && !closed.get()
+                && resultPublisher.admits(request, source, providerId(), providerVersion(), actor, now);
+    }
     @Override public Set<JobType> delegatedCapabilities() { return DELEGATED_CHILDREN; }
     @Override public int priority() { return 0; }
     @Override public ProcessingBoundary processingBoundary() { return ProcessingBoundary.LOCAL; }

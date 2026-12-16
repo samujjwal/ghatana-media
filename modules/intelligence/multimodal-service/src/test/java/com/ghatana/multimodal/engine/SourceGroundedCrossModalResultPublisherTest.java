@@ -7,6 +7,7 @@ import static org.mockito.Mockito.*;
 import com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaProcessingRuntimePort;
+import com.ghatana.media.runtime.MediaProductionAdmissionBinding.ProviderQualification;
 import com.ghatana.media.runtime.MediaRuntimeContracts.*;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import java.io.ByteArrayOutputStream;
@@ -68,6 +69,24 @@ class SourceGroundedCrossModalResultPublisherTest {
                     .isEqualTo(List.of(MediaArtifactVersionReference.from(stored).canonicalRef()));
             assertThat(provider.productionEligible()).isFalse();
         }
+    }
+
+    @Test
+    void admissionRequiresCurrentExactQualifiedOwnerDecision() throws Exception {
+        String provider = MultimodalOperationSpec.LOCAL_DELEGATING_PROVIDER_ID;
+        String version = "multimodal-delegating-v1";
+        assertThat(publisher.admits(context.request(), SOURCE, provider, version, ACTOR, NOW)).isFalse();
+        configure(JSON);
+        assertThat(publisher.admits(context.request(), SOURCE, provider, version, ACTOR, NOW)).isTrue();
+        assertThat(publisher.admits(context.request(), SOURCE, provider, version, ACTOR, NOW.plusSeconds(300))).isFalse();
+        assertThat(publisher.admits(context.request(), SOURCE, "other", version, ACTOR, NOW)).isFalse();
+        var spec = MultimodalOperationSpec.from(context.request());
+        var unqualified = new SourceGroundedCrossModalResultPublisher.Admission("tenant", "owner", "req",
+                provider, version, spec, new ProviderQualification(provider, "qualification.v1", "rights.v1",
+                        "sha256:" + SHA, false), "policy.v1", NOW.minusSeconds(1), NOW.plusSeconds(300));
+        when(authority.resolveAdmission(any(), any(), anyString(), anyString(), any()))
+                .thenReturn(Optional.of(unqualified));
+        assertThat(publisher.admits(context.request(), SOURCE, provider, version, ACTOR, NOW)).isFalse();
     }
 
     @Test
@@ -154,6 +173,14 @@ class SourceGroundedCrossModalResultPublisherTest {
     }
 
     private void configure(String json) throws Exception {
+        var spec = MultimodalOperationSpec.from(context.request());
+        var admission = new SourceGroundedCrossModalResultPublisher.Admission("tenant", "owner", "req",
+                MultimodalOperationSpec.LOCAL_DELEGATING_PROVIDER_ID, "multimodal-delegating-v1", spec,
+                new ProviderQualification(MultimodalOperationSpec.LOCAL_DELEGATING_PROVIDER_ID,
+                        "qualification.v1", "rights.v1", "sha256:" + SHA, true),
+                "policy.v1", NOW.minusSeconds(1), NOW.plusSeconds(300));
+        when(authority.resolveAdmission(eq(context.request()), eq(SOURCE), anyString(), anyString(), eq(ACTOR)))
+                .thenReturn(Optional.of(admission));
         when(authority.resolve(any(), any(), any(), anyInt())).thenReturn(Optional.of(
                 new SourceGroundedCrossModalResultPublisher.Resolved(ACTOR, json.getBytes(StandardCharsets.UTF_8))));
         when(authority.current(any(), any(), any(), any())).thenReturn(true);

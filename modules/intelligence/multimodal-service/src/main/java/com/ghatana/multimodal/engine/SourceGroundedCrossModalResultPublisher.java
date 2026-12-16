@@ -5,6 +5,8 @@ import com.ghatana.media.runtime.MediaProcessingRuntimePort;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
+import com.ghatana.media.runtime.MediaProductionAdmissionBinding.ProviderQualification;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext.MonotonicDeadline;
@@ -40,6 +42,46 @@ public final class SourceGroundedCrossModalResultPublisher {
                                    List<ProcessingJob> children, int byteLimit);
         boolean current(ProcessingContext context, ProviderAttemptContext attempt,
                         AuthenticatedPrincipal actor, ResultContent content);
+
+        /**
+         * Resolve current independently established qualification for this exact operation.
+         * Implementations must verify the selected method, profile, configuration, source,
+         * provider and child configuration against their protected authority. The default
+         * leaves publication-only authorities unable to admit new work.
+         */
+        default Optional<Admission> resolveAdmission(ProcessingJobRequest request, MediaArtifact source,
+                String providerId, String providerVersion, AuthenticatedPrincipal actor) {
+            return Optional.empty();
+        }
+
+        /** Deployment authority readiness for production-like runtimes. */
+        default boolean productionEligible() { return false; }
+    }
+
+    /**
+     * An owner-resolved, time-bounded qualification for one exact immutable operation.
+     * The spec includes the method, profile, configuration digest, dimensions and child
+     * selections. A qualification reference must identify independently measured evidence.
+     */
+    public record Admission(String tenantId, String principalId, String requestId,
+            String providerId, String providerVersion, MultimodalOperationSpec spec,
+            ProviderQualification qualification, String policyDecisionRef,
+            Instant validFrom, Instant validUntil) {
+        public Admission {
+            Objects.requireNonNull(tenantId);
+            Objects.requireNonNull(principalId);
+            Objects.requireNonNull(requestId);
+            Objects.requireNonNull(providerId);
+            Objects.requireNonNull(providerVersion);
+            Objects.requireNonNull(spec);
+            Objects.requireNonNull(qualification);
+            Objects.requireNonNull(policyDecisionRef);
+            Objects.requireNonNull(validFrom);
+            Objects.requireNonNull(validUntil);
+            if (policyDecisionRef.isBlank() || !validUntil.isAfter(validFrom)) {
+                throw new IllegalArgumentException("invalid multimodal qualification decision");
+            }
+        }
     }
 
     /** Raw schema bytes from the analysis owner, never a synthesized projection of child maps. */
@@ -67,6 +109,40 @@ public final class SourceGroundedCrossModalResultPublisher {
         this.chunkSize = chunkSize;
         this.retention = Objects.requireNonNull(retention);
         this.reader = new SourceGroundedCrossModalResultReader(owner, byteLimit);
+    }
+
+    /** Resolve and independently check the exact current qualification before any effect. */
+    public boolean admits(ProcessingJobRequest request, MediaArtifact source, String providerId,
+            String providerVersion, AuthenticatedPrincipal actor, Instant now) {
+        try {
+            if (request == null || source == null || actor == null || now == null
+                    || !actor.tenantId().equals(request.tenantId())
+                    || !actor.principalId().equals(request.principalId())
+                    || !source.tenantId().equals(request.tenantId())
+                    || !source.principalId().equals(request.principalId())
+                    || !source.expiresAt().isAfter(now)
+                    || !OPERATION.equals(request.canonicalTargetOperationRef())
+                    || !Long.valueOf(1).equals(request.canonicalTargetOperationVersion())) return false;
+            var spec = MultimodalOperationSpec.from(request);
+            if (spec == null || !spec.matchesRequest(request, source) || spec.sourceClock() == null
+                    || spec.sourceClock().clockId().isBlank() || spec.sourceClock().durationTicks() <= 0
+                    || !(spec.plan().get("analysisRequest") instanceof Map<?, ?>)) return false;
+            var admission = authority.resolveAdmission(request, source, providerId, providerVersion, actor).orElse(null);
+            return admission != null && actor.tenantId().equals(admission.tenantId())
+                    && actor.principalId().equals(admission.principalId())
+                    && request.requestId().equals(admission.requestId())
+                    && providerId.equals(admission.providerId()) && providerVersion.equals(admission.providerVersion())
+                    && spec.equals(admission.spec()) && admission.qualification().qualified()
+                    && providerId.equals(admission.qualification().providerId())
+                    && !now.isBefore(admission.validFrom()) && now.isBefore(admission.validUntil());
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    public boolean productionEligible() {
+        try { return authority.productionEligible(); }
+        catch (RuntimeException unavailable) { return false; }
     }
 
     /** Empty means no provable terminal result. Never retry ambiguous effects under a new key. */
@@ -117,6 +193,8 @@ public final class SourceGroundedCrossModalResultPublisher {
                     .filter(source::equals).filter(a -> a.expiresAt().isAfter(Instant.now())).isEmpty()
                     || deadline.expired() || context.cancellation().cancelled()) return Optional.empty();
             var resolved = authority.resolve(context, attempt, children, byteLimit).orElseThrow();
+            if (!admits(request, source, com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec.LOCAL_DELEGATING_PROVIDER_ID,
+                    "multimodal-delegating-v1", resolved.actor(), Instant.now())) return Optional.empty();
             if (resolved.json.length == 0 || resolved.json.length > byteLimit) return Optional.empty();
             byte[] bytes = resolved.json();
             ResultContent content = SourceGroundedCrossModalResultValidator.validateContent(

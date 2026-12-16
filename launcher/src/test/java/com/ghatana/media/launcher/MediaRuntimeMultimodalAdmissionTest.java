@@ -75,6 +75,109 @@ class MediaRuntimeMultimodalAdmissionTest {
     }
 
     @Test
+    void explicitlyQualifiedCrossModalRunsThroughCanonicalRuntimeAndReadsTypedResult() throws Exception {
+        // The authority and child providers are test fixtures. This exercises the real
+        // runtime, orchestration, upload and typed readback without asserting model qualification.
+        var root = Files.createTempDirectory("media-mm-qualified-fixture-");
+        var backing = new LocalMediaRuntimeSupport.JobStore();
+        var workspaces = new java.util.concurrent.ConcurrentHashMap<String, String>();
+        var store = (MediaJobStore) Proxy.newProxyInstance(MediaJobStore.class.getClassLoader(),
+                new Class<?>[] {MediaJobStore.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("lifecycleWorkspaceId")) {
+                        return java.util.Optional.ofNullable(workspaces.get(args[0] + ":" + args[1]));
+                    }
+                    if (method.getName().equals("create") && args != null && args.length == 6) {
+                        ProcessingJob job = (ProcessingJob) args[0];
+                        ProcessingJob created = backing.create(job, (String) args[1],
+                                (com.ghatana.media.runtime.MediaRuntimeContracts.SttSubmissionSnapshot) args[2],
+                                (com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSnapshot) args[3]);
+                        if (args[5] != null) workspaces.putIfAbsent(created.tenantId() + ":" + created.jobId(), (String) args[5]);
+                        return created;
+                    }
+                    try { return method.invoke(backing, args); }
+                    catch (InvocationTargetException e) { throw e.getCause(); }
+                });
+        var target = new java.util.concurrent.atomic.AtomicReference<MediaRuntime>();
+        var port = (com.ghatana.media.runtime.MediaProcessingRuntimePort) Proxy.newProxyInstance(
+                com.ghatana.media.runtime.MediaProcessingRuntimePort.class.getClassLoader(),
+                new Class<?>[] {com.ghatana.media.runtime.MediaProcessingRuntimePort.class}, (proxy, method, args) -> {
+                    try { return method.invoke(target.get(), args); }
+                    catch (InvocationTargetException e) { throw e.getCause(); }
+                });
+        var authority = new com.ghatana.multimodal.engine.SourceGroundedCrossModalResultPublisher.Authority() {
+            @Override public java.util.Optional<com.ghatana.multimodal.engine.SourceGroundedCrossModalResultPublisher.Resolved>
+                    resolve(com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext context,
+                    com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext attempt,
+                    List<ProcessingJob> children, int limit) {
+                var actor = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal("tenant-a", "principal-a", Instant.now());
+                String source = com.ghatana.media.runtime.MediaArtifactVersionReference.from(context.artifact()).canonicalRef();
+                String json = "{"resultDisposition":"ABSTAINED","sourceRefs":["" + source
+                        + ""],"claims":[],"reasonRefs":["fixture.no-semantic-claims"]}";
+                return java.util.Optional.of(new com.ghatana.multimodal.engine.SourceGroundedCrossModalResultPublisher.Resolved(
+                        actor, json.getBytes(StandardCharsets.UTF_8)));
+            }
+            @Override public boolean current(com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext context,
+                    com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext attempt,
+                    MediaSourceAuthorizationContracts.AuthenticatedPrincipal actor,
+                    com.ghatana.multimodal.engine.SourceGroundedCrossModalResultValidator.ResultContent content) {
+                return actor.tenantId().equals("tenant-a") && actor.principalId().equals("principal-a");
+            }
+            @Override public java.util.Optional<com.ghatana.multimodal.engine.SourceGroundedCrossModalResultPublisher.Admission>
+                    resolveAdmission(ProcessingJobRequest request,
+                    com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact source, String provider, String version,
+                    MediaSourceAuthorizationContracts.AuthenticatedPrincipal actor) {
+                var now = Instant.now();
+                return java.util.Optional.of(new com.ghatana.multimodal.engine.SourceGroundedCrossModalResultPublisher.Admission(
+                        actor.tenantId(), actor.principalId(), request.requestId(), provider, version,
+                        MultimodalOperationSpec.from(request),
+                        new com.ghatana.media.runtime.MediaProductionAdmissionBinding.ProviderQualification(provider,
+                                "fixture.qualification", "fixture.rights", "sha256:" + "a".repeat(64), true),
+                        "fixture.policy", now.minusSeconds(1), now.plusSeconds(60)));
+            }
+        };
+        var publisher = new com.ghatana.multimodal.engine.SourceGroundedCrossModalResultPublisher(
+                port, authority, 4096, 1024, Duration.ofMinutes(2));
+        var provider = new com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider(publisher);
+        try (var runtime = runtimeWithAuthority(root, store, List.of(provider, sttProvider(), visionProvider(Map.of())),
+                allowAllAuthority())) {
+            target.set(runtime);
+            var source = artifact(runtime, "tenant-a", "principal-a", sourceClockMetadata(), "workspace-a");
+            var children = List.of(
+                    new MultimodalOperationSpec.ChildOperationSpec("speech", JobType.SPEECH_TO_TEXT, source.artifactId(),
+                            source.version().value(), source.sha256(), "test-stt", sttParameters()),
+                    new MultimodalOperationSpec.ChildOperationSpec("vision", JobType.VISION, source.artifactId(),
+                            source.version().value(), source.sha256(), "test-vision", Map.of()));
+            var spec = new MultimodalOperationSpec(MultimodalOperationSpec.SPEC_VERSION,
+                    "media.multimodal.analyze.cross-modal",
+                    "media.operation.capability.media-multimodal-analyze-cross-modal", 1,
+                    source.artifactId(), source.version().value(), source.sha256(), children,
+                    new MultimodalOperationSpec.SourceClockBinding("fixture-clock-evidence", 1, 0, "fixture-clock", 1),
+                    Map.of("analysisRequest", Map.of("dimensions", List.of("speech", "vision"),
+                            "criteria", Map.of("subjectRefs", List.of("fixture-subject"),
+                                    "analysisMethodRef", "fixture-method", "profileRef", "fixture-profile",
+                                    "configurationDigest", "sha256:" + "a".repeat(64), "purposeRef", "mm-observe"))));
+            var request = mmRequest(source, spec);
+            var actor = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal("tenant-a", "principal-a", Instant.now());
+            var submitted = runtime.submit(request, actor, "workspace-a");
+            ProcessingJob observed = submitted;
+            long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+            while ((observed.status() == JobStatus.ACCEPTED || observed.status() == JobStatus.RUNNING)
+                    && System.nanoTime() < deadline) {
+                Thread.sleep(30);
+                observed = runtime.job("tenant-a", "principal-a", submitted.jobId()).orElseThrow();
+            }
+            assertThat(observed.status()).as("parent result: %s", observed).isEqualTo(JobStatus.COMPLETED);
+            var result = new com.ghatana.multimodal.engine.SourceGroundedCrossModalResultReader(port, 4096)
+                    .readCompleted(actor, submitted.jobId(), com.ghatana.media.runtime.MediaArtifactVersionReference.from(source),
+                            Set.of("speech", "vision")).orElseThrow();
+            assertThat(result.content().resultDisposition())
+                    .isEqualTo(com.ghatana.multimodal.engine.SourceGroundedCrossModalResultValidator.ResultDisposition.ABSTAINED);
+            assertThat(runtime.submit(request, actor, "workspace-a").jobId()).isEqualTo(submitted.jobId());
+            assertThat(backing.list("tenant-a", 100)).hasSize(3);
+        }
+    }
+
+    @Test
     void authenticatedPortSubmitRejectsMismatchedPrincipal() throws Exception {
         var root = Files.createTempDirectory("media-mm-auth-");
         var runtime = runtime(root, List.of(), null);
