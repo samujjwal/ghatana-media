@@ -61,6 +61,7 @@ public final class SttStreamingLatencyEnhancer {
     private final AtomicLong latencyViolations = new AtomicLong(0);
 
     private volatile boolean backPressureActive = false;
+    private volatile boolean deliveryUnknown = false;
     private int lastAcceptedSequence = -1;
     private long lastAcceptedTimestampMs = -1;
 
@@ -91,6 +92,7 @@ public final class SttStreamingLatencyEnhancer {
         }
         boolean accepted;
         synchronized (admissionLock) {
+            requireKnownDelivery();
             if (sequenceNumber < 0) {
                 throw new IllegalArgumentException("STT_STREAM_SEQUENCE_INVALID: sequence cannot be negative");
             }
@@ -135,6 +137,7 @@ public final class SttStreamingLatencyEnhancer {
             chunksReceived.incrementAndGet();
             refreshBackPressure();
             tryFlush();
+            requireKnownDelivery();
         } else {
             LOG.warn("Buffer full; dropping the current chunk (backPressure={})", true);
             backPressureActive = true;
@@ -155,6 +158,7 @@ public final class SttStreamingLatencyEnhancer {
     public void flush() {
         emissionLock.lock();
         try {
+            requireKnownDelivery();
             java.util.List<TimestampedChunk> chunks = new java.util.ArrayList<>();
             buffer.drainTo(chunks);
             if (!chunks.isEmpty()) {
@@ -175,6 +179,7 @@ public final class SttStreamingLatencyEnhancer {
             try {
                 // Recheck after acquiring the emission lock; another ingester may
                 // already have drained this batch while this thread was waiting.
+                requireKnownDelivery();
                 if (buffer.size() >= Math.max(1, maxBufferChunks / 4) || isOldestChunkExpired()) {
                     java.util.List<TimestampedChunk> chunks = new java.util.ArrayList<>();
                     buffer.drainTo(chunks);
@@ -197,7 +202,7 @@ public final class SttStreamingLatencyEnhancer {
 
     private void refreshBackPressure() {
         long bytes = bufferedBytes.get();
-        backPressureActive = buffer.size() >= highWaterMark(maxBufferChunks)
+        backPressureActive = deliveryUnknown || buffer.size() >= highWaterMark(maxBufferChunks)
                 || bytes >= highWaterMark(maxBufferBytes);
     }
 
@@ -238,6 +243,15 @@ public final class SttStreamingLatencyEnhancer {
             batchesEmitted.incrementAndGet();
         } catch (Exception e) {
             LOG.error("Batch emitter failed failureType={}", e.getClass().getSimpleName());
+            // The emitter may have delivered the batch before losing its reply.
+            // Fence this stream and discard queued, undispatched bytes. Continuing
+            // would make a gap appear to be a continuous transcript.
+            synchronized (admissionLock) {
+                deliveryUnknown = true;
+                var queued = new java.util.ArrayList<TimestampedChunk>();
+                buffer.drainTo(queued);
+                releaseBytes(queued);
+            }
             // The emitter may have performed an external effect before throwing. Surface an
             // explicit unknown outcome instead of reporting an ordinary successful flush or
             // silently dropping the drained batch (which could invite unsafe blind retries).
@@ -248,6 +262,13 @@ public final class SttStreamingLatencyEnhancer {
             // so concurrent ingress cannot multiply the configured memory budget.
             releaseBytes(chunks);
             refreshBackPressure();
+        }
+    }
+
+    private void requireKnownDelivery() {
+        if (deliveryUnknown) {
+            throw new IllegalStateException(
+                    "STT_STREAM_EMIT_OUTCOME_UNKNOWN: stream requires authoritative reconciliation");
         }
     }
 

@@ -85,6 +85,49 @@ class SttStreamingLatencyEnhancerTest {
         assertThat(failing.bufferSize()).isZero();
         assertThat(failing.bufferedBytes()).isZero();
         assertThat(failing.stats().batchesEmitted()).isZero();
+        assertThat(failing.isBackPressureActive()).isTrue();
+        assertThatThrownBy(() -> failing.ingest(new byte[] {3, 4}, 2, 1_010))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("STT_STREAM_EMIT_OUTCOME_UNKNOWN");
+        assertThatThrownBy(failing::flush)
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("STT_STREAM_EMIT_OUTCOME_UNKNOWN");
+    }
+
+    @Test
+    void unknownDeliveryDiscardsConcurrentlyQueuedAudioAndFencesFutureIngest() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var failing = SttStreamingLatencyEnhancer.builder().maxBufferChunks(20)
+                .emitter(batch -> {
+                    calls.incrementAndGet();
+                    entered.countDown();
+                    try {
+                        if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("test timeout");
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(interrupted);
+                    }
+                    throw new IllegalStateException("lost reply");
+                }).build();
+        try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            failing.ingest(new byte[]{1, 2}, 1, 0);
+            var flushing = executor.submit(failing::flush);
+            try {
+                assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                assertThat(failing.ingest(new byte[]{3, 4}, 2, 10)).isTrue();
+            } finally {
+                release.countDown();
+            }
+            assertThatThrownBy(() -> flushing.get(5, java.util.concurrent.TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(IllegalStateException.class);
+            assertThat(failing.bufferSize()).isZero();
+            assertThat(failing.bufferedBytes()).isZero();
+            assertThatThrownBy(() -> failing.ingest(new byte[]{5, 6}, 3, 20))
+                    .hasMessageContaining("STT_STREAM_EMIT_OUTCOME_UNKNOWN");
+            assertThat(calls).hasValue(1);
+        }
     }
 
     @Test
@@ -310,7 +353,8 @@ class SttStreamingLatencyEnhancerTest {
                 .hasMessageContaining("STT_STREAM_EMIT_OUTCOME_UNKNOWN")
                 .hasNoCause();
         assertThat(bounded.bufferedBytes()).isZero();
-        assertThat(bounded.stats().chunksReceived()).isEqualTo(2);
+        // The second chunk was refused before admission or another delivery attempt.
+        assertThat(bounded.stats().chunksReceived()).isEqualTo(1);
         assertThat(bounded.stats().batchesEmitted()).isZero();
     }
 
