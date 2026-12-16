@@ -106,6 +106,41 @@ class LocalKokoroTest {
     }
 
     @Test
+    void configuredVoiceSelectionIsBoundToVerifiedPacksAndFailsClosed() throws Exception {
+        Path sidecar = Files.writeString(dir.resolve("kokoro_synth.py"), "# sidecar fixture\n");
+        Path python = fakePython(Files.write(dir.resolve("clip.wav"), wav24k(240)), "");
+        LocalModelInstall install = install(sidecar, "Apache-2.0");
+        byte[] otherVoice = "another verified voice".getBytes(StandardCharsets.UTF_8);
+        Files.write(install.modelDir().resolve("voices/am_michael.pt"), otherVoice);
+        Path manifest = install.modelDir().resolve("manifest.json");
+        Files.writeString(manifest, Files.readString(manifest).replace("\"files\":[", "\"files\":["
+                + "{\"role\":\"VOICE\",\"path\":\"voices/am_michael.pt\",\"sha256\":\"" + sha(otherVoice)
+                + "\",\"sizeBytes\":" + otherVoice.length + "},"));
+        Files.createDirectories(dir.resolve("models"));
+        Files.move(install.modelDir(), dir.resolve("models/kokoro-82m"));
+        var base = new java.util.HashMap<>(java.util.Map.of("MEDIA_LOCAL_MODEL_ROOT", dir.toString(),
+                "MEDIA_KOKORO_PYTHON", python.toString(), "MEDIA_KOKORO_SCRIPT", sidecar.toString()));
+        var unrestricted = LocalKokoroTtsProvider.fromEnvironment(base);
+        assertThat(unrestricted.voices()).containsExactlyInAnyOrder("af_heart", "am_michael");
+        unrestricted.close();
+        base.put("MEDIA_KOKORO_VOICES", "af_heart");
+        var selected = LocalKokoroTtsProvider.fromEnvironment(base);
+        assertThat(selected.voices()).containsExactly("af_heart");
+        assertThatThrownBy(() -> selected.synthesizer().synthesize("hello", "am_michael", 1.0,
+                Duration.ofSeconds(5), BoundedProcessRunner.CancellationToken.NEVER))
+                .isInstanceOfSatisfying(LocalTtsException.class,
+                        e -> assertThat(e.code()).isEqualTo(LocalTtsException.Code.VOICE_NOT_ADMITTED));
+        selected.close();
+        for (String invalid : new String[]{"", "unknown_voice", "af_heart,", "af_heart,af_heart", "../af_heart"}) {
+            base.put("MEDIA_KOKORO_VOICES", invalid);
+            var refused = LocalKokoroTtsProvider.fromEnvironment(base);
+            assertThat(refused.ready()).as(invalid).isFalse();
+            assertThat(refused.voices()).isEmpty();
+            refused.close();
+        }
+    }
+
+    @Test
     void unlistedVoicesBadSpeedAndHostileTextAreRefusedBeforeAnyProcessStarts() throws Exception {
         var synthesizer = synthesizer("touch " + dir.resolve("started"));
         for (String voice : new String[]{"af_bella", "../voices/af_heart", "af_heart;id", ""}) {

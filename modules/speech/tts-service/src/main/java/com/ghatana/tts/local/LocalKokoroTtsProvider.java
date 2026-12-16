@@ -55,6 +55,8 @@ public final class LocalKokoroTtsProvider implements MediaProcessingProvider {
     public static final String ENV_WORKER_SCRIPT = "MEDIA_KOKORO_WORKER_SCRIPT";
     /** {@code auto} (default, CUDA when torch reports it), {@code cpu} or {@code cuda}. */
     public static final String ENV_DEVICE = "MEDIA_KOKORO_DEVICE";
+    /** Optional comma-separated subset of manifest-listed stock voices. Invalid selections disable the profile. */
+    public static final String ENV_VOICES = "MEDIA_KOKORO_VOICES";
     public static final int MAX_JOB_TEXT_CHARS = 400;
     public static final int MAX_JOB_AUDIO_BYTES = 1_572_864;
     private static final Duration MAX_RUN = Duration.ofMinutes(3);
@@ -76,7 +78,7 @@ public final class LocalKokoroTtsProvider implements MediaProcessingProvider {
 
     LocalKokoroTtsProvider(Map<String, String> environment) {
         this(installFrom(environment), path(environment.get(ENV_PYTHON)), path(environment.get(ENV_SCRIPT)),
-                path(environment.get(ENV_FFMPEG)), workerSettings(environment));
+                path(environment.get(ENV_FFMPEG)), workerSettings(environment), selectedVoices(environment));
         if ("true".equalsIgnoreCase(environment.get(ENV_PRELOAD))) warmUp();
     }
 
@@ -108,6 +110,22 @@ public final class LocalKokoroTtsProvider implements MediaProcessingProvider {
      */
     public LocalKokoroTtsProvider(LocalModelInstall install, Path python, Path script, Path ffmpeg,
                                   WorkerSettings worker) {
+        this(install, python, script, ffmpeg, worker, null);
+    }
+
+    private static Set<String> selectedVoices(Map<String, String> environment) {
+        if (!environment.containsKey(ENV_VOICES)) return null;
+        String raw = environment.get(ENV_VOICES);
+        if (raw == null || raw.isBlank()) return Set.of();
+        Set<String> selected = new java.util.HashSet<>();
+        for (String voice : raw.split(",", -1)) {
+            if (!voice.matches("[a-z]{2}_[a-z]{2,16}") || !selected.add(voice)) return Set.of();
+        }
+        return Set.copyOf(selected);
+    }
+
+    private LocalKokoroTtsProvider(LocalModelInstall install, Path python, Path script, Path ffmpeg,
+                                   WorkerSettings worker, Set<String> selected) {
         this.install = java.util.Objects.requireNonNull(install, "install");
         LocalKokoroSynthesizer built = null;
         if (install.usable()) {
@@ -131,7 +149,7 @@ public final class LocalKokoroTtsProvider implements MediaProcessingProvider {
                 }
             }
         }
-        this.synthesizer = built;
+        this.synthesizer = built == null || selected == null ? built : built.restrictedTo(selected);
         this.encoder = LocalAudioEncoder.forExecutable(ffmpeg, MAX_RUN);
     }
 
@@ -160,7 +178,7 @@ public final class LocalKokoroTtsProvider implements MediaProcessingProvider {
             return CompletableFuture.supplyAsync(() -> {
                 long started = System.nanoTime();
                 try {
-                    synthesizer.synthesize("Warm up.", DEFAULT_VOICE, 1.0, MAX_RUN, () -> false);
+                    synthesizer.synthesize("Warm up.", defaultVoice(), 1.0, MAX_RUN, () -> false);
                     return Duration.ofNanos(System.nanoTime() - started).toMillis();
                 } catch (LocalTtsException | RuntimeException failure) {
                     return -1L;
@@ -209,6 +227,11 @@ public final class LocalKokoroTtsProvider implements MediaProcessingProvider {
     /** The verified, manifest-listed voices; empty while not ready. */
     public Set<String> voices() { return ready() ? synthesizer.voices() : Set.of(); }
 
+    private String defaultVoice() {
+        return synthesizer.voices().contains(DEFAULT_VOICE) ? DEFAULT_VOICE
+                : synthesizer.voices().stream().sorted().findFirst().orElseThrow();
+    }
+
     public LocalModelInstall install() { return install; }
 
     /** The verified synthesizer, or null while the provider is not ready. */
@@ -256,7 +279,7 @@ public final class LocalKokoroTtsProvider implements MediaProcessingProvider {
         }
         Object voiceValue = context.request().parameters().get("voice");
         // The agent tool's literal default is not a voice pack; it means "the profile's default voice".
-        String voice = voiceValue instanceof String v && !v.isBlank() && !"en-US-default".equals(v) ? v : DEFAULT_VOICE;
+        String voice = voiceValue instanceof String v && !v.isBlank() && !"en-US-default".equals(v) ? v : defaultVoice();
         double speed = context.request().parameters().get("speakingRate") instanceof Number n ? n.doubleValue() : 1.0;
         Object encodingValue = context.request().parameters().get("audioEncoding");
         LocalAudioEncoder.Encoding encoding = encodingValue == null ? LocalAudioEncoder.Encoding.LINEAR16

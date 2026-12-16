@@ -13,6 +13,76 @@ import j03_target
 import stack
 
 
+class StockBindingTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = pathlib.Path(temporary.name)
+        self.model = self.root / "model"
+        self.model.mkdir()
+        self.script = self.root / "synth.py"
+        self.worker = self.root / "worker.py"
+        self.script.write_bytes(b"synthesis")
+        self.worker.write_bytes(b"worker")
+        entries = []
+        for role, name in (("WEIGHTS", "kokoro-v1_0.pth"), ("CONFIG", "config.json"),
+                           ("VOICE", "voices/af_heart.pt"), ("LICENSE", "LICENSE-Apache-2.0.txt"),
+                           ("MODEL_CARD", "README.md")):
+            path = self.model / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(name.encode())
+            entries.append({"role": role, "path": name, "sha256": speech.file_sha256(path)})
+        self.pin = {"modelKey": "kokoro-82m", "modelId": "hexgrad/Kokoro-82M", "modality": "TEXT_TO_SPEECH",
+                    "source": {"url": "https://example.invalid/model", "revision": "pinned"}, "files": entries}
+        pin_path = self.root / "config/model-runtimes/kokoro-82m.manifest.example.json"
+        pin_path.parent.mkdir(parents=True)
+        pin_path.write_text(json.dumps(self.pin))
+        self.manifest = dict(self.pin, license={"spdx": "Apache-2.0"}, voiceCloning="NOT_SUPPORTED",
+                             verifiedLanguages=["en"], runtime={"name": "kokoro", "executableSha256": speech.file_sha256(self.script),
+                             "workerSha256": "a" * 64, "additionalWorkerSha256": [speech.file_sha256(self.worker)]})
+        patch = mock.patch.object(stack, "MEDIA_ROOT", self.root)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def verify(self):
+        (self.model / "manifest.json").write_text(json.dumps(self.manifest))
+        speech.verify_stock_binding(self.model, self.script, self.worker)
+
+    def test_accepts_exact_stock_artifacts_and_additional_worker_pin(self):
+        self.verify()
+
+    def test_refuses_changed_revision_voice_or_worker(self):
+        self.manifest["source"] = {"url": "https://example.invalid/model", "revision": "other"}
+        with self.assertRaises(stack.StackError):
+            self.verify()
+        self.manifest["source"] = self.pin["source"]
+        voice = self.model / "voices/af_heart.pt"
+        voice.write_bytes(b"changed")
+        with self.assertRaises(stack.StackError):
+            self.verify()
+        voice.write_bytes(b"voices/af_heart.pt")
+        self.worker.write_bytes(b"changed")
+        with self.assertRaises(stack.StackError):
+            self.verify()
+
+    def test_refuses_duplicate_entries_and_malformed_worker_pin(self):
+        self.manifest["files"] = [*self.pin["files"], self.pin["files"][0]]
+        with self.assertRaises(stack.StackError):
+            self.verify()
+        self.manifest["files"] = self.pin["files"]
+        self.manifest["runtime"]["additionalWorkerSha256"].append("invalid")
+        with self.assertRaises(stack.StackError):
+            self.verify()
+
+    def test_refuses_symlinked_voice_directory(self):
+        voices = self.model / "voices"
+        outside = self.root / "outside"
+        voices.rename(outside)
+        voices.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(stack.StackError):
+            self.verify()
+
+
 class SpeechScopeTest(unittest.TestCase):
     def setUp(self):
         self.base = {"action": "grant", "tenantId": "media-local", "workspaceId": "workspace",

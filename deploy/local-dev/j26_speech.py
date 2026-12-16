@@ -16,6 +16,7 @@ RENDER_SCOPE = "media.operation.action.submit-render.v1"
 JOURNALS = {SCOPE: "-j26-speech-membership.json", RENDER_SCOPE: "-j18-render-membership.json"}
 MODEL_ROOT = pathlib.Path.home() / ".local/share/ghatana-media"
 CONTAINER_ROOT = "/opt/j26-kokoro"
+STOCK_VOICE = "af_heart"
 LIBRARIES = ("libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "libutil.so.1",
              "librt.so.1", "libstdc++.so.6", "libgcc_s.so.1", "libgomp.so.1", "libz.so.1",
              "libsndfile.so.1", "libFLAC.so.14", "libvorbis.so.0", "libvorbisenc.so.2", "libopus.so.0",
@@ -27,20 +28,55 @@ def require(condition, message):
         raise stack.StackError(message)
 
 
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_stock_binding(model, script, worker):
+    """Match the selected publisher revision, stock voice and both runtime scripts to their pins."""
+    pin = json.loads((stack.MEDIA_ROOT / "config/model-runtimes/kokoro-82m.manifest.example.json").read_text())
+    manifest_path = model / "manifest.json"
+    require(manifest_path.is_file() and manifest_path.resolve(strict=True) == manifest_path,
+            "Kokoro manifest must be a regular file inside the selected model directory")
+    manifest = json.loads(manifest_path.read_text())
+    require(all(manifest.get(key) == pin[key] for key in ("modelKey", "modelId", "modality", "source"))
+            and manifest.get("license", {}).get("spdx") == "Apache-2.0"
+            and manifest.get("voiceCloning") == "NOT_SUPPORTED"
+            and "en" in manifest.get("verifiedLanguages", []), "pinned stock Kokoro model is unavailable")
+    entries = manifest.get("files", [])
+    by_path = {entry["path"]: entry for entry in entries}
+    require(len(by_path) == len(entries), "duplicate Kokoro manifest entries")
+    required = {"kokoro-v1_0.pth", "config.json", "voices/" + STOCK_VOICE + ".pt",
+                "LICENSE-Apache-2.0.txt", "README.md"}
+    for expected in (entry for entry in pin["files"] if entry["path"] in required):
+        relative = expected["path"]
+        path = model / relative
+        actual = by_path.get(relative, {})
+        require(actual.get("role") == expected["role"] and actual.get("sha256") == expected["sha256"]
+                and path.is_file() and path.resolve(strict=True) == path and file_sha256(path) == expected["sha256"],
+                "Kokoro artifact differs from its publisher pin: " + relative)
+    require(required.issubset({entry["path"] for entry in pin["files"]}), "incomplete Kokoro publisher pins")
+    runtime = manifest.get("runtime", {})
+    workers = [runtime.get("workerSha256", ""), *runtime.get("additionalWorkerSha256", [])]
+    require(runtime.get("name") == "kokoro" and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+                                                   for value in workers)
+            and script.is_file() and not script.is_symlink() and file_sha256(script) == runtime.get("executableSha256")
+            and worker.is_file() and not worker.is_symlink() and file_sha256(worker) in workers,
+            "Kokoro runtime differs from the pinned model manifest")
+
+
 def runtime_mounts(root=MODEL_ROOT):
     """Bind only the pinned model, interpreter, environment and necessary host ABI libraries."""
     require(platform.machine() == "x86_64", "J-26 Kokoro bindings require Linux x86_64")
     model = root / "models/kokoro-82m"
     venv = root / "runtimes/kokoro-venv"
     script = stack.MEDIA_ROOT / "tools/model-runtimes/kokoro_synth.py"
-    manifest = json.loads((model / "manifest.json").read_text())
-    require(manifest.get("modelKey") == "kokoro-82m" and manifest.get("modelId") == "hexgrad/Kokoro-82M"
-            and manifest.get("voiceCloning") == "NOT_SUPPORTED"
-            and "en" in manifest.get("verifiedLanguages", [])
-            and any(f.get("path") == "voices/af_heart.pt" and f.get("role") == "VOICE"
-                    for f in manifest.get("files", [])), "pinned stock Kokoro model is unavailable")
-    require(hashlib.sha256(script.read_bytes()).hexdigest() == manifest.get("runtime", {}).get("executableSha256"),
-            "Kokoro script differs from the pinned model manifest")
+    worker = stack.MEDIA_ROOT / "tools/model-runtimes/kokoro_worker.py"
+    verify_stock_binding(model, script, worker)
     python = venv / "bin/python"
     require(python.is_file() and (venv / "pyvenv.cfg").is_file(), "Kokoro Python environment is unavailable")
     # The venv's Python is an absolute symlink. Mount its complete base installation
@@ -56,6 +92,7 @@ def runtime_mounts(root=MODEL_ROOT):
             "Kokoro Python home does not match its executable")
     pairs = [(model, CONTAINER_ROOT + "/models/kokoro-82m"), (venv, CONTAINER_ROOT + "/venv"),
              (base, str(base)), (script, CONTAINER_ROOT + "/kokoro_synth.py"),
+             (worker, CONTAINER_ROOT + "/kokoro_worker.py"),
              (pathlib.Path("/lib64/ld-linux-x86-64.so.2"), "/lib64/ld-linux-x86-64.so.2")]
     if home.parent != base:
         pairs.append((base, str(home.parent)))
@@ -66,7 +103,9 @@ def runtime_mounts(root=MODEL_ROOT):
     require(all(source.exists() for source, _ in pairs), "required Kokoro ABI library is unavailable")
     mounts = [arg for source, destination in pairs for arg in ("-v", f"{source.resolve()}:{destination}:ro")]
     env = {"MEDIA_LOCAL_MODEL_ROOT": CONTAINER_ROOT, "MEDIA_KOKORO_PYTHON": CONTAINER_ROOT + "/venv/bin/python",
-           "MEDIA_KOKORO_SCRIPT": CONTAINER_ROOT + "/kokoro_synth.py"}
+           "MEDIA_KOKORO_SCRIPT": CONTAINER_ROOT + "/kokoro_synth.py", "MEDIA_KOKORO_WORKER": "true",
+           "MEDIA_KOKORO_WORKER_SCRIPT": CONTAINER_ROOT + "/kokoro_worker.py", "MEDIA_KOKORO_DEVICE": "cpu",
+           "MEDIA_KOKORO_VOICES": STOCK_VOICE}
     return mounts, env
 
 

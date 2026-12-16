@@ -109,6 +109,13 @@ public final class LocalKokoroSynthesizer {
 
     public Set<String> voices() { return config.voices(); }
 
+    /** Restrict the host profile to an explicitly selected subset of verified stock packs. */
+    LocalKokoroSynthesizer restrictedTo(Set<String> selected) {
+        if (selected == null || selected.isEmpty() || !config.voices().containsAll(selected)) return null;
+        return new LocalKokoroSynthesizer(new Config(config.python(), config.script(), config.modelDir(), selected,
+                config.modelSha256(), config.maxTimeout()), worker);
+    }
+
     public Synthesis synthesize(String text, String voice, double speed, Duration budget,
                                 BoundedProcessRunner.CancellationToken cancellation) throws LocalTtsException {
         if (text == null || text.isBlank() || text.length() > MAX_TEXT_CHARS) {
