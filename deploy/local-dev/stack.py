@@ -3917,6 +3917,30 @@ def _capture_journey_junit_result(
     return signature, counts
 
 
+def _journey_failure_cases(
+        reports: dict[str, pathlib.Path], previous: dict[str, tuple[int, int, int, int] | None],
+        started_ns: int, class_methods: dict[str, set[str] | None]) -> list[str]:
+    """Identify fresh selected failures without exposing test output or credentials."""
+    failures = []
+    for test_class, path in reports.items():
+        signature = _report_signature(path)
+        if signature is None or signature == previous[test_class] or signature[3] < started_ns:
+            continue
+        try:
+            root = ET.parse(path).getroot()
+        except (OSError, ET.ParseError):
+            continue
+        for case in root.iter("testcase"):
+            method = case.attrib.get("name", "").removesuffix("()")
+            selected = class_methods[test_class]
+            if (case.attrib.get("classname") != test_class or not re.fullmatch(r"[A-Za-z_$][\w$]*", method)
+                    or (selected is not None and method not in selected)):
+                continue
+            if case.find("failure") is not None or case.find("error") is not None:
+                failures.append(f"{test_class}.{method}")
+    return failures[:10]
+
+
 def _validate_junit_freshness(
     before: tuple[int, int, int, int] | None,
     after: tuple[int, int, int, int],
@@ -4367,7 +4391,9 @@ def run_journey_test(selection: str, *, offline: bool = True, state: pathlib.Pat
         started_ns = time.time_ns()
         result = _execute_gradle(gradle, MEDIA_ROOT, env, capture=True)
         if result.returncode != 0:
-            raise StackError(f"focused Gradle journey {selection} failed with exit {result.returncode}")
+            failures = _journey_failure_cases(reports, previous_reports, started_ns, class_methods)
+            detail = f". Failing tests: {', '.join(failures)}" if failures else ". No fresh selected test failures reported"
+            raise StackError(f"focused Gradle journey {selection} failed with exit {result.returncode}{detail}")
         task_output = (result.stdout + result.stderr).decode(errors="replace")
         reused = re.search(
             r":services:media:integration-tests:test (?:UP-TO-DATE|FROM-CACHE)", task_output) is not None

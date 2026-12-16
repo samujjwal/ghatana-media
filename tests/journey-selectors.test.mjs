@@ -30,6 +30,16 @@ test('J-01 selects only its exact historical OIDC first-use and timeline methods
   assert.equal(manifest.journeys.find((journey) => journey.id === 'J-01').selectorCount, 2);
 });
 
+test('duplicate exact journey methods cannot be routed to Gradle', () => {
+  const changed = clone(manifest);
+  const journey = changed.journeys.find(({ id }) => id === 'J-01');
+  const first = journey.testMethods[0];
+  journey.testMethods.push({ ...first });
+  journey.selectorCount += 1;
+  const { errors } = check(changed);
+  assert.ok(errors.includes(`J-01: duplicate method selector ${first.class}.${first.method}`));
+});
+
 test('J-02 selects only exact, active resumable-intake methods named in task evidence', () => {
   const { errors, selectors } = check(manifest);
   assert.deepEqual(errors, []);

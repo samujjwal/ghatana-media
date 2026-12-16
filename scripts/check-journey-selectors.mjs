@@ -123,6 +123,7 @@ export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) 
     if (j.testMethods !== undefined && !Array.isArray(j.testMethods)) {
       err(`${id}: testMethods must be an array when present`);
     }
+    const seenMethods = new Set();
     for (const selector of methodSelectors) {
       if (!selector || typeof selector.class !== 'string' || typeof selector.method !== 'string') {
         err(`${id}: testMethods entries require class and method strings`);
@@ -132,6 +133,9 @@ export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) 
         err(`${id}: method selector class ${selector.class} is not in classes[]`);
         continue;
       }
+      const methodKey = `${selector.class}.${selector.method}`;
+      if (seenMethods.has(methodKey)) err(`${id}: duplicate method selector ${methodKey}`);
+      seenMethods.add(methodKey);
       const info = classes[selector.class];
       if (!info) continue;
       const simple = selector.class.slice(selector.class.lastIndexOf('.') + 1);

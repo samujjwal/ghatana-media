@@ -2006,6 +2006,47 @@ class LocalStackTest(unittest.TestCase):
             with self.subTest(xml=invalid[0]), self.assertRaises(stack.StackError):
                 stack._validate_journey_junit_result(invalid[0], "J-03", test_class, invalid[1])
 
+    def test_journey_failure_diagnostics_only_name_fresh_selected_tests(self):
+        test_class = "com.ghatana.media.integration.SampleIT"
+        with tempfile.TemporaryDirectory() as temp:
+            report = pathlib.Path(temp) / "report.xml"
+            report.write_text(
+                f'<testsuite><testcase classname="{test_class}" name="selected()">'
+                '<failure message="private token">secret output</failure></testcase>'
+                f'<testcase classname="{test_class}" name="unselected()"><error /></testcase>'
+                '<testcase classname="other.Class" name="selected()"><failure /></testcase></testsuite>')
+            reports = {test_class: report}
+            selected = {test_class: {"selected"}}
+            signature = stack._report_signature(report)
+            self.assertEqual([], stack._journey_failure_cases(reports, {test_class: signature}, 0, selected))
+            self.assertEqual([], stack._journey_failure_cases(reports, {test_class: None}, signature[3] + 1, selected))
+            self.assertEqual([f"{test_class}.selected"], stack._journey_failure_cases(
+                reports, {test_class: None}, 0, selected))
+            report.write_text("<broken")
+            self.assertEqual([], stack._journey_failure_cases(reports, {test_class: None}, 0, selected))
+
+    def test_failed_journey_reports_selected_method_without_test_output(self):
+        test_class = "com.ghatana.media.integration.SampleIT"
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+
+            def execute(command, cwd, env, *, capture=False, timeout=7200):
+                report = stack._journey_report_path(test_class)
+                report.parent.mkdir(parents=True, exist_ok=True)
+                report.write_text(f'<testsuite><testcase classname="{test_class}" name="selected()">'
+                                  '<failure message="secret token" /></testcase></testsuite>')
+                return subprocess.CompletedProcess(command, 1, b"secret token", b"")
+
+            with (mock.patch.object(stack, "MEDIA_ROOT", root),
+                  mock.patch.object(stack, "_journey_test_selectors", return_value=(((test_class, "selected"),), False)),
+                  mock.patch.object(stack, "_gradle_environment", return_value={}),
+                  mock.patch.object(stack, "_gradle_lock", return_value=contextlib.nullcontext()),
+                  mock.patch.object(stack, "_execute_gradle", side_effect=execute)):
+                with self.assertRaises(stack.StackError) as failure:
+                    stack.run_journey_test("J-03", state=root)
+            self.assertIn(f"{test_class}.selected", str(failure.exception))
+            self.assertNotIn("secret token", str(failure.exception))
+
     def test_journey_gradle_runner_keeps_exact_filters_in_full_composite(self):
         selectors = (
             ("com.ghatana.media.integration.FirstIT", "firstMethod"),
