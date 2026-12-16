@@ -81,7 +81,7 @@ function verifyPixels(sourceBytes, editedBytes, manifest) {
 }
 
 async function run() {
-  assert.ok(['--track', '--edit', '--reopen', '--cancel'].includes(mode));
+  assert.ok(['--track', '--edit', '--refresh-edit', '--reopen', '--cancel'].includes(mode));
   const owner = JSON.parse(readFileSync(process.env.MEDIA_J11_OWNER_FILE, 'utf8'));
   assert.equal(owner.issuer, issuer); assert.equal(owner.clientId, client);
   assert.equal(owner.tenant, 'media-local'); assert.equal(owner.username, process.env.MEDIA_J11_OWNER_USERNAME);
@@ -138,6 +138,20 @@ async function run() {
   const path = '/dev/v1/region-edits/lineages', lineage = path + '/' + lineageId;
   const edit = { requestId: 'j11-edit-' + key, baseVersion: 1, track,
     effect: { type: 'FILL', color: '#000000' }, paddingPx: 4, holdEnds: false, encoder: { crf: 0 } };
+  if (mode === '--refresh-edit') {
+    const history = await call(lineage);
+    const request = { ...edit, requestId: 'j11-project-padding-6-' + key, baseVersion: 3, paddingPx: 6 };
+    assert.ok(history.headVersion === 3 || (history.headVersion === 4
+      && history.versions[3].requestId === request.requestId));
+    assert.equal(history.versions[2].kind, 'UNDO');
+    assert.deepEqual(await content(history.versions[2].artifact), sourceBytes);
+    const result = await call(lineage + '/edits', 'POST', request, [200, 201]);
+    assert.equal(result.version.kind, 'EDIT'); assert.equal(result.version.versionNumber, 4);
+    assert.notEqual(result.version.artifact.sha256, history.versions[1].artifact.sha256);
+    const measurements = verifyPixels(sourceBytes, await content(result.version.artifact), result.manifest);
+    console.log(JSON.stringify({ lineageId, version: 4, artifact: result.version.artifact, measurements }));
+    return;
+  }
   if (mode === '--cancel') {
     const cancelId = 'j11-cancel-' + key.slice(0, 40);
     const cancelLineage = path + '/' + cancelId;

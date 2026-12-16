@@ -70,7 +70,9 @@ try {
     const lineage = await call('/dev/v1/region-edits/lineages/j11-' + key.slice(0, 40));
     assert.equal(lineage.versions[0].artifact.artifactId, source);
     assert.equal(lineage.versions[0].artifact.artifactVersionId, version);
-    const edited = lineage.versions.find(v => v.kind === 'EDIT');
+    const edited = lineage.versions.find(v => v.kind === 'EDIT'
+      && v.artifact.artifactId === clip.source.artifactId
+      && v.artifact.artifactVersionId === clip.source.artifactVersionId);
     assert.ok(edited);
     assert.deepEqual(clip.source, { artifactId: edited.artifact.artifactId,
       artifactVersionId: edited.artifact.artifactVersionId });
@@ -83,7 +85,7 @@ try {
     const lineage = await call('/dev/v1/region-edits/lineages/j11-' + sourceKey.slice(0, 40));
     assert.equal(lineage.versions[0].artifact.artifactId, source);
     assert.equal(lineage.versions[0].artifact.artifactVersionId, version);
-    const edit = lineage.versions.find(v => v.kind === 'EDIT');
+    const edit = lineage.versions.findLast(v => v.kind === 'EDIT');
     assert.ok(edit?.artifact?.sha256);
     rendered = { artifactId: edit.artifact.artifactId, artifactVersionId: edit.artifact.artifactVersionId,
       sha256: edit.artifact.sha256 };

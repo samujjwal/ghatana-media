@@ -18,6 +18,8 @@ try {
     return value;
   };
   const project = id('ID'), source = env.MEDIA_J11_SOURCE_ID, version = env.MEDIA_J11_SOURCE_VERSION;
+  const editVersion = Number(env.MEDIA_J11_PROJECT_EDIT_VERSION ?? 2);
+  assert.ok(editVersion === 2 || editVersion === 4);
   assert.ok(source && version);
   const token = await signIn(owner);
   async function request(path, method = 'GET', body, authenticated = true) {
@@ -66,7 +68,7 @@ try {
     }
   } else {
     const previousRevisionId = id('ATTACHED');
-    const command = { projectId: project, timelineId: 'region', clipId: 'tracked', version: 2, previousRevisionId };
+    const command = { projectId: project, timelineId: 'region', clipId: 'tracked', version: editVersion, previousRevisionId };
     if (phase === '--apply') {
       assert.equal(now.revision.revisionId, previousRevisionId); assert.deepEqual(now.clip.source, original);
       const denied = await request(lineage + '/project-apply', 'POST', command, false);

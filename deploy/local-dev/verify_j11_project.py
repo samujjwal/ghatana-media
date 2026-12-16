@@ -12,7 +12,7 @@ import subprocess
 
 import stack
 
-PHASES = ("upload", "requalify", "register", "verify-source", "project", "track", "edit", "cancel", "reopen", "attach", "apply", "undo", "verify")
+PHASES = ("upload", "requalify", "register", "verify-source", "project", "track", "edit", "refresh-edit", "cancel", "reopen", "attach", "apply", "undo", "verify")
 
 
 def run(state, username, phase):
@@ -36,6 +36,8 @@ def run(state, username, phase):
     if "project" in saved:
         env["MEDIA_J11_PROJECT_ID"] = saved["project"]["project"]
         env["MEDIA_J11_PROJECT_HEAD"] = saved["project"]["head"]
+    if "refresh-edit" in saved:
+        env["MEDIA_J11_PROJECT_EDIT_VERSION"] = str(saved["refresh-edit"]["version"])
     for phase_name, field in (("attach", "ATTACHED"), ("apply", "APPLIED"), ("undo", "RESTORED")):
         if phase_name in saved:
             env["MEDIA_J11_PROJECT_" + field] = saved[phase_name]["revisionId"]
@@ -46,14 +48,16 @@ def run(state, username, phase):
                "verify-source": [source_script, "--verify"],
                "project": ["apps/media-experience-explorer/test/prepare-j11-project.mjs"],
                "track": [tracked_script, "--track"], "edit": [tracked_script, "--edit"],
+               "refresh-edit": [tracked_script, "--refresh-edit"],
                "cancel": [tracked_script, "--cancel"], "reopen": [tracked_script, "--reopen"],
                "attach": [project_script, "--attach"],
                "apply": [project_script, "--apply"], "undo": [project_script, "--undo"],
                "verify": [project_script, "--verify"]}
     required = {"requalify": ("source",), "register": ("source",), "verify-source": ("source",), "project": ("source", "verified-source"),
-                "track": ("source", "verified-source"), "edit": ("source", "track"), "cancel": ("source", "track"),
+                "track": ("source", "verified-source"), "edit": ("source", "track"),
+                "refresh-edit": ("source", "track", "edit"), "cancel": ("source", "track"),
                 "reopen": ("source", "track", "edit"), "attach": ("source", "project", "edit"),
-                "apply": ("source", "project", "attach", "edit"),
+                "apply": ("source", "project", "attach", "refresh-edit"),
                 "undo": ("source", "project", "attach", "apply"),
                 "verify": ("source", "project", "attach", "apply", "undo")}
     if any(key not in saved for key in required.get(phase, ())):
