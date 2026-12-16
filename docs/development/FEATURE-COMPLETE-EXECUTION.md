@@ -1,11 +1,11 @@
 # Media implementation plan for Luna
 
-**Implementation is paused. Resume only when the owner requests it.** The register currently has 62 verified and 40 open core tasks, plus one optional deferred task. No task is complete merely because a local fixture passes.
+**Implementation resumed at the owner’s request.** The register currently has 62 verified and 40 open core tasks, plus one optional deferred task. No task is complete merely because a local fixture passes.
 
 ## First minute after resume
 
 1. Open [remaining-work.json](remaining-work.json). It owns task state and evidence. Select an OPEN task below and read only its row, especially `where`, `progress`, `verificationEvidence`, `requires` and `acceptance`.
-2. Inspect the working tree before editing. Preserve the interrupted moving-video work in `MediaDevProjectVideoFrames`, `MediaDevProjectRenderRuntime` and `FfmpegMultitrackRenderer` and its test. Its focused Gradle run had no confirmed verdict. Check its current result or run the focused test once, fix failures and commit only those files.
+2. Inspect the working tree before editing. Moving-video work is verified locally in `7ecbfe7a9` with two focused tests. Reuse that result unless its inputs change.
 3. Dispatch independent rows to available Luna agents. Give each agent its own files and task ID. Start all useful independent work. Coordinate overlapping files and use the existing managed Gradle lock for shared builds. An unavailable input blocks only its dependent effect.
 4. Resume a protected effect only when the named owner input changes. Reuse the original request or job ID after a lost reply. Keep uncertain outcomes UNKNOWN and reconcile read-only. Never dispatch a duplicate.
 
@@ -100,7 +100,7 @@ IDs below omit `media.dev.`. Each line is independently assignable for implement
 
 ## Checkpoint
 
-The committed source at `400d37dac` includes the source-bound J-23 driver and `c75293f18` includes unambiguous Studio clip suggestions. Their focused checks passed. Installed positive effects remain dependent on owner inputs. The moving-video files in the working tree were interrupted before a confirmed verdict and must be inspected on resume.
+The committed source at `400d37dac` includes the source-bound J-23 driver and `c75293f18` includes unambiguous Studio clip suggestions. Their focused checks passed. Installed positive effects remain dependent on owner inputs. Moving-video work passed its focused FFmpeg tests in `7ecbfe7a9`. See the register for subsequent results and remaining owner inputs.
 
 The [previous plan](FEATURE-COMPLETE-EXECUTION-2026-12-15.md) is retained for historical context. It does not select work. The [register](remaining-work.json) remains the task authority.
 
