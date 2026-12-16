@@ -1,4 +1,6 @@
 import pathlib
+import base64
+import hashlib
 import shutil
 import subprocess
 import unittest
@@ -37,6 +39,27 @@ class TranscodeTargetTest(unittest.TestCase):
         self.assertGreater(decoded["referenceCorrelation"], 0.98)
         with self.assertRaises(target.stack.StackError):
             target.independently_decode(b"not a FLAC file")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and target.ctypes.util.find_library("sndfile"),
+                         "FFmpeg and independent libsndfile decoder required")
+    def test_registered_output_requires_exact_reference_bytes_and_decode(self):
+        output = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", "pipe:0", "-ac", "1", "-ar", "8000",
+                                 "-f", "flac", "pipe:1"], input=target.fixture(), capture_output=True,
+                                check=True, timeout=30).stdout
+        artifact, version = "artifact-1", "av1_" + "a" * 32
+        encode = lambda s: base64.urlsafe_b64encode(s.encode()).decode().rstrip("=")
+        ref = "media-artifact-version:v1:" + encode(artifact) + ":" + encode(version)
+        job = {"tenantId": "tenant", "principalId": "principal", "result": {"outputVersionRefs": [ref],
+               "transcodeResult": {"operationRef": "media.deliver.transcode", "artifactType": "DELIVERY_PACKAGE",
+                                   "result": {"artifactVersionRef": ref}}}}
+        meta = {"artifactId": artifact, "tenantId": "tenant", "principalId": "principal", "contentType": "audio/flac",
+                "sha256": hashlib.sha256(output).hexdigest(), "sizeBytes": len(output)}
+        with patch.object(target, "media_call", side_effect=[meta, output]):
+            verified = target.verify_registered_output("unused", job)
+        self.assertEqual(verified["decodedFrames"], 8000)
+        with patch.object(target, "media_call", side_effect=[meta, output + b"bad"]):
+            with self.assertRaises(target.stack.StackError):
+                target.verify_registered_output("unused", job)
 
 
 if __name__ == "__main__":

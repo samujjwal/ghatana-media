@@ -462,6 +462,68 @@ def transcode_request(facts, request_id):
             "purpose": "media.deliver.transcode", "purposeRef": "media.deliver.transcode@v1"}
 
 
+def verify_registered_output(token, job):
+    """Read the exact registered FLAC bytes and decode them independently of the provider."""
+    result = job.get("result", {})
+    transcode = result.get("transcodeResult", {})
+    refs = result.get("outputVersionRefs", [])
+    if (transcode.get("operationRef") != "media.deliver.transcode" or transcode.get("artifactType") != "DELIVERY_PACKAGE"
+            or len(refs) != 1 or transcode.get("result", {}).get("artifactVersionRef") != refs[0]):
+        raise stack.StackError("transcode result does not bind one registered output")
+    match = re.fullmatch(r"media-artifact-version:v1:([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)", refs[0])
+    if not match:
+        raise stack.StackError("transcode output reference is invalid")
+    def decode(part):
+        return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)).decode("utf-8")
+    artifact, version = decode(match[1]), decode(match[2])
+    if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", artifact)
+            or not re.fullmatch(r"av1_[0-9a-f]{32}", version)):
+        raise stack.StackError("transcode output identity is invalid")
+    meta = media_call(token, "/api/v1/artifacts/" + urllib.parse.quote(artifact, safe=""))
+    sha = meta.get("sha256", "")
+    if (meta.get("artifactId") != artifact or meta.get("tenantId") != job.get("tenantId")
+            or meta.get("principalId") != job.get("principalId") or meta.get("contentType") != "audio/flac"
+            or not re.fullmatch(r"[0-9a-f]{64}", sha) or not 0 < meta.get("sizeBytes", 0) <= 1048576):
+        raise stack.StackError("transcode output metadata differs from the selected profile")
+    query = urllib.parse.urlencode({"versionId": version, "version": "sha256:" + sha})
+    data = media_call(token, "/dev/v1/artifacts/" + urllib.parse.quote(artifact, safe="") + "/content?" + query, raw=True)
+    if len(data) != meta["sizeBytes"] or hashlib.sha256(data).hexdigest() != sha or not data.startswith(b"fLaC"):
+        raise stack.StackError("registered transcode bytes differ from the exact output")
+    library = ctypes.util.find_library("sndfile")
+    if not library:
+        raise stack.StackError("independent libsndfile decoder unavailable")
+    snd = ctypes.CDLL(library)
+    snd.sf_open.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(SoundInfo)]
+    snd.sf_open.restype = ctypes.c_void_p
+    snd.sf_readf_short.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_short), ctypes.c_int64]
+    snd.sf_readf_short.restype = ctypes.c_int64
+    snd.sf_close.argtypes = [ctypes.c_void_p]
+    with tempfile.TemporaryDirectory() as directory:
+        path = pathlib.Path(directory) / "output.flac"
+        path.write_bytes(data)
+        info = SoundInfo()
+        handle = snd.sf_open(str(path).encode(), 0x10, ctypes.byref(info))
+        if not handle:
+            raise stack.StackError("independent registered FLAC decode failed")
+        try:
+            if info.samplerate != 8000 or info.channels != 1 or info.format & 0x0fff0000 != 0x170000:
+                raise stack.StackError("registered FLAC format differs from the profile")
+            samples = (ctypes.c_short * 8192)()
+            frames = 0
+            while frames <= 8000 * 60:
+                n = snd.sf_readf_short(handle, samples, 8192)
+                if n <= 0:
+                    break
+                frames += n
+            # Streaming FLAC may use libsndfile's INT64_MAX for an unknown header length.
+            if not 0 < frames <= 8000 * 60 or 0 < info.frames < (1 << 63) - 1 and frames != info.frames:
+                raise stack.StackError("registered FLAC duration or decode is invalid")
+        finally:
+            snd.sf_close(handle)
+    return {"artifactId": artifact, "versionId": version, "sha256": sha, "sizeBytes": len(data),
+            "decodedFrames": frames, "sampleRateHz": 8000, "channels": 1}
+
+
 def run_j20(state, shared, retry_rejected=False):
     facts = stack._load_json(state / "transcode-source.json")
     target = stack._load_json(state / "target.json")
@@ -509,6 +571,7 @@ def run_j20(state, shared, retry_rejected=False):
             result = job.get("result", {})
             if result.get("transcodeResult", {}).get("artifactType") != "DELIVERY_PACKAGE" or not result.get("outputVersionRefs"):
                 raise stack.StackError("transcode completed without a registered delivery package")
+            verify_registered_output(token, job)
             stack._write_private(state / "transcode-j20-result.json", json.dumps(job, sort_keys=True, indent=2) + "\n")
             return receipt["jobId"]
         if job.get("status") in ("FAILED", "CANCELLED"):
@@ -595,6 +658,8 @@ def run_j24(state, shared):
                    or item.get("result", {}).get("job", {}).get("result", {}).get("transcodeResult", {}).get("artifactType")
                       != "DELIVERY_PACKAGE" for i, item in enumerate(report.get("items", [])))):
         raise stack.StackError("J24 batch did not complete every exact transcode; inspect the saved report")
+    for item in report["items"]:
+        verify_registered_output(token, item["result"]["job"])
     return [item["jobId"] for item in report["items"]]
 
 
