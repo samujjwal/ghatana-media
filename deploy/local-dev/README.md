@@ -139,6 +139,18 @@ to verify durable replay. Schedule it when that interruption is acceptable.
 
 Enable the installed grounded-model profile as well as DI. The Media
 grounded-answer route needs the local vision engine even for a silent clip.
+For the local Linux AMD64 profile, run
+`python3 stack.py frame-worker --image "$GHATANA_MEDIA_VISION_WORKER_IMAGE"`
+on the selected host with JDK 27 and the SHA-256 image ID from the real
+codec worker build. Keep it running during frame extraction. Only the
+owner-only Unix socket directory is mounted read-only in Media. The host
+accepts bounded MP4 bytes and a single frame ordinal from the same OS user,
+invokes the existing isolated OCI extractor and returns a source-bound BMP
+with the original PTS and timebase. Media verifies the response and performs
+its existing crop, rights and provenance checks. The host accepts no caller
+commands or paths. A missing worker fails closed. Production and broker-required
+deployments cannot select this DEV transport.
+
 If this target lacks a version licensed for grounding, select the owner with
 `MEDIA_A6_OWNER_USERNAME` and run `python3 stack.py prepare-a6-source`.
 This command resumes the same upload, checks the stored bytes and exact

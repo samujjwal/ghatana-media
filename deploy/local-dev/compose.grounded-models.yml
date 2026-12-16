@@ -4,6 +4,7 @@ services:
   media:
     entrypoint: ["/bin/sh", "-ec", 'export MEDIA_LOCAL_VISION_SIDECAR_TOKEN="$$(cat /run/secrets/vision-token)" && exec /usr/local/bin/media-dev-entrypoint']
     environment:
+      MEDIA_DEV_FRAME_SOCKET: /run/media/frames/extract.sock
       MEDIA_LOCAL_MODEL_ROOT: /opt/grounded
       MEDIA_WHISPER_CPP_BIN: /opt/grounded/whisper-cli
       MEDIA_WHISPER_CPP_THREADS: "2"
@@ -13,6 +14,12 @@ services:
       MEDIA_LOCAL_VISION_TIMEOUT_SECONDS: "600"
       MEDIA_LOCAL_VISION_SIDECAR_URL: http://127.0.0.1:18637
     volumes:
+      - type: bind
+        source: ${MEDIA_LOCAL_DEV_ROOT}/frames
+        target: /run/media/frames
+        read_only: true
+        bind:
+          create_host_path: false
       - &vision-token ${MEDIA_LOCAL_DEV_ROOT}/secrets/vision-token:/run/secrets/vision-token:ro
       - &qwen ${GROUNDED_ROOT}/models/qwen2.5-vl-7b-instruct:/opt/grounded/models/qwen2.5-vl-7b-instruct:ro
       - &florence ${GROUNDED_ROOT:?managed model root required}/models/florence-2-large:/opt/grounded/models/florence-2-large:ro

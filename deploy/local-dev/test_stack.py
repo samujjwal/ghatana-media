@@ -2352,6 +2352,22 @@ class LocalStackTest(unittest.TestCase):
                     "MEDIA_J06_OWNER_USERNAME": "test", "MEDIA_J06_SOURCE_ID": "source"})
             docker.assert_not_called()
 
+    def test_frame_socket_refuses_shared_or_linked_directory_and_unpinned_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = pathlib.Path(directory).resolve()
+            socket = stack._frame_socket(state)
+            self.assertEqual(socket, state / "frames/extract.sock")
+            self.assertEqual(socket.parent.stat().st_mode & 0o777, 0o700)
+            with self.assertRaises(stack.StackError):
+                stack._frame_worker(state, "worker:latest")
+            socket.parent.chmod(0o755)
+            with self.assertRaises(stack.StackError):
+                stack._frame_socket(state)
+            socket.parent.rename(state / "outside")
+            socket.parent.symlink_to(state / "outside")
+            with self.assertRaises(stack.StackError):
+                stack._frame_socket(state)
+
     def test_minio_key_persists_and_refuses_rotation_or_loss(self):
         with tempfile.TemporaryDirectory() as directory:
             state = pathlib.Path(directory)

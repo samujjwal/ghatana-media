@@ -77,6 +77,7 @@ public final class MediaDocumentIntelligenceClientFactoryImpl implements Documen
                         "maxTextCharacters", 8_192, "maxImageDimensionPx", 8_192,
                         "maxImageFrames", 1, "maxDecodedImageBytes", 67_108_864));
         var source = new MediaRuntimeSceneTextSource(mediaRuntimePort,
+                com.ghatana.audio.video.vision.video.DevFrameExtractionClient.configured(environment),
                 new MediaRuntimeSceneTextSource.LocalProcessingProfile(PROVIDER_REF, PROVIDER_VERSION,
                         MediaDevVerifiedLicenseCatalog.loadProduct(environment).consentRequiredDigests()));
         var recognition = new SceneTextRecognitionService(Optional.of(di), source, policy,

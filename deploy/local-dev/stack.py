@@ -3196,6 +3196,34 @@ def _capture_grpc_overrides(state: pathlib.Path, env: dict[str, str]) -> list[st
     return [arg for file in files for arg in ("-f", str(COMPOSE_FILE.with_name(file)))]
 
 
+def _frame_socket(state: pathlib.Path) -> pathlib.Path:
+    directory = state / "frames"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    socket = directory / "extract.sock"
+    if (directory.resolve(strict=True) != directory or directory.stat().st_uid != os.getuid()
+            or stat.S_IMODE(directory.stat().st_mode) != 0o700 or len(os.fsencode(socket)) >= 108):
+        raise StackError("frame worker needs a private, short, canonical socket directory")
+    return socket
+
+
+def _frame_worker(state: pathlib.Path, image: str) -> None:
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+        raise StackError("frame worker requires an exact local image ID")
+    if _grounded_model_root(state, _env_values(state)) is None:
+        raise StackError("frame worker requires the local grounded model profile")
+    identity = _run(["docker", "image", "inspect", image, "--format", "{{.Id}} {{.Os}}/{{.Architecture}}"],
+                    timeout=20).stdout.decode().strip()
+    if identity != image + " linux/amd64":
+        raise StackError("frame worker image identity or platform mismatch")
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "JAVA_HOME", "DOCKER_CONTEXT") if key in os.environ}
+    env.update(MEDIA_RUNTIME_ENVIRONMENT="dev", MEDIA_PROFILE="dev",
+               MEDIA_DEV_FRAME_SOCKET=str(_frame_socket(state)),
+               GHATANA_MEDIA_VISION_WORKER_IMAGE=image, GHATANA_MEDIA_VISION_WORKER_PLATFORM="linux/amd64")
+    java = str(pathlib.Path(env["JAVA_HOME"]) / "bin/java") if "JAVA_HOME" in env else "java"
+    os.execvpe(java, [java, "-Xmx512m", "-cp", str(MEDIA_ROOT / "launcher/build/install/launcher/lib/*"),
+                      "com.ghatana.audio.video.vision.video.DevFrameExtractionHost"], env)
+
+
 def _grounded_model_root(state: pathlib.Path, env: dict[str, str]) -> pathlib.Path | None:
     enabled = env.get("MEDIA_DEV_GROUNDED_MODELS_ENABLED", "false")
     if enabled == "false":
@@ -3229,6 +3257,7 @@ def _grounded_model_root(state: pathlib.Path, env: dict[str, str]) -> pathlib.Pa
             raise StackError("the installed Whisper ABI needs its Linux x86_64 runtime libraries")
     if not pathlib.Path("/lib64/ld-linux-x86-64.so.2").is_file():
         raise StackError("the installed Whisper ABI needs its glibc loader")
+    _frame_socket(state)
     secret = state / "secrets/vision-token"
     if secret.parent.is_symlink():
         raise StackError("unsafe vision token directory")
@@ -4438,6 +4467,8 @@ def parser() -> argparse.ArgumentParser:
     j26 = sub.add_parser("verify-j26-owner", help="erase one generated file in disposable stores via installed PKCE")
     j26.add_argument("--owner-username", required=True)
     j26.add_argument("--provider-sha256", help="use only this digest of the locally built PostgreSQL provider")
+    worker = sub.add_parser("frame-worker", help="serve isolated exact-frame extraction for the local DEV launcher")
+    worker.add_argument("--image", required=True)
     sub.add_parser("prepare-a6-source", help="prepare the licensed nonhuman OCR source without issuing policy")
     sub.add_parser("prepare-j06-source", help="upload and verify the licensed source without issuing consent")
     sub.add_parser("restart-j06-media", help="restart only the launcher pinned by the installed J-06 check")
@@ -4455,13 +4486,15 @@ def main(argv: list[str] | None = None) -> int:
     state = args.state_dir.expanduser().absolute()
     shared_root = args.shared_root.expanduser().absolute()
     try:
-        if args.command in {"monitor", "up", "owner", "lifecycle-subscriber", "down", "restart-j06-media", "status"}:
+        if args.command in {"frame-worker", "monitor", "up", "owner", "lifecycle-subscriber", "down", "restart-j06-media", "status"}:
             _check_execution_target(state, shared_root, pin=args.command != "status")
         elif args.command == "test" and (args.selector in LICENSED_SOURCE_TEST_SELECTORS
                 or args.selector in {"j23-installed", "j06-installed", "vision-di-installed-bbb", "J-23", "J-06", "J-07", "J-17", "J-19"}):
             _check_execution_target(state, shared_root, pin=True)
         if args.command == "init":
             init_target(state, shared_root, new_local_target=args.new_local_target)
+        elif args.command == "frame-worker":
+            _frame_worker(state, args.image)
         elif args.command == "monitor":
             monitor_target(state, shared_root, args.action)
         elif args.command == "test":

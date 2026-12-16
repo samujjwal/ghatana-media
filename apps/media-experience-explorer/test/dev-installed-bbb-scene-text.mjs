@@ -29,7 +29,10 @@ async function verify() {
     });
     if (response.status !== status) {
       step += ' HTTP ' + response.status;
-      const code = (await response.json().catch(() => ({})))?.error?.code;
+      const error = (await response.json().catch(() => ({})))?.error;
+      const code = error?.code;
+      const reason = error?.details?.children?.[0]?.reason;
+      if (typeof reason === 'string' && /^[A-Z_]{1,100}$/u.test(reason)) step += ' ' + reason;
       if (typeof code === 'string' && /^[A-Z_]{1,80}$/u.test(code)) step += ' ' + code;
       throw new Error();
     }

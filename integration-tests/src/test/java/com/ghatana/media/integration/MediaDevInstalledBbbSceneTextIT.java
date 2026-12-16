@@ -32,7 +32,7 @@ class MediaDevInstalledBbbSceneTextIT {
         assertThat(root).isNotNull();
         Path source = root.resolve(SOURCE);
         assertThat(sha(Files.readAllBytes(source))).isEqualTo(SHA);
-        var driver = new ProcessBuilder("node", DRIVER).directory(root.toFile()).inheritIO();
+        var driver = new ProcessBuilder("node", DRIVER).directory(root.toFile());
         driver.environment().put("MEDIA_A6_SOURCE_SHA", SHA);
         // Independent local digest check only. These pixels are never sent to Media or the DI worker.
         for (int ordinal : List.of(0, 24, 47)) {
@@ -60,7 +60,9 @@ class MediaDevInstalledBbbSceneTextIT {
         var process = builder.start();
         try {
             assertThat(process.waitFor(timeoutSeconds, TimeUnit.SECONDS)).as("bounded A6 check").isTrue();
-            assertThat(process.exitValue()).isZero();
+            String diagnostic = new String(process.getErrorStream().readNBytes(512), java.nio.charset.StandardCharsets.UTF_8).strip();
+            assertThat(process.exitValue()).as(diagnostic.matches("Installed BBB scene-text check failed at [A-Za-z0-9 _,.\\-]+")
+                    ? diagnostic : "Installed A6 driver or frame extraction").isZero();
         } finally {
             if (process.isAlive()) {
                 process.descendants().forEach(ProcessHandle::destroyForcibly);
