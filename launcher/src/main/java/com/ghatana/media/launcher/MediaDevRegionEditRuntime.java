@@ -650,14 +650,24 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         }
         Version edit = rows.get(number - 1);
         Version parent = rows.get(edit.parentVersionNumber() - 1);
-        var original = exact(tenantId, principalId, parent.artifactId(), parent.artifactVersionId());
-        var rendered = exact(tenantId, principalId, edit.artifactId(), edit.artifactVersionId());
-        if (!original.sha256().equals(parent.contentSha256()) || !rendered.sha256().equals(edit.contentSha256())) {
-            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        String stage = "original_lookup";
+        try {
+            var original = exact(tenantId, principalId, parent.artifactId(), parent.artifactVersionId());
+            stage = "rendered_lookup";
+            var rendered = exact(tenantId, principalId, edit.artifactId(), edit.artifactVersionId());
+            stage = "digest";
+            if (!original.sha256().equals(parent.contentSha256()) || !rendered.sha256().equals(edit.contentSha256())) {
+                throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+            }
+            stage = "original_processing";
+            requireProcessing(tenantId, principalId, original, PURPOSE_PROJECT);
+            stage = "rendered_processing";
+            requireProcessing(tenantId, principalId, rendered, PURPOSE_PROJECT);
+            return new ProjectSelection(edit, original, rendered);
+        } catch (MediaDevProjectRenderRuntime.SourceVersionUnavailableException unavailable) {
+            log.warn("MEDIA_REGION_PROJECT_SELECTION_UNAVAILABLE stage={}", stage);
+            throw unavailable;
         }
-        requireProcessing(tenantId, principalId, original, PURPOSE_PROJECT);
-        requireProcessing(tenantId, principalId, rendered, PURPOSE_PROJECT);
-        return new ProjectSelection(edit, original, rendered);
     }
 
     private MediaArtifact exact(String tenantId, String principalId, String artifactId, String versionId) {
