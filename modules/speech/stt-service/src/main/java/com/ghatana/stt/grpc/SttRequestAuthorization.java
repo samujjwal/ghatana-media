@@ -20,7 +20,12 @@ interface SttRequestAuthorization {
     enum Decision { ADMITTED, DENIED, REVOKED, UNAVAILABLE }
 
     record Request(JwtServerInterceptor.VerifiedIdentity identity, Operation operation,
-                   String resourceId, String sourceSha256) {
+                   String resourceId, String sourceSha256, String expectedSourceVersionId) {
+        Request(JwtServerInterceptor.VerifiedIdentity identity, Operation operation,
+                String resourceId, String sourceSha256) {
+            this(identity, operation, resourceId, sourceSha256, null);
+        }
+
         public Request {
             Objects.requireNonNull(identity, "identity");
             Objects.requireNonNull(operation, "operation");

@@ -1134,18 +1134,59 @@ class SttGrpcServiceTest {
     }
 
     @Test
-    @DisplayName("getStatus: requested metrics are explicitly unavailable without a source-backed mapping")
-    void getStatus_includeMetrics_returnsUnimplemented() {
-        CapturingObserver<StatusResponse> observer = new CapturingObserver<>();
+    void statusRequiresOptInForMissingMeasurementsAndNeverExposesDiagnostics() throws Exception {
+        when(mockEngine.getStatus()).thenReturn(
+                new EngineStatus(EngineStatus.State.BUSY, "model", "1", 1L, "private diagnostic"));
+        when(mockEngine.getMetrics()).thenReturn(new EngineMetrics(90, 4, 70, 3, 0));
+        when(mockLibrary.openSttSessions()).thenReturn(2);
+        var request = StatusRequest.newBuilder().setIncludeMetrics(true);
+        var legacy = new CapturingObserver<StatusResponse>();
+        service.getStatus(request.build(), legacy);
+        assertThat(Status.fromThrowable(legacy.getError()).getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+        var observer = new CapturingObserver<StatusResponse>();
+        service.getStatus(request.setAllowPartialMetrics(true).build(), observer);
+        var status = StatusResponse.parseFrom(observer.getValue().toByteArray());
+        assertThat(status.getState()).isEqualTo(com.ghatana.stt.core.grpc.proto.EngineState.ENGINE_STATE_BUSY);
+        assertThat(status.toString()).doesNotContain("private diagnostic");
+        assertThat(status.getMetrics().getActiveSessions()).isEqualTo(2);
+        assertThat(status.getMetrics().getTotalTranscriptions()).isZero();
+        assertThat(status.getMetrics().hasRealTimeFactor()).isFalse();
+        assertThat(status.getMetrics().hasMemoryUsageBytes()).isFalse();
+        assertThat(status.getMetrics().hasAverageConfidence()).isFalse();
+    }
 
-        service.getStatus(StatusRequest.newBuilder().setIncludeMetrics(true).build(), observer);
-
-        assertThat(observer.hasError()).isTrue();
-        StatusRuntimeException failure = (StatusRuntimeException) observer.getError();
-        assertThat(failure.getStatus().getCode()).isEqualTo(Status.UNIMPLEMENTED.getCode());
-        assertThat(failure.getStatus().getDescription())
-                .contains("real-time factor", "active session count", "average confidence");
-        verifyNoInteractions(mockEngine);
+    @Test
+    void statusSeparatesObservedZeroFromMissingConfidenceAndFencesRetiredModels() throws Exception {
+        var audio = TranscribeRequest.newBuilder().setAudioData(ByteString.copyFrom(new byte[32000]))
+                .setSampleRate(16000).build();
+        when(mockEngine.getStatus()).thenReturn(
+                new EngineStatus(EngineStatus.State.READY, "model", "1", 1L, null));
+        when(mockEngine.getMetrics()).thenReturn(new EngineMetrics(100, 20, 30, 4, 1024));
+        when(mockEngine.transcribe(any(), any(TranscriptionOptions.class))).thenReturn(
+                new TranscriptionResult("first", 0, List.of(), List.of(), Duration.ofMillis(100), "en", "model"),
+                TranscriptionResult.withoutConfidence("second", List.of(), List.of(), null, "en", "model"));
+        var request = StatusRequest.newBuilder().setIncludeMetrics(true);
+        service.transcribe(audio, new CapturingObserver<>());
+        var first = new CapturingObserver<StatusResponse>();
+        service.getStatus(request.build(), first);
+        var measured = StatusResponse.parseFrom(first.getValue().toByteArray()).getMetrics();
+        assertThat(measured.getTotalTranscriptions()).isOne();
+        assertThat(measured.hasAverageConfidence()).isTrue();
+        assertThat(measured.getAverageConfidence()).isZero();
+        assertThat(measured.getMemoryUsageBytes()).isEqualTo(1024);
+        assertThat(measured.getRealTimeFactor()).isPositive();
+        service.transcribe(audio, new CapturingObserver<>());
+        var second = new CapturingObserver<StatusResponse>();
+        service.getStatus(request.setAllowPartialMetrics(true).build(), second);
+        assertThat(second.getValue().getMetrics().getTotalTranscriptions()).isEqualTo(2);
+        assertThat(second.getValue().getMetrics().getConfidenceSamples()).isOne();
+        var replacement = org.mockito.Mockito.mock(SttEngine.class);
+        when(mockLibrary.getSttEngine()).thenReturn(replacement);
+        when(replacement.getStatus()).thenReturn(new EngineStatus(EngineStatus.State.READY, "model", "1", 1L, null));
+        var reset = new CapturingObserver<StatusResponse>();
+        service.getStatus(request.build(), reset);
+        assertThat(reset.getValue().getMetrics().getTotalTranscriptions()).isZero();
+        assertThat(reset.getValue().getMetrics().hasRealTimeFactor()).isFalse();
     }
 
     @Test

@@ -66,6 +66,17 @@ public final class AudioVideoLibrary implements AutoCloseable {
     private boolean sttUnloaded;
     private boolean retirementFailed;
     private int sttUses;
+    private int openSttSessions;
+
+    /** Live library-owned stream leases, excluding unary requests and queued work. */
+    public synchronized int openSttSessions() {
+        return openSttSessions;
+    }
+
+    private synchronized void releaseSttSession() {
+        openSttSessions--;
+        releaseSttUse();
+    }
 
     private AudioVideoLibrary(LibraryConfig config) {
         this.config = Objects.requireNonNull(config, "config");
@@ -287,6 +298,7 @@ public final class AudioVideoLibrary implements AutoCloseable {
                             transferred = true;
                         } else if (stt && result instanceof StreamingSession session) {
                             result = leasedSession(session);
+                            synchronized (this) { openSttSessions++; }
                             transferred = true;
                         }
                         return result;
@@ -317,7 +329,7 @@ public final class AudioVideoLibrary implements AutoCloseable {
                                     session.close();
                                 } finally {
                                     // A callback can close its own session reentrantly.
-                                    if (calls == 0) releaseSttUse();
+                                    if (calls == 0) releaseSttSession();
                                 }
                             }
                             return null;
@@ -332,7 +344,7 @@ public final class AudioVideoLibrary implements AutoCloseable {
                         } catch (InvocationTargetException exception) {
                             throw exception.getCause();
                         } finally {
-                            if (--calls == 0 && ended) releaseSttUse();
+                            if (--calls == 0 && ended) releaseSttSession();
                         }
                     }
                 });

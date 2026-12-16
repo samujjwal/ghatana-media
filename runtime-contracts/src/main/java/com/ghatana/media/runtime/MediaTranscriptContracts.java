@@ -362,6 +362,17 @@ public final class MediaTranscriptContracts {
                     UNBOUND_PURPOSE_REF, UNRESOLVED_PROCESSING_PURPOSE);
         }
 
+        /** Text edits cannot borrow provider timings or change source, policy or attempt provenance. */
+        public TranscriptDraft withCorrectedText(String replacement) {
+            if (!segments.isEmpty() || replacement == null || replacement.isBlank() || text.equals(replacement)
+                    || replacement.indexOf(0) >= 0 || replacement.codePointCount(0, replacement.length()) > 1_000_000) {
+                throw new IllegalArgumentException("A distinct plain-text correction is required");
+            }
+            return new TranscriptDraft(tenantId, principalId, transcriptId, sourceArtifactId, sourceVersion,
+                    sourceSha256, jobId, profileId, providerId, modelId, language, timebase, replacement,
+                    consentDecisionId, rightsDecisionId, policyVersion, purposeRef, processingPurpose);
+        }
+
         /** Aggregate over the exact per-segment timing tags; a summary, never registration eligibility. */
         public TimingAvailability timingAvailability() {
             return aggregateTimingAvailability(segments);
@@ -536,6 +547,16 @@ public final class MediaTranscriptContracts {
          */
         default TranscriptRevision append(TranscriptDraft draft, int expectedLatestRevision) {
             throw new UnsupportedOperationException("Expected-revision append is not supported by this store");
+        }
+
+        /**
+         * Candidate-only plain-text edit. The immutable provider parent must still be latest.
+         * Check the original rights decision's opaque source version and live authorization
+         * in the same transaction as the revision CAS. Never fall back to a digest-only append.
+         */
+        default TranscriptRevision appendCandidateCorrection(TranscriptRevision parent, String parentVersionRef,
+                String expectedSourceVersionId, String correctedText) {
+            throw new UnsupportedOperationException("Version-bound candidate corrections are unavailable");
         }
 
         /**

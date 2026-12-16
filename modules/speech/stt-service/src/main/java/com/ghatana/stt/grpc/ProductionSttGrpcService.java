@@ -1,6 +1,8 @@
 package com.ghatana.stt.grpc;
 
 import com.ghatana.governance.PolicyEngine;
+import com.ghatana.audio.video.common.security.JwtServerInterceptor;
+import com.ghatana.media.runtime.MediaTranscriptContracts.MediaTranscriptStore;
 import com.ghatana.media.AudioVideoLibrary;
 import com.ghatana.media.config.SttConfig;
 import com.ghatana.media.runtime.MediaDeploymentProfiles;
@@ -51,6 +53,7 @@ public final class ProductionSttGrpcService extends SttGrpcService implements Au
     private final AudioVideoLibrary ownedLibrary;
     private final MediaProcessingRuntimePort mediaRuntimePort;
     private final AutoCloseable authorizationResource;
+    private final MediaTranscriptStore corrections;
 
     enum ProviderMode {
         GRPC,
@@ -85,6 +88,7 @@ public final class ProductionSttGrpcService extends SttGrpcService implements Au
         this.ownedLibrary = composition.library();
         this.mediaRuntimePort = composition.mediaRuntimePort();
         this.authorizationResource = composition.authorizationResource();
+        this.corrections = composition.corrections();
     }
 
     private record Composition(
@@ -93,7 +97,7 @@ public final class ProductionSttGrpcService extends SttGrpcService implements Au
             Tracer tracer,
             SttRequestAuthorization authorization,
             MediaProcessingRuntimePort mediaRuntimePort,
-            AutoCloseable authorizationResource) { }
+            AutoCloseable authorizationResource, MediaTranscriptStore corrections) { }
 
     private static Composition composition(
             Map<String, String> environment,
@@ -104,11 +108,33 @@ public final class ProductionSttGrpcService extends SttGrpcService implements Au
             AuthorizationComposition authorization = productionAuthorization(environment);
             return new Composition(library, metrics,
                     io.opentelemetry.api.GlobalOpenTelemetry.getTracer("ghatana-media-stt"),
-                    authorization.authorization(), mediaRuntimePort, authorization.resource());
+                    authorization.authorization(), mediaRuntimePort, authorization.resource(),
+                    authorization.resource() == null ? null : candidateStore(environment));
         } catch (RuntimeException failure) {
             library.close();
             throw failure;
         }
+    }
+
+    private static MediaTranscriptStore candidateStore(Map<String, String> environment) {
+        if (productionLike(firstNonBlank(environment.get("MEDIA_RUNTIME_ENVIRONMENT"),
+                environment.get("MEDIA_PROFILE"), "local"))) return null;
+        MediaTranscriptStore selected = null;
+        try {
+            for (MediaTranscriptStore store : ServiceLoader.load(MediaTranscriptStore.class)) {
+                if (selected != null) {
+                    safeClose(selected);
+                    safeClose(store);
+                    return null;
+                }
+                selected = store;
+            }
+            if (selected != null && selected.ready() && !selected.productionEligible()) return selected;
+        } catch (RuntimeException | ServiceConfigurationError unavailable) {
+            // Correction storage is optional. Other RPCs must remain usable.
+        }
+        safeClose(selected);
+        return null;
     }
 
     private record AuthorizationComposition(
@@ -186,6 +212,7 @@ public final class ProductionSttGrpcService extends SttGrpcService implements Au
         this.ownedLibrary = Objects.requireNonNull(library, "library");
         this.mediaRuntimePort = null;
         this.authorizationResource = null;
+        this.corrections = null;
     }
 
     ProductionSttGrpcService(AudioVideoLibrary library, MeterRegistry metrics, Tracer tracer) {
@@ -195,9 +222,16 @@ public final class ProductionSttGrpcService extends SttGrpcService implements Au
     ProductionSttGrpcService(AudioVideoLibrary library, MeterRegistry metrics, Tracer tracer,
                              SttRequestAuthorization requestAuthorization,
                              MediaProcessingRuntimePort mediaRuntimePort) {
+        this(library, metrics, tracer, requestAuthorization, mediaRuntimePort, null);
+    }
+
+    ProductionSttGrpcService(AudioVideoLibrary library, MeterRegistry metrics, Tracer tracer,
+                             SttRequestAuthorization requestAuthorization,
+                             MediaProcessingRuntimePort mediaRuntimePort, MediaTranscriptStore corrections) {
         super(library, metrics, tracer, requestAuthorization);
         this.ownedLibrary = Objects.requireNonNull(library, "library");
         this.mediaRuntimePort = mediaRuntimePort;
+        this.corrections = corrections;
         this.authorizationResource = null;
     }
 
@@ -472,6 +506,15 @@ public final class ProductionSttGrpcService extends SttGrpcService implements Au
             CorrectionRequest request,
             StreamObserver<CorrectionResponse> responseObserver) {
         if (!requireAuthenticatedTenantPrincipalWithMetrics(responseObserver)) return;
+        if (corrections != null && request.getTextOnlyRevision()) {
+            var identity = JwtServerInterceptor.verifiedIdentity();
+            SttTranscriptCorrection.apply(corrections, identity, request,
+                    draft -> authorizeCapturedRequest(responseObserver, identity,
+                            SttRequestAuthorization.Operation.SUBMIT_CORRECTION,
+                            draft.sourceArtifactId(), draft.sourceSha256(), request.getExpectedSourceVersionId()),
+                    responseObserver);
+            return;
+        }
         responseObserver.onError(Status.FAILED_PRECONDITION
                 .withDescription("STT_CORRECTION_NOT_ADMITTED: immutable transcript revision store and expected-version CAS are unavailable")
                 .asRuntimeException());
@@ -493,6 +536,7 @@ public final class ProductionSttGrpcService extends SttGrpcService implements Au
     @Override
     public void close() {
         try {
+            safeClose(corrections);
             safeClose(authorizationResource);
         } finally {
             if (stopTranscriptionWorkers()) {

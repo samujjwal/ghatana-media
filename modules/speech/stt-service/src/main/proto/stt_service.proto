@@ -43,7 +43,7 @@ service STTService {
     rpc GetProfile(GetProfileRequest) returns (ProfileResponse);
     rpc UpdateProfile(UpdateProfileRequest) returns (ProfileResponse);
     
-    // Submit correction for adaptation
+    // Submit a correction. Text-only revisions are explicitly separate from adaptation.
     rpc SubmitCorrection(CorrectionRequest) returns (CorrectionResponse);
 }
 
@@ -195,6 +195,8 @@ message AdaptationStats {
 message StatusRequest {
     bool include_metrics = 1;
     bool include_model_info = 2;
+    // Opt in only if the client checks scalar presence for unavailable measurements.
+    bool allow_partial_metrics = 3;
 }
 
 message StatusResponse {
@@ -213,11 +215,13 @@ enum EngineState {
 }
 
 message EngineMetrics {
-    float real_time_factor = 1;
-    int64 memory_usage_bytes = 2;
+    // Completed unary calls on this service and engine generation. No estimated memory or confidence.
+    optional float real_time_factor = 1;
+    optional int64 memory_usage_bytes = 2;
     int32 active_sessions = 3;
     int64 total_transcriptions = 4;
-    float average_confidence = 5;
+    optional float average_confidence = 5;
+    int64 confidence_samples = 6;
 }
 
 message ModelInfo {
@@ -359,10 +363,20 @@ message CorrectionRequest {
     string profile_id = 3;
     string context_id = 4;
     bytes audio_features = 5;
+    // Opt in to a text-only candidate revision. Leave adaptation inputs unset.
+    bool text_only_revision = 6;
+    string parent_transcript_version_ref = 7;
+    int32 expected_parent_revision = 8;
+    // Lookup pin checked against current authority and the original durable decision.
+    string expected_source_version_id = 9;
 }
 
 message CorrectionResponse {
     bool accepted = 1;
     string message = 2;
     int32 vocabulary_updates = 3;
+    // Set only after immutable owner-scoped readback. No model learning is implied.
+    string transcript_id = 4;
+    int32 revision = 5;
+    string admission_status = 6;
 }

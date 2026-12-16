@@ -78,6 +78,21 @@ class SharedPolicySttRequestAuthorizationTest {
     }
 
     @Test
+    void correctionRejectsAnEqualDigestUnderAnotherOwnerVersionBeforePolicy() {
+        var policy = mock(PolicyEngine.class);
+        var resolver = mock(SharedPolicySttRequestAuthorization.MediaRightsSourceResolver.class);
+        var source = new SharedPolicySttRequestAuthorization.MediaRightsSourceResolver.SourceFacts(
+                "source", "owner-v2", "transcription", "rights", "consent",
+                Instant.now().plusSeconds(60), "epoch:0");
+        when(resolver.resolve(any())).thenReturn(admitted(source));
+        var authorization = new SharedPolicySttRequestAuthorization(policy, resolver, Duration.ofSeconds(1));
+        assertThat(authorization.authorize(new SttRequestAuthorization.Request(IDENTITY,
+                SttRequestAuthorization.Operation.SUBMIT_CORRECTION, "source", "a".repeat(64), "owner-v1")))
+                .isEqualTo(SttRequestAuthorization.Decision.DENIED);
+        verifyNoInteractions(policy);
+    }
+
+    @Test
     void policyRequestUsesVerifiedIdentityAndServerResolvedFactsWithoutPolicyPin() {
         PolicyEngine engine = mock(PolicyEngine.class);
         when(engine.evaluate(any())).thenAnswer(invocation -> CompletableFuture.completedFuture(

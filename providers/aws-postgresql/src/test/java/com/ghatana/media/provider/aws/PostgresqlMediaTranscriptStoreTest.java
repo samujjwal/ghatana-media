@@ -636,6 +636,69 @@ class PostgresqlMediaTranscriptStoreTest {
     }
 
     @Test
+    void correctionRollsBackWhenArtifactExpiresDuringInsert() throws Exception {
+        try (Fixture fixture = openFixture(); var db = fixture.state().connection(); var sql = db.createStatement()) {
+            String tenant = "tenant-correction-expiry";
+            String principal = "principal-a";
+            String version = PostgresqlMediaTranscriptProductionAdmissionTest.seedAuthorizedSource(
+                    fixture.state(), tenant, principal, "source-a", "job-a", true);
+            var draft = PostgresqlMediaTranscriptProductionAdmissionTest.draft(
+                    tenant, principal, "transcript-a", "source-a", "job-a", "real verified transcript");
+            var store = fixture.store();
+            var parent = store.appendFromSuccessfulAttempt(draft, 0, 1, 77L, "d".repeat(64), "transcript-v1");
+            sql.execute("""
+                    CREATE FUNCTION delay_candidate_until_expiry() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN
+                        PERFORM pg_sleep_until(to_timestamp(a.expires_at / 1000.0) + interval '50 milliseconds')
+                          FROM media_artifacts a WHERE a.tenant_id = NEW.tenant_id
+                            AND a.artifact_id = NEW.source_artifact_id;
+                        RETURN NEW;
+                    END $$;
+                    CREATE TRIGGER delay_candidate BEFORE INSERT ON media_transcript_revisions
+                    FOR EACH ROW WHEN (NEW.tenant_id = 'tenant-correction-expiry' AND NEW.revision = 2)
+                    EXECUTE FUNCTION delay_candidate_until_expiry()
+                    """);
+            try {
+                assertThat(sql.executeUpdate("UPDATE media_artifacts SET expires_at=" + (System.currentTimeMillis() + 2000)
+                        + " WHERE tenant_id='tenant-correction-expiry' AND artifact_id='source-a'")).isOne();
+                assertThatThrownBy(() -> store.appendCandidateCorrection(parent, "transcript-v1", version, "edit"))
+                        .isInstanceOf(SecurityException.class).hasMessage("Transcript authority expired before commit");
+                assertThat(store.revisions(tenant, principal, draft.transcriptId())).containsExactly(parent);
+            } finally {
+                sql.execute("DROP FUNCTION delay_candidate_until_expiry() CASCADE");
+            }
+        }
+    }
+
+    @Test
+    void candidateCorrectionPinsOriginalDecisionOwnerVersionAndParentInsideCas() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            var store = fixture.store();
+            String tenant = "tenant-correction";
+            String principal = "principal-a";
+            String version = PostgresqlMediaTranscriptProductionAdmissionTest.seedAuthorizedSource(
+                    fixture.state(), tenant, principal, "source-a", "job-a", true);
+            var draft = PostgresqlMediaTranscriptProductionAdmissionTest.draft(
+                    tenant, principal, "transcript-a", "source-a", "job-a", "real verified transcript");
+            var original = store.appendFromSuccessfulAttempt(draft, 0, 1, 77L, "d".repeat(64), "transcript-v1");
+            assertThat(store.revisionByVersionRef(tenant, principal, "transcript-v1")).contains(original);
+            assertThatThrownBy(() -> store.appendCandidateCorrection(original, "transcript-v1",
+                    "different-version-same-digest", "edit")).isInstanceOf(SecurityException.class);
+            assertThatThrownBy(() -> store.appendCandidateCorrection(original, "different-parent",
+                    version, "edit")).isInstanceOf(SecurityException.class);
+            assertThat(store.revisions(tenant, principal, draft.transcriptId())).containsExactly(original);
+            var saved = store.appendCandidateCorrection(original, "transcript-v1", version, "corrected text");
+            assertThat(saved.revision()).isEqualTo(2);
+            assertThat(saved.admissionStatus()).isEqualTo("CANDIDATE");
+            assertThat(saved.draft()).isEqualTo(draft.withCorrectedText("corrected text"));
+            assertThatThrownBy(() -> store.appendCandidateCorrection(original, "transcript-v1", version, "stale"))
+                    .isInstanceOf(TranscriptRevisionConflictException.class);
+            assertThat(store.revisionByVersionRef(tenant, principal, "transcript-v1")).contains(original);
+            assertThat(store.revisions(tenant, principal, draft.transcriptId())).containsExactly(original, saved);
+        }
+    }
+
+    @Test
     void exactTranscriptVersionReadbackResolvesBoundRevisionAndFailsClosed() throws Exception {
         try (Fixture fixture = openFixture()) {
             var store = fixture.store();

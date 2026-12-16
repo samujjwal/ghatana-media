@@ -201,7 +201,7 @@ class PostgresqlMediaTranscriptProductionAdmissionTest {
         }
     }
 
-    private static TranscriptDraft draft(String tenant, String principal, String transcript,
+    static TranscriptDraft draft(String tenant, String principal, String transcript,
             String artifact, String job, String text) {
         return new TranscriptDraft(tenant, principal, transcript, artifact, "sha256:" + DIGEST, DIGEST,
                 job, "profile-a", "provider-a", "model-a", "en-US", "milliseconds", text,
@@ -211,6 +211,11 @@ class PostgresqlMediaTranscriptProductionAdmissionTest {
 
     private static void seedAuthorizedSource(MediaAwsPostgresqlRuntimeState state, String tenant,
             String principal, String artifact, String job) throws Exception {
+        seedAuthorizedSource(state, tenant, principal, artifact, job, false);
+    }
+
+    static String seedAuthorizedSource(MediaAwsPostgresqlRuntimeState state, String tenant,
+            String principal, String artifact, String job, boolean corrections) throws Exception {
         long now = System.currentTimeMillis();
         try (Connection c = state.connection()) {
             try (PreparedStatement s = c.prepareStatement("""
@@ -224,6 +229,16 @@ class PostgresqlMediaTranscriptProductionAdmissionTest {
                 s.setString(7, DIGEST); s.setString(8, "fixture"); s.setString(9, "CONFIDENTIAL");
                 s.setLong(10, now); s.setLong(11, now + 3_600_000); s.setString(12, "{}");
                 s.setString(13, "CLEAN"); s.executeUpdate();
+            }
+            String sourceVersion;
+            try (PreparedStatement s = c.prepareStatement(
+                    "SELECT version_id FROM media_artifacts WHERE tenant_id=? AND artifact_id=?")) {
+                s.setString(1, tenant);
+                s.setString(2, artifact);
+                try (var rows = s.executeQuery()) {
+                    assertThat(rows.next()).isTrue();
+                    sourceVersion = rows.getString(1);
+                }
             }
             try (PreparedStatement s = c.prepareStatement("""
                     INSERT INTO media_processing_jobs (tenant_id,job_id,request_id,principal_id,artifact_id,
@@ -263,16 +278,19 @@ class PostgresqlMediaTranscriptProductionAdmissionTest {
                        source_kind,human_consent_disposition,consent_decision_id,allowed_operations_csv,
                        allowed_purposes_csv,allowed_regions_csv,allowed_provider_retentions_csv,
                        source_clock_evidence_ref,provenance_ref,registered_by,registered_at,expires_at,
-                       revocation_epoch,revoked_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
+                       revocation_epoch,revoked_at,allowed_operation_purpose_pairs_csv)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)
                     """)) {
-                s.setString(1, tenant); s.setString(2, artifact); s.setString(3, "sha256:" + DIGEST);
+                s.setString(1, tenant); s.setString(2, artifact); s.setString(3, sourceVersion);
                 s.setString(4, DIGEST); s.setString(5, principal); s.setString(6, "owner-producer-1");
                 s.setString(7, "ORIGINAL_NONHUMAN"); s.setString(8, "NOT_APPLICABLE_HUMAN_CONSENT");
-                s.setString(9, ""); s.setString(10, "speech_to_text"); s.setString(11, "transcription");
+                s.setString(9, ""); s.setString(10, corrections ? "speech_to_text,submit_correction" : "speech_to_text"); s.setString(11, "transcription");
                 s.setString(12, "local"); s.setString(13, "NONE"); s.setString(14, "source-clock-ref-1");
                 s.setString(15, "provenance://record/1"); s.setString(16, principal);
-                s.setLong(17, now); s.setLong(18, now + 3_600_000); s.setLong(19, 0); s.executeUpdate();
+                s.setLong(17, now); s.setLong(18, now + 3_600_000); s.setLong(19, 0);
+                s.setString(20, corrections ? "PAIR_V1:speech_to_text=transcription,submit_correction=transcription"
+                        : "PAIR_V1:speech_to_text=transcription");
+                s.executeUpdate();
             }
             try (PreparedStatement s = c.prepareStatement("""
                     INSERT INTO media_source_rights_decisions
@@ -283,12 +301,13 @@ class PostgresqlMediaTranscriptProductionAdmissionTest {
                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
                     """)) {
                 s.setString(1, tenant); s.setString(2, "rights-decision-1"); s.setString(3, artifact);
-                s.setString(4, "sha256:" + DIGEST); s.setString(5, principal); s.setString(6, "owner-producer-1");
+                s.setString(4, sourceVersion); s.setString(5, principal); s.setString(6, "owner-producer-1");
                 s.setString(7, "SPEECH_TO_TEXT"); s.setString(8, "transcription"); s.setString(9, "provider-a");
                 s.setString(10, "v1"); s.setString(11, "LOCAL"); s.setString(12, "local");
                 s.setString(13, "NONE"); s.setString(14, "policy-decision-1"); s.setString(15, "policy-v1");
                 s.setLong(16, 0); s.setLong(17, now); s.setLong(18, now + 3_600_000); s.executeUpdate();
             }
+            return sourceVersion;
         }
     }
 

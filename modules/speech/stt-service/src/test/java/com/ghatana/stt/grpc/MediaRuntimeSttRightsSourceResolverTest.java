@@ -116,6 +116,26 @@ class MediaRuntimeSttRightsSourceResolverTest {
         assertThat(await(resolver.resolve(request(IDENTITY))).status()).isEqualTo(Status.DENIED);
     }
 
+    @Test
+    void correctionNeedsItsOwnScopeAndExactRegisteredSourceDigest() throws Exception {
+        var operation = SttRequestAuthorization.Operation.SUBMIT_CORRECTION;
+        var request = new Request(IDENTITY, operation, ARTIFACT, "a".repeat(64));
+        administration.add(record(NOW.instant().plusSeconds(60), null));
+        assertThat(await(resolver.resolve(request)).status()).isEqualTo(Status.DENIED);
+        administration.replace(new MediaSourceRightsAdministration.SourceRecord(
+                TENANT, ARTIFACT, recordVersion(), "a".repeat(64), PRINCIPAL, PRINCIPAL,
+                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", Set.of("submit_correction"), Set.of("transcription"), Set.of("local"),
+                Set.of(ProviderDataRetention.NONE), "clock-evidence", "provenance://test/1",
+                PRINCIPAL, NOW.instant(), NOW.instant().plusSeconds(60), 0, null));
+        assertThat(await(resolver.resolve(request)).status()).isEqualTo(Status.ADMITTED);
+        assertThat(await(resolver.resolve(new Request(IDENTITY, operation, ARTIFACT, "b".repeat(64))))
+                .status()).isEqualTo(Status.DENIED);
+        assertThat(await(resolver.resolve(new Request(IDENTITY, operation, ARTIFACT))).status())
+                .isEqualTo(Status.UNAVAILABLE);
+    }
+
     private static MediaSourceRightsAdministration.SourceRecord pairedRecord(String speechPurpose, String otherPurpose) {
         return new MediaSourceRightsAdministration.SourceRecord(
                 TENANT, ARTIFACT, recordVersion(), "a".repeat(64), PRINCIPAL, PRINCIPAL,

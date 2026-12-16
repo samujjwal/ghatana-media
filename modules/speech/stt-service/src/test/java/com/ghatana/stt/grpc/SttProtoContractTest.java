@@ -94,6 +94,21 @@ class SttProtoContractTest {
         assertField(Transcription.getDescriptor(), "sequence_token", 14);
     }
 
+    @Test
+    void statusRetainsWireNumbersAndDistinguishesUnknownMeasurements() {
+        var metrics = com.ghatana.stt.core.grpc.proto.EngineMetrics.getDescriptor();
+        assertField(com.ghatana.stt.core.grpc.proto.StatusRequest.getDescriptor(), "allow_partial_metrics", 3);
+        assertField(metrics, "real_time_factor", 1);
+        assertField(metrics, "memory_usage_bytes", 2);
+        assertField(metrics, "active_sessions", 3);
+        assertField(metrics, "total_transcriptions", 4);
+        assertField(metrics, "average_confidence", 5);
+        assertField(metrics, "confidence_samples", 6);
+        for (int number : new int[]{1, 2, 5}) {
+            assertThat(metrics.findFieldByNumber(number).hasPresence()).isTrue();
+        }
+    }
+
     private static void assertField(Descriptors.Descriptor message, String fieldName, int number) {
         Descriptors.FieldDescriptor field = message.findFieldByName(fieldName);
         assertThat(field).as("%s.%s", message.getName(), fieldName).isNotNull();

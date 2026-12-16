@@ -79,18 +79,38 @@ provider is admitted or quality-qualified.
 | `UnloadModel` | Retire the exact idle engine through its owning library. Reject queued work and active uses. | Media artifact rights cannot authorize model administration. No production provider is admitted. |
 | `ListModels` | Handler reads `SttEngine` model catalog | Catalog data is not provider admission or qualification |
 | `AdaptModel` | Handler returns `STT_ADAPTATION_NOT_ADMITTED` (`FAILED_PRECONDITION`) | Explicitly not admitted; versioned corrections, trusted rights, and provider unavailable |
-| `GetStatus` | Handler reads local engine status/metrics | Provider readiness remains `NOT_ADMITTED` regardless of engine status |
+| `GetStatus` | Reports engine state, open session leases and measured unary results | Provider readiness remains `NOT_ADMITTED` regardless of engine status |
 | `HealthCheck` | Handler reads local engine readiness | Local runtime health only; cannot promote provider admission |
 | `CreateProfile` | Handler returns `STT_SPEAKER_PROFILE_NOT_ADMITTED` (`FAILED_PRECONDITION`) | Explicitly not admitted; trusted rights, consent, embedding, and tenant storage unavailable |
 | `GetProfile` | Handler returns `STT_SPEAKER_PROFILE_NOT_ADMITTED` (`FAILED_PRECONDITION`) | Explicitly not admitted; trusted rights, consent, embedding, and tenant storage unavailable |
 | `UpdateProfile` | Handler returns `STT_SPEAKER_PROFILE_NOT_ADMITTED` (`FAILED_PRECONDITION`) | Explicitly not admitted; trusted rights, consent, embedding, and tenant storage unavailable |
-| `SubmitCorrection` | Handler returns `STT_CORRECTION_NOT_ADMITTED` (`FAILED_PRECONDITION`) | Explicitly not admitted; immutable transcript revisions and expected-version CAS unavailable |
+| `SubmitCorrection` | Opt-in candidate text edits use owner-scoped provider parent readback and revision CAS | Requires an exact live source grant, Shared policy and candidate store. Adaptation remains unavailable. |
+
+For a plain text edit, set `text_only_revision`, `parent_transcript_version_ref`,
+`expected_parent_revision`, `expected_source_version_id`, `original_text` and
+`corrected_text`. Leave profile, context and audio features unset. The caller's
+version pins must match the original attempt and the owner-issued source version.
+The store rechecks the decision, source, artifact and exact operation-purpose
+pair inside the write transaction. Only an unsegmented candidate can be edited.
+Success identifies a new `CANDIDATE` transcript revision with zero vocabulary
+updates. A stale parent returns `ABORTED`. Reconcile an `UNKNOWN` outcome against
+owner-scoped revision history before retrying.
 
 `SttProtoContractTest` pins all 12 generated service method identities, RPC
 streaming shapes, request/response message identities, and the selected
 transcription/streaming field numbers. PDP-3 service-registry entries exist for
 all 12 methods, with `pending-owner-review` experience bindings; this is a
 source mapping, not approval or runtime evidence.
+
+For `GetStatus`, clients that set `include_metrics` may also opt into
+`allow_partial_metrics` when they check optional field presence. Otherwise
+incomplete measurements return `UNAVAILABLE`. The service counts completed
+unary transcriptions on the current engine generation. Real-time factor is
+total inference time divided by decoded audio duration. Average confidence
+uses only the `confidence_samples` reported by the provider and makes no
+calibration claim. A zero provider memory placeholder is omitted. Active
+sessions count open library stream leases, excluding queued and unary calls.
+An unloaded engine returns no metrics and does not restart on a status read.
 
 ### SPI/provider distinction
 

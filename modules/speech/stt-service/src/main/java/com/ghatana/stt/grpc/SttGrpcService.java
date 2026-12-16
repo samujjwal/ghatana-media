@@ -58,6 +58,44 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
     private static final Logger LOG = LoggerFactory.getLogger(SttGrpcService.class);
 
     private final AudioVideoLibrary library;
+    private final CompletedTranscriptions completed = new CompletedTranscriptions();
+
+    /** No audio, transcript, principal, or per-request identifier is retained. */
+    private static final class CompletedTranscriptions {
+        private java.lang.ref.WeakReference<SttEngine> generation = new java.lang.ref.WeakReference<>(null);
+        private String model;
+        private long count;
+        private long scored;
+        private double confidence;
+        private double audioSeconds;
+        private double inferenceSeconds;
+
+        synchronized void record(SttEngine engine, TranscriptionResult result, AudioData audio, long elapsed) {
+            if (engine != generation.get() || !Objects.equals(model, result.modelId())) {
+                generation = new java.lang.ref.WeakReference<>(engine);
+                model = result.modelId();
+                count = scored = 0;
+                confidence = audioSeconds = inferenceSeconds = 0;
+            }
+            count++;
+            if (result.hasConfidence()) {
+                scored++;
+                confidence += result.confidence();
+            }
+            inferenceSeconds += elapsed / 1_000_000_000.0;
+            audioSeconds += (double) audio.getSampleCount() / audio.sampleRate();
+        }
+
+        synchronized EngineMetrics.Builder snapshot(SttEngine engine, String modelId) {
+            var metrics = EngineMetrics.newBuilder();
+            if (engine == generation.get() && modelId != null && modelId.equals(model)) {
+                metrics.setTotalTranscriptions(count).setConfidenceSamples(scored);
+                if (audioSeconds > 0) metrics.setRealTimeFactor((float) (inferenceSeconds / audioSeconds));
+                if (scored > 0) metrics.setAverageConfidence((float) (confidence / scored));
+            }
+            return metrics;
+        }
+    }
     private final Timer transcribeTimer;
     private final AudioVideoGrpcInstrumentation boundaryInstrumentation;
     private final MediaWorkflowMetrics workflowMetrics;
@@ -341,13 +379,18 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
                                     .withDescription("STT model is unloaded").asRuntimeException());
                             return;
                         }
-                        try (SttEngine stt = library.getSttEngine()) {
+                        SttEngine generation = library.getSttEngine();
+                        long elapsed;
+                        try (SttEngine stt = generation) {
                             try (AudioVideoGrpcInstrumentation.BoundaryMeasurement measurement =
                                          boundaryInstrumentation.beginBoundaryMeasurement(
                                                  MediaWorkflowMetrics.Modality.STT,
                                                  MediaWorkflowMetrics.Boundary.PROVIDER)) {
                                 if (observerCancelled.get() || io.grpc.Context.current().isCancelled()) return;
-                                result = stt.transcribe(audio, transcriptionOptions(request));
+                                var options = transcriptionOptions(request);
+                                long started = System.nanoTime();
+                                result = stt.transcribe(audio, options);
+                                elapsed = System.nanoTime() - started;
                                 if (result != null && !observerCancelled.get()
                                         && !isCancelled(responseObserver)) {
                                     measurement.complete(MediaWorkflowMetrics.Outcome.SUCCESS);
@@ -388,6 +431,7 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
                                 responseBoundary.complete(MediaWorkflowMetrics.Outcome.UNKNOWN);
                                 return;
                             }
+                            completed.record(generation, result, audio, elapsed);
                             responseBoundary.complete(MediaWorkflowMetrics.Outcome.SUCCESS);
                         }
                     } catch (SttTranscriptionResponseMapper.InvalidResultException e) {
@@ -688,12 +732,6 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
     public void getStatus(StatusRequest request, StreamObserver<StatusResponse> responseObserver) {
         if (!requireAuthenticatedTenantPrincipalWithMetrics(responseObserver)) return;
         if (!authorizeRequest(responseObserver, SttRequestAuthorization.Operation.READ_STATUS, null)) return;
-        if (request.getIncludeMetrics()) {
-            responseObserver.onError(io.grpc.Status.UNIMPLEMENTED
-                    .withDescription("STT status metrics are NOT_ADMITTED: engine metrics do not provide the declared real-time factor, active session count, and average confidence values")
-                    .asRuntimeException());
-            return;
-        }
         if (library.isSttModelUnloaded()) {
             responseObserver.onNext(StatusResponse.getDefaultInstance());
             responseObserver.onCompleted();
@@ -702,7 +740,29 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
         try (SttEngine stt = library.getSttEngine()) {
             com.ghatana.media.common.EngineStatus status = stt.getStatus();
             StatusResponse.Builder response = StatusResponse.newBuilder()
+                .setState(switch (status.state()) {
+                    case INITIALIZING -> EngineState.ENGINE_STATE_INITIALIZING;
+                    case READY -> EngineState.ENGINE_STATE_READY;
+                    case BUSY -> EngineState.ENGINE_STATE_BUSY;
+                    case ERROR -> EngineState.ENGINE_STATE_ERROR;
+                    case DEGRADED, CLOSED -> EngineState.ENGINE_STATE_UNSPECIFIED;
+                })
                 .setActiveModel(status.modelId() != null ? status.modelId() : "");
+            if (request.getIncludeMetrics()) {
+                var metrics = completed.snapshot(stt, status.modelId()).setActiveSessions(library.openSttSessions());
+                var observed = stt.getMetrics();
+                if (observed != null && observed.memoryUsageBytes() > 0) {
+                    metrics.setMemoryUsageBytes(observed.memoryUsageBytes());
+                }
+                if (!request.getAllowPartialMetrics() && (!metrics.hasMemoryUsageBytes()
+                        || !metrics.hasRealTimeFactor() || !metrics.hasAverageConfidence()
+                        || metrics.getConfidenceSamples() != metrics.getTotalTranscriptions())) {
+                    responseObserver.onError(io.grpc.Status.UNAVAILABLE
+                            .withDescription("STT metrics incomplete for this engine generation").asRuntimeException());
+                    return;
+                }
+                response.setMetrics(metrics);
+            }
             if (request.getIncludeModelInfo()) {
                 for (com.ghatana.media.stt.api.ModelInfo model : stt.getAvailableModels()) {
                     List<String> languages = new ArrayList<>();
@@ -1007,10 +1067,16 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
     private boolean authorizeCapturedRequest(StreamObserver<?> observer,
             JwtServerInterceptor.VerifiedIdentity identity, SttRequestAuthorization.Operation operation,
             String resourceId, String sourceSha256) {
+        return authorizeCapturedRequest(observer, identity, operation, resourceId, sourceSha256, null);
+    }
+
+    protected final boolean authorizeCapturedRequest(StreamObserver<?> observer,
+            JwtServerInterceptor.VerifiedIdentity identity, SttRequestAuthorization.Operation operation,
+            String resourceId, String sourceSha256, String expectedSourceVersionId) {
         try (AudioVideoGrpcInstrumentation.BoundaryMeasurement admissionBoundary =
                      boundaryInstrumentation.beginBoundaryMeasurement(
                              MediaWorkflowMetrics.Modality.STT, MediaWorkflowMetrics.Boundary.ADMISSION)) {
-            boolean admitted = authorizeRequestDecision(observer, operation, resourceId, sourceSha256, identity);
+            boolean admitted = authorizeRequestDecision(observer, operation, resourceId, sourceSha256, identity, expectedSourceVersionId);
             admissionBoundary.complete(admitted
                     ? MediaWorkflowMetrics.Outcome.SUCCESS : MediaWorkflowMetrics.Outcome.FAILURE);
             return admitted;
@@ -1026,6 +1092,12 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
     private boolean authorizeRequestDecision(StreamObserver<?> observer,
             SttRequestAuthorization.Operation operation, String resourceId, String sourceSha256,
             JwtServerInterceptor.VerifiedIdentity identity) {
+        return authorizeRequestDecision(observer, operation, resourceId, sourceSha256, identity, null);
+    }
+
+    private boolean authorizeRequestDecision(StreamObserver<?> observer,
+            SttRequestAuthorization.Operation operation, String resourceId, String sourceSha256,
+            JwtServerInterceptor.VerifiedIdentity identity, String expectedSourceVersionId) {
         if (identity == null) {
             observer.onError(io.grpc.Status.UNAUTHENTICATED
                     .withDescription("STT_IDENTITY_REQUIRED: verified server identity is required")
@@ -1035,7 +1107,7 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
         SttRequestAuthorization.Decision decision;
         try {
             decision = requestAuthorization.authorize(new SttRequestAuthorization.Request(
-                    identity, operation, resourceId, sourceSha256));
+                    identity, operation, resourceId, sourceSha256, expectedSourceVersionId));
         } catch (RuntimeException failure) {
             decision = SttRequestAuthorization.Decision.UNAVAILABLE;
         }

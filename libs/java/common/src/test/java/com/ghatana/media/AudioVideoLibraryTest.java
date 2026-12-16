@@ -79,10 +79,13 @@ class AudioVideoLibraryTest {
             borrowed.transcribeAsync(audio);
             assertThat(owner.unloadSttModel(config.modelId())).isEqualTo(AudioVideoLibrary.SttUnloadResult.BUSY);
             pending.setException(new IllegalStateException("cancelled"));
+            assertThat(owner.openSttSessions()).isZero();
             var stream = borrowed.createStreamingSession();
+            assertThat(owner.openSttSessions()).isOne();
             assertThat(owner.unloadSttModel(config.modelId())).isEqualTo(AudioVideoLibrary.SttUnloadResult.BUSY);
             stream.close();
             stream.close();
+            assertThat(owner.openSttSessions()).isZero();
             Mockito.verify(session).close();
             assertThat(owner.unloadSttModel("other")).isEqualTo(AudioVideoLibrary.SttUnloadResult.NOT_LOADED);
             assertThat(owner.unloadSttModel(config.modelId())).isEqualTo(AudioVideoLibrary.SttUnloadResult.UNLOADED);
@@ -133,6 +136,7 @@ class AudioVideoLibraryTest {
             operation.get(5, TimeUnit.SECONDS);
             assertThatThrownBy(() -> close.get(5, TimeUnit.SECONDS)).hasRootCauseMessage("failed close");
             stream.close();
+            assertThat(owner.openSttSessions()).isZero();
             Mockito.verify(session).close();
             assertThat(owner.unloadSttModel(config.modelId())).isEqualTo(AudioVideoLibrary.SttUnloadResult.UNLOADED);
         }

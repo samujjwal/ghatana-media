@@ -39,6 +39,27 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
 
     @Override
     public TranscriptRevision append(TranscriptDraft draft, int expectedLatestRevision) {
+        return appendCandidate(draft, expectedLatestRevision, null);
+    }
+
+    private record Correction(TranscriptRevision parent, String parentRef, String sourceVersionId) { }
+
+    @Override
+    public TranscriptRevision appendCandidateCorrection(TranscriptRevision parent, String parentVersionRef,
+            String expectedSourceVersionId, String correctedText) {
+        requireNonBlank(parentVersionRef, "parentVersionRef");
+        requireNonBlank(expectedSourceVersionId, "expectedSourceVersionId");
+        if (!"CANDIDATE".equals(parent.admissionStatus()) || !"transcription".equals(parent.draft().processingPurpose())
+                || !"NOT_APPLICABLE_HUMAN_CONSENT".equals(parent.draft().consentDecisionId())
+                || expectedSourceVersionId.matches("(?:sha256:)?[0-9a-f]{64}")) {
+            throw new SecurityException("Unsupported transcript correction scope");
+        }
+        return appendCandidate(parent.draft().withCorrectedText(correctedText), parent.revision(),
+                new Correction(parent, parentVersionRef, expectedSourceVersionId));
+    }
+
+    private TranscriptRevision appendCandidate(TranscriptDraft draft, int expectedLatestRevision,
+            Correction correction) {
         ensureOpen();
         java.util.Objects.requireNonNull(draft, "draft");
         validateTranscriptText(draft);
@@ -62,7 +83,22 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
                     throw new TranscriptPrincipalConflictException();
                 }
                 validateSourceLineageHistory(connection, draft);
-                if (latest != null && sameDraft(latest.draft(), draft)) {
+                long correctionExpiresAt = Long.MAX_VALUE;
+                if (correction != null) {
+                    if (!correction.parent().equals(latest)) {
+                        throw new TranscriptRevisionConflictException(expectedLatestRevision,
+                                latest == null ? 0 : latest.revision());
+                    }
+                    if (!revisionByVersionRef(connection, draft.tenantId(), draft.principalId(),
+                            correction.parentRef()).filter(latest::equals).isPresent()) {
+                        throw new SecurityException("Transcript parent is missing or ambiguous");
+                    }
+                    try {
+                        correctionExpiresAt = verifySourceRights(connection, draft, correction.sourceVersionId());
+                    } catch (IllegalStateException invalid) {
+                        throw new SecurityException("Transcript source authorization is no longer current", invalid);
+                    }
+                } else if (latest != null && sameDraft(latest.draft(), draft)) {
                     connection.commit();
                     return latest;
                 }
@@ -83,6 +119,9 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
                         """)) {
                     bind(insert, draft, revision, now);
                     insert.executeUpdate();
+                }
+                if (System.currentTimeMillis() >= correctionExpiresAt) {
+                    throw new SecurityException("Transcript authority expired before commit");
                 }
                 connection.commit();
                 return new TranscriptRevision(draft, revision, now, "CANDIDATE");
@@ -425,6 +464,11 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
      * revocation epoch as the still-live source record. Anything else fails the transaction.
      */
     private void verifyProductionSourceRights(Connection connection, TranscriptDraft draft) throws SQLException {
+        verifySourceRights(connection, draft, null);
+    }
+
+    private long verifySourceRights(Connection connection, TranscriptDraft draft, String correctionSourceVersion)
+            throws SQLException {
         String snapshotJson;
         try (PreparedStatement job = connection.prepareStatement("""
                 SELECT stt_request_snapshot FROM media_processing_jobs
@@ -464,13 +508,20 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
                             "Production transcript rights decision is missing, revoked, expired, or mismatched");
                 }
                 decisionSourceVersion = row.getString("source_version");
+                if (row.next() || (correctionSourceVersion != null
+                        && !correctionSourceVersion.equals(decisionSourceVersion))) {
+                    throw new IllegalStateException("Ambiguous or mismatched original source version");
+                }
             }
         }
         String sourceOwnerId;
         long sourceEpoch;
+        long expiresAt;
         try (PreparedStatement source = connection.prepareStatement("""
                 SELECT source.source_owner_id,source.source_sha256,source.revocation_epoch,
-                       source.expires_at,source.revoked_at
+                       source.expires_at,source.revoked_at,source.source_kind,
+                       source.human_consent_disposition,source.allowed_operation_purpose_pairs_csv,
+                       artifact.expires_at AS artifact_expires_at,artifact.scan_status
                   FROM media_source_records source
                   JOIN media_artifacts artifact
                     ON artifact.tenant_id=source.tenant_id AND artifact.artifact_id=source.artifact_id
@@ -478,26 +529,36 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
                    AND artifact.principal_id=source.principal_id
                  WHERE source.tenant_id=? AND source.artifact_id=? AND source.source_version=?
                    AND source.principal_id=?
-                 FOR UPDATE OF source
+                 FOR UPDATE OF source, artifact
                 """)) {
             source.setString(1, draft.tenantId()); source.setString(2, draft.sourceArtifactId());
             source.setString(3, decisionSourceVersion); source.setString(4, draft.principalId());
             try (ResultSet row = source.executeQuery()) {
                 if (!row.next()
                         || row.getObject("revoked_at") != null
-                        || row.getLong("expires_at") <= now
+                        || !"CLEAN".equals(row.getString("scan_status"))
                         || !draft.sourceSha256().equals(row.getString("source_sha256"))
                         || !draft.sourceVersion().equals("sha256:" + row.getString("source_sha256"))) {
                     throw new IllegalStateException(
                             "Production transcript source rights are missing, revoked, expired, or stale");
                 }
+                if (correctionSourceVersion != null) {
+                    String pairs = row.getString("allowed_operation_purpose_pairs_csv");
+                    if (!"ORIGINAL_NONHUMAN".equals(row.getString("source_kind"))
+                            || !"NOT_APPLICABLE_HUMAN_CONSENT".equals(row.getString("human_consent_disposition"))
+                            || pairs == null || !pairs.startsWith("PAIR_V1:")
+                            || !csvContains(pairs.substring("PAIR_V1:".length()), "submit_correction=transcription")) {
+                        throw new IllegalStateException("Transcript correction scope is unavailable");
+                    }
+                }
+                expiresAt = Math.min(row.getLong("expires_at"), row.getLong("artifact_expires_at"));
                 sourceOwnerId = row.getString("source_owner_id");
                 sourceEpoch = row.getLong("revocation_epoch");
             }
         }
         long decisionEpoch;
         try (PreparedStatement decision = connection.prepareStatement("""
-                SELECT revocation_epoch FROM media_source_rights_decisions
+                SELECT revocation_epoch,expires_at FROM media_source_rights_decisions
                  WHERE tenant_id=? AND decision_id=? AND artifact_id=? AND source_version=?
                    AND principal_id=? AND source_owner_id=? AND operation=? AND purpose=? AND provider_id=?
                    AND policy_decision_id=? AND policy_version=? AND revocation_epoch=?
@@ -517,11 +578,17 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
                             "Production transcript rights decision is missing, revoked, expired, or mismatched");
                 }
                 decisionEpoch = row.getLong("revocation_epoch");
+                expiresAt = Math.min(expiresAt, row.getLong("expires_at"));
             }
+        }
+        // A blocked FOR UPDATE may resume after the initially observed validity window.
+        if (System.currentTimeMillis() >= expiresAt) {
+            throw new IllegalStateException("Transcript source, artifact or rights decision expired while locking");
         }
         if (decisionEpoch != snapshotEpoch || sourceEpoch != snapshotEpoch) {
             throw new IllegalStateException("Production transcript rights decision epoch does not match the job snapshot");
         }
+        return expiresAt;
     }
 
     private static AttemptBinding binding(Connection connection, String tenantId, String transcriptId, int revision)
@@ -844,8 +911,17 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
         requireNonBlank(tenantId, "tenantId");
         requireNonBlank(principalId, "principalId");
         requireNonBlank(transcriptVersionRef, "transcriptVersionRef");
+        try (Connection connection = state.connection()) {
+            return revisionByVersionRef(connection, tenantId, principalId, transcriptVersionRef);
+        } catch (SQLException failure) {
+            throw dbFailure("read transcript revision by version reference", failure);
+        }
+    }
+
+    private java.util.Optional<TranscriptRevision> revisionByVersionRef(Connection connection,
+            String tenantId, String principalId, String transcriptVersionRef) throws SQLException {
         List<TranscriptRevision> matches = new ArrayList<>();
-        try (Connection connection = state.connection(); PreparedStatement query = connection.prepareStatement("""
+        try (PreparedStatement query = connection.prepareStatement("""
                 SELECT r.*,a.result_json AS attempt_result_json,a.result_digest AS attempt_result_digest
                   FROM media_transcript_revisions r
                 JOIN media_transcript_attempt_bindings b
@@ -876,8 +952,6 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
                     matches.add(revision);
                 }
             }
-        } catch (SQLException failure) {
-            throw dbFailure("read transcript revision by version reference", failure);
         }
         return matches.size() == 1 ? java.util.Optional.of(matches.getFirst()) : java.util.Optional.empty();
     }

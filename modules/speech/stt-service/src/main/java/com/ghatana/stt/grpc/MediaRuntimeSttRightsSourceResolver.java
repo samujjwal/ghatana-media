@@ -65,8 +65,7 @@ final class MediaRuntimeSttRightsSourceResolver
                 || resourceId == null || resourceId.isBlank()) {
             return new Resolution(Status.UNAVAILABLE, null);
         }
-        if (request.operation() == SttRequestAuthorization.Operation.TRANSCRIBE
-                && request.sourceSha256() == null) {
+        if (requiresContentBinding(request.operation()) && request.sourceSha256() == null) {
             return new Resolution(Status.UNAVAILABLE, null);
         }
         List<MediaSourceRightsAdministration.SourceRecord> records;
@@ -129,7 +128,7 @@ final class MediaRuntimeSttRightsSourceResolver
                 new OperationPurposePair(operationToken(request.operation()), requiredPurpose))) {
             return new Resolution(Status.DENIED, null);
         }
-        if (request.operation() == SttRequestAuthorization.Operation.TRANSCRIBE) {
+        if (requiresContentBinding(request.operation())) {
             if (!hasValidContentBinding(record)) return new Resolution(Status.UNAVAILABLE, null);
             if (!constantTimeDigestEquals(request.sourceSha256(), record.sourceSha256())) {
                 return new Resolution(Status.DENIED, null);
@@ -145,6 +144,11 @@ final class MediaRuntimeSttRightsSourceResolver
                         : record.consentDecisionId(),
                 record.expiresAt(),
                 "epoch:" + record.revocationEpoch()));
+    }
+
+    private static boolean requiresContentBinding(SttRequestAuthorization.Operation operation) {
+        return operation == SttRequestAuthorization.Operation.TRANSCRIBE
+                || operation == SttRequestAuthorization.Operation.SUBMIT_CORRECTION;
     }
 
     private static boolean hasValidContentBinding(MediaSourceRightsAdministration.SourceRecord record) {
@@ -197,7 +201,7 @@ final class MediaRuntimeSttRightsSourceResolver
      */
     private static String requiredPurpose(SttRequestAuthorization.Operation operation) {
         return switch (operation) {
-            case TRANSCRIBE, STREAM_TRANSCRIBE -> "transcription";
+            case TRANSCRIBE, STREAM_TRANSCRIBE, SUBMIT_CORRECTION -> "transcription";
             default -> null;
         };
     }
