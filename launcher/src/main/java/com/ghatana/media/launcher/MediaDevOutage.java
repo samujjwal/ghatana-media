@@ -13,8 +13,8 @@ import java.util.Optional;
  *
  * <ul>
  *   <li>{@code UNAVAILABLE}: nothing ran (process absent, port closed, binary missing, no runtime);</li>
- *   <li>{@code UNKNOWN}: the provider may have run (crash, non-zero exit, OOM kill, no reply); the same requestId is
- *       safe to retry because registration is idempotent;</li>
+ *   <li>{@code UNKNOWN}: the provider may have run (crash, non-zero exit, OOM kill, no reply); reconcile the
+ *       original request identity without dispatching another provider effect;</li>
  *   <li>{@code TIMEOUT}: the deadline was exceeded and the work was cancelled; nothing is registered late.</li>
  * </ul>
  *

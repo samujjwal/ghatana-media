@@ -496,6 +496,8 @@ final class MediaDevProviderCatalog {
             if (problem != null) return problem;
             Observation.Builder identity = identityOf(tts.install());
             identity.extras.put("artifactAdmission", tts.install().manifest().admission().scope());
+            // A verified artifact and a responding worker do not establish voice quality.
+            identity.extras.put("qualityQualification", "NOT_QUALIFIED");
             identity.extras.put("voiceCloning", String.valueOf(tts.install().manifest().voiceCloning()));
             if (tts.install().manifest().runtime() != null) {
                 identity.extras.put("runtimeVersion", tts.install().manifest().runtime().version());
@@ -616,6 +618,8 @@ final class MediaDevProviderCatalog {
                 if (weights != null) identity.digests.put("weightsSha256", weights.sha256());
                 identity.languages = manifest.verifiedLanguages();
                 if (manifest.admission() != null) identity.extras.put("artifactAdmission", manifest.admission().scope());
+                // The sidecar health response establishes loading, not measured detection quality.
+                identity.extras.put("qualityQualification", "NOT_QUALIFIED");
             }
             if (!admission.qualified()) {
                 boolean changed = everQualified && (LocalModelAdmission.NOT_ADMITTED_DIGEST.equals(admission.reasonCode())

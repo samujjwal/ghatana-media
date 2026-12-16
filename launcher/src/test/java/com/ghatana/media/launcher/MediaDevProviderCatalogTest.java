@@ -504,7 +504,8 @@ class MediaDevProviderCatalogTest {
             assertThat(ready.device()).containsEntry("kind", "GPU").containsEntry("name", "Fixture GPU");
             assertThat(ready.licenseSpdx()).isEqualTo("MIT");
             assertThat(ready.digests()).containsKey("fileSetSha256");
-            assertThat(ready.extras()).containsEntry("modelLoaded", true);
+            assertThat(ready.extras()).containsEntry("modelLoaded", true)
+                    .containsEntry("qualityQualification", "NOT_QUALIFIED");
 
             String goodHealth = sidecar.body.get();
             sidecar.body.set("{\"status\":\"UP\",\"floren2Loaded\":false,\"qwenLoaded\":true}");
