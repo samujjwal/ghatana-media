@@ -968,6 +968,25 @@ public final class MediaDevSpeechRuntime {
                 "speech synthesis requires a server-resolved producer and output registration context");
     }
 
+    MediaDevSpeechSynthesisStream prepareSynthesisStream(MediaDevProjectRenderRuntime.RegistrationContext context,
+            String tenant, String principal, SynthesizeRequest request, boolean replayOnly) {
+        var outputEvidence = new java.util.concurrent.atomic.AtomicReference<String>();
+        // The registered output carries the exact rights decision used for synthesis.
+        return MediaDevSpeechSynthesisStream.prepare(runtime, this, context, tenant, principal, request, replayOnly, () -> {
+            context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
+            String evidence = outputEvidence.get();
+            if (evidence != null) requireCurrentSynthesis(ttsGate, tenant, principal, evidence);
+            if (tts == null || !tts.ready()) throw new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE",
+                    "the local synthesis model is no longer current");
+        }, output -> {
+            Object evidence = output.lineage().get("rightsDecision");
+            if (!(evidence instanceof String value) || value.isBlank()) {
+                throw new SpeechRefusedException(403, "RIGHTS_AUTHORITY_UNAVAILABLE", "output rights evidence is unavailable");
+            }
+            outputEvidence.set(value);
+        });
+    }
+
     public SpeechOutput synthesize(MediaDevProjectRenderRuntime.RegistrationContext context,
                                    String tenantId, String principalId, SynthesizeRequest request) {
         return synthesize(context, tenantId, principalId, request, false);

@@ -64,9 +64,13 @@ final class MediaDevSpeechRoutes {
     void handle(HttpExchange exchange, String path, String method, String tenantId, String principalId,
                 int maxBody, MediaDevCreativeOutputRoutes.Responder out) throws IOException {
         try {
-            boolean replayOnly = (TRANSCRIPTIONS + "/replay").equals(path) || (SYNTHESES + "/replay").equals(path);
+            boolean synthesisStream = (SYNTHESES + "/stream").equals(path)
+                    || (SYNTHESES + "/stream/replay").equals(path);
+            boolean replayOnly = (TRANSCRIPTIONS + "/replay").equals(path) || (SYNTHESES + "/replay").equals(path)
+                    || (SYNTHESES + "/stream/replay").equals(path);
             if (replayOnly) path = path.substring(0, path.length() - "/replay".length());
-            dispatch(exchange, path, method, tenantId, principalId, maxBody, out, replayOnly);
+            if (synthesisStream) path = SYNTHESES;
+            dispatch(exchange, path, method, tenantId, principalId, maxBody, out, replayOnly, synthesisStream);
         } catch (MediaDevRenderAdmission.CapacityExhaustedException failure) {
             out.error(exchange, 429, MediaDevRenderAdmission.CAPACITY_CODE,
                     "DEV_ONLY speech capacity is exhausted; retry the same requestId after the Retry-After delay",
@@ -97,7 +101,7 @@ final class MediaDevSpeechRoutes {
     }
 
     private void dispatch(HttpExchange exchange, String path, String method, String tenantId, String principalId,
-                          int maxBody, MediaDevCreativeOutputRoutes.Responder out, boolean replayOnly) throws IOException {
+                          int maxBody, MediaDevCreativeOutputRoutes.Responder out, boolean replayOnly, boolean synthesisStream) throws IOException {
         if (CAPABILITIES.equals(path)) {
             if (!"GET".equals(method)) { notAllowed(exchange, "GET", out); return; }
             out.json(exchange, 200, speech.capabilities());
@@ -226,6 +230,30 @@ final class MediaDevSpeechRoutes {
                     if (!source.workspaceId().equals(context.workspaceId())) {
                         throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
                     }
+                }
+                if (synthesisStream) {
+                    if (!MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")) {
+                        runtime.recordDeniedRequest();
+                        out.error(exchange, 403, "ARTIFACT_PERMISSION_REQUIRED",
+                                "Artifact read permission is required for speech streaming", Map.of());
+                        return;
+                    }
+                    var stream = speech.prepareSynthesisStream(context, tenantId, principalId, request, replayOnly);
+                    exchange.getResponseHeaders().set("Content-Type", "application/x-ndjson; charset=utf-8");
+                    exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                    exchange.sendResponseHeaders(200, 0);
+                    try (var output = exchange.getResponseBody()) {
+                        MediaDevSpeechStream.EventSink events = event -> {
+                            output.write(JSON.writeValueAsBytes(event));
+                            output.write('\n');
+                            output.flush();
+                        };
+                        try { stream.deliver(events); }
+                        catch (MediaDevSpeechRuntime.SpeechRefusedException refused) {
+                            events.emit(Map.of("event", "error", "code", refused.code(), "status", refused.status()));
+                        }
+                    }
+                    return;
                 }
                 var result = speech.synthesize(context, tenantId, principalId, request, replayOnly);
                 Map<String, Object> view = outputView(result);
