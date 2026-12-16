@@ -46,6 +46,19 @@ export function writeOfflineWorkspacePointer(pointer: OfflineWorkspacePointer, s
   } catch { /* storage unavailable: the pointer is a convenience */ }
 }
 
+/** Remove only the departing identity's restore pointer. Encrypted drafts and keys remain
+ * available for a later verified sign-in by that owner. */
+export function clearOfflineWorkspacePointer(
+  owner: { readonly tenantId: string; readonly principalId: string; readonly workspaceId: string },
+  storage: Pick<Storage, "getItem" | "removeItem"> | undefined = safeStorage(),
+): void {
+  try {
+    const pointer = readOfflineWorkspacePointer(storage);
+    if (pointer && pointer.principalId === owner.principalId && pointer.project.tenantId === owner.tenantId
+      && pointer.project.workspaceId === owner.workspaceId) storage?.removeItem(OFFLINE_WORKSPACE_KEY);
+  } catch { /* storage unavailable */ }
+}
+
 /** A mutation receipt can be replayed after the project head has advanced. */
 export function observesOfflineHead(project: DevProject, revision: DevProjectRevision, currentRead: boolean): boolean {
   return project.tenantId === revision.tenantId && project.projectId === revision.projectId

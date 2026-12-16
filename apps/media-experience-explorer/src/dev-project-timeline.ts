@@ -17,7 +17,7 @@ import { createDevProjectOutputsClient } from "./dev-project-outputs-client";
 import { MediaCanonicalClient } from "@audio-video/client/canonical-operations";
 import type { CanonicalJobListReadClient } from "@audio-video/ui/screens";
 import type { DevProjectOutputsPort } from "@audio-video/ui/screens";
-import { observesOfflineHead, readOfflineWorkspacePointer, restoredRevision, writeOfflineWorkspacePointer, type OfflineWorkspacePointer } from "./dev-offline-workspace";
+import { clearOfflineWorkspacePointer, observesOfflineHead, readOfflineWorkspacePointer, restoredRevision, writeOfflineWorkspacePointer, type OfflineWorkspacePointer } from "./dev-offline-workspace";
 import {
   MediaDevProjectTimelineError,
   MediaDevProjectTimelineClient,
@@ -308,6 +308,8 @@ async function connectWithSession(session: OidcSession): Promise<void> {
     if (context && (context.tenantId !== verifiedContext.tenantId
       || context.principalId !== verifiedContext.principalId
       || context.selectedAuthorizedWorkspaceId !== verifiedContext.selectedAuthorizedWorkspaceId)) {
+      clearOfflineWorkspacePointer({ tenantId: context.tenantId, principalId: context.principalId,
+        workspaceId: context.selectedAuthorizedWorkspaceId });
       clearObservedProjectList("Verified identity or workspace changed. Starting a new project snapshot.");
     }
     context = verifiedContext;
@@ -556,6 +558,12 @@ j01LoadMoreButton.addEventListener("click", () => { void loadJ01Projects(false);
 forgetButton.addEventListener("click", () => disconnectProject("Disconnected.", true));
 
 function disconnectProject(message: string, focusLogin: boolean): void {
+  // An explicit disconnect locks the offline restore shortcut even when the network
+  // is down. Token expiry can still leave an offline draft available for review.
+  if (focusLogin && context) {
+    clearOfflineWorkspacePointer({ tenantId: context.tenantId, principalId: context.principalId,
+      workspaceId: context.selectedAuthorizedWorkspaceId });
+  }
   sessionRenewal?.clear();
   sessionGeneration += 1;
   oidcSession = null;

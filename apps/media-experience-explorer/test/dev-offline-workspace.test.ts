@@ -1,7 +1,7 @@
 import { runInNewContext } from "node:vm";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { OFFLINE_WORKSPACE_KEY, observesOfflineHead, readOfflineWorkspacePointer, restoredRevision, writeOfflineWorkspacePointer, type OfflineWorkspacePointer } from "../src/dev-offline-workspace";
+import { OFFLINE_WORKSPACE_KEY, clearOfflineWorkspacePointer, observesOfflineHead, readOfflineWorkspacePointer, restoredRevision, writeOfflineWorkspacePointer, type OfflineWorkspacePointer } from "../src/dev-offline-workspace";
 
 const pointer: OfflineWorkspacePointer = {
   v: 1, principalId: "principal-a", timelineIds: ["main"],
@@ -9,7 +9,8 @@ const pointer: OfflineWorkspacePointer = {
 };
 function memory(initial?: string) {
   const values = new Map<string, string>(initial === undefined ? [] : [[OFFLINE_WORKSPACE_KEY, initial]]);
-  return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, values };
+  return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); }, values };
 }
 
 describe("offline workspace pointer", () => {
@@ -18,6 +19,20 @@ describe("offline workspace pointer", () => {
     writeOfflineWorkspacePointer(pointer, storage);
     expect(readOfflineWorkspacePointer(storage)).toEqual(pointer);
     expect(storage.values.get(OFFLINE_WORKSPACE_KEY)).not.toMatch(/eyJ|token|bearer/iu);
+  });
+  it("locks only the departing owner's restore pointer without removing another owner's pointer", () => {
+    const storage = memory();
+    writeOfflineWorkspacePointer(pointer, storage);
+    const owner = { tenantId: "tenant-a", principalId: "principal-a", workspaceId: "w1" };
+    for (const other of [{ ...owner, tenantId: "tenant-b" }, { ...owner, principalId: "principal-b" },
+      { ...owner, workspaceId: "w2" }]) {
+      clearOfflineWorkspacePointer(other, storage);
+      expect(readOfflineWorkspacePointer(storage)).toEqual(pointer);
+    }
+    clearOfflineWorkspacePointer(owner, storage);
+    expect(readOfflineWorkspacePointer(storage)).toBeNull();
+    expect(() => clearOfflineWorkspacePointer(owner, { getItem: () => { throw new Error("blocked"); },
+      removeItem: () => { throw new Error("blocked"); } })).not.toThrow();
   });
   it.each([
     ["not json", "{"],
