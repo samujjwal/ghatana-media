@@ -14,6 +14,8 @@ test("translation and dubbing routes are allow-listed with exact methods and can
     ["POST", "/dev/v1/translations/revisions"],
     ["GET", "/dev/v1/translations/artifact-1"],
     ["POST", "/dev/v1/dubs"],
+    ["POST", "/dev/v1/dubs/mux"],
+    ["GET", "/dev/v1/dubs/mux/artifact-1"],
     ["GET", "/dev/v1/dubs/0f8fad5b-d9cb-469f-a165-70867728950e"],
     ["GET", "/dev/v1/artifacts/artifact-1/content"],
   ];
@@ -28,6 +30,9 @@ test("translation and dubbing routes are allow-listed with exact methods and can
     ["PUT", "/dev/v1/dubs"],
     ["DELETE", "/dev/v1/dubs/artifact-1"],
     ["POST", "/dev/v1/dubs/artifact-1"],
+    ["DELETE", "/dev/v1/dubs/mux/artifact-1"],
+    ["POST", "/dev/v1/dubs/mux/extra"],
+    ["GET", "/dev/v1/dubs/mux/bad%2fid"],
     ["GET", "/dev/v1/dubs/a/b"],
     ["GET", "/dev/v1/dubs/bad%2fid"],
     ["GET", "/dev/v1/dubs/../projects"],
@@ -75,5 +80,6 @@ test("the dubbing page is DEV_ONLY, memory-token only and same-origin", async ()
   assert.match(adapter, /\/dev\/v1\/translations\/capabilities/u);
   assert.match(adapter, /\/dev\/v1\/translations\/revisions/u);
   assert.match(adapter, /\/dev\/v1\/dubs/u);
+  assert.match(adapter, /\/dev\/v1\/dubs\/mux/u);
   assert.ok(!/https?:\/\//u.test(adapter), "the adapter never names another origin");
 });

@@ -44,6 +44,7 @@ export function createDevDubbingClient(options: {
     translate: (request) => call("POST", "/dev/v1/translations", request, true),
     revise: (request) => call("POST", "/dev/v1/translations/revisions", request, true),
     dub: (request) => call("POST", "/dev/v1/dubs", request, true),
+    mux: (request) => call("POST", "/dev/v1/dubs/mux", request, true),
     readArtifactContent: createDevArtifactContentClient(options),
   };
 }

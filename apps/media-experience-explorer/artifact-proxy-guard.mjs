@@ -86,6 +86,8 @@ const devProjectRoutes = [
   { method: "POST", path: /^\/dev\/v1\/translations\/revisions$/u },
   { method: "GET", path: new RegExp(`^/dev/v1/translations/${OPAQUE_ID}$`, "u") },
   { method: "POST", path: /^\/dev\/v1\/dubs$/u },
+  { method: "POST", path: /^\/dev\/v1\/dubs\/mux$/u },
+  { method: "GET", path: new RegExp(`^/dev/v1/dubs/mux/${OPAQUE_ID}$`, "u") },
   { method: "GET", path: new RegExp(`^/dev/v1/dubs/${OPAQUE_ID}$`, "u") },
   // DEV_ONLY local vision lanes used by the "Video tracking" page (tracks, ROI analysis, reopen by output id).
   { method: "POST", path: /^\/dev\/v1\/vision\/tracks$/u },

@@ -1,7 +1,7 @@
 import React from "react";
-import { isOpaqueArtifactVersionId } from "./devCaptions";
+import { isOpaqueArtifactVersionId, isOpaqueId } from "./devCaptions";
 import {
-  describeDubbingFailure, matchesRegisteredDubTiming, parseDubbingCapabilities, parseDubView, parseTranslationView,
+  describeDubbingFailure, matchesRegisteredDubTiming, parseDubbingCapabilities, parseDubMuxView, parseDubView, parseTranslationView,
   type DevDubbingPort, type DubbingCapabilities, type DubbingFailure, type DubbingTimingSegment, type DubView, type TranslationView,
 } from "./devDubbing";
 import { describeContentFailure, readVerifiedContent, type RegisteredArtifact } from "./devArtifactContent";
@@ -17,7 +17,7 @@ type CapabilitiesState =
   | { readonly phase: "loading" }
   | { readonly phase: "failed"; readonly failure: DubbingFailure }
   | { readonly phase: "loaded"; readonly capabilities: DubbingCapabilities };
-type Step = "translate" | "revise" | "dub";
+type Step = "translate" | "revise" | "dub" | "mux";
 type Attempt = { readonly fingerprint: string; readonly requestId: string };
 
 let counter = 0;
@@ -119,6 +119,39 @@ function DubPlayback({ reader, audio, captions, timing, timingDocument, language
   </section>;
 }
 
+/** Preview only the exact registered mux bytes, within the content reader's bounded size limit. */
+function DubVideoPlayback({ reader, artifact, locked }: {
+  readonly reader: DevDubbingPort["readArtifactContent"]; readonly artifact: RegisteredArtifact; readonly locked: boolean;
+}): React.ReactElement {
+  const [url, setUrl] = React.useState<string | null>(null);
+  const [message, setMessage] = React.useState("Dubbed video not loaded.");
+  const [loading, setLoading] = React.useState(false);
+  const alive = React.useRef(true);
+  const objectUrl = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; if (objectUrl.current) URL.revokeObjectURL(objectUrl.current); };
+  }, []);
+  const load = async (): Promise<void> => {
+    if (!reader || loading || url) return;
+    setLoading(true);
+    try {
+      const content = await readVerifiedContent({ readArtifactContent: reader }, artifact);
+      if (!alive.current) return;
+      const next = URL.createObjectURL(new Blob([content.bytes as BlobPart], { type: content.contentType }));
+      objectUrl.current = next; setUrl(next); setMessage(`Video bytes verified: SHA-256 ${content.sha256}.`);
+    } catch (error) {
+      const failure = describeContentFailure(error);
+      if (alive.current) setMessage(`${failure.code}: ${failure.text}`);
+    } finally { if (alive.current) setLoading(false); }
+  };
+  return <section aria-label="Dubbed video playback">
+    {reader && <button type="button" disabled={locked || loading || !!url} onClick={() => void load()}>Load dubbed video (verify bytes first)</button>}
+    <p role="status" aria-live="polite" aria-busy={loading}>{loading ? "Verifying registered video bytes…" : message}</p>
+    {url && <video controls preload="metadata" src={url} aria-label={`Dubbed video ${artifact.artifactId}`} />}
+  </section>;
+}
+
 /**
  * DEV_ONLY translate-and-dub. The admitted languages, Spanish stock voices, tempo bounds and policies are read from the host and never
  * hard-coded. A transcript version is machine-translated segment by segment (ids and source-clock times kept), the translation can be
@@ -138,6 +171,9 @@ export function DevDubbingPanel({ dubbing, locked = false, newRequestId = defaul
   const [failure, setFailure] = React.useState<(DubbingFailure & { readonly step: Step }) | null>(null);
   const [formErrors, setFormErrors] = React.useState<readonly string[]>([]);
   const [dub, setDub] = React.useState<DubView | null>(null);
+  const [videoId, setVideoId] = React.useState("");
+  const [videoVersion, setVideoVersion] = React.useState("");
+  const [muxedVideo, setMuxedVideo] = React.useState<RegisteredArtifact | null>(null);
   const attempts = React.useRef<Partial<Record<Step, Attempt>>>({});
   const resultHeading = React.useRef<HTMLHeadingElement | null>(null);
   const segmentsHeading = React.useRef<HTMLHeadingElement | null>(null);
@@ -203,7 +239,7 @@ export function DevDubbingPanel({ dubbing, locked = false, newRequestId = defaul
       const submitted = { requestId, ...request };
       const view = parseTranslationView(await dubbing.translate(submitted), { kind: "translate", request: submitted });
       if (!alive.current) return;
-      setWorking(view); setEdits({}); setDub(null);
+      setWorking(view); setEdits({}); setDub(null); setMuxedVideo(null);
     });
   };
 
@@ -221,7 +257,7 @@ export function DevDubbingPanel({ dubbing, locked = false, newRequestId = defaul
       const submitted = { requestId, ...base, segments };
       const view = parseTranslationView(await dubbing.revise(submitted), { kind: "revise", request: submitted, base: working });
       if (!alive.current) return;
-      setWorking(view); setEdits({}); setDub(null);
+      setWorking(view); setEdits({}); setDub(null); setMuxedVideo(null);
     });
   };
 
@@ -230,7 +266,7 @@ export function DevDubbingPanel({ dubbing, locked = false, newRequestId = defaul
     const request = { translatedArtifactId: working.artifact.artifactId, translatedArtifactVersionId: working.artifact.artifactVersionId,
       voice, overflowPolicy: policy };
     const requestId = attemptFor("dub", JSON.stringify(request));
-    setDub(null);
+    setDub(null); setMuxedVideo(null);
     await run("dub", async () => {
       const submitted = { requestId, ...request };
       const view = parseDubView(await dubbing.dub(submitted), submitted);
@@ -238,9 +274,28 @@ export function DevDubbingPanel({ dubbing, locked = false, newRequestId = defaul
     });
   };
 
+  const muxNow = async (event: React.FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (!dub || !dubbing.mux || busy) return;
+    const id = videoId.trim(), version = videoVersion.trim();
+    if (!isOpaqueId(id) || !isOpaqueArtifactVersionId(version) || /^(latest|current)$/iu.test(version)) {
+      setFormErrors(["Enter the exact source video artifact ID and opaque version ID."]); return;
+    }
+    setFormErrors([]); setMuxedVideo(null);
+    const input = { videoArtifactId: id, videoArtifactVersionId: version,
+      timingArtifactId: dub.timingArtifact.artifactId, timingArtifactVersionId: dub.timingArtifact.artifactVersionId };
+    const requestId = attemptFor("mux", JSON.stringify(input));
+    await run("mux", async () => {
+      const request = { requestId, ...input };
+      const result = parseDubMuxView(await dubbing.mux!(request), request, dub);
+      if (alive.current) setMuxedVideo(result);
+    });
+  };
+
   const statusText = pending === "translate" ? "Translating with the local model. The result is shown only after the host registers it."
     : pending === "revise" ? "Saving the revision as a new version…"
     : pending === "dub" ? "Synthesizing and fitting the dub. The result is shown only after the host registers it."
+    : pending === "mux" ? "Checking the source video and muxing the exact dub."
     : dub ? "Dub registered." : working ? "Translation ready to edit." : "Nothing translated yet.";
 
   return <section aria-labelledby="dubbing-title" className="dubbing" data-dubbing-state={state.phase}>
@@ -370,6 +425,17 @@ export function DevDubbingPanel({ dubbing, locked = false, newRequestId = defaul
       <p>Disclosure: this is synthetic speech with a stock voice and an unreviewed machine or human-revised translation. Disclose it as synthetic when you share it.</p>
       <DubPlayback key={dub.timingArtifact.artifactVersionId} reader={dubbing.readArtifactContent} audio={dub.audio} captions={dub.captions}
         timing={dub.timingArtifact} timingDocument={dub.timingDocument} language={working.targetLanguage} locked={locked} />
+      {dubbing.mux && <form aria-label="Mux dubbed video" onSubmit={(event) => void muxNow(event)}>
+        <p>The host checks that the video contains the exact source audio used for this dub. Visual lip-sync remains unreviewed.</p>
+        <label>Source video artifact ID <input value={videoId} disabled={busy} onChange={(event) => { setVideoId(event.currentTarget.value); setMuxedVideo(null); }} /></label>
+        <label>Source video version ID <input value={videoVersion} disabled={busy} onChange={(event) => { setVideoVersion(event.currentTarget.value); setMuxedVideo(null); }} /></label>
+        <button type="submit" disabled={busy || !videoId.trim() || !videoVersion.trim()} aria-busy={pending === "mux"}>
+          {pending === "mux" ? "Muxing…" : "Mux dubbed video"}</button>
+      </form>}
+      {muxedVideo && <section aria-label="Registered dubbed video">
+        <p>Unreviewed video <code>{muxedVideo.artifactId}</code> <code>{muxedVideo.artifactVersionId}</code></p>
+        <DubVideoPlayback key={muxedVideo.artifactVersionId} reader={dubbing.readArtifactContent} artifact={muxedVideo} locked={locked} />
+      </section>}
     </section>}
   </section>;
 }

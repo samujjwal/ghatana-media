@@ -36,12 +36,20 @@ export interface DevDubbingDubRequest {
   readonly voice?: string;
   readonly overflowPolicy?: string;
 }
+export interface DevDubbingMuxRequest {
+  readonly requestId: string;
+  readonly videoArtifactId: string;
+  readonly videoArtifactVersionId: string;
+  readonly timingArtifactId: string;
+  readonly timingArtifactVersionId: string;
+}
 
 export interface DevDubbingPort {
   getCapabilities(): Promise<DevDubbingHostResponse>;
   translate(request: DevDubbingTranslateRequest): Promise<DevDubbingHostResponse>;
   revise(request: DevDubbingReviseRequest): Promise<DevDubbingHostResponse>;
   dub(request: DevDubbingDubRequest): Promise<DevDubbingHostResponse>;
+  mux?(request: DevDubbingMuxRequest): Promise<DevDubbingHostResponse>;
   /** Optional exact-version content read; without it the dub cannot be played on this page. */
   readArtifactContent?: DevArtifactContentReader["readArtifactContent"];
 }
@@ -304,6 +312,29 @@ export function parseDubView(response: DevDubbingHostResponse, request?: DevDubb
       overflowCount: finite(totals.overflowCount), lipTimingNote: str(lip.note),
     },
   };
+}
+
+/** Accept only a mux result bound to the selected video and exact registered dub outputs. */
+export function parseDubMuxView(response: DevDubbingHostResponse, request: DevDubbingMuxRequest, dub: DubView): RegisteredArtifact {
+  const body = response.body;
+  const video = isRecord(body) && isRecord(body.video) ? body.video : null;
+  const artifact = video ? parseArtifact(video.artifact) : null;
+  const lineage = video && isRecord(video.lineage) ? video.lineage : null;
+  const matches = (ref: unknown, id: string, version: string, sha?: string): boolean => isRecord(ref)
+    && ref.artifactId === id && ref.artifactVersionId === version && typeof ref.sha256 === "string"
+    && SHA.test(ref.sha256) && (sha === undefined || ref.sha256 === sha);
+  if ((response.status !== 200 && response.status !== 201) || !isRecord(body) || body.schema !== "media.dev.dub-video.v1" || body.scope !== "DEV_ONLY"
+    || body.reviewStatus !== "UNREVIEWED" || !artifact || artifact.contentType !== "video/mp4"
+    || !video || (response.status === 200) !== (video.replayed === true) || video.outputId !== artifact.artifactId
+    || !lineage || lineage.dubVideoSchema !== body.schema || lineage.scope !== "DEV_ONLY"
+    || lineage.kind !== "LOCAL_DUBBED_VIDEO_UNREVIEWED" || lineage.reviewStatus !== "UNREVIEWED"
+    || lineage.requestId !== request.requestId || !matches(lineage.source, request.videoArtifactId, request.videoArtifactVersionId)
+    || !matches(lineage.parent, request.timingArtifactId, request.timingArtifactVersionId, dub.timingArtifact.sha256)
+    || !matches(lineage.audio, dub.audio.artifactId, dub.audio.artifactVersionId, dub.audio.sha256)
+    || !matches(lineage.captions, dub.captions.artifactId, dub.captions.artifactVersionId, dub.captions.sha256)) {
+    throw new DevDubbingHostError("DUB_OUTCOME_UNKNOWN", response.status, "The mux result does not match the submitted video and exact dub versions.");
+  }
+  return artifact;
 }
 
 /** A registered and digest-checked timing document must describe exactly the same output as the host projection. */

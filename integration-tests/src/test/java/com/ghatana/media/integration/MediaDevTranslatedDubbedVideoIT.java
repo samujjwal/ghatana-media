@@ -647,6 +647,8 @@ class MediaDevTranslatedDubbedVideoIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             classpath = services + java.io.File.pathSeparator + childClasspath;
             environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            // This disposable fixture exercises core dubbing, not native product lifecycle admission.
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.putAll(kokoroEnvironment(data));
             environment.put("MEDIA_KOKORO_WORKER", "true");
             environment.put("MEDIA_WHISPER_CPP_BIN", data.resolve("runtimes/whisper.cpp-src/build-vulkan/bin/whisper-cli").toString());
@@ -665,10 +667,15 @@ class MediaDevTranslatedDubbedVideoIT {
 
         static Live start() throws Exception {
             Live live = new Live();
-            live.startSidecar();
-            live.launcher = startLauncher(live.classpath, live.environment, live.log);
-            awaitReady(live.launcher, live.port);
-            return live;
+            try {
+                live.startSidecar();
+                live.launcher = startLauncher(live.classpath, live.environment, live.log);
+                awaitReady(live.launcher, live.port);
+                return live;
+            } catch (Exception | AssertionError failure) {
+                try { live.close(); } catch (Exception cleanup) { failure.addSuppressed(cleanup); }
+                throw failure;
+            }
         }
 
         static Path locate(String relative) {

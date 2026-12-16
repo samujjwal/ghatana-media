@@ -81,6 +81,40 @@ async function translated(port: FakePort) {
 }
 
 describe("DevDubbingPanel", () => {
+  it("muxes only the selected video and exact dub, retaining the request ID after an unconfirmed response", async () => {
+    const mux = vi.fn((request: { requestId: string; videoArtifactId: string; videoArtifactVersionId: string;
+      timingArtifactId: string; timingArtifactVersionId: string }) => {
+      const ref = (artifactId: string, artifactVersionId: string, sha256: string) => ({ artifactId, artifactVersionId, sha256 });
+      return ok(201, { schema: "media.dev.dub-video.v1", scope: "DEV_ONLY", reviewStatus: "UNREVIEWED", video: {
+        outputId: "mux-video", artifact: artifact("mux-video", "e", "video/mp4"), replayed: false, lineage: {
+          dubVideoSchema: "media.dev.dub-video.v1", scope: "DEV_ONLY", kind: "LOCAL_DUBBED_VIDEO_UNREVIEWED",
+          reviewStatus: "UNREVIEWED", requestId: request.requestId,
+          source: ref(request.videoArtifactId, request.videoArtifactVersionId, hex("a")),
+          parent: ref(request.timingArtifactId, request.timingArtifactVersionId, hex("d")),
+          audio: ref("audio-1", "av1_fixture_b", hex("b")), captions: ref("cap-1", "av1_fixture_c", hex("c")),
+        },
+      } });
+    });
+    const valid = mux.getMockImplementation()!;
+    mux.mockImplementationOnce((request) => valid({ ...request, timingArtifactVersionId: "wrong-version" }));
+    const port = fakePort({ mux });
+    await translated(port);
+    fireEvent.click(screen.getByRole("button", { name: "Dub" }));
+    await screen.findByLabelText("Mux dubbed video");
+    fireEvent.change(screen.getByLabelText("Source video artifact ID"), { target: { value: "source-video" } });
+    fireEvent.change(screen.getByLabelText("Source video version ID"), { target: { value: "av1_video" } });
+    fireEvent.click(screen.getByRole("button", { name: "Mux dubbed video" }));
+    await waitFor(() => expect(document.querySelector("[data-failure-tone=unknown]")).toBeTruthy());
+    expect(screen.queryByLabelText("Registered dubbed video")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Mux dubbed video" }));
+    await screen.findByLabelText("Registered dubbed video");
+    expect(mux.mock.calls[1]![0]).toEqual(mux.mock.calls[0]![0]);
+    expect(mux.mock.calls[1]![0]).toMatchObject({ videoArtifactId: "source-video", videoArtifactVersionId: "av1_video",
+      timingArtifactId: "timing-1", timingArtifactVersionId: "av1_fixture_d" });
+    fireEvent.change(screen.getByLabelText("Source video version ID"), { target: { value: "av1_other" } });
+    expect(screen.queryByLabelText("Registered dubbed video")).toBeNull();
+  });
+
   it("keeps a mismatched translation or revision out of the dub handoff and retries the same request", async () => {
     const translate = vi.fn().mockImplementationOnce((request: DevDubbingTranslateRequest) =>
       ok(201, translationBody("1", ["Hola uno", "Hola dos"], "LOCAL_TRANSLATED_TRANSCRIPT", false,

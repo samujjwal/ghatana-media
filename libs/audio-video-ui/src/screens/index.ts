@@ -144,9 +144,9 @@ export type {
 } from "./devCompositeRender";
 export { DevDubbingPanel } from "./DevDubbingPanel";
 export type { DevDubbingPanelProps } from "./DevDubbingPanel";
-export { DevDubbingHostError, describeDubbingFailure, parseDubbingCapabilities, parseDubbingTimingSegments, parseDubView, parseTranslationView } from "./devDubbing";
+export { DevDubbingHostError, describeDubbingFailure, parseDubbingCapabilities, parseDubbingTimingSegments, parseDubMuxView, parseDubView, parseTranslationView } from "./devDubbing";
 export type {
-  DevDubbingDubRequest, DevDubbingHostResponse, DevDubbingPort, DevDubbingReviseRequest, DevDubbingTranslateRequest, DubbingCapabilities,
+  DevDubbingDubRequest, DevDubbingMuxRequest, DevDubbingHostResponse, DevDubbingPort, DevDubbingReviseRequest, DevDubbingTranslateRequest, DubbingCapabilities,
   DubbingFailure, DubbingFit, DubbingOverflowSegment, DubbingSegment, DubbingTiming, DubbingTimingSegment, DubView, TranslationView,
 } from "./devDubbing";
 
