@@ -393,6 +393,12 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, princi
     }
     const current = await acceptedProjectRead();
     if (current.revision.revisionId !== next.revisionId) throw new Error("The committed revision was not observed as the current project head.");
+    if (stableJson(current.revision) !== stableJson(next)) {
+      throw new Error("The mutation response and owner head disagree on the immutable revision content.");
+    }
+    if (pending.kind === "edit" && !effectPresent(pending, current.revision)) {
+      throw new Error("The owner head does not contain the requested edit.");
+    }
     return current;
   };
 

@@ -851,6 +851,29 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     expect(screen.getByRole("button", { name: "Restore as new project head" }).hasAttribute("disabled")).toBe(true);
   });
 
+  it.each(["divergent-content", "missing-effect"] as const)(
+    "does not claim an edit when the immutable successor has %s", async (scenario) => {
+      const emptySuccessor: DevProjectRevision = { ...sceneRevision, timelines: timelineRevision.timelines };
+      const response = scenario === "divergent-content" ? sceneRevision : emptySuccessor;
+      const client: DevProjectTimelineWorkspacePort = {
+        getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
+        getProject: vi.fn(async () => ({ project: { ...project, headRevisionId: sceneRevision.revisionId },
+          currentRevision: emptySuccessor, scope: "DEV_ONLY" as const })),
+        getRevision: vi.fn(async () => ({ revision: emptySuccessor, scope: "DEV_ONLY" as const })),
+        createTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
+        editTimeline: vi.fn(async () => ({ revision: response, scope: "DEV_ONLY" as const })),
+        restoreRevision: vi.fn(async () => ({ revision: restoredRevision, scope: "DEV_ONLY" as const })),
+      };
+      render(React.createElement(MediaProductRenderer, { kind: "dev-project-timeline", client,
+        project: { ...project, headRevisionId: timelineRevision.revisionId }, revision: timelineRevision }));
+      fireEvent.change(screen.getByLabelText("New scene ID"), { target: { value: "scene-01" } });
+      fireEvent.click(screen.getByRole("button", { name: "Add scene" }));
+      expect(await screen.findByText(/OUTCOME_UNKNOWN: addScene may have committed/)).toBeTruthy();
+      expect(screen.queryByText(/Committed and reopened addScene/)).toBeNull();
+      expect(client.editTimeline).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("confirms an ambiguous edit by replaying its exact request identity", async () => {
     let head = timelineRevision;
     let attempts = 0;
