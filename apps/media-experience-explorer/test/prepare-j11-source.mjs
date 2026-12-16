@@ -32,7 +32,7 @@ async function run() {
   await call('/api/v1/workspace-context', 'PUT', { workspaceId: process.env.MEDIA_J11_WORKSPACE }, 204);
   let artifactId = process.env.MEDIA_J11_SOURCE_ID;
   let artifactVersionId = process.env.MEDIA_J11_SOURCE_VERSION;
-  if (process.argv[2] === '--upload') {
+  if (['--upload', '--requalify'].includes(process.argv[2])) {
     const key = 'j11-' + sha(process.env.MEDIA_J11_WORKSPACE + ':' + digest);
     const { project } = await call('/dev/v1/projects', 'POST', {
       selectedAuthorizedWorkspaceId: process.env.MEDIA_J11_WORKSPACE, title: 'Generated tracked geometry', requestId: key,
@@ -42,7 +42,7 @@ async function run() {
     const session = await call(path, 'POST', { tenantId: owner.tenant, principalId: process.env.MEDIA_J11_PRINCIPAL,
       fileName: 'j11-tracked-geometry.mp4', contentType: 'video/mp4', expectedSizeBytes: bytes.length,
       expectedSha256: digest, classification: 'INTERNAL', retention: 'P30D', metadata: {},
-    }, 201, { 'Idempotency-Key': key });
+    }, 201, { 'Idempotency-Key': process.argv[2] === '--requalify' ? key + '-requalification' : key });
     const upload = path + '/' + encodeURIComponent(session.uploadId);
     assert.equal(session.expectedSha256, digest);
     assert.ok([0, 1].includes(session.nextChunkIndex));
