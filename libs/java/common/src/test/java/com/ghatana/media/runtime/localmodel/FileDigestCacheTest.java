@@ -10,7 +10,12 @@ import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -28,6 +33,32 @@ class FileDigestCacheTest {
         Files.write(file, content.getBytes(StandardCharsets.UTF_8));
         Files.setLastModifiedTime(file, FileTime.from(Instant.now().minusSeconds(3600)));
         return file;
+    }
+
+    @Test
+    void concurrentColdScrapesHashEachStableShardOnceAndRecheckReplacements() throws Exception {
+        FileDigestCache cache = new FileDigestCache(null);
+        int callers = 8;
+        try (var pool = Executors.newFixedThreadPool(callers)) {
+            for (int revision = 1; revision <= 2; revision++) {
+                String content = ("weights-v" + revision).repeat(400_000);
+                String expected = sha(content);
+                Path staged = aged("staged.bin", content);
+                Path shard = Files.move(staged, dir.resolve("shard.bin"), StandardCopyOption.REPLACE_EXISTING);
+                var start = new CyclicBarrier(callers);
+                var results = new ArrayList<Future<String>>();
+                for (int index = 0; index < callers; index++) {
+                    Path input = index % 2 == 0 ? shard : dir.resolve("./shard.bin");
+                    results.add(pool.submit(() -> {
+                        start.await(10, TimeUnit.SECONDS);
+                        return cache.sha256(input);
+                    }));
+                }
+                for (var result : results) assertThat(result.get(15, TimeUnit.SECONDS)).isEqualTo(expected);
+                assertThat(cache.hashedCount()).isEqualTo(revision);
+                assertThat(cache.reusedCount()).isEqualTo((long) revision * (callers - 1));
+            }
+        }
     }
 
     @Test

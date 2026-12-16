@@ -51,12 +51,15 @@ public final class FileDigestCache {
     private record Entry(Stamp stamp, String sha256) { }
 
     private final ConcurrentHashMap<String, Entry> entries = new ConcurrentHashMap<>();
+    // Bounded per cache, independent of how many paths the monitor encounters.
+    private final Object[] hashLocks = new Object[64];
     private final Path persistence;
     private final java.util.concurrent.atomic.AtomicLong hashed = new java.util.concurrent.atomic.AtomicLong();
     private final java.util.concurrent.atomic.AtomicLong reused = new java.util.concurrent.atomic.AtomicLong();
 
     public FileDigestCache(Path persistence) {
         this.persistence = persistence == null ? null : persistence.toAbsolutePath().normalize();
+        java.util.Arrays.setAll(hashLocks, ignored -> new Object());
         load();
     }
 
@@ -80,6 +83,14 @@ public final class FileDigestCache {
     /** SHA-256 of {@code file}: reused when the stat key is unchanged, otherwise freshly computed. */
     public String sha256(Path file) throws IOException {
         Path key = file.toAbsolutePath().normalize();
+        // A waiting scrape must stat the file again after the previous hash completed.
+        // Never share its result directly: the file may have changed or been too fresh to cache.
+        synchronized (hashLocks[Math.floorMod(key.hashCode(), hashLocks.length)]) {
+            return digestUnderLock(key);
+        }
+    }
+
+    private String digestUnderLock(Path key) throws IOException {
         Stamp before = stamp(key);
         Entry known = entries.get(key.toString());
         if (known != null && known.stamp().equals(before)) {
