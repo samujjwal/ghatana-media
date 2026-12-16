@@ -171,6 +171,37 @@ export interface VoiceSynthesisView {
   readonly note: string | null;
 }
 
+/** Count samples in the registered mono 24 kHz PCM WAV profile. */
+export function voicePcmSampleCount(bytes: Uint8Array, sampleRate: number): number | null {
+  try {
+    if (sampleRate !== 24_000 || bytes.length < 44) return null;
+    const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const tag = (offset: number): string => String.fromCharCode(...bytes.subarray(offset, offset + 4));
+    if (tag(0) !== "RIFF" || tag(8) !== "WAVE" || data.getUint32(4, true) + 8 !== bytes.length) return null;
+    let format = false;
+    let samples = 0;
+    for (let offset = 12; offset < bytes.length;) {
+      if (offset + 8 > bytes.length) return null;
+      const name = tag(offset);
+      const length = data.getUint32(offset + 4, true);
+      const start = offset + 8;
+      const next = start + length + (length % 2);
+      if (next > bytes.length) return null;
+      if (name === "fmt ") {
+        if (format || length < 16 || data.getUint16(start, true) !== 1 || data.getUint16(start + 2, true) !== 1
+          || data.getUint32(start + 4, true) !== sampleRate || data.getUint32(start + 8, true) !== sampleRate * 2
+          || data.getUint16(start + 12, true) !== 2 || data.getUint16(start + 14, true) !== 16) return null;
+        format = true;
+      } else if (name === "data") {
+        if (!format || samples !== 0 || length === 0 || length % 2 !== 0) return null;
+        samples = length / 2;
+      }
+      offset = next;
+    }
+    return format && samples > 0 ? samples : null;
+  } catch { return null; }
+}
+
 export function parseVoiceSynthesisView(response: DevVoiceHostResponse, expectedOutputId?: string): VoiceSynthesisView {
   const bad = (): never => { throw new DevVoiceHostError("INVALID_RESPONSE", response.status, "The host returned an invalid synthesis view."); };
   const body = response.body;

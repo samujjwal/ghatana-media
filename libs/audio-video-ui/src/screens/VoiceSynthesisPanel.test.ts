@@ -71,6 +71,17 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+function voiceWav(samples = 24): Uint8Array {
+  const bytes = new Uint8Array(44 + samples * 2);
+  const data = new DataView(bytes.buffer);
+  const tag = (offset: number, value: string) => bytes.set(new TextEncoder().encode(value), offset);
+  tag(0, "RIFF"); data.setUint32(4, bytes.length - 8, true); tag(8, "WAVE"); tag(12, "fmt ");
+  data.setUint32(16, 16, true); data.setUint16(20, 1, true); data.setUint16(22, 1, true);
+  data.setUint32(24, 24_000, true); data.setUint32(28, 48_000, true); data.setUint16(32, 2, true); data.setUint16(34, 16, true);
+  tag(36, "data"); data.setUint32(40, samples * 2, true);
+  return bytes;
+}
+
 async function mounted(port: FakePort, locked = false) {
   render(React.createElement(VoiceSynthesisPanel, { voice: asPort(port), locked, newRequestId: ids() }));
   await waitFor(() => expect(screen.getByLabelText("Voice")).toBeTruthy());
@@ -80,6 +91,103 @@ const type = (text: string) => fireEvent.change(screen.getByLabelText("Text to s
 const options = (label: string) => Array.from((screen.getByLabelText(label) as HTMLSelectElement).options).map((o) => o.value);
 
 describe("VoiceSynthesisPanel", () => {
+  it.each(["voice", "locale", "text", "rate", "phrase", "output"] as const)(
+    "withdraws the previous clip and placement controls when %s changes", async (field) => {
+      const port = fakePort({ readOutput: vi.fn() }, capabilitiesBody({ verifiedLanguages: ["en", "es"] }));
+      await mounted(port);
+      type("First phrase. Second phrase.");
+      fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+      await screen.findByRole("heading", { name: "Synthesized clip" });
+      const fields = {
+        voice: ["Voice", "am_michael"], locale: ["Locale", "es"], text: ["Text to speak", "Changed text."],
+        rate: ["Speaking rate (0.5 to 2.0)", "1.2"], phrase: ["Phrase to preview", "1"], output: ["Synthesis artifact ID", "other-output"],
+      } as const;
+      const [label, value] = fields[field];
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+      expect(screen.queryByRole("heading", { name: "Synthesized clip" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Add to timeline" })).toBeNull();
+      expect(screen.getByText(/Inputs changed. Synthesize again/u)).toBeTruthy();
+      expect(port.synthesize).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("stops verified playback and releases its URL when the request changes", async () => {
+    const bytes = voiceWav();
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const revoke = vi.fn();
+    const originalUrl = globalThis.URL;
+    vi.stubGlobal("URL", class extends originalUrl {
+      static createObjectURL() { return "blob:verified-voice"; }
+      static revokeObjectURL = revoke;
+    });
+    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+    const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
+    const port = fakePort({
+      synthesize: async (request) => {
+        const body = synthBody({ request, durationMillis: 1 }) as { artifact: Record<string, unknown> };
+        return { status: 201, body: { ...body, artifact: { ...body.artifact, sizeBytes: bytes.length, sha256 } } };
+      },
+      readArtifactContent: async () => ({ status: 200, contentType: "audio/wav", bytes }),
+    });
+    await mounted(port);
+    type("Original text.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await screen.findByRole("heading", { name: "Synthesized clip" });
+    fireEvent.click(screen.getByRole("button", { name: /Preview WAV/u }));
+    await waitFor(() => expect(document.querySelector("audio[data-verified-preview]")).toBeTruthy());
+    type("Revised text.");
+    expect(document.querySelector("audio[data-verified-preview]")).toBeNull();
+    expect(pause).toHaveBeenCalled();
+    expect(load).toHaveBeenCalled();
+    expect(revoke).toHaveBeenCalledWith("blob:verified-voice");
+    pause.mockRestore(); load.mockRestore();
+  });
+
+  it.each(["invalid format", "wrong duration"] as const)("refuses a hash-matching WAV with %s", async (fault) => {
+    const bytes = voiceWav();
+    if (fault === "invalid format") new DataView(bytes.buffer).setUint16(22, 2, true);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const read = vi.fn(async () => ({ status: 200, contentType: "audio/wav", bytes }));
+    const port = fakePort({
+      synthesize: async (request) => {
+        const body = synthBody({ request, durationMillis: fault === "wrong duration" ? 2 : 1 }) as { artifact: Record<string, unknown> };
+        return { status: 201, body: { ...body, artifact: { ...body.artifact, sizeBytes: bytes.length, sha256 } } };
+      },
+      readArtifactContent: read,
+    });
+    await mounted(port);
+    type("Text.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await screen.findByRole("heading", { name: "Synthesized clip" });
+    fireEvent.click(screen.getByRole("button", { name: /Preview WAV/u }));
+    await waitFor(() => expect(document.querySelector('[data-failure="INVALID_VOICE_AUDIO"]')).toBeTruthy());
+    expect(document.querySelector("audio[data-verified-preview]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Download WAV/u }));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(document.querySelector('[data-content-state="failed"]')).toBeTruthy();
+  });
+
+  it("withholds an invalid placement receipt and checks saved IDs before contacting the host", async () => {
+    const place = vi.fn(async (request: { clipId: string }) => ({ projectId: "", timelineId: "timeline-main",
+      revisionId: "revision-1", trackId: "audio-voice", clipId: request.clipId }));
+    const readPlacement = vi.fn();
+    const port = fakePort({ addToTimeline: place, readTimelinePlacement: readPlacement });
+    await mounted(port);
+    type("Source text.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await screen.findByRole("heading", { name: "Synthesized clip" });
+    fireEvent.click(screen.getByRole("button", { name: "Add to timeline" }));
+    await waitFor(() => expect(document.querySelector("[data-timeline-status]")?.textContent).toContain("Placement is unconfirmed"));
+    expect(document.querySelector("[data-timeline-status]")?.textContent).not.toContain("Added clip");
+    fireEvent.click(screen.getByText("Check a saved timeline placement"));
+    fireEvent.change(screen.getByLabelText("Project ID"), { target: { value: "../other" } });
+    fireEvent.change(screen.getByLabelText("Revision ID"), { target: { value: "revision-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Check saved revision" }));
+    await waitFor(() => expect(document.querySelector("[data-timeline-status]")?.textContent).toContain("No read or edit was requested"));
+    expect(readPlacement).not.toHaveBeenCalled();
+    expect(place).toHaveBeenCalledOnce();
+  });
+
   it("lists only the voices and locales the host reports and shows the licence and attribution notice", async () => {
     const port = fakePort({}, capabilitiesBody({ voices: ["af_heart", "am_michael"], verifiedLanguages: ["en", "xx"] }));
     await mounted(port);

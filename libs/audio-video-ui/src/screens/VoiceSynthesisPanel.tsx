@@ -1,7 +1,7 @@
 import React from "react";
 import { DevContentError, sha256Hex } from "./devArtifactContent";
 import {
-  describeVoiceFailure, DevVoiceHostError, languageLabel, parseVoiceCapabilities, parseVoiceSynthesisView,
+  describeVoiceFailure, DevVoiceHostError, languageLabel, parseVoiceCapabilities, parseVoiceSynthesisView, voicePcmSampleCount,
   verifyVoiceSynthesisResponse, voicesForLocale,
   type DevVoiceSynthesisPort, type DevVoiceTimelinePlacement, type VoiceCapabilities, type VoiceFailure, type VoiceSynthesisView,
 } from "./devVoiceSynthesis";
@@ -26,6 +26,7 @@ type Synthesis = { readonly view: VoiceSynthesisView; readonly via: "created" | 
 type FormField = "voice" | "locale" | "text" | "rate";
 type Placement = { readonly phase: "idle" } | { readonly phase: "pending"; readonly reading: boolean }
   | { readonly phase: "placed"; readonly placement: DevVoiceTimelinePlacement } | { readonly phase: "failed"; readonly text: string };
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 
 let counter = 0;
 const defaultRequestId = (): string => {
@@ -77,6 +78,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
   const [failure, setFailure] = React.useState<VoiceFailure | null>(null);
   const [formErrors, setFormErrors] = React.useState<Partial<Record<FormField, string>>>({});
   const [shown, setShown] = React.useState<Synthesis | null>(null);
+  const [resultStale, setResultStale] = React.useState(false);
   const [placement, setPlacement] = React.useState<Placement>({ phase: "idle" });
   const attemptsByVoice = React.useRef(new WeakMap<DevVoiceSynthesisPort, AttemptHistory>());
   const currentAttempt = React.useRef<ActiveAttempt | null>(null);
@@ -117,6 +119,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       setFailure(null);
       setFormErrors({});
       setShown(null);
+      setResultStale(false);
       setPlacement({ phase: "idle" });
     }
     voiceGeneration.current += 1;
@@ -130,6 +133,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       synthesisInFlight.current = null;
       setPending(null);
       setShown(null);
+      setResultStale(false);
       setFailure(null);
       setPlacement({ phase: "idle" });
     }
@@ -184,11 +188,32 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     && !!capabilities.manifestSha256 && !!capabilities.licenseSpdx;
   const capabilitiesStatusId = scopedId("voice-capabilities-status");
   const unavailableDescription = usable ? undefined : capabilitiesStatusId;
+  // The visible clip belongs to the submitted inputs. Withdraw playback and
+  // placement when the form changes so a previous version cannot be mistaken
+  // for the edited request. The registered output remains available to reopen.
+  const invalidateResult = (): void => {
+    if (!shown) return;
+    setShown(null);
+    setResultStale(true);
+    setPlacement({ phase: "idle" });
+  };
+  const verifiedVoiceReader = shown && voice.readArtifactContent ? {
+    async readArtifactContent(request: Parameters<NonNullable<DevVoiceSynthesisPort["readArtifactContent"]>>[0]) {
+      const response = await voice.readArtifactContent!(request);
+      const samples = voicePcmSampleCount(response.bytes, shown.view.sampleRate);
+      if (samples === null || Math.floor(samples * 1000 / shown.view.sampleRate) !== shown.view.durationMillis) {
+        throw new DevContentError("INVALID_VOICE_AUDIO", response.status,
+          "The WAV format or sample duration differs from the registered voice result. Nothing was played or saved.");
+      }
+      return response;
+    },
+  } : undefined;
   const describedBy = (...ids: (string | undefined)[]): string | undefined => {
     const present = ids.filter((id): id is string => !!id);
     return present.length > 0 ? present.join(" ") : undefined;
   };
   const chooseLocale = (locale: string): void => {
+    invalidateResult();
     setSelectedLocale(locale);
     clearFormErrors("locale", "voice");
     if (!capabilities) return;
@@ -229,7 +254,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     const generation = interactionGeneration.current;
     const operation = Symbol("voice-synthesis");
     synthesisInFlight.current = operation;
-    setPending("synthesize"); setFailure(null); setShown(null); setPlacement({ phase: "idle" });
+    setPending("synthesize"); setFailure(null); setShown(null); setResultStale(false); setPlacement({ phase: "idle" });
     let dispatched = false;
     let fingerprint: string | null = null;
     let history: AttemptHistory | null = null;
@@ -304,7 +329,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     if (locked || pending || placement.phase === "pending" || !validOutputId || !voice.readOutput) return;
     const owner = voice;
     const generation = interactionGeneration.current;
-    setPending("read"); setFailure(null); setShown(null); setPlacement({ phase: "idle" });
+    setPending("read"); setFailure(null); setShown(null); setResultStale(false); setPlacement({ phase: "idle" });
     try {
       const id = outputId.trim();
       const view = parseVoiceSynthesisView(await owner.readOutput!(id), id);
@@ -324,8 +349,13 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     if (locked || !shown || placement.phase === "pending") return;
     const owner = voice;
     if (saved ? !owner.readTimelinePlacement : !owner.addToTimeline) return;
+    if (saved && (!OPAQUE_ID.test(saved.projectId) || !OPAQUE_ID.test(saved.revisionId))) {
+      setPlacement({ phase: "failed", text: "Enter valid project and revision IDs. No read or edit was requested." });
+      return;
+    }
     const generation = interactionGeneration.current;
     const clip = shown;
+    let dispatched = false;
     setPlacement({ phase: "pending", reading: !!saved });
     try {
       const key = `voice-${clip.requestId}`;
@@ -336,20 +366,24 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
         artifactVersionId: clip.view.artifact.artifactVersionId, sha256: clip.view.artifact.sha256,
         durationMillis: clip.view.durationMillis, sampleRate: clip.view.sampleRate,
       };
+      dispatched = true;
       const result = saved
         ? await owner.readTimelinePlacement!(request, saved.projectId, saved.revisionId)
         : await owner.addToTimeline!(request);
       if (!ownsInteraction(owner, generation)) return;
-      if (result.clipId !== clipId || (saved && (result.projectId !== saved.projectId
-        || result.revisionId !== saved.revisionId))) {
-        throw new DevVoiceHostError("REVISION_CONFLICT", 409, "The host returned another clip or revision.");
+      if (![result.projectId, result.timelineId, result.revisionId, result.clipId, result.trackId]
+        .every(id => typeof id === "string" && OPAQUE_ID.test(id))
+        || result.clipId !== clipId || (saved && (result.projectId !== saved.projectId
+          || result.revisionId !== saved.revisionId))) {
+        throw new DevVoiceHostError(saved ? "REVISION_CONFLICT" : "OUTCOME_UNKNOWN", saved ? 409 : 0,
+          "The host returned an invalid clip or revision identity.");
       }
       setPlacement({ phase: "placed", placement: saved ? { ...result, observedOnly: true } : result });
     } catch (error) {
       if (!ownsInteraction(owner, generation)) return;
       const host = error instanceof DevVoiceHostError ? error : null;
       const explanation = saved ? "The saved placement could not be verified. No edit was requested."
-        : host?.code === "OUTCOME_UNKNOWN" || host?.status === 0
+        : dispatched && (!host || host.code === "OUTCOME_UNKNOWN" || host.status === 0 || host.status >= 500)
           ? "Placement is unconfirmed. Retry Add to timeline for this clip or check the saved revision."
           : "No timeline placement was confirmed.";
       setPlacement({ phase: "failed", text: `${host?.code ?? "INVALID_RESPONSE"}: ${host?.message ?? ""} ${explanation}` });
@@ -397,7 +431,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
         <select id={scopedId("voice-select")} ref={voiceField} value={selectedVoice} disabled={disabled}
           aria-describedby={unavailableDescription}
           aria-invalid={formErrors.voice ? true : undefined} aria-errormessage={formErrors.voice ? errorId("voice") : undefined}
-          onChange={(event) => { setSelectedVoice(event.currentTarget.value); clearFormErrors("voice"); }}>
+          onChange={(event) => { invalidateResult(); setSelectedVoice(event.currentTarget.value); clearFormErrors("voice"); }}>
           {offeredVoices.map((name) => <option key={name} value={name}>{name}</option>)}
         </select>
       </div>
@@ -415,7 +449,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
         <textarea id={scopedId("voice-text")} ref={textField} rows={4} value={text} disabled={disabled}
           maxLength={capabilities?.maxTextChars} aria-describedby={describedBy(scopedId("voice-text-count"), unavailableDescription)}
           aria-invalid={formErrors.text ? true : undefined} aria-errormessage={formErrors.text ? errorId("text") : undefined}
-          onChange={(event) => { setText(event.currentTarget.value); setSelectedPhrase(0); clearFormErrors("text"); }} />
+          onChange={(event) => { invalidateResult(); setText(event.currentTarget.value); setSelectedPhrase(0); clearFormErrors("text"); }} />
         <p id={scopedId("voice-text-count")} className="voice-count">{text.length} of {capabilities?.maxTextChars ?? "…"} characters</p>
       </div>
       <fieldset aria-describedby={describedBy(scopedId("voice-phrase-help"), unavailableDescription)}>
@@ -426,7 +460,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
           <select id={scopedId("voice-phrase-select")} value={phrases.length ? Math.min(selectedPhrase, phrases.length - 1) : ""}
             disabled={disabled || phrases.length === 0}
             aria-describedby={describedBy(scopedId("voice-phrase-help"), unavailableDescription)}
-            onChange={(event) => setSelectedPhrase(Number(event.currentTarget.value))}>
+            onChange={(event) => { invalidateResult(); setSelectedPhrase(Number(event.currentTarget.value)); }}>
             {phrases.map((phrase, index) => <option key={`${index}-${phrase}`} value={index}>
               {`Phrase ${index + 1}: ${phrase.length > 90 ? `${phrase.slice(0, 87)}…` : phrase}`}
             </option>)}
@@ -443,7 +477,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
         <input id={scopedId("voice-rate")} ref={rateField} type="number" inputMode="decimal" min={0.5} max={2} step={0.1} value={rate} disabled={disabled}
           aria-describedby={unavailableDescription}
           aria-invalid={formErrors.rate ? true : undefined} aria-errormessage={formErrors.rate ? errorId("rate") : undefined}
-          onChange={(event) => { setRate(event.currentTarget.value); clearFormErrors("rate"); }} />
+          onChange={(event) => { invalidateResult(); setRate(event.currentTarget.value); clearFormErrors("rate"); }} />
       </div>
       {Object.keys(formErrors).length > 0 && <ul role="alert" className="voice-errors">
         {(Object.entries(formErrors) as [FormField, string][]).map(([field, message]) => <li key={field} id={errorId(field)}>{message}</li>)}
@@ -453,13 +487,13 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
 
     {voice.readOutput && <form aria-label="Reopen a saved synthesis" onSubmit={(event) => void reopen(event)}>
       <div className="voice-field"><label htmlFor={scopedId("voice-output-id")}>Synthesis artifact ID</label>
-        <input id={scopedId("voice-output-id")} value={outputId} onChange={(event) => setOutputId(event.currentTarget.value)}
-          maxLength={128} autoComplete="off" disabled={locked || pending !== null} /></div>
+        <input id={scopedId("voice-output-id")} value={outputId} onChange={(event) => { invalidateResult(); setOutputId(event.currentTarget.value); }}
+          maxLength={128} autoComplete="off" disabled={locked || pending !== null || placement.phase === "pending"} /></div>
       <p><button type="submit" disabled={locked || pending !== null || placement.phase === "pending" || !validOutputId}>Reopen synthesis</button></p>
     </form>}
 
     <p role="status" aria-live="polite" aria-atomic="true" data-synthesis-status>
-      {pending === "read" ? "Reading the saved synthesis." : pending === "synthesize" ? "Synthesizing with the local model. The result is shown only after the host registers it." : shown?.via === "reopened" ? "Saved synthesis reopened." : shown?.scope === "phrase" ? "Phrase preview registered." : shown ? "Synthesis registered." : "Nothing synthesized yet."}
+      {pending === "read" ? "Reading the saved synthesis." : pending === "synthesize" ? "Synthesizing with the local model. The result is shown only after the host registers it." : shown?.via === "reopened" ? "Saved synthesis reopened." : shown?.scope === "phrase" ? "Phrase preview registered." : shown ? "Synthesis registered." : resultStale ? "Inputs changed. Synthesize again or reopen a saved clip to review it." : "Nothing synthesized yet."}
     </p>
 
     {failure && <div role="alert" className="voice-failure" data-failure-code={failure.code} data-failure-tone={failure.tone}>
@@ -482,10 +516,11 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
         <dt>Outcome</dt><dd>{shown.via === "reopened" ? "Reopened the stored clip." : shown.via === "replayed" ? "Replayed: the same request identifier returned the existing clip." : "Created."}</dd>
       </dl>
       {shown.view.note && <p>{shown.view.note}</p>}
-      <DevVerifiedContent key={shown.view.artifact.artifactVersionId} reader={voice.readArtifactContent ? { readArtifactContent: voice.readArtifactContent } : undefined}
+      <DevVerifiedContent key={shown.view.artifact.artifactVersionId} reader={verifiedVoiceReader}
         artifact={shown.view.artifact} kind="wav" locked={locked} />
       <p>
-        <button type="button" onClick={() => void inspectTimeline()} disabled={locked || !voice.addToTimeline || placement.phase === "pending"}
+        <button type="button" onClick={() => void inspectTimeline()} disabled={locked || !voice.addToTimeline || placement.phase === "pending"
+          || (placement.phase === "placed" && !placement.placement.observedOnly)}
           aria-describedby={scopedId("voice-timeline-status")}>{placement.phase === "pending" && !placement.reading ? "Adding to timeline…" : "Add to timeline"}</button>
       </p>
       <p id={scopedId("voice-timeline-status")} role="status" aria-live="polite" aria-atomic="true" data-timeline-status={placement.phase}>

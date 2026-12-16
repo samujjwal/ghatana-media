@@ -68,7 +68,7 @@ export { DevGroundedHostError, parseGroundedAnswerView, playerSeconds, boxPercen
 export type { DevGroundedAnswerPort, DevGroundedAskRequest, DevGroundedHostResponse, GroundedAnswerView, GroundedEvidence, GroundedClaim } from "./devGroundedAnswer";
 export { VoiceSynthesisPanel } from "./VoiceSynthesisPanel";
 export type { VoiceSynthesisPanelProps } from "./VoiceSynthesisPanel";
-export { DevVoiceHostError, describeVoiceFailure, parseVoiceCapabilities, parseVoiceSynthesisView } from "./devVoiceSynthesis";
+export { DevVoiceHostError, describeVoiceFailure, parseVoiceCapabilities, parseVoiceSynthesisView, voicePcmSampleCount } from "./devVoiceSynthesis";
 export type { DevVoiceSynthesisPort, DevVoiceHostResponse, DevVoiceSynthesisRequest, DevVoiceTimelineRequest, DevVoiceTimelinePlacement, VoiceCapabilities, VoiceSynthesisView } from "./devVoiceSynthesis";
 export { DevVisionTracksPanel } from "./DevVisionTracksPanel";
 export type { DevVisionTracksPanelProps } from "./DevVisionTracksPanel";

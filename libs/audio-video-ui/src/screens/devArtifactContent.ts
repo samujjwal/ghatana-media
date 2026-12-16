@@ -93,7 +93,7 @@ export async function readVerifiedContent(
   return { bytes: response.bytes, contentType: artifact.contentType, sha256: actual };
 }
 
-const CLIENT_CODES: ReadonlySet<string> = new Set(["CONTENT_TOO_LARGE", "CONTENT_SIZE_MISMATCH", "CONTENT_TYPE_MISMATCH", "CONTENT_DIGEST_MISMATCH", "CONTENT_VERIFICATION_UNAVAILABLE"]);
+const CLIENT_CODES: ReadonlySet<string> = new Set(["CONTENT_TOO_LARGE", "CONTENT_SIZE_MISMATCH", "CONTENT_TYPE_MISMATCH", "CONTENT_DIGEST_MISMATCH", "CONTENT_VERIFICATION_UNAVAILABLE", "INVALID_VOICE_AUDIO"]);
 
 export interface ContentFailure { readonly code: string; readonly text: string }
 

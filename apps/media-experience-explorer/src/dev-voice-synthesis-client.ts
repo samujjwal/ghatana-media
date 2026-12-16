@@ -1,4 +1,4 @@
-import { DevContentError, DevVoiceHostError, parseVoiceSynthesisView, readVerifiedContent } from "@audio-video/ui/screens";
+import { DevContentError, DevVoiceHostError, parseVoiceSynthesisView, readVerifiedContent, voicePcmSampleCount } from "@audio-video/ui/screens";
 import type {
   DevVoiceHostResponse, DevVoiceSynthesisPort, DevVoiceTimelinePlacement, DevVoiceTimelineRequest,
 } from "@audio-video/ui/screens";
@@ -15,38 +15,6 @@ const TIMELINE_CLIP_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 
 const time = (ticks: number, clock: DevRationalTime["clock"]): DevRationalTime =>
   ({ ticks: String(ticks), rateNumerator: String(SAMPLE_RATE), rateDenominator: "1", clock });
-
-/** Read the exact PCM frame count from the verified WAV, including any RIFF metadata chunks. */
-function voiceSampleCount(bytes: Uint8Array, sampleRate: number): number {
-  const invalid = (): never => { throw new DevVoiceHostError("INVALID_SOURCE_AUDIO", 422,
-    "The registered voice is not a complete mono 16-bit PCM WAV at the declared sample rate."); };
-  const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const tag = (offset: number): string => String.fromCharCode(...bytes.subarray(offset, offset + 4));
-  if (sampleRate !== SAMPLE_RATE || bytes.length < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE"
-    || data.getUint32(4, true) + 8 !== bytes.length) return invalid();
-  let format = false;
-  let samples = 0;
-  for (let offset = 12; offset < bytes.length;) {
-    if (offset + 8 > bytes.length) return invalid();
-    const name = tag(offset);
-    const length = data.getUint32(offset + 4, true);
-    const start = offset + 8;
-    const end = start + length;
-    const next = end + (length % 2);
-    if (next > bytes.length) return invalid();
-    if (name === "fmt ") {
-      if (format || length < 16 || data.getUint16(start, true) !== 1 || data.getUint16(start + 2, true) !== 1
-        || data.getUint32(start + 4, true) !== sampleRate || data.getUint32(start + 8, true) !== sampleRate * 2
-        || data.getUint16(start + 12, true) !== 2 || data.getUint16(start + 14, true) !== 16) return invalid();
-      format = true;
-    } else if (name === "data") {
-      if (!format || samples !== 0 || length === 0 || length % 2 !== 0) return invalid();
-      samples = length / 2;
-    }
-    offset = next;
-  }
-  return format && samples > 0 ? samples : invalid();
-}
 
 /** Convert existing exact timeline times to samples, including older 24fps placements. */
 function sampleTick(value: DevRationalTime, clock: DevRationalTime["clock"]): number {
@@ -167,7 +135,9 @@ export function createDevVoiceSynthesisClient(options: {
       if (error instanceof DevContentError) throw new DevVoiceHostError(error.code, error.status, error.message);
       throw new DevVoiceHostError("SOURCE_AUDIO_UNAVAILABLE", 503, "The exact registered voice audio could not be verified.");
     }
-    const samples = voiceSampleCount(content.bytes, request.sampleRate);
+    const samples = voicePcmSampleCount(content.bytes, request.sampleRate);
+    if (samples === null) throw new DevVoiceHostError("INVALID_SOURCE_AUDIO", 422,
+      "The registered voice is not a complete mono 16-bit PCM WAV at the declared sample rate.");
     if (Math.floor(samples * 1000 / request.sampleRate) !== request.durationMillis) {
       throw new DevVoiceHostError("REVISION_CONFLICT", 409, "The registered WAV duration differs from its speech lineage.");
     }

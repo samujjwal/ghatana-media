@@ -115,6 +115,7 @@ async function loadClient(targetFailure, requests) {
     require(specifier) {
       if (specifier === "@audio-video/ui/screens") return {
         DevVoiceHostError: FakeVoiceError, parseVoiceSynthesisView: voiceSandbox.exports.parseVoiceSynthesisView,
+        voicePcmSampleCount: voiceSandbox.exports.voicePcmSampleCount,
         DevContentError: contentSandbox.exports.DevContentError, readVerifiedContent: contentSandbox.exports.readVerifiedContent,
       };
       if (specifier === "@audio-video/client/dev-project-timeline") {
