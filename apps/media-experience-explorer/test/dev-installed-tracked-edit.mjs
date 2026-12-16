@@ -81,7 +81,7 @@ function verifyPixels(sourceBytes, editedBytes, manifest) {
 }
 
 async function run() {
-  assert.ok(['--track', '--edit', '--refresh-edit', '--reopen', '--cancel'].includes(mode));
+  assert.ok(['--track', '--refresh-track', '--edit', '--refresh-edit', '--reopen', '--cancel'].includes(mode));
   const owner = JSON.parse(readFileSync(process.env.MEDIA_J11_OWNER_FILE, 'utf8'));
   assert.equal(owner.issuer, issuer); assert.equal(owner.clientId, client);
   assert.equal(owner.tenant, 'media-local'); assert.equal(owner.username, process.env.MEDIA_J11_OWNER_USERNAME);
@@ -115,9 +115,11 @@ async function run() {
   const sourceArtifact = { ...source, sha256: sourceDigest, sizeBytes: readFileSync(root).length };
   const sourceBytes = await content(sourceArtifact);
   const key = sha(source.artifactId + ':' + source.artifactVersionId + ':' + sourceDigest);
-  if (mode === '--track') {
+  if (mode === '--track' || mode === '--refresh-track') {
+    const refresh = mode === '--refresh-track';
     const result = await call('/dev/v1/vision/tracks', 'POST', {
-      requestId: 'j11-track-' + key, ...source, maxFrames: 6, strideFrames: 3, minIou: .3, maxMissedFrames: 1,
+      requestId: (refresh ? 'j11-track-7-' : 'j11-track-') + key, ...source,
+      maxFrames: refresh ? 7 : 6, strideFrames: 3, minIou: .3, maxMissedFrames: 1,
     }, [200, 201]);
     const document = JSON.parse(await content(result.artifact));
     assert.equal(document.source.artifactId, source.artifactId);
@@ -140,7 +142,8 @@ async function run() {
     effect: { type: 'FILL', color: '#000000' }, paddingPx: 4, holdEnds: false, encoder: { crf: 0 } };
   if (mode === '--refresh-edit') {
     const history = await call(lineage);
-    const request = { ...edit, requestId: 'j11-project-padding-6-' + key, baseVersion: 3, paddingPx: 6 };
+    const request = { ...edit, requestId: 'j11-project-padding-6-' + sha(key + ':' + track.artifactVersionId),
+      baseVersion: 3, paddingPx: 6 };
     assert.ok(history.headVersion === 3 || (history.headVersion === 4
       && history.versions[3].requestId === request.requestId));
     assert.equal(history.versions[2].kind, 'UNDO');

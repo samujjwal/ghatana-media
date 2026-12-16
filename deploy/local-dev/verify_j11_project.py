@@ -12,7 +12,7 @@ import subprocess
 
 import stack
 
-PHASES = ("upload", "requalify", "register", "verify-source", "project", "track", "edit", "refresh-edit", "cancel", "reopen", "attach", "apply", "undo", "verify")
+PHASES = ("upload", "requalify", "register", "verify-source", "project", "track", "refresh-track", "edit", "refresh-edit", "cancel", "reopen", "attach", "apply", "undo", "verify")
 
 
 def run(state, username, phase):
@@ -30,7 +30,7 @@ def run(state, username, phase):
     stack._configure_render_tool_environment(env)
     env["MEDIA_J11_REGISTRAR_SECRET_FILE"] = str(state / "secrets/media-license-source-registrar-client-secret")
     if "track" in saved:
-        track = saved["track"]
+        track = saved.get("refresh-track", saved["track"])
         env.update(MEDIA_J11_TRACKS_ID=track["artifactId"], MEDIA_J11_TRACKS_VERSION=track["artifactVersionId"],
                    MEDIA_J11_TRACK_ID=track["trackId"])
     if "project" in saved:
@@ -47,15 +47,17 @@ def run(state, username, phase):
     scripts = {"upload": [source_script, "--upload"], "requalify": [source_script, "--requalify"], "register": [source_script, "--register"],
                "verify-source": [source_script, "--verify"],
                "project": ["apps/media-experience-explorer/test/prepare-j11-project.mjs"],
-               "track": [tracked_script, "--track"], "edit": [tracked_script, "--edit"],
+               "track": [tracked_script, "--track"], "refresh-track": [tracked_script, "--refresh-track"],
+               "edit": [tracked_script, "--edit"],
                "refresh-edit": [tracked_script, "--refresh-edit"],
                "cancel": [tracked_script, "--cancel"], "reopen": [tracked_script, "--reopen"],
                "attach": [project_script, "--attach"],
                "apply": [project_script, "--apply"], "undo": [project_script, "--undo"],
                "verify": [project_script, "--verify"]}
     required = {"requalify": ("source",), "register": ("source",), "verify-source": ("source",), "project": ("source", "verified-source"),
-                "track": ("source", "verified-source"), "edit": ("source", "track"),
-                "refresh-edit": ("source", "track", "edit"), "cancel": ("source", "track"),
+                "track": ("source", "verified-source"), "refresh-track": ("source", "track"),
+                "edit": ("source", "track"), "refresh-edit": ("source", "refresh-track", "edit"),
+                "cancel": ("source", "track"),
                 "reopen": ("source", "track", "edit"), "attach": ("source", "project", "edit"),
                 "apply": ("source", "project", "attach", "refresh-edit"),
                 "undo": ("source", "project", "attach", "apply"),
