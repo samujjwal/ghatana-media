@@ -155,7 +155,8 @@ public final class CaptureGrpcProvider {
             Source source = access.source();
             if (!source.scope().equals(s)) return refused(Decision.Status.DENIED);
             var session = runtime.stream(s.getTenant(), s.getPrincipal(), s.getSession()).orElse(null);
-            if (session == null || session.finality() != StreamFinality.NONE
+            if (session == null || !MediaGrpcCapture.matchesVersion(session, s.getVersion())
+                    || session.finality() != StreamFinality.NONE
                     || session.state() != StreamState.CONNECTED && session.state() != StreamState.DEGRADED
                     || session.leaseExpiresAt() == null || !session.leaseExpiresAt().isAfter(runtime.currentTime())
                     || session.reconnectCount() < 1 || batch && session.inFlightSequence() != null

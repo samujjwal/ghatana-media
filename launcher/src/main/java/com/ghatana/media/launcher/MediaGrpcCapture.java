@@ -84,8 +84,16 @@ final class MediaGrpcCapture implements AutoCloseable {
         return source;
     }
 
-    private static String pin(Source source) {
-        return MediaDevProjectRenderRuntime.sha256Hex(source.version().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    private static String pin(String version) {
+        return MediaDevProjectRenderRuntime.sha256Hex(version.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    static boolean configuredSession(StreamSession session) {
+        return session.metadata().containsKey(VERSION_PIN);
+    }
+
+    static boolean matchesVersion(StreamSession session, String version) {
+        return !configuredSession(session) || version != null && pin(version).equals(session.metadata().get(VERSION_PIN));
     }
 
     CanonicalStreamSessionOpenRequest openRequest(StreamSessionRequest request) {
@@ -96,7 +104,7 @@ final class MediaGrpcCapture implements AutoCloseable {
         // A checkpoint cannot be invented at open. Retain the configured version separately
         // so even a restart before the first ACK cannot switch the selected source version.
         var metadata = new java.util.LinkedHashMap<>(request.metadata());
-        metadata.put(VERSION_PIN, pin(source));
+        metadata.put(VERSION_PIN, pin(source.version()));
         var bound = new StreamSessionRequest(request.tenantId(), request.principalId(), request.correlationId(),
                 request.streamKind(), request.providerHint(), request.maximumBufferedBytes(), request.leaseDuration(),
                 metadata, request.governanceContext(), source.clock());
@@ -107,7 +115,7 @@ final class MediaGrpcCapture implements AutoCloseable {
 
     BatchView pull(MediaRuntime runtime, StreamSession session, String token, long expectedSequence) {
         var source = selected(session.streamKind());
-        if (!pin(source).equals(session.metadata().get(VERSION_PIN)) || session.lastSequence() + 1 != expectedSequence
+        if (!pin(source.version()).equals(session.metadata().get(VERSION_PIN)) || session.lastSequence() + 1 != expectedSequence
                 || session.inFlightSequence() != null) {
             throw new IllegalStateException("Capture position or version changed");
         }
@@ -126,7 +134,7 @@ final class MediaGrpcCapture implements AutoCloseable {
         if (source == null) throw new IllegalStateException("Capture modality not configured");
         var session = runtime.stream(tenant, principal, id)
                 .orElseThrow(() -> new SecurityException("Capture session unavailable"));
-        if (session.metadata().containsKey(VERSION_PIN) && !pin(source).equals(session.metadata().get(VERSION_PIN))
+        if (!matchesVersion(session, source.version())
                 || !source.ref().equals(session.sourceRef()) || !source.clock().equals(session.clockDomainRef())
                 || session.sourceVersion() != null && !source.version().equals(session.sourceVersion())) {
             throw new SecurityException("Capture source does not match the canonical session");

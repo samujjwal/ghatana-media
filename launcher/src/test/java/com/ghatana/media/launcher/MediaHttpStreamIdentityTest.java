@@ -153,6 +153,29 @@ class MediaHttpStreamIdentityTest {
                 assertThat(future.status()).as(future.body()).isEqualTo(409);
                 assertThat(reads).hasValue(0);
                 assertThat(provider.calls()).isZero();
+                // Even the owner cannot finish a peer-controlled stream via an ordinary frame.
+                var injectedEnd = HttpRequest.newBuilder(URI.create(base + path + "/frames/0"))
+                        .header("Authorization", "Bearer " + signedJwt("subject-A"))
+                        .header("X-Tenant-Id", TENANT).header("X-Stream-Token", token)
+                        .header("Content-Type", "application/octet-stream").header("X-End-Of-Stream", "true")
+                        .POST(HttpRequest.BodyPublishers.noBody()).build();
+                assertThat(client.send(injectedEnd, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(403);
+                // A correctly authenticated peer with a different source version cannot disclose
+                // bytes in the gap between session creation and the first durable checkpoint.
+                var selected = source.get();
+                source.set(new CaptureGrpcProvider.Source(scope.toBuilder().setVersion("v2").build(),
+                        cursor, file, List.of(segment), false));
+                try (var other = CaptureGrpcClient.connect("127.0.0.1", peer.getPort(),
+                        root.resolve("server.pem"), root.resolve("client.pem"), root.resolve("client.key"),
+                        Duration.ofSeconds(5))) {
+                    var request = new com.ghatana.audio.streaming.GrpcAudioSourceCapture.Request(
+                            TENANT, id, PRINCIPAL_A, purpose, "v2", sourceRef, 0, clock);
+                    assertThat(other.audio(WORKSPACE).readback(request, -1, 0).authorization())
+                            .isEqualTo(com.ghatana.audio.streaming.GrpcAudioSourceCapture.Authorization.DENIED);
+                }
+                source.set(selected);
+                assertThat(provider.calls()).isZero();
+                assertThat(store.find(TENANT, id).orElseThrow().sourceCursor()).isNull();
                 Response accepted = send(client, base, "POST", pull, null, "subject-A", false, token, new byte[0]);
                 assertThat(accepted.status()).as(accepted.body()).isEqualTo(200);
                 var receipt = JSON.readTree(accepted.body());

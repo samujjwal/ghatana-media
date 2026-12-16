@@ -9718,6 +9718,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             throw new IllegalArgumentException(
                     "Canonical stream store cannot preserve per-frame modality with the ACK");
         }
+        // A configured capture must use its authenticated reader even for EOS. A generic
+        // upload has neither an authoritative cursor nor proof that the source was sealed.
+        if (MediaGrpcCapture.configuredSession(current) && (expectedReconnectCount == null
+                || !frame.endOfStream() && !MediaGrpcCapture.matchesVersion(current, frame.sourceVersion()))) {
+            throw new SecurityException("Capture requires its configured source reader and version");
+        }
         validateStreamSourcePosition(current, frame);
         if ((frame.sourcePresentationTime() != null || current.sourcePresentationTime() != null)
                 && !streamStore.supportsSourcePresentationTimeCheckpoint()) {
