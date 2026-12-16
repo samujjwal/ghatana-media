@@ -555,6 +555,24 @@ class MediaDevProviderCatalogTest {
     }
 
     @Test
+    void kokoroHealthCannotOfferVoicesOfADeadOrReplacedWorker() {
+        for (boolean restarted : List.of(false, true)) {
+            var worker = org.mockito.Mockito.mock(com.ghatana.tts.local.LocalKokoroWorker.class);
+            org.mockito.Mockito.when(worker.running()).thenReturn(true, restarted);
+            org.mockito.Mockito.when(worker.startCount()).thenReturn(1, 2);
+            org.mockito.Mockito.when(worker.healthJson()).thenReturn("""
+                    {"status":"UP","verified":true,"voices":["af_heart"]}
+                    """);
+            var identity = new Observation.Builder();
+            identity.voices = Set.of("af_heart");
+            var result = MediaDevProviderCatalog.KokoroProbe.probeWorker(identity, worker);
+            assertThat(result.state()).isEqualTo(State.UNAVAILABLE);
+            assertThat(result.reason()).isEqualTo(restarted ? "WORKER_CHANGED_DURING_PROBE" : "WORKER_NOT_RUNNING");
+            assertThat(result.voices()).isEmpty();
+        }
+    }
+
+    @Test
     void kokoroHealthMustVerifyTheExactManifestVoiceInventoryBeforeReadiness() {
         Set<String> voices = Set.of("af_heart", "am_michael");
         for (String invalid : List.of(

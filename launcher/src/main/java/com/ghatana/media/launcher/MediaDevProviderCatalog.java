@@ -504,17 +504,31 @@ final class MediaDevProviderCatalog {
                 identity.device = unreportedDevice("no persistent worker: each call starts a process that is not probed");
                 return identity.build(State.DEGRADED, "NO_PERSISTENT_WORKER_TO_PROBE", "");
             }
+            return probeWorker(identity, worker);
+        }
+
+        static Observation probeWorker(Observation.Builder identity, LocalKokoroWorker worker) {
             if (!worker.running()) {
                 identity.voices = Set.of();
                 return identity.build(State.UNAVAILABLE, "WORKER_NOT_RUNNING", "");
             }
+            int generation = worker.startCount();
             long started = System.nanoTime();
             String health = worker.healthJson();
             long elapsed = (System.nanoTime() - started) / 1_000_000;
+            // A slow reply belongs to the worker that answered it. Never transfer its readiness
+            // or voice inventory to another process started by concurrent synthesis recovery.
+            if (!worker.running()) {
+                identity.voices = Set.of();
+                return identity.build(State.UNAVAILABLE, "WORKER_NOT_RUNNING", "");
+            }
+            if (worker.startCount() != generation) {
+                identity.voices = Set.of();
+                return identity.build(State.UNAVAILABLE, "WORKER_CHANGED_DURING_PROBE", "");
+            }
             if (health == null) {
                 identity.voices = Set.of();
-                return identity.build(worker.running() ? State.DEGRADED : State.UNAVAILABLE,
-                        worker.running() ? "WORKER_HEALTH_UNREACHABLE" : "WORKER_NOT_RUNNING", "");
+                return identity.build(State.DEGRADED, "WORKER_HEALTH_UNREACHABLE", "");
             }
             return observeHealth(identity, health, elapsed);
         }

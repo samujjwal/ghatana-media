@@ -347,7 +347,8 @@ class MediaDevProviderOutageLiveIT {
                 Map.of("expectedHeadRevisionId", head, "edits", List.of(
                         Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
                         Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main", "trackKind", "VIDEO", "order", 0),
-                        stillClip("clip-red", redId, red, 0), stillClip("clip-blue", blueId, blue, 24))), 201)
+                        stillClip("clip-red", redId, verifiedVersion(principal, redId, red), 0),
+                        stillClip("clip-blue", blueId, verifiedVersion(principal, blueId, blue), 24))), 201)
                 .path("revision").path("revisionId").asString();
         Map<String, Object> render = new LinkedHashMap<>(Map.of("requestId", "outage-render-" + run, "revisionId", revisionId,
                 "timelineId", "timeline-main", "width", 32, "height", 24, "framesPerSecond", 10, "format", "mp4"));
@@ -718,7 +719,7 @@ class MediaDevProviderOutageLiveIT {
         assertThat(mux.exitValue()).as(muxOutput).isZero();
         byte[] mp4 = Files.readAllBytes(groundedWork.resolve("source.mp4"));
         String videoId = upload(port, tenant, principal, t, run + "-grounded", "grounded.mp4", "video/mp4", mp4);
-        String version = "sha256:" + sha256(mp4);
+        String version = verifiedVersion(principal, videoId, mp4);
         attest(t, videoId, version);
         int sources = countAll(principal);
         String path = "/dev/v1/grounded-answers";
@@ -1129,9 +1130,16 @@ class MediaDevProviderOutageLiveIT {
         return out;
     }
 
-    private static Map<String, Object> stillClip(String clipId, String artifactId, byte[] bytes, long startTicks) throws Exception {
+    private static String verifiedVersion(String principal, String artifactId, byte[] expected) throws Exception {
+        StoredArtifact stored = storedArtifact(POSTGRES, tenant, principal, artifactId);
+        assertThat(stored.sha256()).isEqualTo(sha256(expected));
+        assertThat(stored.versionId()).isNotBlank();
+        return stored.versionId();
+    }
+
+    private static Map<String, Object> stillClip(String clipId, String artifactId, String versionId, long startTicks) {
         return Map.of("type", "putClip", "clip", Map.of("clipId", clipId, "sceneId", "scene-main", "trackId", "video-main",
-                "source", Map.of("artifactId", artifactId, "artifactVersionId", "sha256:" + sha256(bytes)),
+                "source", Map.of("artifactId", artifactId, "artifactVersionId", versionId),
                 "sourceIn", MediaDevVoiceJourneySupport.time(0, "SOURCE_PRESENTATION"),
                 "sourceOut", MediaDevVoiceJourneySupport.time(1, "SOURCE_PRESENTATION"),
                 "storyStart", MediaDevVoiceJourneySupport.time(startTicks, "STORY"),
