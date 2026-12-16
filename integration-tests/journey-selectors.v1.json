@@ -852,7 +852,7 @@
     {
       "id": "J-10",
       "taskId": "media.dev.outcome-reference-continuity",
-      "taskState": "OPEN",
+      "taskState": "VERIFIED",
       "runnable": true,
       "selectorCount": 5,
       "classes": [
