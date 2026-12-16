@@ -32,6 +32,15 @@ public final class MediaRequestLedgerContracts {
 
     private MediaRequestLedgerContracts() { }
 
+    /** Only this lane reserves a deterministic operation identity without publishing an artifact. */
+    public static final String SCENE_TEXT_IDENTITY_LANE = "scene-text-di-operation";
+
+    public static void validateCompletion(Key key, List<OutputRef> outputs) {
+        if (outputs == null || outputs.isEmpty() != SCENE_TEXT_IDENTITY_LANE.equals(key.lane())) {
+            throw new IllegalArgumentException("Only a scene-text identity reservation must complete without outputs");
+        }
+    }
+
     /** The ledger key. Tenant and principal are part of the key, so no cache or replay crosses an owner. */
     public record Key(String tenantId, String principalId, String lane, String requestId) {
         public Key {

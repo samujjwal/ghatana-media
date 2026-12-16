@@ -528,6 +528,30 @@ class PostgresqlMediaRequestLedgerTest {
     }
 
     @Test
+    void onlyFrameIdentityMayCompleteWithoutOutputAndReplayAfterReopen() throws Exception {
+        Key job = key();
+        Key frame = new Key(job.tenantId(), job.principalId(), "scene-text-di-operation", "request.di.47");
+        try (Fixture fixture = openFixture()) {
+            try (var ledger = new PostgresqlMediaRequestLedger()) {
+                Acquired acquired = (Acquired) ledger.claim(frame, FP_A, "first", LEASE);
+                assertThat(ledger.claim(frame, FP_A, "second", LEASE)).isInstanceOf(InProgress.class);
+                assertThatThrownBy(() -> ledger.complete(frame, acquired.fence(), OUT))
+                        .isInstanceOf(IllegalArgumentException.class);
+                assertThat(ledger.complete(frame, acquired.fence() + 1, List.of())).isFalse();
+                assertThat(ledger.complete(frame, acquired.fence(), List.of())).isTrue();
+                Acquired ordinary = (Acquired) ledger.claim(job, FP_B, "first", LEASE);
+                assertThatThrownBy(() -> ledger.complete(job, ordinary.fence(), List.of()))
+                        .isInstanceOf(IllegalArgumentException.class);
+                assertThat(ledger.complete(job, ordinary.fence(), OUT)).isTrue();
+            }
+            try (var reopened = new PostgresqlMediaRequestLedger()) {
+                assertThat(reopened.claim(frame, FP_A, "second", LEASE)).isEqualTo(new Replay(List.of()));
+                assertThat(reopened.claim(frame, FP_B, "second", LEASE)).isInstanceOf(Mismatch.class);
+            }
+        }
+    }
+
+    @Test
     void aRunWhoseOwnerIsProvablyGoneIsReclaimedByCompareAndSetBeforeItsLeaseExpires() throws Exception {
         try (Fixture fixture = openFixture(); PostgresqlMediaRequestLedger ledger = new PostgresqlMediaRequestLedger()) {
             Key key = key();

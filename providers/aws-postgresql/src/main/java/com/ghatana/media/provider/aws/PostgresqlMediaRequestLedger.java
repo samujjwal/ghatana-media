@@ -203,7 +203,7 @@ public final class PostgresqlMediaRequestLedger implements RequestLedger {
                                       com.ghatana.media.runtime.MediaOperationDeadline deadline) {
         ensureOpen();
         if (deadline != null) deadline.requireRemainingNanos();
-        if (outputs == null || outputs.isEmpty()) throw new IllegalArgumentException("a completed request needs an output");
+        MediaRequestLedgerContracts.validateCompletion(key, outputs);
         List<Map<String, String>> encoded = new ArrayList<>();
         for (OutputRef output : outputs) {
             Map<String, String> item = new LinkedHashMap<>();

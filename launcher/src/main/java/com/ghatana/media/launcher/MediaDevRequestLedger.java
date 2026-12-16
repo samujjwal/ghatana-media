@@ -190,7 +190,7 @@ final class MediaDevRequestLedger implements AutoCloseable {
             }
             Key key;
             try {
-                key = new Key(request.tenantId(), request.principalId(), "scene-text-di-operation",
+                key = new Key(request.tenantId(), request.principalId(), com.ghatana.media.runtime.MediaRequestLedgerContracts.SCENE_TEXT_IDENTITY_LANE,
                         request.mediaOperationId());
             } catch (RuntimeException malformed) {
                 return com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationDecision.of(
@@ -209,7 +209,7 @@ final class MediaDevRequestLedger implements AutoCloseable {
                 } else if (claim instanceof Erased) {
                     return com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationDecision.of(
                             com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationStatus.NOT_ADMITTED);
-                } else if (claim instanceof Replay replay && !replay.outputs().isEmpty()) {
+                } else if (!(claim instanceof Replay replay) || !replay.outputs().isEmpty()) {
                     return com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationDecision.of(
                             com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.ReservationStatus.NOT_ADMITTED);
                 }

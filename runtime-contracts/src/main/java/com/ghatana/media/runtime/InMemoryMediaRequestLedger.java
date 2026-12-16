@@ -106,7 +106,7 @@ public final class InMemoryMediaRequestLedger implements RequestLedger {
 
     @Override public synchronized boolean complete(Key key, long fence, List<OutputRef> outputs) {
         ensureOpen();
-        if (outputs == null || outputs.isEmpty()) throw new IllegalArgumentException("a completed request needs an output");
+        MediaRequestLedgerContracts.validateCompletion(key, outputs);
         Entry current = rows.get(key);
         if (current == null || current.state() != State.IN_PROGRESS || current.fence() != fence) return false;
         Instant now = clock.instant();
