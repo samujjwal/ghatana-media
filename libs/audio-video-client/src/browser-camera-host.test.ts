@@ -8,7 +8,7 @@ const request: CaptureRequest = { kind: "CAMERA", sourceIdentity: "camera:device
 
 function setup(state: PermissionState = "granted", options: { available?: boolean; frame?: (done: (blob: Blob) => void) => void; deviceId?: string;
   maxFrameBytes?: number; maxPixels?: number; videoWidth?: number; videoHeight?: number; pendingOpen?: boolean; pendingPlay?: boolean;
-  pendingArrayBuffer?: boolean;
+  pendingArrayBuffer?: boolean; onConsent?: (plays: number, reads: number) => void;
   mediaTime?: number; presentationOrigin?: () => string; revision?: () => string;
   pendingPermissionSubscription?: boolean; domSetupFailure?: boolean; pauseFailure?: boolean;
   listenerRemovalFailure?: boolean; trackStopFailure?: boolean; secondTrack?: boolean;
@@ -92,7 +92,7 @@ function setup(state: PermissionState = "granted", options: { available?: boolea
     maxFrameBytes: options.maxFrameBytes, maxPixels: options.maxPixels, browser: browser as never, frameTimeoutMillis: 100 });
   const now = 1_800_000_000_000;
   const consent: CameraConsentPort = {
-    async checkFresh(candidate) { return { disposition: "GRANTED", sourceIdentity: candidate.sourceIdentity, purposeRef: candidate.purposeRef,
+    async checkFresh(candidate) { options.onConsent?.(plays, reads); return { disposition: "GRANTED", sourceIdentity: candidate.sourceIdentity, purposeRef: candidate.purposeRef,
       exactRightsScope: candidate.exactRightsScope, sourceVersionRef: candidate.sourceVersionRef, allowedSignals: ["VIDEO"], selectedSignals: ["VIDEO"],
       syncPolicyRef: "sync-policy/independent-video:v1", codecProfileRef: "codec-profile/browser-jpeg:v1",
       decisionRef: "decision/v1", checkedAtEpochMillis: now, expiresAtEpochMillis: now + 10_000 }; },
@@ -413,6 +413,37 @@ describe("concrete browser camera host", () => {
     await expectCode(session.nextFrame(), "DEVICE_UNAVAILABLE");
     expect(h.counts()).toEqual({ opens: 1, stops: 1, draws: 0, reads: 0 });
   });
+
+  it("refuses an epoch when the presentation origin changes during opening consent", async () => {
+    let origin = "origin@1";
+    const h = setup("granted", {
+      mediaTime: 0.25, presentationOrigin: () => origin,
+      onConsent(plays) { if (plays) origin = "origin@2"; },
+    });
+    await expectCode(h.adapter.openSession(request), "DEVICE_UNAVAILABLE");
+    expect(h.counts()).toEqual({ opens: 1, stops: 1, reads: 0, draws: 0 });
+  });
+
+  it.each(["origin", "revision", "unplug", "permission"])(
+    "discards encoded bytes on %s change during the final Media consent check", async (change) => {
+      let changed = false;
+      const h = setup("granted", {
+        mediaTime: 0.25,
+        presentationOrigin: () => changed && change === "origin" ? "origin@2" : "origin@1",
+        revision: () => changed && change === "revision" ? "device-A@rev-5" : "device-A@rev-4",
+        onConsent(_, reads) {
+          if (!reads) return;
+          changed = true;
+          if (change === "unplug") h.unplug();
+          if (change === "permission") h.revoke();
+        },
+      });
+      const session = await h.adapter.openSession(request);
+      await expectCode(session.nextFrame(), change === "permission" ? "PERMISSION_DENIED" : "DEVICE_UNAVAILABLE");
+      expect(h.counts()).toEqual({ opens: 1, stops: 1, reads: 1, draws: 1 });
+      expect(h.permissionListenerCount()).toBe(0);
+      await expectCode(session.nextFrame(), "SESSION_CLOSED");
+    });
 
   it.each(["origin", "revision"])("discards JPEG if the %s changed while encoding", async (field) => {
     let changed = false;

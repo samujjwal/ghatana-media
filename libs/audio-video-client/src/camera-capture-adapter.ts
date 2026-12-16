@@ -46,6 +46,8 @@ export interface CameraConsentPort {
 }
 
 export interface CameraTrack {
+  /** Synchronously revalidate the live host binding after a consent await. */
+  assertCurrentSource?(): void;
   /** One encoded/raw frame; null means end of stream. Must observe abort when possible. */
   nextFrame(signal: AbortSignal): Promise<Uint8Array | CameraFrameRead | null>;
   /** Exact host-reported source, signal, codec and source-clock declaration. Missing is unavailable. */
@@ -103,6 +105,8 @@ export interface CameraHostPermissionPort {
 
 /** A browser device selection bound to the exact requested source. */
 export interface BrowserCameraDevice {
+  /** Recheck the selected device revision and its pinned presentation timeline. */
+  assertCurrentSource?(): void;
   readonly sourceIdentity: string;
   readonly sourceVersionRef: string;
   readFrame(signal: AbortSignal): Promise<Uint8Array | null>;
@@ -248,6 +252,15 @@ export class BrowserCameraMediaDevicePort implements CameraMediaDevicePort {
       stopOpenedTrack = stopTracks;
       return {
         sourceMetadata: boundCodec.sourceMetadata,
+        assertCurrentSource() {
+          if (hostPermissionFailure) throw hostPermissionFailure;
+          if (stopped || hostController.signal.aborted) {
+            throw fail("SESSION_CLOSED", "browser camera capture was cancelled");
+          }
+          try { boundDevice.assertCurrentSource?.(); } catch {
+            throw fail("DEVICE_UNAVAILABLE", "browser camera source or timeline changed");
+          }
+        },
         async nextFrame(frameSignal) {
           if (hostPermissionFailure) throw hostPermissionFailure;
           if (stopped || hostController.signal.aborted || frameSignal.aborted) {
@@ -821,6 +834,14 @@ export class CameraCaptureSession {
     if (capturedAtEpochMillis - this.startedAt >= this.limits.maxSessionMillis) {
       return this.closePreservingFailure(fail("FRAME_LIMIT", "camera session exceeded its bounded frame or duration limit"));
     }
+    // The host can lose the selected track or its presentation epoch while
+    // Media consent is pending. No further await may separate this check from publication.
+    try {
+      track.assertCurrentSource?.();
+    } catch (error) {
+      return this.closePreservingFailure(error instanceof CameraCaptureError
+        ? error : fail("DEVICE_UNAVAILABLE", "camera source binding unavailable"));
+    }
     // frameRead.bytes was detached before the permission await and has no
     // provider-owned alias, so returning it preserves the exact bounded bytes.
     const detached = frameRead.bytes;
@@ -958,6 +979,7 @@ export class CameraCaptureSession {
         throw this.permissionFailure ?? abortError();
       }
       const sourcePermission = await this.assertFreshPermission(request);
+      track.assertCurrentSource?.();
       this.sourceMetadata = Object.freeze({ ...this.sourceMetadata, permissionDecisionRef: sourcePermission.decisionRef });
       this.epochRef = this.options.frameClock.beginEpoch(request);
       if (typeof this.epochRef !== "string" || this.epochRef.trim().length === 0) {
