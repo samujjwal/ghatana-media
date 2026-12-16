@@ -124,9 +124,7 @@ export async function loadPorts(config) {
   };
 }
 
-async function registerSources(state, sources, ports, config, registrarToken, checkpoint) {
-  assert.ok(registrarToken && registrarToken !== process.env.GHATANA_MEDIA_BEARER_TOKEN,
-    "A distinct authorized license registrar bearer is required");
+async function registerSources(state, sources, ports, config, checkpoint) {
   const send = async (path, token, method, body) => {
     const response = await fetch(config.baseUrl + path, { method, redirect: "error",
       signal: AbortSignal.timeout(15000), headers: { Authorization: `Bearer ${token}`,
@@ -165,18 +163,16 @@ async function registerSources(state, sources, ports, config, registrarToken, ch
     record.artifactId = inspection.artifactId;
     record.versionId = inspection.versionId;
     await checkpoint();
-    const registered = await send("/dev/v1/rights/license-registrations", registrarToken, "POST", {
-      catalogEntryId: entry.id, artifactId: record.artifactId, artifactVersionId: record.versionId,
-    });
-    assert.equal(registered.artifactId, record.artifactId);
-    assert.equal(registered.artifactVersionId, record.versionId);
-    assert.equal(registered.contentSha256, source.digest);
-    assert.equal(registered.licenseProvenance.catalogEntryId, entry.id);
     const rights = await send(`/dev/v1/rights/artifacts/${encodeURIComponent(record.artifactId)}/versions/${encodeURIComponent(record.versionId)}/attestations`,
       process.env.GHATANA_MEDIA_BEARER_TOKEN, "GET");
-    assert.ok(rights.attestations.some((a) => a.attestationId === registered.attestationId));
+    // Upload completion registers catalog licenses through the product registrar. Reissuing
+    // that decision as a different registrar conflicts with the original durable identity.
+    const matches = rights.attestations.filter((a) => a.origin === "VERIFIED_LICENSE"
+      && a.contentSha256 === source.digest && a.licenseProvenance?.catalogEntryId === entry.id
+      && a.licenseProvenance?.catalogVersion === entry.catalogVersion);
+    assert.equal(matches.length, 1, "Exact automatic catalog registration must be available");
     assert.ok([ATTACH, RENDER].every((p) => rights.processingAdmissionByPurpose?.[p]?.verdict === "ADMITTED"));
-    record.attestationId = registered.attestationId;
+    record.attestationId = matches[0].attestationId;
     await checkpoint();
   }
 }
@@ -210,7 +206,7 @@ async function main() {
   const identity = { tenantId, principalId, expectedWorkspaceId: workspaceId };
   const act = (input) => runJ18ClientAction({ ...identity, ...input }, ports);
   if (action === "register") {
-    await registerSources(state, sources, ports, config, process.env.GHATANA_MEDIA_LICENSE_REGISTRAR_TOKEN, checkpoint);
+    await registerSources(state, sources, ports, config, checkpoint);
   } else {
     assert.ok(Object.keys(SOURCE_IDS).every((role) => state.sources[role]?.attestationId), "Register all exact sources first");
     if (action === "create") {
