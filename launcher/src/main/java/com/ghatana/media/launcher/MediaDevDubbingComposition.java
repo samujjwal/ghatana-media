@@ -21,13 +21,13 @@ final class MediaDevDubbingComposition {
 
     static MediaDevDubRoutes compose(MediaRuntime runtime, Map<String, String> environment,
                                      Map<String, String> speechEnvironment, RightsConsentResolver resolver,
-                                     MediaDevRequestLedger ledger, MediaDevSpeechRuntime speech) {
+                                     MediaDevRequestLedger ledger, MediaDevSpeechRuntime speech, MediaDevRightsRuntime derivedRights) {
         var vision = MediaLocalVisionComposition.engineFrom(environment).orElse(null);
         LocalKokoroTtsProvider tts = LocalKokoroTtsProvider.fromEnvironment(speechEnvironment);
         LocalWhisperCppSttProvider stt = LocalWhisperCppSttProvider.fromEnvironment(speechEnvironment);
         if (vision == null && tts == null) return null;
         MediaDevDubSupport support = new MediaDevDubSupport(runtime,
-                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), resolver);
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), resolver).withDerivedRights(derivedRights);
         MediaDevTranslationRuntime translations = new MediaDevTranslationRuntime(runtime, support,
                 vision == null ? null : MediaDevTranslationRuntime.localEngine(vision),
                 () -> speechLanguages(stt, tts), ledger);

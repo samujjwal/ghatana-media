@@ -443,6 +443,7 @@ final class MediaDevDubbingRuntime {
                 tenantId, principalId, "INTERNAL", "dub.timing",
                 request.requestId(), MediaDevDubSupport.json(timingDocument), "application/json", "json",
                 "dub-timing-" + translation.targetLanguage(), "dub-output", timingLineage, reauthorize);
+        finalizeRights(context, base, audio, captions, timing);
         return new Dub(audio, captions, timing, timingDocument);
     }
 
@@ -472,7 +473,25 @@ final class MediaDevDubbingRuntime {
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.timing().artifact(), ref)
                         && matchesRole(outputs, "audio", found.audio().artifact())
                         && matchesRole(outputs, "captions", found.captions().artifact()))
+                .map(found -> {
+                    finalizeRights(context, support.parent(context, found.timing().lineage()),
+                            found.audio(), found.captions(), found.timing());
+                    return found;
+                })
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_DUB));
+    }
+
+    private void finalizeRights(MediaDevProjectRenderRuntime.RegistrationContext context, MediaArtifact parent,
+                                MediaDevDubSupport.Output audio, MediaDevDubSupport.Output captions,
+                                MediaDevDubSupport.Output timing) {
+        if (!support.hasDerivedAuthority()) return;
+        Map<String, Object> lineage = timing.lineage();
+        Object model = lineage.get("model");
+        support.finalizeChild(context, List.of(audio.artifact(), captions.artifact(), timing.artifact()), parent,
+                DUB_PURPOSE, "STOCK_VOICE_DUB", "kokoro", String.valueOf(lineage.get("engine")),
+                Map.of("requestId", lineage.get("requestId"), "parent", MediaDevDubSupport.ref(parent),
+                        "voice", lineage.get("voice"), "model", model, "runtime", lineage.get("runtime"),
+                        "sourceClock", lineage.get("sourceClock"), "overflowPolicy", lineage.get("overflowPolicy")));
     }
 
     private static boolean matchesRole(List<OutputRef> outputs, String role, MediaArtifact artifact) {

@@ -165,16 +165,22 @@ public final class MediaDevSpeechRuntime {
         private final String code;
         private final int status;
         private final Map<String, Object> details;
+        private final boolean noEffect;
         SpeechRefusedException(int status, String code, String message) { this(status, code, message, Map.of()); }
         SpeechRefusedException(int status, String code, String message, Map<String, Object> details) {
+            this(status, code, message, details, false);
+        }
+        SpeechRefusedException(int status, String code, String message, Map<String, Object> details, boolean noEffect) {
             super(message, null, false, false);
             this.status = status;
             this.code = code;
             this.details = details;
+            this.noEffect = noEffect;
         }
         public int status() { return status; }
         public String code() { return code; }
         public Map<String, Object> details() { return details; }
+        boolean noEffect() { return noEffect; }
     }
 
     public static final class SpeechRequestReusedException extends IllegalStateException {
@@ -198,6 +204,13 @@ public final class MediaDevSpeechRuntime {
     private final SpeechRightsGate sttGate;
     private final SpeechRightsGate ttsGate;
     private final RightsConsentResolver referenceResolver;
+    private MediaDevRightsRuntime derivedRightsRegistrar;
+
+    MediaDevSpeechRuntime withDerivedRights(MediaDevRightsRuntime registrar) {
+        this.derivedRightsRegistrar = registrar;
+        return this;
+    }
+
     private final MediaDevSpeechSpool spool;
     private final MediaDevRequestLedger ledger;
     private final TranscriptionCacheService transcriptCache;
@@ -562,10 +575,10 @@ public final class MediaDevSpeechRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.speech.transcribe.v1", source.artifactId(),
                 source.versionId(), source.sha256(), request.language());
         if (replayOnly) return ledger.replayOnly(tenantId, principalId, LANE_TRANSCRIBE, request.requestId(),
-                fingerprint, outputs -> replayTranscription(tenantId, principalId, outputs, source),
+                fingerprint, outputs -> replayTranscription(context, tenantId, principalId, outputs, source),
                 () -> new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
         return ledger.run(tenantId, principalId, LANE_TRANSCRIBE, request.requestId(), fingerprint,
-                outputs -> replayTranscription(tenantId, principalId, outputs, source),
+                outputs -> replayTranscription(context, tenantId, principalId, outputs, source),
                 () -> produceTranscription(context, tenantId, principalId, request, runner, source, rights),
                 result -> List.of(
                         new OutputRef("transcript", result.transcript().artifact().artifactId(),
@@ -575,10 +588,12 @@ public final class MediaDevSpeechRuntime {
                 () -> new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
     }
 
-    private TranscriptionResult replayTranscription(String tenantId, String principalId, List<OutputRef> outputs,
+    private TranscriptionResult replayTranscription(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                    String tenantId, String principalId, List<OutputRef> outputs,
                                                     MediaArtifact source) {
         SpeechOutput transcript = reopenExact(tenantId, principalId, outputs, "transcript");
         SpeechOutput captions = reopenExact(tenantId, principalId, outputs, "captions");
+        finalizeTranscriptionRights(context, source, transcript, captions);
         try {
             byte[] transcriptBytes = readTranscriptBytesWithOptionalCache(tenantId, principalId, source, transcript);
             tools.jackson.databind.JsonNode document = JSON.readTree(transcriptBytes);
@@ -950,7 +965,19 @@ public final class MediaDevSpeechRuntime {
                 tenantId, principalId, source.classification(), "stt-webvtt",
                 request.requestId(), withRequestNote(WebVttWriter.write(cues), request.requestId()), "text/vtt", "vtt",
                 "captions-" + safeName(source.artifactId()), captionLineage, source);
+        finalizeTranscriptionRights(context, source, transcript, captions);
         return new TranscriptionResult(transcript, captions, result.text(), cues.size());
+    }
+
+    private void finalizeTranscriptionRights(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                             MediaArtifact source, SpeechOutput transcript, SpeechOutput captions) {
+        if (!(referenceResolver instanceof com.ghatana.media.runtime.MediaRightsConsentAuthority)) return;
+        Map<String, Object> lineage = transcript.lineage();
+        MediaDevDerivedLicenseSupport.finalizeOutputs(context, runtime, referenceResolver, derivedRightsRegistrar,
+                List.of(transcript.artifact(), captions.artifact()), List.of(source), "transcription",
+                "WHISPER_TRANSCRIPTION", "whisper.cpp", String.valueOf(lineage.get("engine")),
+                Map.of("requestId", lineage.get("requestId"), "source", MediaDevDubSupport.ref(source),
+                        "model", lineage.get("model"), "runtime", lineage.get("runtime")));
     }
 
     /** Inserts a WebVTT NOTE block naming the request after the header (so identical captions differ per request). */
@@ -1032,8 +1059,8 @@ public final class MediaDevSpeechRuntime {
         requireAllowed(rights, Operation.TEXT_TO_SPEECH);
         // Rights were re-checked above on every call. The ledger maps the requestId to its registered output, so a
         // retry after success replays that output (also after a restart or after the byte cache evicted it) and a
-        // different request under the same requestId is refused. The spool below is only the byte cache that lets a
-        // retry after a crash between synthesis and registration register the SAME bytes without synthesizing again.
+        // a different request under the same requestId is refused. The spool retains the exact output bytes for
+        // reconciliation if registration is interrupted; an uncertain dispatch is never repeated.
         String spoolKey = MediaDevSpeechSpool.ownerRequestKey(tenantId, principalId, request.requestId());
         String spoolFingerprint = MediaDevProjectRenderRuntime.sha256Hex((request.voice() + "\u0000" + request.locale()
                 + "\u0000" + request.speakingRate() + "\u0000" + request.text()).getBytes(StandardCharsets.UTF_8));
@@ -1085,7 +1112,7 @@ public final class MediaDevSpeechRuntime {
                 result = synthesizer.synthesize(request.text(), request.voice(), request.speakingRate(),
                         ttsBudget, BoundedProcessRunner.CancellationToken.NEVER);
             } catch (LocalTtsException failure) {
-                throw speechFailure(failure);
+                throw speechFailure(failure, request.requestId());
             }
             if (!tts.install().stillCurrent()) {
                 throw new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE",
@@ -1228,7 +1255,7 @@ public final class MediaDevSpeechRuntime {
 
     private static SpeechRefusedException speechFailure(LocalSpeechException failure) {
         return switch (failure.code()) {
-            case INVALID_INPUT -> new SpeechRefusedException(422, "SPEECH_INPUT_INVALID", failure.getMessage());
+            case INVALID_INPUT -> new SpeechRefusedException(422, "SPEECH_INPUT_INVALID", failure.getMessage(), Map.of(), true);
             case TIMEOUT -> new SpeechRefusedException(504, "SPEECH_TIMEOUT", "local inference exceeded its time budget");
             case CANCELLED -> new SpeechRefusedException(503, "SPEECH_CANCELLED", "local inference was cancelled");
             case OUTPUT_TOO_LARGE -> new SpeechRefusedException(422, "SPEECH_LIMIT_EXCEEDED", "output exceeded its ceiling");
@@ -1238,31 +1265,40 @@ public final class MediaDevSpeechRuntime {
 
     /**
      * A recognizer worker that ended abnormally (killed, crashed, no valid output) leaves the provider run's outcome
-     * unknown: it is reported as SPEECH_OUTCOME_UNKNOWN (never success), nothing is registered, and retrying the same
-     * requestId is idempotent because registration is keyed by it.
+     * unknown: it is reported as SPEECH_OUTCOME_UNKNOWN and the request cannot dispatch again.
      */
-    private static SpeechRefusedException speechFailure(LocalSpeechException failure, String requestId) {
-        return switch (failure.code()) {
-            case PROCESS_FAILED, OUTPUT_INVALID -> new SpeechRefusedException(503, "SPEECH_OUTCOME_UNKNOWN",
-                    "the local recognizer worker ended abnormally; whether it completed is unknown and nothing was "
-                            + "registered. Retry the same requestId: registration is idempotent by requestId",
-                    Map.of("requestId", requestId, "registered", false, "retrySafe", true));
-            default -> speechFailure(failure);
-        };
+    static SpeechRefusedException speechFailure(LocalSpeechException failure, String requestId) {
+        SpeechRefusedException cause = speechFailure(failure);
+        if (cause.noEffect()) return cause;
+        return unknownSpeech(requestId, cause.status(), cause.code(), failure.code().name());
+    }
+
+    static SpeechRefusedException speechFailure(LocalTtsException failure, String requestId) {
+        SpeechRefusedException cause = speechFailure(failure);
+        if (cause.noEffect()) return cause;
+        return unknownSpeech(requestId, cause.status(), cause.code(), failure.code().name());
+    }
+
+    private static SpeechRefusedException unknownSpeech(String requestId, int causeStatus, String causeCode, String providerCode) {
+        return new SpeechRefusedException(503, "SPEECH_OUTCOME_UNKNOWN",
+                "the provider outcome is unknown; the original request cannot dispatch again",
+                Map.of("requestId", requestId, "registered", false, "retrySafe", false,
+                        "causeStatus", causeStatus, "causeCode", causeCode, "providerCode", providerCode));
     }
 
     private static SpeechRefusedException speechFailure(LocalTtsException failure) {
         return switch (failure.code()) {
-            case INVALID_INPUT -> new SpeechRefusedException(422, "SPEECH_INPUT_INVALID", failure.getMessage());
-            case VOICE_NOT_ADMITTED -> new SpeechRefusedException(422, "VOICE_NOT_ADMITTED", failure.getMessage());
+            case INVALID_INPUT -> new SpeechRefusedException(422, "SPEECH_INPUT_INVALID", failure.getMessage(), Map.of(), true);
+            case VOICE_NOT_ADMITTED -> new SpeechRefusedException(422, "VOICE_NOT_ADMITTED", failure.getMessage(), Map.of(), true);
             case TIMEOUT -> new SpeechRefusedException(504, "SPEECH_TIMEOUT", "local synthesis exceeded its time budget");
             case CANCELLED -> new SpeechRefusedException(503, "SPEECH_CANCELLED", "local synthesis was cancelled");
             case OUTPUT_TOO_LARGE -> new SpeechRefusedException(422, "SPEECH_LIMIT_EXCEEDED", "output exceeded its ceiling");
             // The synthesis process ended without a verified result (killed, crashed or unreadable output): the
-            // outcome is UNKNOWN, never success. Nothing was registered; retrying the same requestId is idempotent.
+            // outcome is UNKNOWN; the original request cannot dispatch again.
             case PROCESS_FAILED, OUTPUT_INVALID -> new SpeechRefusedException(503, "SPEECH_OUTCOME_UNKNOWN",
-                    "the synthesis process ended without a verified result; nothing was registered, retry the same "
-                            + "requestId");
+                    "the synthesis process ended without a verified result; the original request cannot dispatch again");
+            case WORKER_UNAVAILABLE, WORKER_BUSY -> new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE",
+                    "the local worker did not accept the request", Map.of(), true);
             default -> new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE", "local synthesis failed");
         };
     }

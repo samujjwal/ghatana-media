@@ -103,6 +103,37 @@ final class MediaDevDerivedLicenseSupport {
                 MediaDevProjectRenderRuntime.sha256Hex(version.getBytes(StandardCharsets.UTF_8)).substring(0, 24);
     }
 
+    /** Finalize a published output from exact, currently admitted content inputs. Replays use the same
+     * immutable parameters and therefore recover the same derived registration. */
+    static void finalizeOutputs(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                MediaRuntime runtime, RightsConsentResolver resolver, MediaDevRightsRuntime registrar,
+                                List<MediaArtifact> outputs, List<MediaArtifact> sources, String operation,
+                                String profile, String engine, String version, Map<String, Object> parameters) {
+        if (resolver == null) return;
+        MediaOperationDeadline deadline = deadline(Duration.ofSeconds(30));
+        List<Input> inputs = new ArrayList<>();
+        try {
+            for (MediaArtifact source : sources) {
+                deadline.requireRemainingNanos();
+                Resolution admission = resolver.resolve(new ResolutionRequest(source.tenantId(), source.artifactId(),
+                        source.versionId(), source.sha256(), Scope.PROCESSING, operation), deadline);
+                // Legacy unlicensed derivatives can have no direct statement while their original source
+                // is checked by the existing lane. Do not manufacture a derived license for them.
+                if (!admission.admitted() && sources.size() == 1
+                        && admission.reasons().equals(Set.of(com.ghatana.media.runtime.MediaRightsConsentContracts.Reason.NO_ATTESTATION))) return;
+                if (!admission.admitted()) throw failure(409, "DERIVED_LICENSE_INPUT_NOT_CURRENT");
+                inputs.add(new Input(source, admission));
+            }
+            for (MediaArtifact output : outputs) {
+                register(context, runtime, resolver, registrar == null ? null : registrar.authority(), registrar,
+                        output, inputs, operation, profile, engine, engineVersion(version), parameters, deadline);
+            }
+        } catch (RuntimeException uncertain) {
+            throw new MediaDevRequestLedger.OutcomeUnknownException(
+                    "published output exact derived-rights finalization could not be confirmed");
+        }
+    }
+
     static Result register(MediaDevProjectRenderRuntime.RegistrationContext context,
                            MediaRuntime runtime,
                            RightsConsentResolver rights,

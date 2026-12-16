@@ -122,7 +122,8 @@ public final class MediaLauncher {
                     finalDevRights == null ? null : finalDevRights.resolver(), finalDevLedger, finalDevReview);
             devSpeech = finalDevProjectTimeline == null ? null
                     : MediaDevSpeechRuntime.compose(runtime, System.getenv(),
-                            finalDevRights == null ? null : finalDevRights.resolver(), finalDevLedger);
+                            finalDevRights == null ? null : finalDevRights.resolver(), finalDevLedger)
+                            .withDerivedRights(finalDevRights);
             MediaDevSpeechRuntime finalDevSpeech = devSpeech;
             MediaDevLiveSessionRuntime finalDevLive = finalDevRights == null ? null
                     : MediaDevLiveSessionRuntime.compose(runtime, environment, finalDevRights.resolver());
@@ -244,7 +245,7 @@ public final class MediaLauncher {
                                     .withDevDub(finalDevSpeech == null ? null
                                             : MediaDevDubbingComposition.compose(runtime, environment, System.getenv(),
                                                     finalDevRights == null ? null : finalDevRights.resolver(),
-                                                    finalDevLedger, finalDevSpeech))
+                                                    finalDevLedger, finalDevSpeech, finalDevRights))
                                     .withDevGrounded(MediaDevGroundedComposition.compose(runtime, environment,
                                             System.getenv(), finalDevRights == null ? null : finalDevRights.resolver(),
                                             finalDevLedger))

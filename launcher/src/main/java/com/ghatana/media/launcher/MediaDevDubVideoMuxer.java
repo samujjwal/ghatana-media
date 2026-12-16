@@ -31,6 +31,11 @@ final class MediaDevDubVideoMuxer {
         this.ffprobePin = ffprobePin;
     }
 
+    Map<String, Object> toolPins() {
+        return Map.of("ffmpegSha256", ffmpegPin == null ? "" : ffmpegPin,
+                "ffprobeSha256", ffprobePin == null ? "" : ffprobePin);
+    }
+
     Map<String, Object> mux(Path video, Path sourceWav, Path dubbedWav, Path captions, Path output,
                             String provenance, Runnable authorize) throws IOException {
         var tools = ProtectedRecorderToolchain.prove(ffmpeg, ffprobe, ffmpegPin, ffprobePin);

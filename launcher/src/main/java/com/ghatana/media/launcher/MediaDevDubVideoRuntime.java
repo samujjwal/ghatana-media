@@ -23,7 +23,7 @@ final class MediaDevDubVideoRuntime {
     static final String PURPOSE = "media.dev.dub.mux.v1";
     private static final String LANE = "dub.video";
     private static final List<String> LINEAGE = List.of("dubVideoSchema", "scope", "kind", "requestId", "source",
-            "parent", "audio", "captions", "sourceClock", "measurements", "reviewStatus", "rightsDecision");
+            "parent", "audio", "captions", "sourceClock", "measurements", "reviewStatus", "rightsDecision", "toolPins");
     private final MediaRuntime runtime;
     private final MediaDevDubSupport support;
     private final MediaDevDubbingRuntime dubbing;
@@ -98,11 +98,31 @@ final class MediaDevDubVideoRuntime {
                         .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), outputs.get(0)))
                         .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
                 support.requireOutputWorkspace(context, result.artifact());
+                finalizeRights(context, result, inputs);
                 return result;
-            }, () -> produce(context, request, video, source, dub, rights, clock, authorize),
+            }, () -> {
+                var result = produce(context, request, video, source, dub, rights, clock, authorize);
+                finalizeRights(context, result, inputs);
+                return result;
+            },
                     output -> List.of(new OutputRef("video", output.artifact().artifactId(), output.artifact().versionId())),
                     () -> new MediaDevSpeechRuntime.SpeechRequestReusedException(new IllegalArgumentException("requestId reused")));
         });
+    }
+
+    private void finalizeRights(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                MediaDevDubSupport.Output output, List<MediaArtifact> inputs) {
+        if (!support.hasDerivedAuthority()) return;
+        if (!(output.lineage().get("toolPins") instanceof Map<?, ?> rawPins)) {
+            throw new MediaDevSpeechRuntime.SpeechRefusedException(503, "DUB_VIDEO_PROVENANCE_UNAVAILABLE",
+                    "the recorded mux tool pins are unavailable");
+        }
+        Map<String, Object> pins = new LinkedHashMap<>();
+        rawPins.forEach((key, value) -> { if (key instanceof String name) pins.put(name, value); });
+        String version = MediaDevProjectRenderRuntime.sha256Hex(MediaDevDubSupport.json(pins));
+        support.finalizeChildren(context, List.of(output.artifact()), inputs, PURPOSE, "DUB_VIDEO_MUX", "ffmpeg",
+                version, Map.of("requestId", output.lineage().get("requestId"), "toolPins", pins,
+                        "inputs", inputs.stream().map(MediaDevDubSupport::ref).toList()));
     }
 
     private MediaDevDubSupport.Output produce(MediaDevProjectRenderRuntime.RegistrationContext context, Request request,
@@ -130,6 +150,7 @@ final class MediaDevDubVideoRuntime {
             lineage.put("captions", MediaDevDubSupport.ref(dub.captions().artifact()));
             lineage.put("sourceClock", clock);
             lineage.put("measurements", measurements);
+            lineage.put("toolPins", muxer.toolPins());
             lineage.put("reviewStatus", "UNREVIEWED");
             lineage.put("rightsDecision", rights.stream().map(MediaDevDubSupport.Rights::evidenceRef).toList());
             authorize.run();

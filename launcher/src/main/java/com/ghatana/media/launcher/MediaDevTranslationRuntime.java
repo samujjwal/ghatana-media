@@ -378,9 +378,11 @@ final class MediaDevTranslationRuntime {
             list.add(entry);
         }
         document.put("segments", list);
-        return support.register(context, MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
+        MediaDevDubSupport.Output output = support.register(context, MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE,
                 tenantId, principalId, classification, lane, requestId,
                 MediaDevDubSupport.json(document), "application/json", "json", namePrefix, "translated-transcript", lineage, reauthorize);
+        finalizeRights(context, output, lane);
+        return output;
     }
 
     private Translation replay(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId,
@@ -390,7 +392,33 @@ final class MediaDevTranslationRuntime {
         return reopen(tenantId, principalId, ref.artifactId())
                 .map(found -> { support.requireOutputWorkspace(context, found.output().artifact()); return found; })
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.output().artifact(), ref))
+                .map(found -> { finalizeRights(context, found.output(), lane); return found; })
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
+    }
+
+    private void finalizeRights(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                MediaDevDubSupport.Output output, String lane) {
+        if (!support.hasDerivedAuthority()) return;
+        Map<String, Object> lineage = output.lineage();
+        MediaArtifact parent = support.parent(context, lineage);
+        boolean revision = LANE_REVISE.equals(lane);
+        Map<String, Object> model = revision ? Map.of() : modelReference(lineage.get("model"));
+        String version = revision ? "v1" : String.valueOf(model.get("revision"));
+        support.finalizeChild(context, List.of(output.artifact()), parent,
+                revision ? REVISE_PURPOSE : TRANSLATE_PURPOSE, revision ? "TRANSLATION_REVISION" : "TEXT_TRANSLATION",
+                revision ? "translation-revision-api" : "local-qwen", version,
+                Map.of("requestId", lineage.get("requestId"), "parent", MediaDevDubSupport.ref(parent),
+                        "model", model, "outputSha256", output.artifact().sha256()));
+    }
+
+    private static Map<String, Object> modelReference(Object value) {
+        if (!(value instanceof Map<?, ?> map) || !(map.get("revision") instanceof String)) {
+            throw new MediaDevSpeechRuntime.SpeechRefusedException(503, "TRANSLATION_PROVENANCE_UNAVAILABLE",
+                    "the recorded translation model revision is unavailable");
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        map.forEach((key, entry) -> { if (key instanceof String name) result.put(name, entry); });
+        return result;
     }
 
     // ---- revise ----

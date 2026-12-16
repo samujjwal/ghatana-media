@@ -34,7 +34,8 @@ import java.util.Set;
 final class MediaDevDubSupport {
     static final ObjectMapper JSON = JsonMapper.builder().build();
     static final int MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
-    private static final int MAX_CHAIN = 6;
+    // A mux includes the video and timing branches as well as the original transcript and its source.
+    private static final int MAX_CHAIN = 16;
 
     /** One registered output: the artifact, its lineage and whether this call replayed an earlier registration. */
     record Output(MediaArtifact artifact, Map<String, Object> lineage, boolean replayed) { }
@@ -45,6 +46,47 @@ final class MediaDevDubSupport {
     private final MediaRuntime runtime;
     private final MediaDevProjectRenderRuntime.OutputRegistrar registrar;
     private final RightsConsentResolver resolver;
+    private MediaDevRightsRuntime derivedRightsRegistrar;
+
+    MediaDevDubSupport withDerivedRights(MediaDevRightsRuntime registrar) {
+        this.derivedRightsRegistrar = registrar;
+        return this;
+    }
+
+    boolean hasDerivedAuthority() {
+        return resolver instanceof com.ghatana.media.runtime.MediaRightsConsentAuthority;
+    }
+
+    /** Resolve the exact server-authored parent reference before finalizing a published derivative. */
+    void finalizeChild(MediaDevProjectRenderRuntime.RegistrationContext context, List<MediaArtifact> outputs,
+                       MediaArtifact parent, String operation, String profile, String engine, String version,
+                       Map<String, Object> parameters) {
+        if (!(resolver instanceof com.ghatana.media.runtime.MediaRightsConsentAuthority)) return;
+        MediaDevDerivedLicenseSupport.finalizeOutputs(context, runtime, resolver, derivedRightsRegistrar,
+                outputs, List.of(parent), operation, profile, engine, version, parameters);
+    }
+
+    void finalizeChildren(MediaDevProjectRenderRuntime.RegistrationContext context, List<MediaArtifact> outputs,
+                          List<MediaArtifact> inputs, String operation, String profile, String engine, String version,
+                          Map<String, Object> parameters) {
+        if (!(resolver instanceof com.ghatana.media.runtime.MediaRightsConsentAuthority)) return;
+        MediaDevDerivedLicenseSupport.finalizeOutputs(context, runtime, resolver, derivedRightsRegistrar,
+                outputs, inputs, operation, profile, engine, version, parameters);
+    }
+
+    MediaArtifact parent(MediaDevProjectRenderRuntime.RegistrationContext context, Map<String, Object> lineage) {
+        if (!(lineage.get("parent") instanceof Map<?, ?> ref)
+                || !(ref.get("artifactId") instanceof String id)
+                || !(ref.get("artifactVersionId") instanceof String version)
+                || !(ref.get("sha256") instanceof String digest)) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
+        MediaArtifact parent = exact(context.tenantId(), context.principalId(), id, version);
+        if (!parent.sha256().equals(digest)) throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        requireOutputWorkspace(context, parent);
+        return parent;
+    }
+
 
     MediaDevDubSupport(MediaRuntime runtime, MediaDevProjectRenderRuntime.OutputRegistrar registrar,
                        RightsConsentResolver resolver) {
