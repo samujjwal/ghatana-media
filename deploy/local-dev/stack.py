@@ -4645,9 +4645,14 @@ def _journey_batch_readback(
             if signature != _report_signature(path):
                 continue
             methods = class_methods[test_class]
-            _validate_journey_junit_result(data, "batch", test_class,
-                                          None if methods is None else tuple(sorted(methods)), require_clean=False)
+            # Validate the complete report first. A missing selected method is
+            # attributed below to its own journey, so other journeys retain
+            # their independently observed results.
+            _validate_journey_junit_result(data, "batch", test_class, None, require_clean=False)
             root = ET.fromstring(data)
+            if methods is not None and any(case.attrib.get("name", "").removesuffix("()") not in methods
+                                           for case in root.iter("testcase")):
+                continue
             cases_by_class[test_class] = [
                 (case.attrib.get("name", "").removesuffix("()"),
                  bool(case.findall("skipped")), bool(case.findall("failure")), bool(case.findall("error")))

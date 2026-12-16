@@ -165,6 +165,20 @@ class LocalStackTest(unittest.TestCase):
             malformed = stack._journey_batch_readback(plans, reports, {name: None}, 0, methods, reused=False)
             self.assertTrue(all(value is None for value in malformed.values()))
 
+    def test_journey_batch_missing_method_does_not_hide_other_journey_results(self):
+        name = "com.ghatana.media.integration.SampleIT"
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "report.xml"
+            path.write_text(f'<testsuite tests="1" skipped="0" failures="0" errors="0">'
+                            f'<testcase classname="{name}" name="one()" /></testsuite>')
+            plans = {"J-01": ((name, "one"),), "J-02": ((name, "two"),)}
+            results = stack._journey_batch_readback(plans, {name: path}, {name: None}, 0,
+                                                    {name: {"one", "two"}}, reused=False)
+            self.assertEqual(results, {"J-01": (1, 0, 0, 0), "J-02": None})
+            rejected = stack._journey_batch_readback(plans, {name: path}, {name: None}, 0,
+                                                     {name: {"two"}}, reused=False)
+            self.assertTrue(all(value is None for value in rejected.values()))
+
     def test_monitor_operator_paging_keeps_secrets_out_of_compose_environment(self):
         with tempfile.TemporaryDirectory() as temp:
             state = pathlib.Path(temp)
