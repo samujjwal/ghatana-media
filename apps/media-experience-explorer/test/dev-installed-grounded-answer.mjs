@@ -5,7 +5,7 @@ import { postGrounded } from './installed-grounded-http.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { checkGroundedLineage } from './installed-grounded-lineage.mjs';
+import { checkGroundedLineage, groundedPostMode } from './installed-grounded-lineage.mjs';
 import { checkGeneratedGroundTruth } from './installed-j06-ground-truth.mjs';
 import { client, issuer, signIn } from './installed-owner-pkce.mjs';
 const sha = data => createHash('sha256').update(data).digest('hex');
@@ -98,6 +98,7 @@ async function run() {
   step = 'owner PKCE';
   const authenticate = () => signIn(owner, bbb ? undefined : env.MEDIA_J06_GROUNDED_CLIENT || undefined);
   let token = await authenticate();
+  let groundedMode;
   async function call(path, method = 'GET', data, status = 200, extra = {}, raw = false) {
     step = method + ' ' + (path.startsWith('/api/v1/artifacts/uploads/')
       ? '/api/v1/artifacts/uploads/:id/' + path.split('/').slice(6).join('/')
@@ -126,7 +127,11 @@ async function run() {
       throw new Error('unexpected response');
     }
     if (raw) return Buffer.from(await response.arrayBuffer());
-    if (status !== 204) return response.json();
+    if (status !== 204) {
+      const result = await response.json();
+      if (method === 'POST' && path === answers) groundedMode = groundedPostMode(response.status, result);
+      return result;
+    }
   }
   const select = () => call('/api/v1/workspace-context', 'PUT', { workspaceId }, 204);
   await select();
@@ -196,9 +201,9 @@ async function run() {
     artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
     question: 'What is said, what is visible and what text is printed? Cite speech, frame and on-screen text separately.',
     allowPartial: false, language: 'en' };
-  const answer = await call(answers, 'POST', request, 201);
+  const answer = await call(answers, 'POST', request, [200, 201]);
   step = 'development artifact lineage';
-  checkGroundedLineage(answer, source, request, 'create');
+  checkGroundedLineage(answer, source, request, groundedMode);
   validateDocument(answer.document, source, request, frames);
   // CPU OCR, speech and vision may outlive the original short-lived access token.
   token = await authenticate();

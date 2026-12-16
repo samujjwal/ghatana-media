@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkGroundedLineage } from './installed-grounded-lineage.mjs';
+import { checkGroundedLineage, groundedPostMode } from './installed-grounded-lineage.mjs';
 
 const source = { artifactId: 'input', artifactVersionId: 'v1', sha256: 'b'.repeat(64), contentType: 'video/mp4' };
 const request = { artifactId: 'input', artifactVersionId: 'v1', question: 'fixture?', requestId: 'req' };
@@ -21,6 +21,19 @@ function fixture() {
       rightsDecision: { ...right, kind: 'RIGHTS_CONSENT_ATTESTATION', productionGrant: false },
       resultSha256: artifact.sha256 } };
 }
+
+test('POST status must agree with the durable replay marker', () => {
+  const view = fixture();
+  assert.equal(groundedPostMode(201, view), 'create');
+  assert.throws(() => groundedPostMode(200, view));
+  view.replayed = true;
+  assert.equal(groundedPostMode(200, view), 'replay');
+  assert.throws(() => groundedPostMode(201, view));
+  assert.throws(() => groundedPostMode(202, view));
+  checkGroundedLineage(view, source, request, groundedPostMode(200, view));
+  view.lineage.resultSha256 = 'd'.repeat(64);
+  assert.throws(() => checkGroundedLineage(view, source, request, groundedPostMode(200, view)));
+});
 
 test('historical GET and currently admitted replay are distinct', () => {
   const view = fixture();

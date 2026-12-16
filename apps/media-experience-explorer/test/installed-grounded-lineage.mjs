@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
 
+// A successful POST is either the first registration or an exact durable replay.
+// The HTTP status and replay marker must agree before validating the lineage.
+export function groundedPostMode(status, view) {
+  assert.ok(status === 200 || status === 201);
+  assert.equal(view.replayed, status === 200);
+  return status === 200 ? 'replay' : 'create';
+}
+
 // The installed development result is distinct from the PXD-239 job result.
 // Compare independent registration metadata with the bytes read from the artifact.
 export function checkGroundedLineage(view, source, request, mode) {
