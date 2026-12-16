@@ -26,6 +26,7 @@ import java.util.regex.Pattern;
 final class MediaDevSpeechRoutes {
     static final String CAPABILITIES = "/dev/v1/speech/capabilities";
     static final String TRANSCRIPTIONS = "/dev/v1/speech/transcriptions";
+    static final String TRANSCRIPTION_STREAM = TRANSCRIPTIONS + "/stream";
     static final String SYNTHESES = "/dev/v1/speech/syntheses";
     private static final Pattern OUTPUT = Pattern.compile("^/dev/v1/speech/outputs/([^/]+)$");
     private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory.builder()
@@ -100,6 +101,67 @@ final class MediaDevSpeechRoutes {
         if (CAPABILITIES.equals(path)) {
             if (!"GET".equals(method)) { notAllowed(exchange, "GET", out); return; }
             out.json(exchange, 200, speech.capabilities());
+            return;
+        }
+        if ((TRANSCRIPTION_STREAM + "/open").equals(path)) {
+            if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
+            if (!MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")
+                    || !MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:create")) {
+                runtime.recordDeniedRequest();
+                out.error(exchange, 403, "ARTIFACT_PERMISSION_REQUIRED", "Artifact read and create permissions are required", Map.of());
+                return;
+            }
+            Map<String, Object> body = body(exchange, maxBody);
+            requireKeys(body, Set.of("artifactId", "artifactVersionId"), Set.of("language"), "stream open request");
+            String artifactId = string(body.get("artifactId"), "artifactId");
+            String version = string(body.get("artifactVersionId"), "artifactVersionId");
+            String requestId = "stt-open-" + java.util.UUID.randomUUID();
+            var context = sourceWorkspace(exchange, tenantId, principalId, requestId, artifactId, version);
+            var request = new MediaDevSpeechRuntime.TranscribeRequest(requestId, artifactId, version,
+                    body.get("language") == null ? null : string(body.get("language"), "language"));
+            var opened = speech.openStream(context, tenantId, principalId, request);
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            out.json(exchange, 201, Map.of("scope", "DEV_ONLY", "streamId", opened.session().sessionId(),
+                    "connectionToken", opened.connectionToken(), "sourceRef", opened.session().sourceRef(),
+                    "clockDomainRef", opened.session().clockDomainRef(), "leaseExpiresAt", opened.session().leaseExpiresAt().toString()));
+            return;
+        }
+        if (TRANSCRIPTION_STREAM.equals(path)) {
+            if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
+            if (!MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")
+                    || !MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:create")) {
+                runtime.recordDeniedRequest();
+                out.error(exchange, 403, "ARTIFACT_PERMISSION_REQUIRED", "Artifact read and create permissions are required", Map.of());
+                return;
+            }
+            Map<String, Object> body = body(exchange, maxBody);
+            requireKeys(body, Set.of("artifactId", "artifactVersionId", "streamId", "connectionToken"),
+                    Set.of("language"), "transcription stream request");
+            String artifactId = string(body.get("artifactId"), "artifactId");
+            String version = string(body.get("artifactVersionId"), "artifactVersionId");
+            String streamId = string(body.get("streamId"), "streamId");
+            String requestId = MediaDevSpeechStream.requestId(tenantId, principalId, streamId, artifactId, version);
+            var context = sourceWorkspace(exchange, tenantId, principalId, requestId, artifactId, version);
+            var request = new MediaDevSpeechRuntime.TranscribeRequest(requestId, artifactId, version,
+                    body.get("language") == null ? null : string(body.get("language"), "language"));
+            var stream = speech.prepareStream(context, tenantId, principalId, request,
+                    streamId, string(body.get("connectionToken"), "connectionToken"));
+            exchange.getResponseHeaders().set("Content-Type", "application/x-ndjson; charset=utf-8");
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.sendResponseHeaders(200, 0);
+            try (var output = exchange.getResponseBody()) {
+                MediaDevSpeechStream.EventSink events = event -> {
+                    output.write(JSON.writeValueAsBytes(event));
+                    output.write('\n');
+                    output.flush();
+                };
+                try { stream.execute(events); }
+                catch (MediaDevSpeechRuntime.SpeechRefusedException refused) {
+                    events.emit(Map.of("event", "error", "code", refused.code(), "status", refused.status()));
+                } catch (RuntimeException uncertain) {
+                    events.emit(Map.of("event", "error", "code", "STREAM_OUTCOME_UNCONFIRMED", "status", 503));
+                }
+            }
             return;
         }
         if (TRANSCRIPTIONS.equals(path) || SYNTHESES.equals(path)) {

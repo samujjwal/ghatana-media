@@ -772,6 +772,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if ("dev".equals(config.profile()) && !config.productionLike()) {
                 MediaDevFfmpegTranscodeProvider.from(environment).ifPresent(provider ->
                         register(processing, provider, MediaProcessingProvider::providerId));
+                MediaDevWhisperStreamProvider.from(environment).ifPresent(provider ->
+                        register(streaming, provider, MediaStreamingProvider::providerId));
             }
             if (config.localProviderEnabled()) {
                 register(processing, new LocalMediaRuntimeSupport.DiagnosticProcessor(),
@@ -10130,6 +10132,73 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     /** Typed seam supplied to modality server compositions; it is this runtime, not a shadow store. */
     public MediaProcessingRuntimePort modalityPort() { return this; }
 
+    /** A DEV speech stream may only use an explicitly configured, real local audio provider. */
+    private void requireDevSpeechStreamProvider(String providerId) {
+        if (!"dev".equalsIgnoreCase(config.profile()) || config.productionLike()
+                || providerId == null || providerId.isBlank()
+                || "local-stream-diagnostic".equalsIgnoreCase(providerId)) {
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "DEV_SPEECH_STREAM_PROVIDER");
+        }
+        MediaStreamingProvider selected;
+        try {
+            selected = provider(providerId, com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind.AUDIO);
+        } catch (IllegalStateException unavailable) {
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.PROVIDER_UNAVAILABLE, "DEV_SPEECH_STREAM_PROVIDER");
+        }
+        if (!(selected instanceof MediaDevWhisperStreamProvider)
+                || selected.processingBoundary() != ProcessingBoundary.LOCAL
+                || selected.providerDataRetention() != com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention.NONE
+                || consentAuthority == null || !consentAuthority.ready()) {
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "DEV_SPEECH_STREAM_PROVIDER",
+                    "a local no-retention provider and ready consent authority are required");
+        }
+    }
+
+    StreamSessionRegistration openDevSpeechStream(CanonicalStreamSessionOpenRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated, String workspaceId) {
+        requireDevSpeechStreamProvider(request.sessionRequest().providerHint());
+        if (request.sessionRequest().streamKind() != com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind.AUDIO) {
+            throw new IllegalArgumentException("DEV speech requires an audio stream");
+        }
+        var streamRequest = request.sessionRequest();
+        if (!authenticated.tenantId().equals(streamRequest.tenantId())
+                || !authenticated.principalId().equals(streamRequest.principalId())
+                || workspaceId == null || workspaceId.isBlank() || !workspaceId.equals(workspaceId.strip())) {
+            throw new SecurityException("DEV speech stream requires the authenticated workspace");
+        }
+        return openStream(streamRequest, authenticated, provider(streamRequest.providerHint(), streamRequest.streamKind()),
+                request.sourceRef(), request.sequenceStart(), workspaceId);
+    }
+
+    CanonicalStreamFramePort devSpeechAudioStreamFramePort(
+            String tenantId, String principalId, String sessionId, String connectionToken,
+            String workspaceId, String language) {
+        var session = stream(tenantId, principalId, sessionId)
+                .orElseThrow(MediaDevSpeechStream::bindingUnavailable);
+        requireDevSpeechStreamProvider(session.providerId());
+        if (!streamWorkspaceId(tenantId, principalId, sessionId).filter(workspaceId::equals).isPresent()
+                || !language.equals(session.metadata().get(MediaDevWhisperStreamProvider.LANGUAGE_KEY))
+                || !streamConnectionTokenMatches(tenantId, sessionId, connectionToken)) {
+            throw MediaDevSpeechStream.bindingUnavailable();
+        }
+        return audioStreamFramePort(tenantId, principalId, sessionId, connectionToken);
+    }
+
+    /** Reconnects an idle DEV speech lease through the canonical token and consent checks. */
+    void reconnectDevSpeechStream(String tenantId, String principalId, String sessionId, String token,
+            String workspaceId) {
+        var session = stream(tenantId, principalId, sessionId)
+                .orElseThrow(MediaDevSpeechStream::bindingUnavailable);
+        requireDevSpeechStreamProvider(session.providerId());
+        if (!streamWorkspaceId(tenantId, principalId, sessionId).filter(workspaceId::equals).isPresent()) {
+            throw MediaDevSpeechStream.bindingUnavailable();
+        }
+        connectStream(tenantId, principalId, sessionId, token);
+    }
+
     /**
      * Creates a per-session audio helper adapter bound to this runtime's canonical stream store.
      * The captured principal and connection token are rechecked by the existing stream path.
@@ -13615,6 +13684,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     private MediaStreamingProvider selectStreamingProvider(StreamSessionRequest request) {
         return streamingProviders.stream()
+                .filter(provider -> !(provider instanceof MediaDevWhisperStreamProvider))
                 .filter(provider -> usableStreamingProvider(provider, config.productionLike())
                         && provider.capabilities().contains(request.streamKind()))
                 .filter(provider -> request.providerHint().isBlank()

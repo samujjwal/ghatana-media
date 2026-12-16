@@ -205,6 +205,7 @@ public final class MediaDevSpeechRuntime {
     static final String TIMEOUT_ENV = "MEDIA_DEV_SPEECH_TIMEOUT_SECONDS";
     private Duration sttBudget = Duration.ofMinutes(5);
     private Duration ttsBudget = Duration.ofMinutes(3);
+    private String streamConsentId = "";
 
     /** Applies the operator's shorter budget (1..600 seconds) to both operations; never lengthens the defaults. */
     MediaDevSpeechRuntime withBudgetFrom(Map<String, String> environment) {
@@ -304,7 +305,8 @@ public final class MediaDevSpeechRuntime {
         try {
             return new MediaDevSpeechRuntime(runtime, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), stt,
                     tts, resolverGate(effective), canonicalJobLaneTtsGate(runtime), effective, spool, ledger, cache)
-                    .withBudgetFrom(environment);
+                    .withBudgetFrom(environment)
+                    .withStreamConsentFrom(environment);
         } catch (RuntimeException compositionFailure) {
             if (cache != null) {
                 try { cache.close(); }
@@ -466,6 +468,57 @@ public final class MediaDevSpeechRuntime {
     public TranscriptionResult transcribe(MediaDevProjectRenderRuntime.RegistrationContext context,
                                           String tenantId, String principalId, TranscribeRequest request) {
         return transcribe(context, tenantId, principalId, request, false);
+    }
+
+    private MediaDevSpeechRuntime withStreamConsentFrom(Map<String, String> environment) {
+        String value = environment.getOrDefault("MEDIA_DEV_SPEECH_STREAM_CONSENT_ID", "");
+        if (!value.isEmpty() && (!value.equals(value.strip()) || value.length() > 128
+                || value.chars().anyMatch(Character::isISOControl))) {
+            throw new IllegalArgumentException("invalid DEV speech stream consent identity");
+        }
+        streamConsentId = value;
+        return this;
+    }
+
+    com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionRegistration openStream(
+            MediaDevProjectRenderRuntime.RegistrationContext context, String tenant, String principal,
+            TranscribeRequest request) {
+        requireContext(context, tenant, principal, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.OPEN_STREAM_SCOPE);
+        context.authorize(MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE);
+        if (streamConsentId.isBlank()) throw new SpeechRefusedException(503, "STREAM_CONSENT_UNAVAILABLE",
+                "a deployment-configured consent identity is required");
+        var source = MediaDevSpeechStream.verifiedSource(runtime, stt, sttGate, tenant, principal, request).artifact();
+        var classification = com.ghatana.media.runtime.MediaRuntimeContracts.DataClassification.valueOf(source.classification());
+        var governance = new com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext(
+                streamConsentId, "transcription", classification, "local", java.util.Set.of("local"),
+                false, "none", false, false, "", com.ghatana.media.runtime.MediaRuntimeContracts.BiometricSensitivity.NONE,
+                com.ghatana.media.runtime.MediaRuntimeContracts.AutomationRisk.ASSISTIVE);
+        var stream = new com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionRequest(tenant, principal,
+                request.requestId(), com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind.AUDIO,
+                MediaDevWhisperStreamProvider.ID, MediaDevSpeechStream.FRAME_BYTES, Duration.ofSeconds(30),
+                Map.of(MediaDevWhisperStreamProvider.LANGUAGE_KEY, request.language()), governance, "pcm-16000");
+        var canonical = new com.ghatana.media.runtime.MediaRuntimeContracts.CanonicalStreamSessionOpenRequest(
+                stream, MediaDevSpeechStream.sourceRef(source.artifactId(), source.versionId()), 0);
+        var opened = runtime.openDevSpeechStream(canonical, context.authenticatedPrincipal(), context.workspaceId());
+        try {
+            var connected = runtime.connectStream(tenant, principal, opened.session().sessionId(), opened.connectionToken());
+            return new com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionRegistration(connected, opened.connectionToken());
+        } catch (RuntimeException failure) {
+            try { runtime.closeStream(tenant, principal, opened.session().sessionId(), opened.connectionToken()); }
+            catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+            throw failure;
+        }
+    }
+
+    /** Prepares a source-bound DEV stream using the existing canonical session and speech authorities. */
+    MediaDevSpeechStream prepareStream(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                       String tenantId, String principalId, TranscribeRequest request,
+                                       String streamId, String connectionToken) {
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE);
+        return MediaDevSpeechStream.prepare(runtime, this, stt, sttGate, sttBudget, context,
+                tenantId, principalId, request, streamId, connectionToken);
     }
 
     TranscriptionResult transcribe(MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -1123,7 +1176,7 @@ public final class MediaDevSpeechRuntime {
         }
     }
 
-    private static void requireAllowed(SpeechRightsGate.Decision rights, Operation operation) {
+    static void requireAllowed(SpeechRightsGate.Decision rights, Operation operation) {
         if (rights.outcome() == SpeechRightsGate.Outcome.ALLOWED) return;
         throw new SpeechRefusedException(rights.outcome() == SpeechRightsGate.Outcome.UNAVAILABLE ? 422 : 403,
                 rights.code().isBlank() ? "RIGHTS_AUTHORITY_UNAVAILABLE" : rights.code(),

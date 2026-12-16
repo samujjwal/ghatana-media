@@ -1,0 +1,276 @@
+package com.ghatana.media.launcher;
+
+import com.ghatana.audio.streaming.AudioStreamSession;
+import com.ghatana.audio.streaming.CanonicalStreamFramePort;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
+import com.ghatana.stt.local.LocalSpeechException;
+import com.ghatana.stt.local.LocalWhisperCppRunner;
+import com.ghatana.stt.local.PcmWav;
+import com.ghatana.stt.provider.LocalWhisperCppSttProvider;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.Map;
+
+import static com.ghatana.media.launcher.MediaDevSpeechRuntime.Operation.SPEECH_TO_TEXT;
+import static com.ghatana.media.launcher.MediaDevSpeechRuntime.SpeechRefusedException;
+
+/** DEV_ONLY pull transcription of an exact registered WAV through the canonical audio session. */
+final class MediaDevSpeechStream {
+    static final int SAMPLE_RATE = 16_000;
+    static final int FRAME_BYTES = SAMPLE_RATE * 2 * 5;
+    private static final int PARTIAL_EVERY_FRAMES = 1;
+
+    @FunctionalInterface interface EventSink { void emit(Map<String, Object> event) throws IOException; }
+
+    private final MediaRuntime runtime;
+    private final MediaDevSpeechRuntime speech;
+    private final LocalWhisperCppSttProvider provider;
+    private final MediaDevSpeechRuntime.SpeechRightsGate gate;
+    private final Duration budget;
+    private final MediaDevProjectRenderRuntime.RegistrationContext context;
+    private final String tenant;
+    private final String principal;
+    private final MediaDevSpeechRuntime.TranscribeRequest request;
+    private final MediaArtifact source;
+    private final String evidence;
+    private final String sourceRef;
+    private final byte[] pcm;
+    private final CanonicalStreamFramePort port;
+    private final String streamId;
+    private boolean recoveredEos;
+    private boolean recoveryReadOnly;
+    private String connectionToken;
+
+    private MediaDevSpeechStream(MediaRuntime runtime, MediaDevSpeechRuntime speech,
+            LocalWhisperCppSttProvider provider, MediaDevSpeechRuntime.SpeechRightsGate gate, Duration budget,
+            MediaDevProjectRenderRuntime.RegistrationContext context, String tenant, String principal,
+            MediaDevSpeechRuntime.TranscribeRequest request, MediaArtifact source, String evidence,
+            String sourceRef, byte[] pcm, CanonicalStreamFramePort port, String streamId) {
+        this.runtime = runtime; this.speech = speech; this.provider = provider; this.gate = gate; this.budget = budget;
+        this.context = context; this.tenant = tenant; this.principal = principal; this.request = request;
+        this.source = source; this.evidence = evidence; this.sourceRef = sourceRef; this.pcm = pcm;
+        this.port = port; this.streamId = streamId;
+    }
+
+    static MediaDevSpeechStream prepare(MediaRuntime runtime, MediaDevSpeechRuntime speech,
+            LocalWhisperCppSttProvider provider, MediaDevSpeechRuntime.SpeechRightsGate gate, Duration budget,
+            MediaDevProjectRenderRuntime.RegistrationContext context, String tenant, String principal,
+            MediaDevSpeechRuntime.TranscribeRequest request, String streamId, String token) {
+        if (streamId == null || !streamId.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+                || token == null || token.isBlank() || token.length() > 512) {
+            throw new IllegalArgumentException("a bounded canonical stream ID and connection token are required");
+        }
+        if (!request.requestId().equals(requestId(tenant, principal, streamId, request.artifactId(),
+                request.artifactVersionId()))) throw bindingUnavailable();
+        VerifiedSource verified = verifiedSource(runtime, provider, gate, tenant, principal, request);
+        MediaArtifact source = verified.artifact();
+        byte[] pcm = verified.pcm();
+        String ref = sourceRef(source.artifactId(), source.versionId());
+        var port = runtime.devSpeechAudioStreamFramePort(tenant, principal, streamId, token, context.workspaceId(), request.language());
+        var stream = new MediaDevSpeechStream(runtime, speech, provider, gate, budget, context, tenant, principal,
+                request, source, verified.evidence(), ref, pcm, port, streamId);
+        stream.connectionToken = token;
+        if (port.currentBinding(tenant, streamId, principal).isPresent()) stream.binding();
+        else stream.recoverEos(token);
+        return stream;
+    }
+
+    record VerifiedSource(MediaArtifact artifact, String evidence, byte[] pcm) { }
+
+    static VerifiedSource verifiedSource(MediaRuntime runtime, LocalWhisperCppSttProvider provider,
+            MediaDevSpeechRuntime.SpeechRightsGate gate, String tenant, String principal,
+            MediaDevSpeechRuntime.TranscribeRequest request) {
+        if (provider == null || provider.runner() == null) throw unavailable();
+        if (!provider.install().manifest().verifiedLanguages().contains(request.language())) {
+            throw new SpeechRefusedException(422, "LANGUAGE_UNSUPPORTED", "the local profile does not admit this language");
+        }
+        MediaArtifact source = runtime.artifact(tenant, principal, request.artifactId())
+                .filter(a -> a.versionId().equals(request.artifactVersionId()))
+                .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+        if (!java.util.Set.of("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave")
+                .contains(source.contentType().toLowerCase(java.util.Locale.ROOT))
+                || source.sizeBytes() > MediaDevSpeechRuntime.MAX_SOURCE_BYTES) {
+            throw new SpeechRefusedException(422, "SOURCE_FORMAT_NOT_SUPPORTED", "stream source must be a bounded PCM WAV");
+        }
+        MediaDevSpeechRuntime.SpeechRightsGate.Decision rights;
+        try { rights = gate.authorize(tenant, principal, SPEECH_TO_TEXT, source); }
+        catch (RuntimeException failure) { rights = null; }
+        if (rights == null) rights = MediaDevSpeechRuntime.SpeechRightsGate.Decision.unavailable();
+        MediaDevSpeechRuntime.requireAllowed(rights, SPEECH_TO_TEXT);
+        if (rights.evidenceRef().isBlank()) throw new SpeechRefusedException(422, "RIGHTS_AUTHORITY_UNAVAILABLE",
+                "the source has no current rights evidence");
+        var bytes = new ByteArrayOutputStream((int) source.sizeBytes());
+        try {
+            runtime.copyArtifactContent(tenant, principal, source.artifactId(), source.version(), bytes,
+                    MediaDevSpeechRuntime.MAX_SOURCE_BYTES)
+                    .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+        } catch (IOException failure) { throw new IllegalStateException("source readback failed", failure); }
+        if (!source.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(bytes.toByteArray()))) {
+            throw new SpeechRefusedException(422, "SOURCE_INTEGRITY_MISMATCH", "source bytes do not match the registered version");
+        }
+        byte[] pcm;
+        try {
+            var decoded = PcmWav.resample(PcmWav.decode(bytes.toByteArray()), SAMPLE_RATE);
+            if (decoded.samples().length == 0 || decoded.samples().length > (MediaDevSpeechRuntime.MAX_SOURCE_BYTES - 44) / 2) {
+                throw new SpeechRefusedException(422, "SPEECH_LIMIT_EXCEEDED", "decoded audio exceeds the stream limit");
+            }
+            ByteBuffer buffer = ByteBuffer.allocate(decoded.samples().length * 2).order(ByteOrder.LITTLE_ENDIAN);
+            for (short sample : decoded.samples()) buffer.putShort(sample);
+            pcm = buffer.array();
+        } catch (LocalSpeechException failure) {
+            throw new SpeechRefusedException(422, "SOURCE_FORMAT_NOT_SUPPORTED", "source WAV cannot be decoded");
+        }
+        return new VerifiedSource(source, rights.evidenceRef(), pcm);
+    }
+
+    /** The canonical stream must have been opened for this exact immutable artifact and PCM clock. */
+    static String sourceRef(String artifactId, String versionId) { return "artifact:" + artifactId + "@" + versionId; }
+
+    /** One stable finalization key per authenticated stream and exact source version. */
+    static String requestId(String tenant, String principal, String streamId, String artifactId, String versionId) {
+        String identity = String.join("\u0000", tenant, principal, streamId, sourceRef(artifactId, versionId));
+        return "stt-stream-" + MediaDevProjectRenderRuntime.sha256Hex(identity.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void recoverEos(String token) {
+        if (!runtime.streamConnectionTokenMatches(tenant, streamId, token)) throw bindingUnavailable();
+        var session = runtime.stream(tenant, principal, streamId).orElseThrow(MediaDevSpeechStream::bindingUnavailable);
+        long frames = (pcm.length + FRAME_BYTES - 1L) / FRAME_BYTES;
+        if (session.streamKind() != StreamKind.AUDIO || !sourceRef.equals(session.sourceRef())
+                || !sourceRef.equals(session.sourceVersion()) || !"pcm-16000".equals(session.clockDomainRef())
+                || session.sequenceStart() != 0 || session.lastSequence() != frames
+                || session.sourceCursor() == null || session.sourceCursor() != frames - 1
+                || session.inFlightSequence() != null || session.finality() == StreamFinality.UNKNOWN
+                || !(session.state() == StreamState.DRAINING && session.finality() == StreamFinality.NONE
+                     || session.state() == StreamState.CLOSED && session.finality() == StreamFinality.FINAL_ACKNOWLEDGED)) {
+            throw bindingUnavailable();
+        }
+        recoveredEos = true;
+        recoveryReadOnly = session.state() == StreamState.CLOSED || session.leaseExpiresAt() == null
+                || !session.leaseExpiresAt().isAfter(runtime.currentTime());
+    }
+
+    private CanonicalStreamFramePort.Binding binding() {
+        var binding = port.currentBinding(tenant, streamId, principal).orElseThrow(MediaDevSpeechStream::bindingUnavailable);
+        if (!sourceRef.equals(binding.sourceRef()) || !"pcm-16000".equals(binding.clockDomainRef())
+                || binding.sequenceStart() != 0
+                || binding.sourceVersion() != null && !sourceRef.equals(binding.sourceVersion())
+                || binding.sourceCursor() != null && binding.sourceCursor() != binding.lastAcknowledgedSequence()) {
+            throw bindingUnavailable();
+        }
+        return binding;
+    }
+
+    private boolean sourceCurrent() {
+        try {
+            context.authorize(MediaSharedWorkspaceMembership.OPEN_STREAM_SCOPE);
+            context.authorize(MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE);
+            MediaArtifact current = runtime.artifact(tenant, principal, source.artifactId()).orElse(null);
+            if (current == null || !source.versionId().equals(current.versionId()) || !source.sha256().equals(current.sha256())
+                    || !provider.install().stillCurrent()) return false;
+            MediaDevSpeechRuntime.requireCurrentSpeech(gate, tenant, principal, SPEECH_TO_TEXT, current, evidence);
+            return true;
+        } catch (RuntimeException denied) { return false; }
+    }
+
+    private CanonicalStreamFramePort.Binding liveBinding() {
+        var current = binding();
+        if (current.leaseExpiresAt().isBefore(runtime.currentTime().plusSeconds(15))) {
+            if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
+            runtime.reconnectDevSpeechStream(tenant, principal, streamId, connectionToken, context.workspaceId());
+            current = binding();
+        }
+        return current;
+    }
+
+    void execute(EventSink sink) throws IOException {
+        long started = System.nanoTime();
+        int frames = (pcm.length + FRAME_BYTES - 1) / FRAME_BYTES;
+        if (recoveredEos) {
+            finish(sink, recoveryReadOnly);
+            return;
+        }
+        var current = binding();
+        long next = current.lastAcknowledgedSequence() + 1;
+        if (next < 0 || next > frames) throw bindingUnavailable();
+        for (int sequence = (int) next; sequence < frames; sequence++) {
+            Duration remaining = budget.minusNanos(System.nanoTime() - started);
+            if (remaining.isNegative() || remaining.isZero()) throw new SpeechRefusedException(503,
+                    "SPEECH_TIMEOUT", "the stream exceeded its processing budget");
+            if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
+            current = liveBinding();
+            if (current.lastAcknowledgedSequence() != sequence - 1L) throw bindingUnavailable();
+            int start = sequence * FRAME_BYTES;
+            byte[] frame = Arrays.copyOfRange(pcm, start, Math.min(pcm.length, start + FRAME_BYTES));
+            var feedback = port.offerWithFeedback(current, new AudioStreamSession.DecodedFrame(sequence,
+                    sequence * 5000L, frame, sourceRef, (long) sequence), this::sourceCurrent);
+            requireAck(feedback, sequence);
+            sink.emit(Map.of("event", "ack", "sequence", sequence, "scope", "DEV_ONLY"));
+            if (feedback.backpressured()) throw new SpeechRefusedException(429, "STREAM_BACKPRESSURE",
+                    "canonical stream is backpressured; resume the same stream");
+            if ((sequence + 1) % PARTIAL_EVERY_FRAMES == 0 && sequence + 1 < frames) {
+                if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
+                byte[] prefix = Arrays.copyOfRange(pcm, 0, Math.min(pcm.length, start + frame.length));
+                var samples = new short[prefix.length / 2];
+                ByteBuffer input = ByteBuffer.wrap(prefix).order(ByteOrder.LITTLE_ENDIAN);
+                for (int i = 0; i < samples.length; i++) samples[i] = input.getShort();
+                try {
+                    var runner = provider.runner();
+                    if (runner == null) throw unavailable();
+                    var result = runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "speech_stream_partial",
+                            tenant, () -> {
+                                try {
+                                    return runner.transcribe(PcmWav.encode(new PcmWav.Pcm(samples, SAMPLE_RATE)),
+                                            request.language(), remaining, () -> Thread.currentThread().isInterrupted());
+                                } catch (LocalSpeechException failure) { throw unavailable(); }
+                            });
+                    if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
+                    sink.emit(Map.of("event", "partial", "sequence", sequence, "text", result.text(), "scope", "DEV_ONLY"));
+                } catch (MediaDevRenderAdmission.CapacityExhaustedException capacity) {
+                    throw new SpeechRefusedException(429, "STREAM_BACKPRESSURE", "speech capacity is exhausted; resume the same stream");
+                }
+            }
+        }
+        if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
+        current = liveBinding();
+        requireAck(port.endOfStreamWithFeedback(current, this::sourceCurrent), frames);
+        finish(sink, false);
+    }
+
+    private void finish(EventSink sink, boolean replayOnly) throws IOException {
+        if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
+        // Stream ACK is not transcript finality. The existing speech ledger registers and reads back the final output.
+        var result = speech.transcribe(context, tenant, principal, request, replayOnly);
+        if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
+        sink.emit(Map.of("event", "final", "scope", "DEV_ONLY", "text", result.text(),
+                "transcriptArtifactId", result.transcript().artifact().artifactId(),
+                "transcriptVersionId", result.transcript().artifact().versionId(),
+                "captionArtifactId", result.captions().artifact().artifactId(),
+                "captionVersionId", result.captions().artifact().versionId()));
+    }
+
+    private static void requireAck(CanonicalStreamFramePort.OfferFeedback feedback, long sequence) {
+        if (feedback.result().disposition() != CanonicalStreamFramePort.Disposition.ACKNOWLEDGED
+                || feedback.result().acknowledgedSequence() != sequence) {
+            throw new SpeechRefusedException(409, "STREAM_OUTCOME_UNCONFIRMED",
+                    "canonical stream did not confirm the expected sequence; reconcile before retry");
+        }
+    }
+
+    static SpeechRefusedException bindingUnavailable() {
+        return new SpeechRefusedException(409, "STREAM_SOURCE_MISMATCH", "canonical stream is unavailable or bound to another source");
+    }
+
+    private static SpeechRefusedException unavailable() {
+        return new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE", "verified local speech runtime is unavailable");
+    }
+}
