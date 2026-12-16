@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { open, readFile, rename, unlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
+
+const exec = promisify(execFile);
+const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+
+// Persist the intent before dispatch. An interrupted or ambiguous dispatch is never repeated.
+export async function saveJ18State(path, state) {
+  const temporary = path + "." + randomUUID() + ".tmp";
+  try {
+    const file = await open(temporary, "wx", 0o600);
+    try {
+      await file.writeFile(JSON.stringify(state, null, 2) + "\n");
+      await file.sync();
+    } finally { await file.close(); }
+    await rename(temporary, path);
+    const directory = await open(dirname(path), "r");
+    try { await directory.sync(); } finally { await directory.close(); }
+  } finally { await unlink(temporary).catch(() => {}); }
+}
+
+export async function submitJ18Once(path, expected, submit) {
+  const lockPath = path + ".submit-lock";
+  const lock = await open(lockPath, "wx", 0o600);
+  try {
+    const state = JSON.parse(await readFile(path, "utf8"));
+    for (const [key, value] of Object.entries(expected)) assert.equal(state[key], value);
+    if (state.admission?.outcome === "REQUEST_ACKNOWLEDGED") return state.admission;
+    assert.ok(!state.submissionIntent && !state.admission, "Prior submission requires reconciliation");
+    state.submissionIntent = { requestId: state.requestId, effectDigest: state.preparation.effectDigest };
+    await saveJ18State(path, state);
+    state.admission = await submit(state.preparation);
+    await saveJ18State(path, state);
+    return state.admission;
+  } finally {
+    await lock.close();
+    await unlink(lockPath);
+  }
+}
+
+export function assertJ18Published(readback, ack, binding, preparation) {
+  assert.equal(readback.outcome, "OBSERVED");
+  assert.equal(readback.readObservation?.effectFinality, "PUBLISHED");
+  const result = readback.j18MultitrackRenderResult;
+  assert.ok(result);
+  assert.equal(result.requestId, ack.requestId);
+  assert.equal(result.logicalJobId, ack.logicalJobId);
+  assert.equal(result.sourceSnapshotDigest, ack.sourceSnapshotDigest);
+  assert.equal(result.renderProfileRef, ack.renderProfileRef);
+  assert.deepEqual(result.projectRevisionRef, { tenantId: binding.tenantId, projectId: binding.projectId,
+    revisionId: binding.revisionId });
+  assert.deepEqual(result.timelineRef, { tenantId: binding.tenantId, projectId: binding.projectId,
+    timelineId: binding.timelineId, semanticVersionId: binding.timelineVersion });
+  assert.deepEqual(result.exactSourceVersionRefs, preparation.sourceSnapshot.artifactVersionRefs.map(ref => ref.identity));
+  assert.equal(result.companionArtifacts?.length, 1);
+  return result;
+}
+
+/** Independently decode the exact downloaded bytes before treating them as a finished master. */
+export async function verifyJ18Master(directory, video, captions, result, captionSource) {
+  assert.equal(sha256(video), result.contentDigest);
+  assert.equal(sha256(captions), result.companionArtifacts[0].contentDigest);
+  const vtt = Buffer.from(captions).toString("utf8");
+  assert.ok(vtt.startsWith("WEBVTT"));
+  const cues = text => [...text.matchAll(/(\d{2}:\d{2}:\d{2}\.\d{3})\s+-->\s+(\d{2}:\d{2}:\d{2}\.\d{3})[^\n]*\n([^\n]+)/gu)]
+    .map(match => match.slice(1).map(value => value.trim()));
+  assert.ok(cues(vtt).length > 0);
+  assert.deepEqual(cues(vtt), cues(Buffer.from(captionSource).toString("utf8")));
+  const file = join(directory, "master.mp4");
+  const options = { timeout: 60000, maxBuffer: 1024 * 1024 };
+  const { stdout } = await exec("ffprobe", ["-v", "error", "-count_frames", "-show_streams", "-show_format", "-of", "json", file], options);
+  const probe = JSON.parse(stdout);
+  const videoStreams = probe.streams.filter(stream => stream.codec_type === "video");
+  const audioStreams = probe.streams.filter(stream => stream.codec_type === "audio");
+  const subtitleStreams = probe.streams.filter(stream => stream.codec_type === "subtitle");
+  assert.equal(videoStreams.length, 1);
+  assert.equal(audioStreams.length, 1);
+  assert.equal(subtitleStreams.length, 1);
+  assert.equal(videoStreams[0].codec_name, "h264");
+  assert.equal(videoStreams[0].width, 640);
+  assert.equal(videoStreams[0].height, 360);
+  assert.equal(videoStreams[0].avg_frame_rate, "25/1");
+  assert.equal(Number(videoStreams[0].nb_read_frames), 200);
+  assert.equal(audioStreams[0].codec_name, "aac");
+  assert.equal(subtitleStreams[0].codec_name, "mov_text");
+  assert.ok(Math.abs(Number(probe.format.duration) - 8) <= 0.12);
+  await exec("ffmpeg", ["-v", "error", "-xerror", "-i", file, "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"], options);
+  return { videoSha256: sha256(video), captionsSha256: sha256(captions), frames: 200, durationSeconds: Number(probe.format.duration) };
+}

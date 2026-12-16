@@ -1,21 +1,15 @@
 // Render the exact prepared DEV creative alternative through the canonical SDK.
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { client, issuer, signIn } from './installed-owner-pkce.mjs';
 import { creativeClips, loadCreativeSources, loadPorts } from '../../../scripts/media-dev-j18-creative.mjs';
 import { assertProjectReadback, assertTimelineStructure, runJ18ClientAction } from '../../../scripts/lib/media-dev-j18-client.mjs';
+import { assertJ18Published, saveJ18State, submitJ18Once, verifyJ18Master } from '../../../scripts/lib/media-dev-j18-publication.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const readJson = async path => JSON.parse(await readFile(path, 'utf8'));
-async function save(path, value) {
-  const tmp = path + '.' + randomUUID() + '.tmp';
-  try {
-    await writeFile(tmp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
-    await rename(tmp, path);
-  } finally { await unlink(tmp).catch(() => {}); }
-}
 
 let step = 'configuration';
 try {
@@ -70,7 +64,7 @@ try {
       const result = await runJ18ClientAction({ ...request, action: 'prepare',
         resourceBudget: { maximumInputBytes: 16 * 1024 * 1024, maximumOutputBytes: 64 * 1024 * 1024 } }, ports);
       state.preparation = result.preparation;
-      await save(statePath, state);
+      await saveJ18State(statePath, state);
     }
     console.log(JSON.stringify({ outcome: 'PREPARED', effectDigest: state.preparation.effectDigest,
       satisfiesPxd299OwnerOverlay: false }));
@@ -78,9 +72,12 @@ try {
     step = 'confirmed canonical submission';
     assert.equal(typeof argument, 'string');
     assert.equal(argument, state.preparation?.effectDigest, 'An explicit exact prepared effect digest is required');
-    state.admission = await runJ18ClientAction({ ...request, action: 'submit',
-      preparation: state.preparation, confirmedEffectDigest: argument }, ports);
-    await save(statePath, state);
+    assert.equal(argument, state.preparation?.effectDigest);
+    state.admission = await submitJ18Once(statePath, { requestId, projectId: binding.project,
+      revisionId: binding.head, timelineVersion: binding.timelineVersion }, preparation => {
+      assert.equal(preparation.effectDigest, argument);
+      return runJ18ClientAction({ ...request, action: 'submit', preparation, confirmedEffectDigest: argument }, ports);
+    });
     console.log(JSON.stringify({ outcome: state.admission.outcome, logicalJobId: state.admission.logicalJobId,
       satisfiesPxd299OwnerOverlay: false }));
   } else {
@@ -90,8 +87,8 @@ try {
     const observation = await ports.canonicalClient.getFinalRenderJobReadback(
       ack.logicalJobId, ack.requestId, ack.requestFingerprint);
     if (observation.outcome === 'OBSERVED' && observation.readObservation.effectFinality === 'PUBLISHED') {
-      assert.equal(observation.j18MultitrackRenderResult?.sourceSnapshotDigest, ack.sourceSnapshotDigest);
-      assert.equal(observation.j18MultitrackRenderResult?.renderProfileRef, ack.renderProfileRef);
+      assertJ18Published(observation, ack, { tenantId: identity.tenantId, projectId: binding.project,
+        revisionId: binding.head, timelineId: binding.timeline, timelineVersion: binding.timelineVersion }, state.preparation);
     }
     if (mode === 'download') {
       assert.ok(argument && observation.readObservation?.effectFinality === 'PUBLISHED');
@@ -100,8 +97,9 @@ try {
       await mkdir(resolve(argument), { mode: 0o700 });
       await writeFile(join(resolve(argument), 'master.mp4'), bundle.video, { mode: 0o600, flag: 'wx' });
       await writeFile(join(resolve(argument), 'captions.vtt'), bundle.captions, { mode: 0o600, flag: 'wx' });
-      console.log(JSON.stringify({ outcome: 'DOWNLOADED', videoSha256: digest(bundle.video),
-        captionsSha256: digest(bundle.captions), satisfiesPxd299OwnerOverlay: false }));
+      const verified = await verifyJ18Master(resolve(argument), bundle.video, bundle.captions,
+        observation.j18MultitrackRenderResult, sources.caption.bytes);
+      console.log(JSON.stringify({ outcome: 'DOWNLOADED_AND_DECODED', ...verified, satisfiesPxd299OwnerOverlay: false }));
     } else {
       console.log(JSON.stringify({ outcome: observation.outcome,
         effectFinality: observation.readObservation?.effectFinality ?? 'UNKNOWN', satisfiesPxd299OwnerOverlay: false }));
