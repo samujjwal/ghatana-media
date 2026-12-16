@@ -126,7 +126,7 @@ final class MediaDevGroundedRoutes {
                     new TypeReference<Map<String, Object>>() { });
             if (body == null) throw new IllegalArgumentException("request body is required");
             Set<String> allowed = Set.of("requestId", "artifactId", "artifactVersionId", "question", "language",
-                    "allowPartial");
+                    "allowPartial", "sceneTextOnly");
             Set<String> required = Set.of("requestId", "artifactId", "artifactVersionId", "question");
             if (!body.keySet().containsAll(required) || !allowed.containsAll(body.keySet())) {
                 throw new IllegalArgumentException("grounded-answer request fields do not match its declared shape");
@@ -147,9 +147,16 @@ final class MediaDevGroundedRoutes {
             }
             var context = registrationContextResolver.sourceWorkspace(exchange, tenantId, principalId, requestId,
                     artifactId, artifactVersionId);
-            var result = grounded.ask(context, tenantId, principalId, new MediaDevGroundedAnswerRuntime.AskRequest(
+            if (!(body.getOrDefault("sceneTextOnly", false) instanceof Boolean sceneTextOnly)
+                    || sceneTextOnly && allowPartial) throw new IllegalArgumentException("Invalid scene-text mode");
+            var request = new MediaDevGroundedAnswerRuntime.AskRequest(
                     requestId, artifactId, artifactVersionId,
-                    string(body.get("question"), "question"), (String) language, allowPartial));
+                    string(body.get("question"), "question"), (String) language, allowPartial);
+            if (sceneTextOnly) {
+                out.json(exchange, 200, grounded.sceneText(context, tenantId, principalId, request));
+                return;
+            }
+            var result = grounded.ask(context, tenantId, principalId, request);
             out.json(exchange, result.replayed() ? 200 : 201, view(result));
             return;
         }

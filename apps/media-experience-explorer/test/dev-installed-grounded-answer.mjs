@@ -1,6 +1,7 @@
 // J-06 uses the installed loopback target only. The browser never sends owner
 // credentials to Media and the authorization code never leaves this process.
 import assert from 'node:assert/strict';
+import { postGrounded } from './installed-grounded-http.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -90,9 +91,12 @@ async function run() {
   async function call(path, method = 'GET', data, status = 200, extra = {}, raw = false) {
     step = method + ' ' + path.split('/').slice(0, 4).join('/');
     const binary = Buffer.isBuffer(data);
-    const response = await fetch(media + path, { method, redirect: 'error', signal: AbortSignal.timeout(1200000),
-      headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant,
-        'Content-Type': binary ? 'application/octet-stream' : 'application/json', ...extra },
+    const headers = { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant,
+        'Content-Type': binary ? 'application/octet-stream' : 'application/json', ...extra };
+    const response = method === 'POST' && path === '/dev/v1/grounded-answers'
+      ? await postGrounded(headers, JSON.stringify(data))
+      : await fetch(media + path, { method, redirect: 'error', signal: AbortSignal.timeout(1200000),
+      headers,
       body: binary ? data : JSON.stringify(data) });
     if (![status].flat().includes(response.status)) {
       step += ' HTTP ' + response.status;

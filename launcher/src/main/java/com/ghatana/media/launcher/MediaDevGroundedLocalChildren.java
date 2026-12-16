@@ -1,5 +1,7 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.audio.video.vision.scenetext.DocumentIntelligenceV1.Box;
+
 import com.ghatana.audio.video.vision.local.LocalVisionEngine;
 import com.ghatana.audio.video.vision.local.LocalVisionSidecarClient;
 import com.ghatana.audio.video.vision.scenetext.MediaRuntimeSceneTextSource;
@@ -152,7 +154,7 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                     "modelVersion", "PP-OCRv5-local-en", "workerCapabilityVersion", "document-intelligence-worker.v1");
             int dropped = 0;
             int frameIndex = 0;
-            List<MediaDevGroundedAnswerRuntime.EmptySceneTextFrame> emptyFrames = new ArrayList<>();
+            List<MediaDevGroundedAnswerRuntime.SceneTextFrame> sampledCrops = new ArrayList<>();
             for (int frameNumber : chosen) {
                 long ptsTicks = ptsList[frameNumber];
                 long ptsUs = MediaDevGroundedClock.ticksToMicros(ptsTicks,
@@ -221,11 +223,9 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                     return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
                             MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "SOURCE_FRAME_BINDING_MISMATCH");
                 }
-                if (recognized.observations().isEmpty()) {
-                    emptyFrames.add(new MediaDevGroundedAnswerRuntime.EmptySceneTextFrame(
+                sampledCrops.add(new MediaDevGroundedAnswerRuntime.SceneTextFrame(
                             frameNumber, ptsTicks, clock.video().timebase(), ptsUs, binding.frameWidth(),
                             binding.frameHeight(), binding.frameSha256(), binding.cropSha256()));
-                }
                 MediaDevGroundedEvidence.Frame frame = new MediaDevGroundedEvidence.Frame(ptsTicks,
                         clock.video().timebase(), sourceFrame.frameWidth(), sourceFrame.frameHeight(), frameNumber);
                 for (var observation : recognized.observations()) {
@@ -236,7 +236,7 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                     var box = observation.frameBox();
                     items.add(new MediaDevGroundedEvidence.Item("DI" + frameIndex + "." + items.size(),
                             MediaDevGroundedEvidence.Kind.FRAME_TEXT, ptsUs, ptsUs, frame,
-                            new MediaDevGroundedEvidence.Box(box.x(), box.y(), box.width(), box.height()),
+                            pixelBox(box, frame),
                             observation.text(), "Document Intelligence/ghatana.paddleocr@0.1.0/PP-OCRv5-en"));
                 }
                 frameIndex++;
@@ -244,7 +244,7 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
             return new MediaDevGroundedAnswerRuntime.ChildResult("DOCUMENT_INTELLIGENCE",
                     MediaDevGroundedAnswerRuntime.ChildStatus.COMPLETED, pin, items, model,
                     items.isEmpty() ? "NO_SCENE_TEXT_DETECTED" : "", dropped, null,
-                    emptyFrames.size() == chosen.size() ? emptyFrames : List.of());
+                    sampledCrops);
         } catch (MediaDevGroundedClock.ClockBindingException refused) {
             throw refused;
         } catch (IOException failure) {
@@ -560,5 +560,10 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                 ? Map.of("kind", "DOCUMENT_INTELLIGENCE", "status", "CONFIGURED", "binding", "CONFIGURED",
                         "health", "NOT_CHECKED")
                 : MediaDevGroundedAnswerRuntime.documentIntelligenceUnavailable();
+    }
+
+    static MediaDevGroundedEvidence.Box pixelBox(Box normalized, MediaDevGroundedEvidence.Frame frame) {
+        return new MediaDevGroundedEvidence.Box(normalized.x() * frame.width(), normalized.y() * frame.height(),
+                normalized.width() * frame.width(), normalized.height() * frame.height());
     }
 }

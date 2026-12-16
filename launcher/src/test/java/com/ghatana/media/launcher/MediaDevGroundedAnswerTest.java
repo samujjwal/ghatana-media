@@ -1,5 +1,7 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.audio.video.vision.scenetext.DocumentIntelligenceV1;
+
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Reason;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
@@ -53,6 +55,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * DI child refuses across restart; a positive external DI journey remains open.
  */
 class MediaDevGroundedAnswerTest {
+    @Test
+    void sceneTextUsesSourcePixelsOnEachAxis() {
+        var frame = new MediaDevGroundedEvidence.Frame(1000, "1/1000", 640, 360, 24);
+        org.junit.jupiter.api.Assertions.assertEquals(new MediaDevGroundedEvidence.Box(160, 180, 320, 90),
+                MediaDevGroundedLocalChildren.pixelBox(new DocumentIntelligenceV1.Box(.25, .5, .5, .25), frame));
+    }
+
     private static final String TENANT = "tenant-local";
     private static final String PRINCIPAL = "principal-local";
     private static final String OTHER = "principal-other";
@@ -518,11 +527,40 @@ class MediaDevGroundedAnswerTest {
     }
 
     @Test
+    void sceneTextOnlyBindsObservationsWithoutAnswerOrOtherChildrenAndRechecksRights() throws Exception {
+        Fixture f = new Fixture(Verdict.ADMITTED);
+        try {
+            f.children.sampledCrops = List.of(new MediaDevGroundedAnswerRuntime.SceneTextFrame(
+                    0, 0, "1/90000", 0, 640, 360, "a".repeat(64), "b".repeat(64)));
+            var body = new java.util.LinkedHashMap<String, Object>(Map.of("requestId", "ocr-only",
+                    "artifactId", f.source.artifactId(), "artifactVersionId", f.source.versionId(),
+                    "question", "Read the scene", "sceneTextOnly", true));
+            var result = f.post(body, PRINCIPAL);
+            assertThat(result.statusCode()).isEqualTo(200);
+            assertThat(castList(map(result).get("observations")).getFirst()).containsEntry("text", "GHATANA");
+            assertThat(castList(map(result).get("frames")).getFirst()).containsEntry("cropSha256", "b".repeat(64));
+            body.put("allowPartial", true);
+            assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(400);
+            body.remove("allowPartial");
+            body.put("requestId", "ocr-revoked");
+            f.children.afterRecognition = () -> f.verdict.set(Verdict.REVOKED);
+            var revoked = f.post(body, PRINCIPAL);
+            assertThat(revoked.statusCode()).isEqualTo(403);
+            assertThat(new String(revoked.body())).doesNotContain("GHATANA", "cropSha256");
+            assertThat(f.children.speechCalls.get() + f.children.visionCalls.get()
+                    + f.children.answerCalls.get() + f.registrations.get()).isZero();
+            assertStagedSourceWasRemoved(f);
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
     void emptyCropMetadataRequiresCurrentOwnerRightsEvenAfterRecognition() throws Exception {
         Fixture f = new Fixture(Verdict.ADMITTED);
         try {
             f.children.documentIntelligenceItems = List.of();
-            f.children.emptyFrames = List.of(new MediaDevGroundedAnswerRuntime.EmptySceneTextFrame(
+            f.children.sampledCrops = List.of(new MediaDevGroundedAnswerRuntime.SceneTextFrame(
                     0, 0, "1/90000", 0, 640, 360, "a".repeat(64), "b".repeat(64)));
             var empty = f.ask("empty-readback", false);
             assertThat(empty.statusCode()).isEqualTo(422);
@@ -923,7 +961,7 @@ class MediaDevGroundedAnswerTest {
         long sttSegmentStartMicros = 3_500_000L;
         Runnable afterVision = () -> { };
         Runnable afterRecognition = () -> { };
-        List<MediaDevGroundedAnswerRuntime.EmptySceneTextFrame> emptyFrames = List.of();
+        List<MediaDevGroundedAnswerRuntime.SceneTextFrame> sampledCrops = List.of();
         RuntimeException answerFailure;
         String reply = "{\"claims\":[{\"text\":\"The speaker greets the viewer\",\"evidence\":[\"T0\"]},"
                 + "{\"text\":\"The screen shows GHATANA\",\"evidence\":[\"D0\",\"F0\"]}]}";
@@ -945,7 +983,7 @@ class MediaDevGroundedAnswerTest {
             afterRecognition.run();
             return new MediaDevGroundedAnswerRuntime.ChildResult("DOCUMENT_INTELLIGENCE",
                     documentIntelligenceStatus, documentIntelligencePin, items,
-                    Map.of("id", "fixture-document-intelligence"), "", 0, null, emptyFrames);
+                    Map.of("id", "fixture-document-intelligence"), "", 0, null, sampledCrops);
         }
 
         @Override public MediaDevGroundedAnswerRuntime.ChildResult speech(MediaDevGroundedAnswerRuntime.Source source,

@@ -113,7 +113,7 @@ public final class MediaDevGroundedAnswerRuntime {
     }
 
     /** Allowlisted result metadata only, never source pixels, recognized text or policy internals. */
-    record EmptySceneTextFrame(int ordinal, long pts, String timebase, long ptsUs, int width, int height,
+    record SceneTextFrame(int ordinal, long pts, String timebase, long ptsUs, int width, int height,
                                String frameSha256, String cropSha256) { }
 
     /** One child's attempt outcome. */
@@ -126,14 +126,14 @@ public final class MediaDevGroundedAnswerRuntime {
      */
     record ChildResult(String kind, ChildStatus status, MediaDevGroundedClock.Pin pin,
                        List<MediaDevGroundedEvidence.Item> items, Map<String, Object> model, String reason,
-                       int droppedItems, byte[] frameForQuestion, List<EmptySceneTextFrame> emptySceneTextFrames) {
+                       int droppedItems, byte[] frameForQuestion, List<SceneTextFrame> sceneTextFrames) {
         ChildResult(String kind, ChildStatus status, MediaDevGroundedClock.Pin pin,
                     List<MediaDevGroundedEvidence.Item> items, Map<String, Object> model, String reason,
                     int droppedItems, byte[] frameForQuestion) {
             this(kind, status, pin, items, model, reason, droppedItems, frameForQuestion, List.of());
         }
         ChildResult {
-            emptySceneTextFrames = List.copyOf(emptySceneTextFrames);
+            sceneTextFrames = List.copyOf(sceneTextFrames);
             items = items == null ? List.of() : List.copyOf(items);
             model = model == null ? Map.of() : model;
             reason = reason == null ? "" : reason;
@@ -296,19 +296,9 @@ public final class MediaDevGroundedAnswerRuntime {
 
     private GroundedResult execute(MediaDevProjectRenderRuntime.RegistrationContext context,
                                    String tenantId, String principalId, AskRequest request) {
-        context.authorize(MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE);
-        MediaArtifact artifact = runtime.artifact(tenantId, principalId, request.artifactId())
-                .filter(found -> found.versionId().equals(request.artifactVersionId()))
-                .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
-        Resolution admission = requireRights(tenantId, artifact);
-        children.revalidateSource(artifact, context.authenticatedPrincipal());
-        if (!artifact.contentType().toLowerCase(Locale.ROOT).startsWith("video/")) {
-            throw new GroundedRefusedException(422, "SOURCE_FORMAT_NOT_SUPPORTED",
-                    "a grounded answer requires a video/* source artifact version");
-        }
-        if (artifact.sizeBytes() > MAX_SOURCE_BYTES) {
-            throw new GroundedRefusedException(422, "GROUNDED_LIMIT_EXCEEDED", "source exceeds the byte ceiling");
-        }
+        AuthorizedSource authorized = authorizeSource(context, tenantId, principalId, request);
+        MediaArtifact artifact = authorized.artifact();
+        Resolution admission = authorized.admission();
         // Rights were re-checked above on every call (a revoked source refuses even a replay). The ledger maps the
         // requestId to its registered answer, so the (nondeterministic) children and answering model run at most
         // once per request.
@@ -339,9 +329,65 @@ public final class MediaDevGroundedAnswerRuntime {
                 () -> new GroundedRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
     }
 
+    private record AuthorizedSource(MediaArtifact artifact, Resolution admission) { }
+
+    private AuthorizedSource authorizeSource(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                             String tenantId, String principalId, AskRequest request) {
+        context.authorize(MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE);
+        MediaArtifact artifact = runtime.artifact(tenantId, principalId, request.artifactId())
+                .filter(found -> found.versionId().equals(request.artifactVersionId()))
+                .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+        Resolution admission = requireRights(tenantId, artifact);
+        children.revalidateSource(artifact, context.authenticatedPrincipal());
+        if (!artifact.contentType().toLowerCase(Locale.ROOT).startsWith("video/")) {
+            throw new GroundedRefusedException(422, "SOURCE_FORMAT_NOT_SUPPORTED",
+                    "a grounded answer requires a video/* source artifact version");
+        }
+        if (artifact.sizeBytes() > MAX_SOURCE_BYTES) {
+            throw new GroundedRefusedException(422, "GROUNDED_LIMIT_EXCEEDED", "source exceeds the byte ceiling");
+        }
+        return new AuthorizedSource(artifact, admission);
+    }
+
+    /** Read-only DI child result. No speech, captioning, answer model or artifact publication. */
+    Map<String, Object> sceneText(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                  String tenantId, String principalId, AskRequest request) {
+        requireContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE);
+        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "grounded_answer", tenantId, () -> {
+            MediaArtifact artifact = authorizeSource(context, tenantId, principalId, request).artifact();
+            if (!artifact.principalId().equals(principalId)) throw new SecurityException("Owner required");
+            return withSource(context, tenantId, principalId, request, artifact, source -> {
+                var clock = sourceClock(source);
+                var pin = clock.pin(artifact.versionId(), artifact.sha256());
+                var dropped = new LinkedHashMap<String, Long>();
+                var child = recognize(context, tenantId, principalId, request, source, clock, pin, dropped, true);
+                if (child.sceneTextFrames().isEmpty() || child.droppedItems() != 0) {
+                    throw new GroundedRefusedException(422, "GROUNDED_INCOMPLETE_CROPS",
+                            "An incomplete recognition cannot establish a full scene-text result");
+                }
+                context.authorize(MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE);
+                requireRights(tenantId, artifact);
+                children.revalidateSource(artifact, source.authenticatedPrincipal());
+                return Map.<String, Object>of("scope", "DEV_ONLY", "requestId", request.requestId(),
+                        "artifactId", artifact.artifactId(), "artifactVersionId", artifact.versionId(),
+                        "sha256", artifact.sha256(), "roi", "FULL_FRAME", "frames", child.sceneTextFrames(),
+                        "children", childViews(List.of(child), child.items(), dropped),
+                        "observations", child.items().stream().map(MediaDevGroundedEvidence.Item::view).toList());
+            });
+        });
+    }
+
     private GroundedResult produceAnswer(MediaDevProjectRenderRuntime.RegistrationContext context,
                                          String tenantId, String principalId, AskRequest request,
                                          MediaArtifact artifact, Resolution admission) {
+        return withSource(context, tenantId, principalId, request, artifact,
+                source -> run(context, tenantId, principalId, request, admission, source));
+    }
+
+    private <T> T withSource(MediaDevProjectRenderRuntime.RegistrationContext context,
+                             String tenantId, String principalId, AskRequest request, MediaArtifact artifact,
+                             java.util.function.Function<Source, T> operation) {
         Path dir = null;
         Path file = null;
         Throwable primaryFailure = null;
@@ -359,8 +405,7 @@ public final class MediaDevGroundedAnswerRuntime {
                     throw new IllegalStateException("source artifact content could not be read", failure);
                 }
             }
-            return run(context, tenantId, principalId, request, admission,
-                    new Source(artifact, file, context.authenticatedPrincipal(), request.requestId()));
+            return operation.apply(new Source(artifact, file, context.authenticatedPrincipal(), request.requestId()));
         } catch (IOException failure) {
             IllegalStateException wrapped = new IllegalStateException("source staging failed", failure);
             primaryFailure = wrapped;
@@ -428,103 +473,12 @@ public final class MediaDevGroundedAnswerRuntime {
                                String tenantId, String principalId, AskRequest request, Resolution admission,
                                Source source) {
         MediaArtifact artifact = source.artifact();
-        final MediaDevGroundedClock clock;
-        try {
-            clock = probe.probe(source);
-        } catch (MediaDevGroundedClock.ClockBindingException refused) {
-            throw new GroundedRefusedException(422, refused.code(),
-                    "the source clock (container start_time and timebase) could not be determined");
-        } catch (IOException | RuntimeException failure) {
-            throw new GroundedRefusedException(422, "SOURCE_CLOCK_UNDETERMINED",
-                    "the source could not be probed for its clock");
-        }
-        if (!clock.video().present()) {
-            throw new GroundedRefusedException(422, "SOURCE_FORMAT_NOT_SUPPORTED",
-                    "a grounded answer requires a video stream to answer from");
-        }
+        MediaDevGroundedClock clock = sourceClock(source);
         MediaDevGroundedClock.Pin pin = clock.pin(artifact.versionId(), artifact.sha256());
 
-        // Document Intelligence owns generic OCR. Resolve and bind this required child before dispatching local
-        // speech/vision models: an absent or stale DI result cannot silently fall back to reading the raw frame.
-        ChildResult documentIntelligence = attempt("DOCUMENT_INTELLIGENCE",
-                () -> children.documentIntelligence(source, clock, pin));
-        if (!"DOCUMENT_INTELLIGENCE".equals(documentIntelligence.kind())) {
-            documentIntelligence = ChildResult.failed("DOCUMENT_INTELLIGENCE", ChildStatus.FAILED,
-                    "DOCUMENT_INTELLIGENCE_CHILD_KIND_MISMATCH");
-        }
         Map<String, Long> droppedByChild = new LinkedHashMap<>();
-        droppedByChild.put("DOCUMENT_INTELLIGENCE", (long) documentIntelligence.droppedItems());
-        if (documentIntelligence.status() == ChildStatus.COMPLETED) {
-            clock.requireBound(pin, documentIntelligence.pin(), "DOCUMENT_INTELLIGENCE");
-            boolean hasFrameTextCandidate = documentIntelligence.items().stream().anyMatch(item ->
-                    item.kind() == MediaDevGroundedEvidence.Kind.FRAME_TEXT && item.frame() != null
-                            && item.text() != null && !item.text().isBlank()
-                            && item.text().length() <= MAX_SCENE_TEXT_CHARS);
-            long[] decodedFramePts = new long[0];
-            if (hasFrameTextCandidate) {
-                try {
-                    decodedFramePts = probe.framePts(source, clock);
-                    if (decodedFramePts == null || decodedFramePts.length == 0) {
-                        throw new IOException("decoded source frame index is empty");
-                    }
-                    source.bindFramePts(decodedFramePts);
-                } catch (IOException | RuntimeException unavailable) {
-                    throw new GroundedRefusedException(422, "SOURCE_FRAME_INDEX_UNAVAILABLE",
-                            "the source video frame index is unavailable; no answer was produced");
-                }
-            }
-            List<MediaDevGroundedEvidence.Item> acceptedText = acceptedDocumentIntelligenceText(
-                    documentIntelligence, clock, decodedFramePts);
-            long totalDiDropped = (long) documentIntelligence.droppedItems()
-                    + documentIntelligence.items().size() - acceptedText.size();
-            droppedByChild.put("DOCUMENT_INTELLIGENCE", totalDiDropped);
-            List<EmptySceneTextFrame> emptyFrames = documentIntelligence.emptySceneTextFrames();
-            documentIntelligence = new ChildResult(documentIntelligence.kind(), documentIntelligence.status(),
-                    documentIntelligence.pin(), acceptedText, documentIntelligence.model(),
-                    acceptedText.isEmpty() ? "NO_VALID_SCENE_TEXT_EVIDENCE" : documentIntelligence.reason(),
-                    (int) Math.min(MAX_CHILD_DROPPED_ITEMS, totalDiDropped), null);
-            if (acceptedText.isEmpty()) {
-                Map<String, Object> details = new LinkedHashMap<>();
-                details.put("children", childViews(List.of(documentIntelligence), List.of(), droppedByChild));
-                if (!emptyFrames.isEmpty() && totalDiDropped == 0 && artifact.principalId().equals(principalId)) {
-                    // This readback is only for a completed, empty recognition. Failed or filtered rows cannot
-                    // establish the absence of text. Recheck the owner and source before disclosing digests.
-                    context.authorize(MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE);
-                    requireRights(tenantId, artifact);
-                    children.revalidateSource(artifact, source.authenticatedPrincipal());
-                    details.put("sceneText", Map.of("requestId", request.requestId(),
-                            "artifactId", artifact.artifactId(), "artifactVersionId", artifact.versionId(),
-                            "sha256", artifact.sha256(), "roi", "FULL_FRAME", "observationCount", 0,
-                            "frames", emptyFrames));
-                }
-                throw new GroundedRefusedException(422, "GROUNDED_NO_EVIDENCE",
-                        "Document Intelligence completed without valid on-screen text evidence; no answer was produced",
-                        details);
-            }
-        }
-        if (documentIntelligence.status() != ChildStatus.COMPLETED) {
-            List<ChildResult> diOnly = List.of(documentIntelligence);
-            GroundedRefusedException refused;
-            if (documentIntelligence.status() == ChildStatus.UNAVAILABLE) {
-                refused = new GroundedRefusedException(503, "GROUNDED_UNAVAILABLE",
-                        "Document Intelligence is unavailable; no local OCR fallback ran and no answer was produced",
-                        Map.of("children", childViews(diOnly, List.of(), droppedByChild)));
-            } else if (documentIntelligence.status() == ChildStatus.OUTCOME_UNKNOWN) {
-                refused = new GroundedRefusedException(503, "GROUNDED_OUTCOME_UNKNOWN",
-                        "the Document Intelligence outcome is unknown; no answer was produced and the same requestId "
-                                + "may be retried", Map.of("children", childViews(diOnly, List.of(), droppedByChild)));
-            } else if (documentIntelligence.status() == ChildStatus.TIMED_OUT) {
-                refused = new GroundedRefusedException(504, "GROUNDED_TIMEOUT",
-                        "Document Intelligence exceeded its time budget; no answer was produced and the same requestId "
-                                + "may be retried", Map.of("children", childViews(diOnly, List.of(), droppedByChild)));
-            } else {
-                refused = new GroundedRefusedException(502, "GROUNDED_CHILD_FAILED",
-                        "Document Intelligence failed; no answer was produced",
-                        Map.of("children", childViews(diOnly, List.of(), droppedByChild)));
-            }
-            throw refused;
-        }
-
+        ChildResult documentIntelligence = recognize(context, tenantId, principalId, request, source, clock, pin,
+                droppedByChild, false);
         // Independent speech/vision attempts. A child that throws is recorded as FAILED; it never aborts its sibling.
         children.revalidateSource(artifact, source.authenticatedPrincipal());
         ChildResult speech = attempt("STT", () -> children.speech(source, clock, pin, request.language()));
@@ -684,6 +638,111 @@ public final class MediaDevGroundedAnswerRuntime {
         lineage.put("resultSha256", MediaDevProjectRenderRuntime.sha256Hex(bytes));
         children.revalidateSource(artifact, source.authenticatedPrincipal());
         return register(context, tenantId, principalId, request.requestId(), bytes, lineage, document, still);
+    }
+
+    private MediaDevGroundedClock sourceClock(Source source) {
+        final MediaDevGroundedClock clock;
+        try {
+            clock = probe.probe(source);
+        } catch (MediaDevGroundedClock.ClockBindingException refused) {
+            throw new GroundedRefusedException(422, refused.code(),
+                    "the source clock (container start_time and timebase) could not be determined");
+        } catch (IOException | RuntimeException failure) {
+            throw new GroundedRefusedException(422, "SOURCE_CLOCK_UNDETERMINED",
+                    "the source could not be probed for its clock");
+        }
+        if (!clock.video().present()) {
+            throw new GroundedRefusedException(422, "SOURCE_FORMAT_NOT_SUPPORTED",
+                    "a grounded answer requires a video stream to answer from");
+        }
+        return clock;
+    }
+
+    private ChildResult recognize(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId,
+                                  String principalId, AskRequest request, Source source, MediaDevGroundedClock clock,
+                                  MediaDevGroundedClock.Pin pin, Map<String, Long> droppedByChild, boolean only) {
+        MediaArtifact artifact = source.artifact();
+        // Document Intelligence owns generic OCR. Resolve and bind this required child before dispatching local
+        // speech/vision models: an absent or stale DI result cannot silently fall back to reading the raw frame.
+        ChildResult documentIntelligence = attempt("DOCUMENT_INTELLIGENCE",
+                () -> children.documentIntelligence(source, clock, pin));
+        if (!"DOCUMENT_INTELLIGENCE".equals(documentIntelligence.kind())) {
+            documentIntelligence = ChildResult.failed("DOCUMENT_INTELLIGENCE", ChildStatus.FAILED,
+                    "DOCUMENT_INTELLIGENCE_CHILD_KIND_MISMATCH");
+        }
+        droppedByChild.put("DOCUMENT_INTELLIGENCE", (long) documentIntelligence.droppedItems());
+        if (documentIntelligence.status() == ChildStatus.COMPLETED) {
+            clock.requireBound(pin, documentIntelligence.pin(), "DOCUMENT_INTELLIGENCE");
+            boolean hasFrameTextCandidate = documentIntelligence.items().stream().anyMatch(item ->
+                    item.kind() == MediaDevGroundedEvidence.Kind.FRAME_TEXT && item.frame() != null
+                            && item.text() != null && !item.text().isBlank()
+                            && item.text().length() <= MAX_SCENE_TEXT_CHARS);
+            long[] decodedFramePts = new long[0];
+            if (hasFrameTextCandidate) {
+                try {
+                    decodedFramePts = probe.framePts(source, clock);
+                    if (decodedFramePts == null || decodedFramePts.length == 0) {
+                        throw new IOException("decoded source frame index is empty");
+                    }
+                    source.bindFramePts(decodedFramePts);
+                } catch (IOException | RuntimeException unavailable) {
+                    throw new GroundedRefusedException(422, "SOURCE_FRAME_INDEX_UNAVAILABLE",
+                            "the source video frame index is unavailable; no answer was produced");
+                }
+            }
+            List<MediaDevGroundedEvidence.Item> acceptedText = acceptedDocumentIntelligenceText(
+                    documentIntelligence, clock, decodedFramePts);
+            long totalDiDropped = (long) documentIntelligence.droppedItems()
+                    + documentIntelligence.items().size() - acceptedText.size();
+            droppedByChild.put("DOCUMENT_INTELLIGENCE", totalDiDropped);
+            List<SceneTextFrame> sampledCrops = documentIntelligence.sceneTextFrames();
+            documentIntelligence = new ChildResult(documentIntelligence.kind(), documentIntelligence.status(),
+                    documentIntelligence.pin(), acceptedText, documentIntelligence.model(),
+                    acceptedText.isEmpty() ? "NO_VALID_SCENE_TEXT_EVIDENCE" : documentIntelligence.reason(),
+                    (int) Math.min(MAX_CHILD_DROPPED_ITEMS, totalDiDropped), null, sampledCrops);
+            if (acceptedText.isEmpty() && !only) {
+                Map<String, Object> details = new LinkedHashMap<>();
+                details.put("children", childViews(List.of(documentIntelligence), List.of(), droppedByChild));
+                if (!sampledCrops.isEmpty() && totalDiDropped == 0 && artifact.principalId().equals(principalId)) {
+                    // This readback is only for a completed, empty recognition. Failed or filtered rows cannot
+                    // establish the absence of text. Recheck the owner and source before disclosing digests.
+                    context.authorize(MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE);
+                    requireRights(tenantId, artifact);
+                    children.revalidateSource(artifact, source.authenticatedPrincipal());
+                    details.put("sceneText", Map.of("requestId", request.requestId(),
+                            "artifactId", artifact.artifactId(), "artifactVersionId", artifact.versionId(),
+                            "sha256", artifact.sha256(), "roi", "FULL_FRAME", "observationCount", 0,
+                            "frames", sampledCrops));
+                }
+                throw new GroundedRefusedException(422, "GROUNDED_NO_EVIDENCE",
+                        "Document Intelligence completed without valid on-screen text evidence; no answer was produced",
+                        details);
+            }
+        }
+        if (documentIntelligence.status() != ChildStatus.COMPLETED) {
+            List<ChildResult> diOnly = List.of(documentIntelligence);
+            GroundedRefusedException refused;
+            if (documentIntelligence.status() == ChildStatus.UNAVAILABLE) {
+                refused = new GroundedRefusedException(503, "GROUNDED_UNAVAILABLE",
+                        "Document Intelligence is unavailable; no local OCR fallback ran and no answer was produced",
+                        Map.of("children", childViews(diOnly, List.of(), droppedByChild)));
+            } else if (documentIntelligence.status() == ChildStatus.OUTCOME_UNKNOWN) {
+                refused = new GroundedRefusedException(503, "GROUNDED_OUTCOME_UNKNOWN",
+                        "the Document Intelligence outcome is unknown; no answer was produced and the same requestId "
+                                + "may be retried", Map.of("children", childViews(diOnly, List.of(), droppedByChild)));
+            } else if (documentIntelligence.status() == ChildStatus.TIMED_OUT) {
+                refused = new GroundedRefusedException(504, "GROUNDED_TIMEOUT",
+                        "Document Intelligence exceeded its time budget; no answer was produced and the same requestId "
+                                + "may be retried", Map.of("children", childViews(diOnly, List.of(), droppedByChild)));
+            } else {
+                refused = new GroundedRefusedException(502, "GROUNDED_CHILD_FAILED",
+                        "Document Intelligence failed; no answer was produced",
+                        Map.of("children", childViews(diOnly, List.of(), droppedByChild)));
+            }
+            throw refused;
+        }
+
+        return documentIntelligence;
     }
 
     private interface ChildCall { ChildResult call(); }

@@ -16,7 +16,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Real DI processing of licensed silent, text-free frames. Never counts an empty result as a J-06 answer. */
+/** Real DI processing of licensed silent frames. Model observations do not establish accuracy or a J-06 answer. */
 @Tag("integration")
 @EnabledIfEnvironmentVariable(named = "MEDIA_A6_CONTAINER", matches = "[a-f0-9]{64}")
 class MediaDevInstalledBbbSceneTextIT {
@@ -60,6 +60,10 @@ class MediaDevInstalledBbbSceneTextIT {
         var process = builder.start();
         try {
             assertThat(process.waitFor(timeoutSeconds, TimeUnit.SECONDS)).as("bounded A6 check").isTrue();
+            if (process.exitValue() == 0) {
+                String summary = new String(process.getInputStream().readNBytes(512), java.nio.charset.StandardCharsets.UTF_8).strip();
+                if (!summary.isEmpty()) System.out.println(summary);
+            }
             String diagnostic = new String(process.getErrorStream().readNBytes(512), java.nio.charset.StandardCharsets.UTF_8).strip();
             assertThat(process.exitValue()).as(diagnostic.matches("Installed BBB scene-text check failed at [A-Za-z0-9 _,.\\-]+")
                     ? diagnostic : "Installed A6 driver or frame extraction").isZero();

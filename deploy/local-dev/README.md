@@ -167,12 +167,15 @@ purpose. Set `MEDIA_A6_OWNER_USERNAME`, `MEDIA_A6_SOURCE_ID`, and
 and Chromium installations. The selector uses the pinned installed launcher
 and DI image. It does not upload a clip, modify grants, or restart services.
 
-The silent excerpt has no visible writing. The check requires three completed
-DI reads with exact source, ordinal, PTS, full-frame BMP and PNG crop hashes,
-zero observations and zero drops. The existing grounded-answer route must
-still return `422 GROUNDED_NO_EVIDENCE` before speech, vision or answer
-generation. This verifies empty-result handling independently of positive
-text recognition and J-06.
+The selector sends `sceneTextOnly: true` to the DEV grounded-answer route.
+It requires completed DI processing on three full-frame regions, checks
+independently decoded BMP and PNG hashes, exact source version, ordinal,
+PTS, model identity, returned text and box bounds, and rejects dropped rows.
+This mode returns observations to the authenticated owner after renewed
+rights checks. It never starts speech, vision captioning or answer generation.
+Observations on the silent clip are model output, not a transcription
+accuracy reference. A normal full-answer request with no usable DI evidence
+still returns `422 GROUNDED_NO_EVIDENCE`.
 
 ### Installed J-23 offline scene edits
 

@@ -1,6 +1,7 @@
-// A6 checks authenticated, empty DI readback on a pre-existing licensed source.
-// The parent must refuse to invent evidence. Never upload, grant, restart or retry.
+// A6 checks authenticated DI readback on a pre-existing licensed source.
+// Observations are model outputs, not ground truth. Never upload, grant, restart or retry.
 import assert from 'node:assert/strict';
+import { postGrounded } from './installed-grounded-http.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { client, issuer, signIn } from './installed-owner-pkce.mjs';
@@ -22,9 +23,12 @@ async function verify() {
   step = 'owner PKCE';
   const token = await signIn(owner);
   async function call(path, method = 'GET', data, status = 200, binary = false) {
-    const response = await fetch('http://127.0.0.1:18090' + path, {
+    const headers = { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant, 'Content-Type': 'application/json' };
+    const response = method === 'POST' && path === '/dev/v1/grounded-answers'
+      ? await postGrounded(headers, JSON.stringify(data))
+      : await fetch('http://127.0.0.1:18090' + path, {
       method, redirect: 'error', signal: AbortSignal.timeout(1200000),
-      headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant, 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(data),
     });
     if (response.status !== status) {
@@ -57,16 +61,17 @@ async function verify() {
   assert.equal(createHash('sha256').update(source).digest('hex'), digest);
   step = 'DI processing';
   const requestId = randomUUID();
-  const { error } = await call(answers, 'POST', { requestId, artifactId, artifactVersionId,
-    question: 'Is there any readable text in this silent animation excerpt?', language: 'en', allowPartial: false }, 422);
-  step = 'zero-observation DI result';
-  assert.equal(error.code, 'GROUNDED_NO_EVIDENCE');
-  const { children, sceneText } = error.details;
+  const result = await call(answers, 'POST', { requestId, artifactId, artifactVersionId,
+    question: 'Is there any readable text in this silent animation excerpt?', language: 'en',
+    allowPartial: false, sceneTextOnly: true }, 200);
+  step = 'completed DI result';
+  const { children, observations, ...sceneText } = result;
+  assert.ok(Array.isArray(observations));
   assert.equal(children.length, 1);
   const [di] = children;
   assert.equal(di.kind, 'DOCUMENT_INTELLIGENCE');
   assert.equal(di.status, 'COMPLETED');
-  assert.equal(di.evidenceCount, 0);
+  assert.equal(di.evidenceCount, observations.length);
   assert.equal(di.droppedEvidenceItems, 0);
   assert.deepEqual(di.model, { providerRef: 'ghatana.paddleocr', providerVersion: '0.1.0',
     modelRef: 'PP-OCRv5-en', modelVersion: 'PP-OCRv5-local-en', workerCapabilityVersion: 'document-intelligence-worker.v1' });
@@ -77,9 +82,27 @@ async function verify() {
     const [frameSha256, cropSha256] = hashes.split(':');
     return { ordinal, pts, timebase: '1/1000', ptsUs: pts * 1000, width: 640, height: 360, frameSha256, cropSha256 };
   });
-  assert.deepEqual(sceneText, { requestId, artifactId, artifactVersionId, sha256: digest,
-    roi: 'FULL_FRAME', observationCount: 0, frames });
-  console.log('Verified three source-bound DI crop results with zero observations. No grounded answer was produced.');
+  assert.deepEqual(sceneText, { scope: 'DEV_ONLY', requestId, artifactId, artifactVersionId, sha256: digest,
+    roi: 'FULL_FRAME', frames });
+  step = 'recognized text provenance and geometry';
+  const seen = new Set();
+  for (const item of observations) {
+    assert.equal(item.kind, 'FRAME_TEXT');
+    assert.equal(item.origin, 'Document Intelligence/ghatana.paddleocr@0.1.0/PP-OCRv5-en');
+    assert.ok(item.text.trim() && item.evidenceId && !seen.has(item.evidenceId));
+    seen.add(item.evidenceId);
+    const frame = frames.find(f => f.ordinal === item.frame.frameNumber);
+    assert.ok(frame);
+    assert.deepEqual(item.frame, { frameNumber: frame.ordinal, ptsTicks: frame.pts,
+      timebase: frame.timebase, width: frame.width, height: frame.height });
+    assert.equal(item.startMicros, frame.ptsUs);
+    assert.equal(item.endMicros, frame.ptsUs);
+    const { x, y, width, height } = item.box;
+    assert.ok([x, y, width, height].every(Number.isFinite));
+    assert.ok(x >= 0 && y >= 0 && width >= 1 && height >= 1 && x + width <= frame.width && y + height <= frame.height);
+  }
+  console.log(JSON.stringify({ requestId, frames: frames.length, observations: observations.length,
+    observationSha256: createHash('sha256').update(JSON.stringify(observations)).digest('hex') }));
 }
 
 verify().catch(() => {
