@@ -82,6 +82,7 @@ public final class LocalVisionSidecarClient {
     public record AnalyzeResponse(Map<String, Object> results, int width, int height) { }
 
     public static final String GROUNDED_CLAIMS_V3 = "grounded-claims-v3";
+    public static final String GROUNDED_CLAIMS_V4 = "grounded-claims-v4";
     public record AskResponse(String answer, int width, int height, String executionProfile, String generationContract) { }
 
     public record TranslateResponse(String translation, String executionProfile) { }
@@ -196,7 +197,7 @@ public final class LocalVisionSidecarClient {
         body.put("question", question);
         body.put("maxNewTokens", maxNewTokens);
         if (evidenceGroups != null) {
-            body.put("responseFormat", GROUNDED_CLAIMS_V3);
+            body.put("responseFormat", GROUNDED_CLAIMS_V4);
             body.put("evidenceGroups", evidenceGroups);
         }
         JsonNode response = post("/v1/ask", body);
@@ -206,14 +207,14 @@ public final class LocalVisionSidecarClient {
         }
         JsonNode contract = response.get("generationContract");
         if (evidenceGroups != null && (contract == null || !contract.isString()
-                || !GROUNDED_CLAIMS_V3.equals(contract.asString()))) {
+                || !GROUNDED_CLAIMS_V4.equals(contract.asString()))) {
             throw new SidecarRejectedException(502, "MALFORMED_RESPONSE");
         }
         String profile = qwenProfile(response);
         if (evidenceGroups != null && profile.isEmpty()) throw new SidecarRejectedException(502, "MALFORMED_RESPONSE");
         return new AskResponse(answer.asString(), response.path("imageSize").path("width").asInt(),
                 response.path("imageSize").path("height").asInt(), profile,
-                evidenceGroups != null ? GROUNDED_CLAIMS_V3 : "");
+                evidenceGroups != null ? GROUNDED_CLAIMS_V4 : "");
     }
 
     /** Text-only machine translation (no image); the sidecar admits only the pairs it names (en/es). */

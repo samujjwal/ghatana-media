@@ -48,6 +48,26 @@ class LoadedModelIdentityTest(unittest.TestCase):
 
 
 class QwenCpuProfileTest(unittest.TestCase):
+    def test_scoped_grounded_observations_require_exact_offered_bindings(self):
+        prompt = ("Evidence IDs and observations:\n"
+                  "T0 [0.00-1.00s] speech: spoken-only\n"
+                  "F0 [0.50s] frame caption: frame-only\n"
+                  "D0 [0.50s] on-screen text: screen-only\n\n"
+                  "Question: What is said and visible?\n"
+                  "For each requested modality, select one supporting evidence ID and write a brief factual "
+                  "claim of at most 8 words. If unsupported, select no ID.")
+        groups = {"speech": ["T0"], "frame": ["F0"], "screen": ["D0"]}
+        question, observations = sidecar.grounded_observations(prompt, groups)
+        self.assertEqual(question, "What is said and visible?")
+        self.assertEqual(observations["frame"], [{"id": "F0", "time": "0.50s", "kind": "frame caption", "text": "frame-only"}])
+        for invalid in (prompt.replace("F0 [", "X0 ["), prompt.replace("frame caption", "speech"),
+                        prompt.replace("T0 [0.00-1.00s]", "T0 [0.00s]"),
+                        prompt.replace("\n\nQuestion:", "\nT0 [0.00-1.00s] speech: duplicate\n\nQuestion:"),
+                        prompt.replace("screen-only", "x" * 181), prompt.replace("frame-only", "bad\x00text"),
+                        prompt.replace("D0 [0.50s] on-screen text: screen-only\n", "")):
+            with self.assertRaises(ValueError):
+                sidecar.grounded_observations(invalid, groups)
+
     class CharacterTokenizer:
         eos_token_id = 0
 
@@ -121,6 +141,7 @@ class QwenCpuProfileTest(unittest.TestCase):
     def test_grounded_generation_uses_model_text_and_selected_ids_and_honors_abstention(self):
         tokenizer = self.CharacterTokenizer()
         calls = []
+        image_inputs = []
         class Inputs(dict):
             def to(self, device):
                 return self
@@ -133,9 +154,10 @@ class QwenCpuProfileTest(unittest.TestCase):
             def __init__(self):
                 self.tokenizer = tokenizer
             def apply_chat_template(self, messages, **kwargs):
-                calls.append(messages[0]["content"][1]["text"])
+                calls.append(messages[0]["content"][-1]["text"])
                 return "prompt"
             def __call__(self, **kwargs):
+                image_inputs.append("images" in kwargs)
                 return Inputs(input_ids=types.SimpleNamespace(shape=(1, 5)))
             def batch_decode(self, tokens, **kwargs):
                 return [tokens]
@@ -164,6 +186,27 @@ class QwenCpuProfileTest(unittest.TestCase):
         for prompt, kind, evidence_id in zip(calls, ("speech", "frame", "screen"), ("T0", "F0", "D0")):
             self.assertIn(f"Requested modality: {kind}. Available evidence IDs: {evidence_id}.", prompt)
             self.assertIn("If none supports the answer, select no ID", prompt)
+        calls.clear()
+        image_inputs.clear()
+        prompt = ("Evidence IDs and observations:\n"
+                  "T0 [0.00-1.00s] speech: spoken-only\n"
+                  "F0 [0.50s] frame caption: frame-only\n"
+                  "D0 [0.50s] on-screen text: screen-only\n\n"
+                  "Question: What is said and visible?\n"
+                  "For each requested modality, select one supporting evidence ID and write a brief factual "
+                  "claim of at most 8 words. If unsupported, select no ID.")
+        with patch.dict(sys.modules, {"torch": types.SimpleNamespace(inference_mode=contextlib.nullcontext)}):
+            scoped = json.loads(engine.ask_grounded(object(), prompt, 112,
+                {"speech": ["T0"], "frame": ["F0"], "screen": ["D0"]}, modality_scoped=True))
+        self.assertEqual(scoped, result)
+        self.assertEqual(image_inputs, [False, False, False])
+        for actual, own, other in zip(calls, ("spoken-only", "frame-only", "screen-only"),
+                                      (("frame-only", "screen-only"), ("spoken-only", "screen-only"),
+                                       ("spoken-only", "frame-only"))):
+            self.assertIn(own, actual)
+            self.assertTrue(all(value not in actual for value in other))
+            self.assertIn("partial answer", actual)
+            self.assertIn("select no ID and leave text empty", actual)
 
     def test_grounded_prefill_slices_only_generated_tokens(self):
         seen = {}
