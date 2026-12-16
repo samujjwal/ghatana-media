@@ -58,14 +58,27 @@ def provider_mount(installed, digest, cleanup):
 
 
 def check_restore_candidate(current, candidate):
-    """A quarantined metadata restore must retain the live journal and no tombstoned identity."""
+    """Reject a quarantined metadata restore unless the independent journal and copy inventory agree.
+
+    This gate covers the explicitly queried database tables only. Object versions and external
+    copies require their own inventory before a restore can be served.
+    """
     if not current:
         raise stack.StackError("no independent erasure journal for this probe")
+    if not all(isinstance(candidate.get(key), list) for key in ("journal", "artifacts", "copies")):
+        return "INCOMPLETE_INVENTORY"
+    if any(not isinstance(row, (list, tuple)) or len(row) != 6 for row in current + candidate["journal"]):
+        return "INCOMPLETE_INVENTORY"
+    if any(not isinstance(row, (list, tuple)) or len(row) != 2
+           for row in candidate["artifacts"] + candidate["copies"]):
+        return "INCOMPLETE_INVENTORY"
     if set(map(tuple, current)) - set(map(tuple, candidate["journal"])):
         return "MISSING_TOMBSTONE"
     erased = {(row[0], row[1]) for row in current}
     if erased.intersection(map(tuple, candidate["artifacts"])):
         return "ERASED_IDENTITY_PRESENT"
+    if erased.intersection(map(tuple, candidate["copies"])):
+        return "ERASED_DERIVED_RECORD_PRESENT"
     return "METADATA_COMPATIBLE"
 
 
@@ -212,7 +225,17 @@ def run(state, username, provider_sha256=None):
               'journal', COALESCE((SELECT json_agg(json_build_array(tenant_id,artifact_id,
                 erasure_id,kind,sha256,erased_at)) FROM media_erasure_tombstones), '[]'),
               'artifacts', COALESCE((SELECT json_agg(json_build_array(tenant_id,artifact_id))
-                FROM media_artifacts), '[]'));
+                FROM media_artifacts), '[]'),
+              'copies', COALESCE((SELECT json_agg(json_build_array(tenant_id,artifact_id))
+                FROM (
+                  SELECT tenant_id,artifact_id FROM media_dev_artifact_versions
+                  UNION ALL SELECT tenant_id,source_artifact_id FROM media_transcript_revisions
+                  UNION ALL SELECT tenant_id,source_artifact_id FROM media_caption_registrations
+                  UNION ALL SELECT tenant_id,artifact_id FROM media_delivery_operations
+                  UNION ALL SELECT tenant_id,artifact_id FROM media_upload_sessions
+                  UNION ALL SELECT tenant_id,derived_artifact_id FROM media_artifact_lineage
+                  UNION ALL SELECT tenant_id,source_artifact_id FROM media_artifact_lineage
+                ) AS copies), '[]'));
         """
         snapshot("before_erasure")
         copies = versions()

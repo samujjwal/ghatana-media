@@ -55,7 +55,7 @@ class OwnerErasureTest(unittest.TestCase):
 
     def test_restore_requires_independent_journal_and_excludes_erased_identity(self):
         row = ["tenant", "artifact", "erasure", "AUDIO", "a" * 64, "2026-12-15T00:00:00Z"]
-        candidate = {"journal": [row], "artifacts": [["other", "artifact"]]}
+        candidate = {"journal": [row], "artifacts": [["other", "artifact"]], "copies": []}
         check = verify_j26.check_restore_candidate
         with self.assertRaises(stack.StackError):
             check([], candidate)
@@ -64,3 +64,13 @@ class OwnerErasureTest(unittest.TestCase):
         self.assertEqual(check([row], dict(candidate, journal=[row[:-1] + ["later"]])), "MISSING_TOMBSTONE")
         candidate["artifacts"].append(row[:2])
         self.assertEqual(check([row], candidate), "ERASED_IDENTITY_PRESENT")
+
+    def test_restore_rejects_orphaned_derived_copy_and_incomplete_inventory(self):
+        row = ["tenant", "artifact", "erasure", "AUDIO", "a" * 64, "2026-12-15T00:00:00Z"]
+        candidate = {"journal": [row], "artifacts": [], "copies": [["other", "artifact"]]}
+        check = verify_j26.check_restore_candidate
+        self.assertEqual(check([row], candidate), "METADATA_COMPATIBLE")
+        self.assertEqual(check([row], dict(candidate, copies=[["tenant", "artifact"]])),
+                         "ERASED_DERIVED_RECORD_PRESENT")
+        self.assertEqual(check([row], {"journal": [row], "artifacts": []}), "INCOMPLETE_INVENTORY")
+        self.assertEqual(check([row], dict(candidate, copies=[["tenant"]])), "INCOMPLETE_INVENTORY")
