@@ -72,6 +72,21 @@ class MediaCanonicalRenderRecoveryTest {
     Path tempDir;
 
     @Test
+    void preDispatchWorkloadFailureClassifiesOnlyExplicitAuthorityFailures() {
+        assertThat(MediaRuntime.canonicalRenderPreDispatchWorkloadFailure(
+                new IllegalStateException(new MediaRuntime.WorkloadDelegationUnavailableException())))
+                .isEqualTo("WORKLOAD_DELEGATION_UNAVAILABLE_BEFORE_DISPATCH");
+        assertThat(MediaRuntime.canonicalRenderPreDispatchWorkloadFailure(
+                new MediaRuntime.WorkloadDelegationDeniedException()))
+                .isEqualTo("WORKLOAD_DELEGATION_DENIED");
+        assertThat(MediaRuntime.canonicalRenderPreDispatchWorkloadFailure(
+                new MediaRuntime.WorkloadDelegationConflictException()))
+                .isEqualTo("WORKLOAD_DELEGATION_CONFLICT");
+        assertThat(MediaRuntime.canonicalRenderPreDispatchWorkloadFailure(
+                new IllegalStateException("unknown failure"))).isNull();
+    }
+
+    @Test
     void startupRecoveryPreservesAcceptedCanonicalRenderWithSnapshotAndNoAttempt() throws Exception {
         try (Scenario scenario = new Scenario(tempDir.resolve("startup"), true)) {
             // This row has a complete immutable submit-render snapshot, a stable request index,

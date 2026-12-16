@@ -4706,7 +4706,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 ProcessingJob cancelled = finalizeCanonicalRenderCancellationIfRequested(
                         running, attempt, lease, cancellation);
                 if (cancelled != null) return cancelled;
-                return markRenderOutcomeUnknown(running, attempt, lease, unavailable);
+                // No renderer has been entered. The store still requires the durable
+                // DISPATCH_INTENDED fence before it can prove no effect.
+                return markRenderPreDispatchNoEffect(running, attempt, lease,
+                        "WORKLOAD_DELEGATION_UNAVAILABLE_BEFORE_DISPATCH");
             }
         }
 
@@ -4715,7 +4718,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     running, attempt, lease, cancellation);
             if (cancelled != null) return cancelled;
             return markRenderPreDispatchNoEffect(running, attempt, lease,
-                    "RENDER_DEADLINE_EXCEEDED_BEFORE_DISPATCH");
+                    jobStore.leaseValid(lease) && clock.instant().isBefore(renderDeadline)
+                            ? "WORKLOAD_DELEGATION_NOT_CURRENT_BEFORE_DISPATCH"
+                            : "RENDER_DEADLINE_EXCEEDED_BEFORE_DISPATCH");
         }
 
         // This first fresh check is deliberately before entering the renderer. A denied/revoked source therefore
@@ -4731,7 +4736,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         running, attempt, lease, cancellation);
                 if (cancelled != null) return cancelled;
                 return markRenderPreDispatchNoEffect(running, attempt, lease,
-                        "RENDER_DEADLINE_EXCEEDED_BEFORE_DISPATCH");
+                        jobStore.leaseValid(lease) && clock.instant().isBefore(renderDeadline)
+                                ? "WORKLOAD_DELEGATION_NOT_CURRENT_BEFORE_DISPATCH"
+                                : "RENDER_DEADLINE_EXCEEDED_BEFORE_DISPATCH");
             }
         } catch (RuntimeException deniedBeforeRender) {
             ProcessingJob cancelled = finalizeCanonicalRenderCancellationIfRequested(
@@ -4936,10 +4943,27 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (preDispatchInputFailure != null) {
                 return markRenderPreDispatchNoEffect(current, attempt, lease, preDispatchInputFailure);
             }
+            String preDispatchWorkloadFailure = !renderEncoderDispatched.get()
+                    ? canonicalRenderPreDispatchWorkloadFailure(ambiguous) : null;
+            if (preDispatchWorkloadFailure != null) {
+                return markRenderPreDispatchNoEffect(current, attempt, lease, preDispatchWorkloadFailure);
+            }
             return markRenderOutcomeUnknown(current, attempt, lease, ambiguous);
         } finally {
             jobStore.release(lease);
         }
+    }
+
+    static String canonicalRenderPreDispatchWorkloadFailure(Throwable failure) {
+        for (Throwable current = failure; current != null && current.getCause() != current;
+             current = current.getCause()) {
+            if (current instanceof WorkloadDelegationDeniedException) return "WORKLOAD_DELEGATION_DENIED";
+            if (current instanceof WorkloadDelegationConflictException) return "WORKLOAD_DELEGATION_CONFLICT";
+            if (current instanceof WorkloadDelegationUnavailableException) {
+                return "WORKLOAD_DELEGATION_UNAVAILABLE_BEFORE_DISPATCH";
+            }
+        }
+        return null;
     }
 
     private static String canonicalRenderPreDispatchBudgetFailure(Throwable failure) {
