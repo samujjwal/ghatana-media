@@ -29,8 +29,10 @@ final class MediaDevDubRoutes {
     static final String TRANSLATIONS = "/dev/v1/translations";
     static final String REVISIONS = "/dev/v1/translations/revisions";
     static final String DUBS = "/dev/v1/dubs";
+    static final String MUX = DUBS + "/mux";
     private static final Pattern TRANSLATION = Pattern.compile("^/dev/v1/translations/([^/]+)$");
     private static final Pattern DUB = Pattern.compile("^/dev/v1/dubs/([^/]+)$");
+    private static final Pattern MUXED = Pattern.compile("^/dev/v1/dubs/mux/([^/]+)$");
     private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build()).build();
     private static final String NOTE = "DEV_ONLY local translation and stock-voice dubbing; unreviewed, not a production, "
@@ -39,6 +41,7 @@ final class MediaDevDubRoutes {
     private final MediaDevTranslationRuntime translations;
     private final MediaDevDubbingRuntime dubbing;
     private final MediaRuntime runtime;
+    private MediaDevDubVideoRuntime videoRuntime;
     private RegistrationContextResolver registrationContextResolver;
 
     interface RegistrationContextResolver {
@@ -55,6 +58,11 @@ final class MediaDevDubRoutes {
 
     MediaDevDubRoutes withRegistrationContextResolver(RegistrationContextResolver resolver) {
         this.registrationContextResolver = java.util.Objects.requireNonNull(resolver, "resolver");
+        return this;
+    }
+
+    MediaDevDubRoutes withVideoRuntime(MediaDevDubVideoRuntime runtime) {
+        this.videoRuntime = java.util.Objects.requireNonNull(runtime, "video runtime");
         return this;
     }
 
@@ -107,6 +115,33 @@ final class MediaDevDubRoutes {
 
     private void dispatch(HttpExchange exchange, String path, String method, String tenantId, String principalId,
                           int maxBody, MediaDevCreativeOutputRoutes.Responder out) throws IOException {
+        if (MUX.equals(path) && videoRuntime != null) {
+            if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
+            if (!permitted(exchange, true, out)) return;
+            Map<String, Object> body = body(exchange, maxBody);
+            requireKeys(body, Set.of("requestId", "videoArtifactId", "videoArtifactVersionId", "timingArtifactId",
+                    "timingArtifactVersionId"), Set.of(), "dub video request");
+            String requestId = string(body.get("requestId"), "requestId");
+            String videoId = string(body.get("videoArtifactId"), "videoArtifactId");
+            String videoVersion = string(body.get("videoArtifactVersionId"), "videoArtifactVersionId");
+            var context = sourceWorkspace(exchange, tenantId, principalId, requestId, videoId, videoVersion);
+            var result = videoRuntime.create(context, new MediaDevDubVideoRuntime.Request(requestId, videoId, videoVersion,
+                    string(body.get("timingArtifactId"), "timingArtifactId"),
+                    string(body.get("timingArtifactVersionId"), "timingArtifactVersionId")));
+            out.json(exchange, result.replayed() ? 200 : 201, Map.of("schema", MediaDevDubVideoRuntime.SCHEMA,
+                    "scope", "DEV_ONLY", "video", MediaDevDubSupport.outputView(result), "reviewStatus", "UNREVIEWED"));
+            return;
+        }
+        Matcher muxed = MUXED.matcher(path);
+        if (muxed.matches() && videoRuntime != null) {
+            if (!"GET".equals(method)) { notAllowed(exchange, "GET", out); return; }
+            if (!permitted(exchange, false, out)) return;
+            var result = videoRuntime.reopen(tenantId, principalId, pathSegment(muxed.group(1)));
+            if (result.isEmpty()) { out.error(exchange, 404, "DUB_VIDEO_NOT_FOUND", "Dub video is unavailable", Map.of()); return; }
+            out.json(exchange, 200, Map.of("schema", MediaDevDubVideoRuntime.SCHEMA, "scope", "DEV_ONLY",
+                    "video", MediaDevDubSupport.outputView(result.get()), "reviewStatus", "UNREVIEWED"));
+            return;
+        }
         if (CAPABILITIES.equals(path)) {
             if (!"GET".equals(method)) { notAllowed(exchange, "GET", out); return; }
             Map<String, Object> view = new LinkedHashMap<>();

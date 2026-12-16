@@ -37,7 +37,13 @@ final class MediaDevDubbingComposition {
         MediaDevDubbingRuntime dubbing = new MediaDevDubbingRuntime(runtime, support, translations, speech,
                 tts == null ? null : MediaDevDubbingRuntime.localSynthesizer(tts), tempo,
                 MediaDevSpeechRuntime.canonicalJobLaneTtsGate(runtime), ledger);
-        return new MediaDevDubRoutes(translations, dubbing, runtime);
+        String ffprobe = environment.get(MediaDevProjectRenderRuntime.FFPROBE_ENV);
+        var muxer = new MediaDevDubVideoMuxer(ffmpeg == null || ffmpeg.isBlank() ? null : Path.of(ffmpeg),
+                ffprobe == null || ffprobe.isBlank() ? null : Path.of(ffprobe),
+                environment.get(MediaDevCompositeRenderRuntime.RECORDER_FFMPEG_PIN_ENV),
+                environment.get(MediaDevCompositeRenderRuntime.RECORDER_FFPROBE_PIN_ENV));
+        return new MediaDevDubRoutes(translations, dubbing, runtime)
+                .withVideoRuntime(new MediaDevDubVideoRuntime(runtime, support, dubbing, ledger, muxer));
     }
 
     /** Languages verified by every installed speech manifest (Whisper and Kokoro); empty when none is usable. */

@@ -514,6 +514,43 @@ class MediaDevTranslationDubbingHttpTest {
     }
 
     @Test
+    void dubVideoRequiresCurrentRightsAndPinnedToolsBeforeRegistration() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-dub-video-");
+        MediaRuntime runtime = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
+        HttpServer server = server(runtime);
+        try {
+            String host = base(server);
+            Fixture fixture = fixture(runtime, List.of(new Cue(0, 2000, "Hello there everyone")));
+            verdicts.put(fixture.transcript.artifactId(), Verdict.ADMITTED);
+            verdicts.put(fixture.source.artifactId(), Verdict.ADMITTED);
+            Map<String, Object> translated = read(translate(host, "tr-video", fixture.transcript, "en", "es").body());
+            Map<String, Object> translation = object(object(translated.get("translation")).get("artifact"));
+            var dub = dub(host, "dub-video", (String) translation.get("artifactId"),
+                    (String) translation.get("artifactVersionId"), null, null);
+            assertThat(dub.statusCode()).as(dub.body()).isEqualTo(201);
+            Map<String, Object> timing = object(object(object(read(dub.body()).get("outputs")).get("timing")).get("artifact"));
+            MediaArtifact video = upload(runtime, "video.mp4", "video/mp4", new byte[] { 1, 2, 3 }, Map.of());
+            Map<String, Object> request = Map.of("requestId", "mux-video", "videoArtifactId", video.artifactId(),
+                    "videoArtifactVersionId", video.versionId(), "timingArtifactId", timing.get("artifactId"),
+                    "timingArtifactVersionId", timing.get("artifactVersionId"));
+            String body = JSON.writeValueAsString(request);
+            int before = registrations.get();
+            assertCode(send(host, "POST", "/dev/v1/dubs/mux", body, OWNER, PERMISSIONS), 422,
+                    "RIGHTS_AUTHORITY_UNAVAILABLE");
+            verdicts.put(video.artifactId(), Verdict.ADMITTED);
+            assertCode(send(host, "POST", "/dev/v1/dubs/mux", body, OWNER, PERMISSIONS), 422,
+                    "DUB_VIDEO_MUX_UNAVAILABLE");
+            verdicts.put(fixture.source.artifactId(), Verdict.REVOKED);
+            assertCode(send(host, "POST", "/dev/v1/dubs/mux", body, OWNER, PERMISSIONS), 403, "RIGHTS_DECISION_REVOKED");
+            assertThat(registrations.get()).isEqualTo(before);
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void revocationDuringTheLastSynthesisRefusesEveryDubOutput() throws Exception {
         Path root = Files.createTempDirectory("media-dev-dub-revoke-");
         MediaRuntime runtime = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
@@ -692,7 +729,9 @@ class MediaDevTranslationDubbingHttpTest {
                 (tenant, principal, operation, source) -> new MediaDevSpeechRuntime.SpeechRightsGate.Decision(
                         MediaDevSpeechRuntime.SpeechRightsGate.Outcome.ALLOWED, "", "dev-lane:test"), ledger);
         MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, projects)
-                .withDevDub(new MediaDevDubRoutes(translations, dubbing, runtime));
+                .withDevDub(new MediaDevDubRoutes(translations, dubbing, runtime).withVideoRuntime(
+                        new MediaDevDubVideoRuntime(runtime, support, dubbing, ledger,
+                                new MediaDevDubVideoMuxer(null, null, null, null))));
         server.createContext("/", new MediaSecurityFilter(handler, "dev", Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true",
                 "MEDIA_DEV_JWT_HMAC_SECRET", "test-only-dev-project-secret-at-least-32-bytes"),
                 java.time.Clock.fixed(java.time.Instant.parse("2026-11-13T20:00:00Z"), java.time.ZoneOffset.UTC)));

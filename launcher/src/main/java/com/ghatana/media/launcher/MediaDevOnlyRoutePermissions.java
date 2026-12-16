@@ -78,8 +78,9 @@ final class MediaDevOnlyRoutePermissions {
         if ("GET".equals(method) && path.matches("^/dev/v1/creative-outputs/[^/]+$")) return PROJECT_READ;
         if ("GET".equals(method) && path.matches("^/dev/v1/request-outcomes/[^/]+/[^/]+$")) return PROJECT_READ;
         if ("GET".equals(method) && "/dev/v1/speech/capabilities".equals(path)) return PROJECT_READ;
-        if ("POST".equals(method) && path.matches("^/dev/v1/speech/(transcriptions|syntheses)$")) return PROJECT_WRITE;
-        if ("POST".equals(method) && path.matches("^/dev/v1/speech/(transcriptions|syntheses)/replay$")) return PROJECT_WRITE;
+        if ("POST".equals(method) && path.matches("^/dev/v1/speech/(transcriptions|syntheses)(/replay)?$")) return PROJECT_WRITE;
+        if ("POST".equals(method) && path.matches("^/dev/v1/speech/transcriptions/stream(/open)?$")) return PROJECT_WRITE;
+        if ("POST".equals(method) && path.matches("^/dev/v1/speech/syntheses/stream(/replay)?$")) return PROJECT_WRITE;
         if ("GET".equals(method) && path.matches("^/dev/v1/speech/outputs/[^/]+$")) return PROJECT_READ;
         // Human caption correction over an exact WebVTT version; the routes also require media:artifact:read/create.
         if ("POST".equals(method) && "/dev/v1/captions/corrections".equals(path)) return PROJECT_WRITE;
@@ -112,6 +113,8 @@ final class MediaDevOnlyRoutePermissions {
         if ("GET".equals(method) && path.matches("^/dev/v1/storyboards(/capabilities|/[^/]+(/(versions|readiness))?|/[^/]+/versions/[0-9]+(/(render|review))?)$")) return PROJECT_READ;
         if ("POST".equals(method) && path.matches("^/dev/v1/storyboards(/[^/]+/(versions|renders)|/[^/]+/versions/[0-9]+/review)?$")) return PROJECT_WRITE;
         if ("POST".equals(method) && "/dev/v1/dubs".equals(path)) return PROJECT_WRITE;
+        if ("POST".equals(method) && "/dev/v1/dubs/mux".equals(path)) return PROJECT_WRITE;
+        if ("GET".equals(method) && path.matches("^/dev/v1/dubs/mux/[^/]+$")) return PROJECT_READ;
         if ("GET".equals(method) && path.matches("^/dev/v1/dubs/[^/]+$")) return PROJECT_READ;
         if ("GET".equals(method) && "/dev/v1/grounded-answers/status".equals(path)) return PROJECT_READ;
         if ("POST".equals(method) && "/dev/v1/grounded-answers".equals(path)) return PROJECT_WRITE;

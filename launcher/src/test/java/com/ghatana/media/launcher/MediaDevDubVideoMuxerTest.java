@@ -1,0 +1,54 @@
+package com.ghatana.media.launcher;
+
+import com.ghatana.media.production.rendering.BoundedProcessRunner;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+class MediaDevDubVideoMuxerTest {
+    @TempDir Path work;
+
+    @Test void muxesAndIndependentlyDecodesTheExactSourceAndDub() throws Exception {
+        Path ffmpeg = Path.of("/usr/bin/ffmpeg"), ffprobe = Path.of("/usr/bin/ffprobe");
+        assumeTrue(Files.isExecutable(ffmpeg) && Files.isExecutable(ffprobe));
+        Path source = work.resolve("source.wav"), dub = work.resolve("dub.wav"), video = work.resolve("source.mp4");
+        short[] original = new short[24000], translated = new short[24000];
+        for (int i = 0; i < original.length; i++) {
+            original[i] = (short) (3000 * Math.sin(i * .08));
+            translated[i] = (short) (2000 * Math.sin(i * .13));
+        }
+        Files.write(source, MediaDevDubTiming.encodeWav(original));
+        Files.write(dub, MediaDevDubTiming.encodeWav(translated));
+        Path captions = work.resolve("captions.vtt");
+        Files.writeString(captions, "WEBVTT\n\n00:00:00.000 --> 00:00:00.800\nBonjour\n\n", StandardCharsets.UTF_8);
+        var generated = BoundedProcessRunner.run(List.of(ffmpeg.toString(), "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                "color=c=blue:s=32x32:r=25:d=1", "-i", source.toString(), "-c:v", "mpeg4", "-c:a", "alac", "-shortest",
+                "-y", video.toString()), work, Map.of(), Duration.ofSeconds(20), 1024, 8192,
+                BoundedProcessRunner.CancellationToken.NEVER, video, 1024 * 1024);
+        assertTrue(generated.succeeded());
+        var measured = MediaDevDubVideoMuxer.muxVerified(ffmpeg, ffprobe, video, source, dub, captions,
+                work.resolve("result.mp4"), () -> { });
+        assertEquals("MATCHED", measured.get("audioReadback"));
+        assertEquals("MATCHED", measured.get("videoReadback"));
+        assertEquals("MATCHED", measured.get("captionReadback"));
+        Files.write(source, MediaDevDubTiming.encodeWav(translated));
+        assertThrows(IOException.class, () -> MediaDevDubVideoMuxer.muxVerified(ffmpeg, ffprobe, video, source, dub,
+                captions, work.resolve("rejected.mp4"), () -> { }));
+    }
+
+    @Test void productionMuxRejectsUnpinnedTools() {
+        var muxer = new MediaDevDubVideoMuxer(Path.of("/usr/bin/ffmpeg"), Path.of("/usr/bin/ffprobe"), null, null);
+        assertThrows(IOException.class, () -> muxer.mux(work.resolve("video"), work.resolve("source"),
+                work.resolve("dub"), work.resolve("captions"), work.resolve("output"), () -> { }));
+    }
+}
