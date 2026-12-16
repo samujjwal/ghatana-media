@@ -59,6 +59,20 @@ export function clearOfflineWorkspacePointer(
   } catch { /* storage unavailable */ }
 }
 
+/** A newly verified session must not leave another identity's offline shortcut behind. */
+export function clearForeignOfflineWorkspacePointer(
+  owner: { readonly tenantId: string; readonly principalId: string; readonly workspaceId: string },
+  storage: Pick<Storage, "getItem" | "removeItem"> | undefined = safeStorage(),
+): void {
+  const pointer = readOfflineWorkspacePointer(storage);
+  if (!pointer) return;
+  if (pointer.principalId !== owner.principalId || pointer.project.tenantId !== owner.tenantId
+    || pointer.project.workspaceId !== owner.workspaceId) {
+    clearOfflineWorkspacePointer({ tenantId: pointer.project.tenantId, principalId: pointer.principalId,
+      workspaceId: pointer.project.workspaceId }, storage);
+  }
+}
+
 /** A mutation receipt can be replayed after the project head has advanced. */
 export function observesOfflineHead(project: DevProject, revision: DevProjectRevision, currentRead: boolean): boolean {
   return project.tenantId === revision.tenantId && project.projectId === revision.projectId

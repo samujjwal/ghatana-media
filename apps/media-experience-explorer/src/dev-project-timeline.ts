@@ -17,7 +17,7 @@ import { createDevProjectOutputsClient } from "./dev-project-outputs-client";
 import { MediaCanonicalClient } from "@audio-video/client/canonical-operations";
 import type { CanonicalJobListReadClient } from "@audio-video/ui/screens";
 import type { DevProjectOutputsPort } from "@audio-video/ui/screens";
-import { clearOfflineWorkspacePointer, observesOfflineHead, readOfflineWorkspacePointer, restoredRevision, writeOfflineWorkspacePointer, type OfflineWorkspacePointer } from "./dev-offline-workspace";
+import { clearForeignOfflineWorkspacePointer, clearOfflineWorkspacePointer, observesOfflineHead, readOfflineWorkspacePointer, restoredRevision, writeOfflineWorkspacePointer, type OfflineWorkspacePointer } from "./dev-offline-workspace";
 import {
   MediaDevProjectTimelineError,
   MediaDevProjectTimelineClient,
@@ -308,10 +308,10 @@ async function connectWithSession(session: OidcSession): Promise<void> {
     if (context && (context.tenantId !== verifiedContext.tenantId
       || context.principalId !== verifiedContext.principalId
       || context.selectedAuthorizedWorkspaceId !== verifiedContext.selectedAuthorizedWorkspaceId)) {
-      clearOfflineWorkspacePointer({ tenantId: context.tenantId, principalId: context.principalId,
-        workspaceId: context.selectedAuthorizedWorkspaceId });
       clearObservedProjectList("Verified identity or workspace changed. Starting a new project snapshot.");
     }
+    clearForeignOfflineWorkspacePointer({ tenantId: verifiedContext.tenantId, principalId: verifiedContext.principalId,
+      workspaceId: verifiedContext.selectedAuthorizedWorkspaceId });
     context = verifiedContext;
     showRestorePanel();
     renderContext(context);

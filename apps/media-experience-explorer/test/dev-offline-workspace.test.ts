@@ -1,7 +1,7 @@
 import { runInNewContext } from "node:vm";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { OFFLINE_WORKSPACE_KEY, clearOfflineWorkspacePointer, observesOfflineHead, readOfflineWorkspacePointer, restoredRevision, writeOfflineWorkspacePointer, type OfflineWorkspacePointer } from "../src/dev-offline-workspace";
+import { OFFLINE_WORKSPACE_KEY, clearForeignOfflineWorkspacePointer, clearOfflineWorkspacePointer, observesOfflineHead, readOfflineWorkspacePointer, restoredRevision, writeOfflineWorkspacePointer, type OfflineWorkspacePointer } from "../src/dev-offline-workspace";
 
 const pointer: OfflineWorkspacePointer = {
   v: 1, principalId: "principal-a", timelineIds: ["main"],
@@ -33,6 +33,15 @@ describe("offline workspace pointer", () => {
     expect(readOfflineWorkspacePointer(storage)).toBeNull();
     expect(() => clearOfflineWorkspacePointer(owner, { getItem: () => { throw new Error("blocked"); },
       removeItem: () => { throw new Error("blocked"); } })).not.toThrow();
+  });
+  it("removes a stale restore shortcut when a different verified session starts", () => {
+    const storage = memory();
+    const owner = { tenantId: "tenant-a", principalId: "principal-a", workspaceId: "w1" };
+    writeOfflineWorkspacePointer(pointer, storage);
+    clearForeignOfflineWorkspacePointer(owner, storage);
+    expect(readOfflineWorkspacePointer(storage)).toEqual(pointer);
+    clearForeignOfflineWorkspacePointer({ ...owner, principalId: "principal-b" }, storage);
+    expect(readOfflineWorkspacePointer(storage)).toBeNull();
   });
   it.each([
     ["not json", "{"],
