@@ -217,6 +217,7 @@ class MediaCaptureSourceIndexTest {
         assertThat(verified.clockId()).isEqualTo(clock.clockId());
         assertThat(verified.evidenceRef()).matches("sha256:[0-9a-f]{64}");
         assertThat(verified.durationTicks()).isPositive();
+        verifyVideoDisclosure(file, digest, segments, verified, ffprobe);
         var first = segments.getFirst();
         segments.set(0, new CaptureGrpcProvider.Segment(first.offset(), first.length(), first.sha256(), first.transportMillis(),
                 first.video().toBuilder().setTicks(1).build()));
@@ -226,6 +227,71 @@ class MediaCaptureSourceIndexTest {
                 .isInstanceOf(SecurityException.class);
         assertThatThrownBy(() -> MediaCaptureVideoClock.verify(new CaptureGrpcProvider.Source(scope, 0, file, source.frames(), false),
                 digest, ffprobe)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private void verifyVideoDisclosure(Path file, String digest, List<CaptureGrpcProvider.Segment> segments,
+            MediaCaptureVideoClock clock, Path ffprobe) throws Exception {
+        var frames = segments.stream().map(s -> Map.of("offset", s.offset(), "length", s.length(),
+                "sha256", s.sha256(), "transportMillis", s.transportMillis(), "video", Map.of("ticks", s.video().getTicks(),
+                        "numerator", s.video().getNumerator(), "denominator", s.video().getDenominator(),
+                        "keyFrame", s.video().getKeyFrame()))).toList();
+        var entry = Map.ofEntries(Map.entry("peerSha256", hash("peer".getBytes(StandardCharsets.UTF_8))),
+                Map.entry("tenant", "tenant"), Map.entry("principal", "principal"), Map.entry("workspace", "workspace"),
+                Map.entry("session", "session"), Map.entry("purpose", "capture"), Map.entry("source", "artifact"),
+                Map.entry("version", "version"), Map.entry("clockEpoch", clock.clockId()), Map.entry("kind", "VIDEO"),
+                Map.entry("sequenceStart", 0), Map.entry("firstCursor", 10), Map.entry("file", file.toString()),
+                Map.entry("fileSha256", digest), Map.entry("sealed", true), Map.entry("frames", frames));
+        var mapper = tools.jackson.databind.json.JsonMapper.builder().build();
+        Path index = Files.write(directory.resolve("video-index.json"), mapper.writeValueAsBytes(
+                Map.of("schemaVersion", "media.capture.source-index.v1", "sources", List.of(entry))));
+        var runtime = mock(MediaRuntime.class);
+        var session = mock(StreamSession.class);
+        var artifact = mock(MediaArtifact.class);
+        var rights = mock(MediaRightsConsentContracts.RightsConsentResolver.class);
+        var sourceRights = mock(MediaSourceRightsAdministration.class);
+        var certificate = mock(X509Certificate.class);
+        when(certificate.getEncoded()).thenReturn("peer".getBytes(StandardCharsets.UTF_8));
+        when(runtime.stream("tenant", "principal", "session")).thenReturn(Optional.of(session));
+        when(session.metadata()).thenReturn(Map.of("capture.grpc.versionDigest", hash("version".getBytes(StandardCharsets.UTF_8)),
+                "governance.purpose", "capture"));
+        when(session.sourceRef()).thenReturn("artifact");
+        when(session.clockDomainRef()).thenReturn(clock.clockId());
+        when(runtime.streamWorkspaceId("tenant", "principal", "session")).thenReturn(Optional.of("workspace"));
+        when(runtime.captureSourceConsentAllowed(session)).thenReturn(true);
+        when(runtime.artifact("tenant", "principal", new MediaArtifactVersionReference("artifact", "version")))
+                .thenReturn(Optional.of(artifact));
+        when(artifact.artifactId()).thenReturn("artifact");
+        when(artifact.versionId()).thenReturn("version");
+        when(artifact.sha256()).thenReturn(digest);
+        when(artifact.metadata()).thenReturn(Map.of("scope", "DEV_ONLY", "sourceClockId", clock.clockId(),
+                "sourceClockTimebaseNumerator", clock.numerator(), "sourceClockTimebaseDenominator", clock.denominator(),
+                "sourceDurationTicks", clock.durationTicks(), "sourceClockEvidenceRef", clock.evidenceRef(),
+                "sourceClockMappingEvidenceRef", clock.evidenceRef()));
+        var now = java.time.Instant.now();
+        var record = new MediaSourceRightsAdministration.SourceRecord("tenant", "artifact", "version", digest,
+                "principal", "principal", MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT, "",
+                Set.of("stream:video"), Set.of("capture"),
+                Set.of(new MediaSourceRightsAdministration.OperationPurposePair("stream:video", "capture")),
+                Set.of("local"), Set.of(ProviderDataRetention.NONE), clock.evidenceRef(), "report-ref", "principal",
+                now, now.plusSeconds(300), 0, null, "workspace", "");
+        when(sourceRights.ready()).thenReturn(true);
+        when(sourceRights.record("tenant", "artifact", "version")).thenReturn(Optional.of(record));
+        var request = new MediaRightsConsentContracts.ResolutionRequest("tenant", "artifact", "version", digest,
+                MediaRightsConsentContracts.Scope.PROCESSING, "capture");
+        when(rights.resolve(request)).thenReturn(new MediaRightsConsentContracts.Resolution(
+                MediaRightsConsentContracts.Verdict.ADMITTED, Set.of(), List.of("test-attestation"), "test"));
+        var scope = Scope.newBuilder().setTenant("tenant").setPrincipal("principal").setWorkspace("workspace")
+                .setSession("session").setPurpose("capture").setSource("artifact").setVersion("version")
+                .setClockEpoch(clock.clockId()).setKind(Scope.Kind.VIDEO).setSequenceStart(0).build();
+        String pin = hash(Files.readAllBytes(index));
+        var authority = MediaCaptureSourceIndex.load(index, pin, runtime, rights, sourceRights, ffprobe);
+        assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.AUTHORIZED);
+        assertThat(MediaCaptureSourceIndex.load(index, pin, runtime, rights, sourceRights)
+                .resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+        when(rights.resolve(request)).thenReturn(new MediaRightsConsentContracts.Resolution(
+                MediaRightsConsentContracts.Verdict.REVOKED, Set.of(), List.of(), "test"));
+        assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
     }
 
     private static byte[] run(String... command) throws Exception {
