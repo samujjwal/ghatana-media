@@ -4317,7 +4317,7 @@ def _verify_installed_dispatch(state: pathlib.Path, shared: pathlib.Path) -> dic
 
 
 def _installed_owner_environment(state: pathlib.Path, env: dict[str, str], journey: str, *, prepare: bool = False) -> None:
-    if journey not in {"J06", "J11", "J23", "J26", "A6"}:
+    if journey not in {"J06", "J10", "J11", "J23", "J26", "A6"}:
         raise StackError("unknown installed journey")
     needs_di = journey in {"J06", "A6"}
     target = _load_json(state / "target.json")
@@ -4329,6 +4329,8 @@ def _installed_owner_environment(state: pathlib.Path, env: dict[str, str], journ
     if not username:
         raise StackError(f"explicitly select MEDIA_{journey}_OWNER_USERNAME")
     membership = _owner_workspace_request(state, username)
+    if journey == "J10" and "media.operation.artifact.derive.v1" not in membership["scopes"]:
+        raise StackError("J10 requires the current owner artifact-derive workspace grant")
     if journey == "J11" and not prepare and not {
         "media.operation.vision-analysis.v1", "media.operation.artifact.derive.v1"
     }.issubset(membership["scopes"]):
@@ -4737,6 +4739,9 @@ def parser() -> argparse.ArgumentParser:
     sub.add_parser("prepare-j06-source", help="upload and verify the licensed source without issuing consent")
     sub.add_parser("prepare-j11-source", help="upload the generated video-only source without issuing rights")
     sub.add_parser("verify-j11-source", help="read back the exact J-11 source and its current rights")
+    j10 = sub.add_parser("verify-j10-installed", help="verify the installed licensed reference-scene journey")
+    j10.add_argument("--owner-username", required=True)
+    j10.add_argument("--readback", action="store_true", help="read the previously verified run without generating")
     warm = sub.add_parser("warm-qwen", help="load Qwen in the running DEV CPU sidecar without inference")
     warm.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     warm.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
@@ -4796,6 +4801,9 @@ def main(argv: list[str] | None = None) -> int:
             _run(["node", "apps/media-experience-explorer/test/prepare-j11-source.mjs",
                   "--upload" if args.command == "prepare-j11-source" else "--verify"],
                  cwd=MEDIA_ROOT, env=env, timeout=300, capture=False)
+        elif args.command == "verify-j10-installed":
+            import verify_j10
+            verify_j10.run(state.resolve(strict=True), args.owner_username, args.readback)
         elif args.command in {"prepare-j06-source", "prepare-a6-source"}:
             env = os.environ.copy()
             _configure_render_tool_environment(env)
