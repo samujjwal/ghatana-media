@@ -8,6 +8,7 @@
  */
 
 import { DevOutputsHostError, type DevHostResponse, type Outcome, type OutcomeTone } from "./devProjectOutputs";
+import type { RegisteredArtifact } from "./devArtifactContent";
 
 export interface DevCaptionCue {
   readonly startMillis: number;
@@ -53,6 +54,8 @@ export interface DevCaptionVersion {
   readonly correctionNumber: number;
   readonly edit: { readonly textChanged: number; readonly timingChanged: number; readonly added: number; readonly removed: number } | null;
   readonly sourceArtifactId: string | null;
+  /** Exact audio version used for transcription, when the host supplied a complete reference. */
+  readonly sourceAudio: RegisteredArtifact | null;
   readonly review: DevCaptionReview;
   readonly replayed: boolean;
 }
@@ -133,6 +136,18 @@ export function parseCaptionVersion(body: unknown, correction?: DevCaptionCorrec
   const edit = lineage.edit === undefined ? null : record(lineage.edit, "lineage.edit");
   const num = (value: unknown): number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
   const source = lineage.source === undefined ? null : record(lineage.source, "lineage.source");
+  let sourceAudio: RegisteredArtifact | null = null;
+  if (source && (source.artifactVersionId !== undefined || source.sha256 !== undefined || source.contentType !== undefined)) {
+    const artifactId = text(source.artifactId, "lineage.source.artifactId");
+    const artifactVersionId = text(source.artifactVersionId, "lineage.source.artifactVersionId");
+    const sha256 = text(source.sha256, "lineage.source.sha256");
+    const contentType = text(source.contentType, "lineage.source.contentType");
+    if (!isOpaqueId(artifactId) || !isOpaqueArtifactVersionId(artifactVersionId) || !SHA256.test(sha256)
+      || !["audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"].includes(contentType.toLowerCase())) {
+      throw invalid("lineage.source audio reference");
+    }
+    sourceAudio = { artifactId, artifactVersionId, sha256, contentType, sizeBytes: null };
+  }
   return {
     captionId, artifactVersionId, sha256, contentType, sizeBytes, kind, cues,
     parent: ref(lineage.parent, "lineage.parent"),
@@ -141,6 +156,7 @@ export function parseCaptionVersion(body: unknown, correction?: DevCaptionCorrec
     correctionNumber: num(lineage.correctionNumber),
     edit: edit ? { textChanged: num(edit.textChanged), timingChanged: num(edit.timingChanged), added: num(edit.added), removed: num(edit.removed) } : null,
     sourceArtifactId: source && typeof source.artifactId === "string" ? source.artifactId : null,
+    sourceAudio,
     review: {
       available: reviewAvailable,
       reviewCaseId,

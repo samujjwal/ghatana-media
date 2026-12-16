@@ -113,8 +113,10 @@ export function CaptionCorrectionEditor({ captions, locked = false, initialCapti
       if (response.status !== 200 && response.status !== 201) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Unexpected success status.");
       const view = parseCaptionVersion(response.body, request);
       if (view.kind !== "LOCAL_CAPTION_USER_CORRECTED" || view.parent?.artifactId !== base.captionId
-        || view.parent.artifactVersionId !== base.artifactVersionId || view.captionId === base.captionId) {
-        throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "The saved version does not descend from the edited version.");
+        || view.parent.artifactVersionId !== base.artifactVersionId || view.captionId === base.captionId
+        || JSON.stringify(view.sourceAudio) !== JSON.stringify(base.sourceAudio)
+        || view.sourceArtifactId !== base.sourceArtifactId) {
+        throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "The saved version does not retain the edited version's parent and source audio.");
       }
       if ((response.status === 200) !== view.replayed) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Status and replay flag disagree.");
       unresolvedAttempts.current.delete(fingerprint);
@@ -178,6 +180,8 @@ export function CaptionCorrectionEditor({ captions, locked = false, initialCapti
       <dl id="caption-lineage" className="caption-lineage" aria-label="Caption version lineage">
         <dt>Version</dt><dd><code id="caption-version-id">{base.captionId}</code> <span>{KIND_NAME[base.kind]}</span></dd>
         <dt>Content version</dt><dd><code id="caption-content-version">{base.artifactVersionId}</code></dd>
+        {base.sourceAudio && <><dt>Source audio</dt><dd><code>{base.sourceAudio.artifactId}@{base.sourceAudio.artifactVersionId}</code>
+          {" "}SHA-256 <code>{base.sourceAudio.sha256}</code></dd></>}
         {base.parent && <><dt>Edited from</dt><dd><code id="caption-parent">{base.parent.artifactId}</code></dd></>}
         {base.machineVersion && <><dt>Machine caption</dt><dd><code id="caption-machine">{base.machineVersion.artifactId}</code></dd></>}
         {base.correctedByPrincipalId && <><dt>Corrected by</dt><dd><code id="caption-corrector">{base.correctedByPrincipalId}</code> (a DEV_ONLY principal, not a verified human)</dd></>}

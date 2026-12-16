@@ -52,6 +52,8 @@ test("the page is a strict-CSP DEV_ONLY page with an in-memory token, no inline 
   assert.match(page, /auth\.clear\(\)/u);
   assert.match(page, /onExpired:/u);
   assert.match(page, /DevReviewSection/u);
+  assert.match(page, /artifact=\{caption\.sourceAudio\} kind="wav" displayName="Source audio"/u);
+  assert.match(page, /caption\?\.sourceAudio && <DevVerifiedContent/u);
   const client = await read("src/dev-caption-client.ts");
   assert.match(client, /credentials: "omit"/u);
   assert.match(client, /OUTCOME_UNKNOWN/u);

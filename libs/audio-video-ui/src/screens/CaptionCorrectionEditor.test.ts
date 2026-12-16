@@ -13,11 +13,12 @@ afterEach(cleanup);
 
 const V0 = "av1_caption_machine_01";
 const V1 = "av1_caption_corrected_01";
+const sourceAudio = { artifactId: "audio-1", artifactVersionId: "av1_audio_1", sha256: "c".repeat(64), contentType: "audio/wav" };
 const machineView = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   schema: "media.dev.caption-version.v1", captionId: "cap-machine", artifact: { artifactId: "cap-machine", artifactVersionId: V0, sha256: "a".repeat(64), contentType: "text/vtt", sizeBytes: 10 },
   kind: "LOCAL_STT_WEBVTT_UNREVIEWED",
   cues: [{ startMillis: 0, endMillis: 2000, text: "And so my fellow Americans" }, { startMillis: 2000, endMillis: 4500, text: "ask not what your country can do for you" }],
-  lineage: { source: { artifactId: "audio-1" } },
+  lineage: { source: sourceAudio },
   review: { available: true, reviewCaseId: "devreview.x", caseExists: false, latestDecision: "NONE", currentness: "NONE", acceptedByAssignedReviewer: false, establishesApproval: false },
   replayed: false, scope: "DEV_ONLY", ...over,
 });
@@ -25,7 +26,7 @@ const correctedView = (over: Record<string, unknown> = {}): Record<string, unkno
   ...machineView(), captionId: "cap-corrected", artifact: { artifactId: "cap-corrected", artifactVersionId: V1, sha256: "b".repeat(64), contentType: "text/vtt", sizeBytes: 10 },
   kind: "LOCAL_CAPTION_USER_CORRECTED",
   cues: [{ startMillis: 0, endMillis: 2000, text: "And so, my fellow Americans," }, { startMillis: 2000, endMillis: 4500, text: "ask not what your country can do for you" }],
-  lineage: { requestId: "req-1", parent: { artifactId: "cap-machine", artifactVersionId: V0 }, machineVersion: { artifactId: "cap-machine", artifactVersionId: V0 }, correctedByPrincipalId: "test-principal-owner", correctionNumber: 1, edit: { textChanged: 1, timingChanged: 0, added: 0, removed: 0 }, source: { artifactId: "audio-1" } },
+  lineage: { requestId: "req-1", parent: { artifactId: "cap-machine", artifactVersionId: V0 }, machineVersion: { artifactId: "cap-machine", artifactVersionId: V0 }, correctedByPrincipalId: "test-principal-owner", correctionNumber: 1, edit: { textChanged: 1, timingChanged: 0, added: 0, removed: 0 }, source: sourceAudio },
   ...over,
 });
 const ok = (status: number, body: unknown): Promise<DevHostResponse> => Promise.resolve({ status, body });
@@ -74,6 +75,9 @@ describe("caption correction logic", () => {
     expect(() => parseCaptionVersion(machineView({ artifact: { artifactId: "cap-machine", artifactVersionId: `sha256:${"a".repeat(64)}`, sha256: "a".repeat(64) } }))).toThrow();
     expect(() => parseCaptionVersion(machineView({ artifact: { artifactId: "cap-machine", artifactVersionId: V0, sha256: "not-a-sha256" } }))).toThrow();
     expect(() => parseCaptionVersion(correctedView({ lineage: { parent: { artifactId: "cap-machine", artifactVersionId: `sha256:${"a".repeat(64)}` } } }))).toThrow();
+    expect(() => parseCaptionVersion(machineView({ lineage: { source: { ...sourceAudio, sha256: "bad" } } }))).toThrow();
+    expect(() => parseCaptionVersion(machineView({ lineage: { source: { ...sourceAudio, contentType: "video/mp4" } } }))).toThrow();
+    expect(parseCaptionVersion(machineView()).sourceAudio).toEqual({ ...sourceAudio, sizeBytes: null });
     expect(parseCaptionVersion(machineView())).toMatchObject({ artifactVersionId: V0, sha256: "a".repeat(64), cues: expect.any(Array) });
   });
 
@@ -98,6 +102,8 @@ describe("CaptionCorrectionEditor", () => {
     mount(captions);
     await open();
     expect(captions.getCaption).toHaveBeenCalledWith("cap-machine");
+    expect(document.getElementById("caption-lineage")!.textContent).toContain("audio-1@av1_audio_1");
+    expect(document.getElementById("caption-lineage")!.textContent).toContain(sourceAudio.sha256);
     expect(screen.getByRole("button", { name: "Save as new caption version" })).toHaveProperty("disabled", true);
     fireEvent.change(screen.getByLabelText("Cue 1 text"), { target: { value: "And so, my fellow Americans," } });
     expect(screen.getByText("You have unsaved edits.")).toBeTruthy();
@@ -199,6 +205,7 @@ describe("CaptionCorrectionEditor", () => {
 
   it.each([
     { lineage: { ...(correctedView().lineage as Record<string, unknown>), requestId: "another-request" } },
+    { lineage: { ...(correctedView().lineage as Record<string, unknown>), source: { ...sourceAudio, artifactVersionId: "av1_other" } } },
     { cues: [{ startMillis: 0, endMillis: 2000, text: "A different correction" }] },
   ])("keeps the draft and retries the same request after a mismatched correction receipt %j", async (mismatch) => {
     const correctCaption = vi.fn()

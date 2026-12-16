@@ -37,6 +37,10 @@ function CaptionWorkspace(props: { readonly principalId: string; readonly sessio
   const newRequestId = React.useCallback(() => `ui-${crypto.randomUUID()}`, []);
   return <>
     <CaptionCorrectionEditor captions={captions} onCaptionChange={setCaption} />
+    {caption?.sourceAudio && <DevVerifiedContent
+      key={`source:${caption.captionId}@${caption.artifactVersionId}:${caption.sourceAudio.sha256}`}
+      reader={contentReader} artifact={caption.sourceAudio} kind="wav" displayName="Source audio" />}
+    {caption && !caption.sourceAudio && <p role="note">The caption has no complete source-audio reference for verified playback.</p>}
     {caption && <DevVerifiedContent key={`${caption.captionId}@${caption.artifactVersionId}:${caption.sha256}`}
       reader={contentReader} artifact={{ ...caption, artifactId: caption.captionId }} kind="vtt" maxBytes={1024 * 1024} />}
     <section aria-labelledby="caption-review-title" className="caption-review">
