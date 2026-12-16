@@ -95,7 +95,8 @@ class CapacityProfileTest(unittest.TestCase):
 
     def test_schedule_matches_pxd_limits_and_percentiles(self):
         self.assertEqual(profile.PROFILES[64], (10, 16384, 256, 4096))
-        self.assertEqual(profile.MEASURED, 15000)
+        self.assertEqual(profile.MEASURED, 1000)
+        self.assertEqual(profile.MAX_SUBMISSIONS, 9351)
         self.assertEqual(profile.summary([4, 1, 3, 2])["p95Ms"], 4)
         self.assertIsNone(profile.summary([])["p95Ms"])
 

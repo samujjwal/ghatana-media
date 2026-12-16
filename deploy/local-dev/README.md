@@ -462,10 +462,10 @@ For the isolated, pinned transcode target, inspect the full control-plane schedu
 The explicit `--execute-full` mode recreates only the bound Media service at each
 reference tier. It requires an idle target, the installed qualification-hold code,
 an exact licensed transcode source and sufficient private journal space. It offers
-50 requests per second per surface, with 30 warmups and 15,000 measured arrivals
-per repetition, three repetitions per tier. The upper bound is 135,351 durable
-submissions and corresponding cancellations. This can take over 45 minutes and
-creates durable job history. The provider holds exact-source attempts before any
+50 requests per second per surface, with 30 warmups and 1,000 measured arrivals
+per repetition, three repetitions per tier. The upper bound is 9,351 durable
+submissions and corresponding cancellations. This creates durable job history.
+The provider holds exact-source attempts before any
 FFmpeg effect. The driver verifies terminal cancellations and restores the normal
 target only when no work remains uncertain. An uncertain submission or cancellation
 is recorded in the private journal and is never automatically resubmitted. Inspect

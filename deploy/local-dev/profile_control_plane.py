@@ -23,7 +23,8 @@ import stack
 import transcode_target as transcode
 
 PROFILES = {1: (2, 4096, 128, 4096), 16: (4, 8192, 128, 4096), 64: (10, 16384, 256, 4096)}
-RATE, WARMUP, MEASURED, REPETITIONS = 50, 30, 15000, 3
+# PXD-296 permits 1,000 initiated operations or five minutes at fixed rate.
+RATE, WARMUP, MEASURED, REPETITIONS = 50, 30, 1000, 3
 MAX_SUBMISSIONS = sum(PROFILES) + len(PROFILES) * REPETITIONS * (WARMUP + MEASURED)
 MAX_JOURNAL_BYTES = 512 * 1024 * 1024
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
