@@ -5,7 +5,7 @@ import { postGrounded } from './installed-grounded-http.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { checkGroundedLineage, groundedPostMode, GroundedAnswerDispositionError } from './installed-grounded-lineage.mjs';
+import { checkGroundedLineage, groundedPostMode, groundedRequestId, GroundedAnswerDispositionError } from './installed-grounded-lineage.mjs';
 import { checkGeneratedGroundTruth } from './installed-j06-ground-truth.mjs';
 import { client, issuer, signIn } from './installed-owner-pkce.mjs';
 const sha = data => createHash('sha256').update(data).digest('hex');
@@ -196,8 +196,7 @@ async function run() {
       sha256: digest }));
     return;
   }
-  const request = { requestId: (bbb ? 'a6-cited-v3-' : 'j06-cited-v3-')
-      + sha(source.artifactId + ':' + source.artifactVersionId + ':' + digest),
+  const request = { requestId: groundedRequestId(bbb, source),
     artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
     question: 'What is said, what is visible and what text is printed? Cite speech, frame and on-screen text separately.',
     allowPartial: false, language: 'en' };

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkGroundedLineage, groundedPostMode, groundedDispositionSummary,
+import { createHash } from 'node:crypto';
+import { checkGroundedLineage, groundedPostMode, groundedRequestId, groundedDispositionSummary,
   GroundedAnswerDispositionError } from './installed-grounded-lineage.mjs';
 
 const source = { artifactId: 'input', artifactVersionId: 'v1', sha256: 'b'.repeat(64), contentType: 'video/mp4' };
@@ -22,6 +23,13 @@ function fixture() {
       rightsDecision: { ...right, kind: 'RIGHTS_CONSENT_ATTESTATION', productionGrant: false },
       resultSha256: artifact.sha256 } };
 }
+
+test('revised J06 prompt uses a new stable namespace while A6 retains its identity', () => {
+  const digest = createHash('sha256').update('input:v1:' + source.sha256).digest('hex');
+  assert.equal(groundedRequestId(false, source), 'j06-cited-v4-' + digest);
+  assert.equal(groundedRequestId(true, source), 'a6-cited-v3-' + digest);
+  assert.notEqual(groundedRequestId(false, { ...source, artifactVersionId: 'v2' }), groundedRequestId(false, source));
+});
 
 test('POST status must agree with the durable replay marker', () => {
   const view = fixture();
