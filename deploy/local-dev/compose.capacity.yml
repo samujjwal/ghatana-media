@@ -1,0 +1,15 @@
+# Used only by profile_control_plane.py on the isolated, pinned transcode target.
+services:
+  media:
+    cpus: ${MEDIA_DEV_CAPACITY_CPUS:?capacity CPU limit required}
+    mem_limit: ${MEDIA_DEV_CAPACITY_MEMORY:?capacity memory limit required}
+    pids_limit: ${MEDIA_DEV_CAPACITY_PIDS:?capacity task limit required}
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 4096
+    environment:
+      MEDIA_MAX_CONCURRENT_JOBS: ${MEDIA_DEV_CAPACITY_TIER:?capacity tier required}
+      MEDIA_MAX_CONCURRENT_JOBS_PER_TENANT: ${MEDIA_DEV_CAPACITY_TIER:?capacity tier required}
+      MEDIA_DEV_TRANSCODE_QUALIFICATION_SOURCE_SHA256: ${MEDIA_DEV_CAPACITY_SOURCE:?exact source digest required}
+      MEDIA_DEV_TRANSCODE_QUALIFICATION_MAX_HELD: ${MEDIA_DEV_CAPACITY_TIER:?capacity tier required}

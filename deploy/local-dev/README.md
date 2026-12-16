@@ -457,6 +457,24 @@ This diagnostic does not establish PXD-296 qualification. The full schedule requ
 verified hard-limit tiers, controlled durable in-flight jobs and exclusion of provider
 execution.
 
+For the isolated, pinned transcode target, inspect the full control-plane schedule with
+`python3 deploy/local-dev/profile_control_plane.py --state-dir "$MEDIA_LOCAL_DEV_HOME" --check`.
+The explicit `--execute-full` mode recreates only the bound Media service at each
+reference tier. It requires an idle target, the installed qualification-hold code,
+an exact licensed transcode source and sufficient private journal space. It offers
+50 requests per second per surface, with 30 warmups and 15,000 measured arrivals
+per repetition, three repetitions per tier. The upper bound is 135,351 durable
+submissions and corresponding cancellations. This can take over 45 minutes and
+creates durable job history. The provider holds exact-source attempts before any
+FFmpeg effect. The driver verifies terminal cancellations and restores the normal
+target only when no work remains uncertain. An uncertain submission or cancellation
+is recorded in the private journal and is never automatically resubmitted. Inspect
+the original identities before restoring or retrying. The result covers the local
+control plane only. Provider quality and production qualification remain separate.
+Use `--inspect-journal` with the same state directory to list uncertain requests
+and unresolved job identities without issuing any mutations. Preserve the private
+journal and reconcile those original identities before starting another run.
+
 ### Optional private capture peer
 
 Remote capture is disabled by default. For an authorized peer, configure only

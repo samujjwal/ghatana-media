@@ -1,0 +1,147 @@
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from types import SimpleNamespace
+
+import profile_control_plane as profile
+
+
+class Journal:
+    def __init__(self):
+        self.events = []
+
+    def write(self, event):
+        self.events.append(event)
+
+
+class CapacityProfileTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.gate = Path(self.temp.name)
+        self.facts = {"tenantId": "media-local", "principalId": "owner", "artifactId": "artifact",
+                      "artifactVersionId": "version", "sha256": "a" * 64, "profileId": "media.dev.transcode.flac-8khz-mono",
+                      "profileVersion": "1", "destinationRef": "delivery-destination:media.dev.private-artifact-registration:1",
+                      "configurationDigest": "sha256:" + "b" * 64}
+        self.journal = Journal()
+        self.jobs = {}
+
+    def call(self, token, path, method="GET", body=None, expected=200):
+        self.assertEqual(token, "token")
+        if path == "/api/v2/jobs":
+            job_id = "job-" + str(len(self.jobs) + 1)
+            job = {"jobId": job_id, "requestId": body["requestId"], "requestFingerprint": "sha256:" + "c" * 64,
+                   "tenantId": "media-local", "principalId": "owner", "artifactId": "artifact", "jobType": "TRANSCODE",
+                   "status": "RUNNING", "version": 2}
+            self.jobs[job_id] = job
+            (self.gate / ("qualification-" + job_id)).write_text(job_id + "\n" + body["requestId"] + "\n" + "a" * 64 + "\n")
+            return {"outcome": "REQUEST_ACKNOWLEDGED", "requestId": body["requestId"],
+                    "durableAdmissionReceipt": {"jobId": job_id, "requestFingerprint": job["requestFingerprint"]}}
+        if path.startswith("/api/v1/jobs/"):
+            return dict(self.jobs[path.rsplit("/", 1)[1]])
+        if path.startswith("/dev/v1/jobs/"):
+            job = self.jobs[path.split("/")[4]]
+            job["status"] = "CANCELLED"
+            (self.gate / ("qualification-" + job["jobId"])).unlink()
+            return {"outcome": "CONFIRMED", "requestId": body["requestId"], "job": dict(job)}
+        raise AssertionError(path)
+
+    def test_exact_receipt_hold_and_cancel(self):
+        backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, self.call)
+        job, _ = backend.submit()
+        backend.cancel(job)
+        self.assertFalse(backend.owned)
+        self.assertFalse(backend.unknown)
+        self.assertEqual([e["state"] for e in self.journal.events],
+                         ["SUBMITTING", "ACKNOWLEDGED", "CANCEL_SUBMITTING", "CANCELLED"])
+
+    def test_unknown_submit_halts_without_replay(self):
+        calls = []
+        def lost(*args):
+            calls.append(args)
+            raise OSError("lost response")
+        backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, lost)
+        with self.assertRaises(OSError):
+            backend.submit()
+        with self.assertRaises(RuntimeError):
+            backend.submit()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(backend.unknown), 1)
+
+    def test_unknown_cancel_is_never_resent(self):
+        backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, self.call)
+        job, _ = backend.submit()
+        def lost(token, path, *args):
+            if path.startswith("/dev/v1/jobs/"):
+                raise OSError("lost response")
+            return self.call(token, path, *args)
+        backend.call = lost
+        with self.assertRaises(OSError):
+            backend.cancel(job)
+        with self.assertRaisesRegex(RuntimeError, "do not resend"):
+            backend.cancel(job)
+        self.assertEqual(sum(e["state"] == "CANCEL_SUBMITTING" for e in self.journal.events), 1)
+
+    def test_limits_are_effective_limits_not_requested_values(self):
+        result = SimpleNamespace(stdout=b"200000 100000\n4294967296\n128\nMax open files 4096 4096 files\n")
+        with patch.object(profile.stack, "_run", return_value=result):
+            self.assertEqual(profile.verify_limits("container", 1)["cpuCores"], 2)
+        result.stdout = b"max 100000\n4294967296\n128\nMax open files 4096 4096 files\n"
+        with patch.object(profile.stack, "_run", return_value=result):
+            with self.assertRaises((ValueError, profile.stack.StackError)):
+                profile.verify_limits("container", 1)
+
+    def test_schedule_matches_pxd_limits_and_percentiles(self):
+        self.assertEqual(profile.PROFILES[64], (10, 16384, 256, 4096))
+        self.assertEqual(profile.MEASURED, 15000)
+        self.assertEqual(profile.summary([4, 1, 3, 2])["p95Ms"], 4)
+        self.assertIsNone(profile.summary([])["p95Ms"])
+
+    def test_fixed_rate_window_replaces_only_bound_lanes(self):
+        class Driver:
+            def __init__(self):
+                self.halted = threading.Event()
+                self.cancelled = []
+
+            def read(self, job, index):
+                self.assert_job(job)
+
+            def assert_job(self, job):
+                if job is None:
+                    raise AssertionError("missing lane")
+
+            def cancel(self, job):
+                self.cancelled.append(job)
+
+            def submit(self, arrival):
+                return "new", 1.0
+
+        driver = Driver()
+        lanes = ["first", "second"]
+        result = profile.run_window(driver, lanes, 4, 20)
+        self.assertEqual(result["status"]["succeeded"], 4)
+        self.assertEqual(result["admission"]["succeeded"], 4)
+        self.assertEqual(len(driver.cancelled), 4)
+        self.assertEqual(lanes, ["new", "new"])
+
+    def test_journal_inspection_preserves_uncertain_originals(self):
+        journal = profile.Journal(self.gate / "capacity-profile-journal.jsonl")
+        events = [
+            {"state": "SUBMITTING", "requestId": "unknown", "requestDigest": "digest"},
+            {"state": "SUBMITTING", "requestId": "known", "requestDigest": "digest"},
+            {"state": "ACKNOWLEDGED", "requestId": "known", "jobId": "job", "requestFingerprint": "fingerprint"},
+            {"state": "CANCEL_SUBMITTING", "jobId": "job", "cancellation": {"requestId": "cancel"}},
+        ]
+        for event in events:
+            journal.write(event)
+        journal.close()
+        result = profile.inspect_journal(self.gate)
+        self.assertEqual(result["unknownSubmissions"], {"unknown": "digest"})
+        self.assertEqual(result["unresolvedJobs"]["job"]["cancellation"], {"requestId": "cancel"})
+        self.assertFalse(result["mutationAttempted"])
+
+
+if __name__ == "__main__":
+    unittest.main()

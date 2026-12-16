@@ -85,6 +85,8 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
     private static final Pattern ATTEMPT_DIRECTORY = Pattern.compile("[0-9a-f]{40}");
     /** Test-only fault gate directory: a {@code hold-<phase>-<first 16 hex of the source SHA-256>} file pauses that run at that phase. */
     static final String GATE_ENV = "MEDIA_DEV_FFMPEG_JOB_FAULT_GATE_DIR";
+    static final String QUALIFICATION_SOURCE_ENV = "MEDIA_DEV_TRANSCODE_QUALIFICATION_SOURCE_SHA256";
+    static final String QUALIFICATION_LIMIT_ENV = "MEDIA_DEV_TRANSCODE_QUALIFICATION_MAX_HELD";
     static final String PHASE_BEFORE_EFFECT = "before-effect";
     static final String PHASE_AFTER_FFMPEG = "after-ffmpeg";
     static final String PHASE_AFTER_COMMIT = "after-commit";
@@ -125,6 +127,7 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
     private final Path ffprobe;
     private final Path spool;
     private final Path gateDir;
+    private MediaDevTranscodeQualificationHold qualificationHold;
     private final Duration retention;
     private final Map<String, String> childEnvironment;
     private final String owner = MediaDevRequestLedger.localOwner();
@@ -183,8 +186,10 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
         String ffprobe = environment.getOrDefault(MediaDevProjectRenderRuntime.FFPROBE_ENV, "");
         if (spool.isBlank() || ffmpeg.isBlank() || ffprobe.isBlank()) return Optional.empty();
         String gate = environment.getOrDefault(GATE_ENV, "");
-        return Optional.of(new MediaDevFfmpegTranscodeProvider(Path.of(ffmpeg), Path.of(ffprobe), Path.of(spool),
-                gate.isBlank() ? null : Path.of(gate), retention(environment), childProcessEnvironment(environment), ProfilePins.read(environment)));
+        var provider = new MediaDevFfmpegTranscodeProvider(Path.of(ffmpeg), Path.of(ffprobe), Path.of(spool),
+                gate.isBlank() ? null : Path.of(gate), retention(environment), childProcessEnvironment(environment), ProfilePins.read(environment));
+        provider.qualificationHold = MediaDevTranscodeQualificationHold.from(environment, provider.gateDir);
+        return Optional.of(provider);
     }
 
     /** Only the explicitly configured FFmpeg library path crosses the cleared child-process environment boundary. */
@@ -296,6 +301,17 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
             return CompletableFuture.failedFuture(new IllegalStateException("this job is already running here"));
         }
         context.cancellation().onCancel(run.cancelled::cancel);
+        if (qualificationHold != null) {
+            // This isolated profile never invokes FFmpeg, including if its marker is removed.
+            try {
+                var held = qualificationHold.begin(context.artifact().sha256(), attempt, context.cancellation());
+                held.result().whenComplete((ignored, failure) -> active.remove(key, run));
+                return held.result();
+            } catch (RuntimeException failure) {
+                active.remove(key, run);
+                return CompletableFuture.failedFuture(failure);
+            }
+        }
         CompletableFuture<ProviderSubmission> future = new CompletableFuture<>();
         EXECUTOR.execute(() -> {
             try {

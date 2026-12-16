@@ -1,0 +1,571 @@
+#!/usr/bin/env python3
+"""Execute PXD-296 against the isolated, pinned DEV transcode target.
+
+The DEV provider holds exact-source attempts before any FFmpeg effect. Every
+offered admission replaces one held job after confirmed cancellation. Unknown
+submissions are never replayed. The ordinary Media configuration is restored
+only after every dispatched request has a known, terminal outcome.
+"""
+import argparse
+import concurrent.futures as futures
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import threading
+import time
+import uuid
+import zipfile
+
+import stack
+import transcode_target as transcode
+
+PROFILES = {1: (2, 4096, 128, 4096), 16: (4, 8192, 128, 4096), 64: (10, 16384, 256, 4096)}
+RATE, WARMUP, MEASURED, REPETITIONS = 50, 30, 15000, 3
+MAX_SUBMISSIONS = sum(PROFILES) + len(PROFILES) * REPETITIONS * (WARMUP + MEASURED)
+MAX_JOURNAL_BYTES = 512 * 1024 * 1024
+ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
+class Rejected(RuntimeError):
+    """A definitive canonical rejection with no admission receipt."""
+
+
+def percentile(values, q):
+    ordered = sorted(values)
+    return ordered[max(0, int(len(ordered) * q + 0.999999) - 1)] if ordered else None
+
+
+def summary(values):
+    return {"p50Ms": percentile(values, .5), "p95Ms": percentile(values, .95), "p99Ms": percentile(values, .99)}
+
+
+class Journal:
+    def __init__(self, path):
+        self.fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        self.lock = threading.Lock()
+
+    def write(self, event):
+        data = transcode.canonical(event) + b"\n"
+        with self.lock:
+            if os.fstat(self.fd).st_size + len(data) > MAX_JOURNAL_BYTES:
+                raise RuntimeError("capacity journal limit reached")
+            if os.write(self.fd, data) != len(data):
+                raise RuntimeError("capacity journal write was incomplete")
+            os.fsync(self.fd)
+
+    def close(self):
+        os.close(self.fd)
+
+
+class Backend:
+    def __init__(self, facts, token, gate, journal, call=transcode.media_call):
+        self.facts, self.token, self.gate, self.journal, self.call = facts, token, gate, journal, call
+        self.run = uuid.uuid4().hex
+        self.lock = threading.Lock()
+        self.owned = {}
+        self.unknown = set()
+        self.cancel_pending = set()
+        self.halted = threading.Event()
+        self.sequence = 0
+
+    def get_job(self, job):
+        result = self.call(self.token(), "/api/v1/jobs/" + job["jobId"])
+        if any(result.get(k) != job[k] for k in ("jobId", "requestId", "requestFingerprint")) or (
+                result.get("tenantId") != self.facts["tenantId"] or result.get("principalId") != self.facts["principalId"]
+                or result.get("artifactId") != self.facts["artifactId"] or result.get("jobType") != "TRANSCODE"):
+            raise RuntimeError("job readback differs from the acknowledged submission")
+        return result
+
+    def submit(self, arrival=None):
+        with self.lock:
+            if self.halted.is_set() or self.sequence >= MAX_SUBMISSIONS:
+                raise RuntimeError("capacity run stopped")
+            self.sequence += 1
+            request_id = "pxd296-" + self.run + "-" + str(self.sequence)
+            request = transcode.transcode_request(self.facts, request_id)
+            digest = transcode.digest(transcode.canonical(request))
+            self.journal.write({"state": "SUBMITTING", "requestId": request_id, "requestDigest": digest})
+            self.unknown.add(request_id)
+        started = time.monotonic()
+        try:
+            response = self.call(self.token(), "/api/v2/jobs", "POST", request, (202, 422, 503))
+            elapsed = (time.monotonic() - (started if arrival is None else arrival)) * 1000
+            receipt = response.get("durableAdmissionReceipt", {})
+            if response.get("outcome") == "REJECTED" and response.get("requestId") == request_id:
+                with self.lock:
+                    self.unknown.discard(request_id)
+                    self.journal.write({"state": "REJECTED", "requestId": request_id})
+                raise Rejected("canonical admission rejected")
+            if (response.get("outcome") != "REQUEST_ACKNOWLEDGED" or response.get("requestId") != request_id
+                    or not ID.fullmatch(receipt.get("jobId", ""))
+                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", receipt.get("requestFingerprint", ""))):
+                raise RuntimeError("admission receipt unavailable")
+            job = {"jobId": receipt["jobId"], "requestId": request_id,
+                   "requestFingerprint": receipt["requestFingerprint"]}
+            with self.lock:
+                if job["jobId"] in self.owned:
+                    raise RuntimeError("duplicate durable job receipt")
+                self.journal.write({"state": "ACKNOWLEDGED", **job})
+                self.owned[job["jobId"]] = job
+                self.unknown.discard(request_id)
+            self.verify_hold(job)
+            return job, elapsed
+        except Rejected:
+            raise
+        except Exception:
+            self.halted.set()
+            raise
+
+    def verify_hold(self, job):
+        deadline = time.monotonic() + 5
+        marker = self.gate / ("qualification-" + job["jobId"])
+        while time.monotonic() < deadline:
+            observed = self.get_job(job)
+            if observed.get("status") == "RUNNING" and marker.is_file() and not marker.is_symlink():
+                expected = [job["jobId"], job["requestId"], self.facts["sha256"]]
+                if marker.read_text().splitlines() != expected:
+                    raise RuntimeError("qualification hold identity differs")
+                return
+            if observed.get("status") in ("FAILED", "CANCELLED", "COMPLETED", "OUTCOME_UNKNOWN"):
+                break
+            time.sleep(.01)
+        raise RuntimeError("real durable qualification hold was not observed")
+
+    def verify_lanes(self, lanes):
+        with futures.ThreadPoolExecutor(max_workers=min(16, len(lanes))) as pool:
+            list(pool.map(self.verify_hold, lanes))
+
+    def cancel(self, job):
+        observed = self.get_job(job)
+        if observed.get("status") == "CANCELLED":
+            pass
+        elif observed.get("status") == "RUNNING":
+            with self.lock:
+                if job["jobId"] in self.cancel_pending:
+                    raise RuntimeError("previous cancellation outcome is unknown; do not resend")
+                self.cancel_pending.add(job["jobId"])
+            request_id = "pxd296-cancel-" + job["jobId"]
+            command = {"requestId": request_id, "expectedVersion": observed["version"]}
+            self.journal.write({"state": "CANCEL_SUBMITTING", **job, "cancellation": command})
+            result = self.call(self.token(), "/dev/v1/jobs/" + job["jobId"] + "/cancel", "POST", command)
+            if (result.get("outcome") != "CONFIRMED" or result.get("requestId") != request_id
+                    or result.get("job", {}).get("jobId") != job["jobId"]
+                    or result["job"].get("status") != "CANCELLED"):
+                raise RuntimeError("cancellation finality is unknown")
+        else:
+            raise RuntimeError("held job has unexpected finality")
+        observed = self.get_job(job)
+        if observed.get("status") != "CANCELLED":
+            raise RuntimeError("cancellation readback is not terminal")
+        with self.lock:
+            self.journal.write({"state": "CANCELLED", **job})
+            self.owned.pop(job["jobId"], None)
+            self.cancel_pending.discard(job["jobId"])
+
+    def read(self, job, index):
+        if index % 2:
+            result = self.call(self.token(), "/api/v1/artifacts/" + self.facts["artifactId"])
+            if (result.get("artifactId") != self.facts["artifactId"] or result.get("sha256") != self.facts["sha256"]
+                    or result.get("principalId") != self.facts["principalId"]):
+                raise RuntimeError("source metadata readback differs")
+        else:
+            self.get_job(job)
+
+
+def run_window(backend, lanes, count, rate):
+    """Offer both surfaces at fixed rate with bounded workers and no queued requests."""
+    results = {name: {"offered": count, "succeeded": 0, "failed": 0, "rejected": 0, "unknown": 0}
+               for name in ("status", "admission")}
+    samples = {"status": [], "admission": []}
+    lock = threading.Lock()
+    active_lanes = set()
+    slots = {"status": threading.BoundedSemaphore(64), "admission": threading.BoundedSemaphore(len(lanes))}
+    pending = []
+
+    def work(kind, index, arrival):
+        try:
+            lane = index % len(lanes)
+            if kind == "status":
+                backend.read(lanes[lane], index)
+                latency = (time.monotonic() - arrival) * 1000
+            else:
+                backend.cancel(lanes[lane])
+                lanes[lane], latency = backend.submit(arrival)
+            with lock:
+                results[kind]["succeeded"] += 1
+                samples[kind].append(latency)
+        except Rejected:
+            with lock:
+                results[kind]["rejected"] += 1
+        except Exception:
+            if kind == "admission":
+                backend.halted.set()
+            with lock:
+                results[kind]["unknown" if kind == "admission" else "failed"] += 1
+        finally:
+            slots[kind].release()
+
+    start = time.monotonic()
+    with futures.ThreadPoolExecutor(max_workers=64 + len(lanes)) as pool:
+        for index in range(count):
+            arrival = start + index / rate
+            delay = arrival - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            for kind in ("status", "admission"):
+                # A lane cannot be replaced twice concurrently. Reject its offered arrival
+                # if the prior replacement is still active.
+                key = (kind, index if kind == "status" else index % len(lanes))
+                with lock:
+                    lane_busy = key in active_lanes
+                    if backend.halted.is_set() or lane_busy or not slots[kind].acquire(blocking=False):
+                        results[kind]["rejected"] += 1
+                        continue
+                    active_lanes.add(key)
+                def task(k=kind, i=index, a=arrival, lane_key=key):
+                    try:
+                        work(k, i, a)
+                    finally:
+                        with lock:
+                            active_lanes.discard(lane_key)
+                pending.append(pool.submit(task))
+        for task in pending:
+            task.result()
+    for kind in results:
+        results[kind].update(summary(samples[kind]))
+    return results
+
+
+def verify_limits(container, tier):
+    cpu, memory, tasks, descriptors = PROFILES[tier]
+    # Check effective cgroup v2 limits and PID 1's inherited descriptor limit.
+    command = ("cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max; "
+               "grep '^Max open files' /proc/1/limits")
+    raw = stack._run(["docker", "exec", container, "sh", "-c", command], timeout=20).stdout.decode().splitlines()
+    if len(raw) != 4:
+        raise stack.StackError("effective capacity limits are unavailable")
+    quota, period = map(int, raw[0].split())
+    limits = raw[3].split()
+    if (quota != cpu * period or int(raw[1]) != memory * 1024 * 1024 or int(raw[2]) != tasks
+            or limits[-3:-1] != [str(descriptors), str(descriptors)]):
+        raise stack.StackError("effective capacity limits differ from the reference tier")
+    return {"cpuCores": cpu, "memoryMiB": memory, "tasks": tasks, "fileDescriptors": descriptors}
+
+
+class Resources:
+    def __init__(self, container):
+        self.container = container
+        self.samples = []
+        self.failed = False
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+
+    def sample(self):
+        command = ("set -e; grep '^usage_usec ' /sys/fs/cgroup/cpu.stat; cat /sys/fs/cgroup/memory.current "
+                   "/sys/fs/cgroup/pids.current; fds=$(ls /proc/1/fd); printf '%s\\n' \"$fds\" | wc -l")
+        lines = stack._run(["docker", "exec", self.container, "sh", "-c", command], timeout=20).stdout.decode().splitlines()
+        if len(lines) != 4 or not lines[0].startswith("usage_usec "):
+            raise RuntimeError("capacity resource sample is unavailable")
+        values = (int(lines[0].split()[1]), *(int(v.strip()) for v in lines[1:]))
+        if values[0] < 0 or any(v <= 0 for v in values[1:]):
+            raise RuntimeError("capacity resource sample is invalid")
+        return (time.monotonic(), *values)
+
+    def loop(self):
+        while not self.stop.is_set():
+            try:
+                self.samples.append(self.sample())
+            except Exception:
+                self.failed = True
+                return
+            self.stop.wait(5)
+
+    def start(self):
+        self.thread.start()
+
+    def finish(self, tier):
+        self.stop.set()
+        self.thread.join(25)
+        if self.thread.is_alive() or self.failed or len(self.samples) < 2:
+            return {"state": "NOT_MEASURED"}
+        first, last = self.samples[0], self.samples[-1]
+        cpu, memory, tasks, descriptors = PROFILES[tier]
+        if last[0] <= first[0] or last[1] < first[1]:
+            return {"state": "NOT_MEASURED"}
+        peak_memory = max(s[2] for s in self.samples)
+        peak_tasks = max(s[3] for s in self.samples)
+        peak_fds = max(s[4] for s in self.samples)
+        return {"state": "MEASURED", "samples": len(self.samples), "peakMemoryBytes": peak_memory,
+                "peakTasks": peak_tasks, "peakFileDescriptors": peak_fds,
+                "meanCpuUtilization": (last[1] - first[1]) / ((last[0] - first[0]) * 1_000_000 * cpu),
+                "withinLimits": peak_memory < memory * 1024 * 1024 and peak_tasks < tasks and peak_fds < descriptors}
+
+
+def provision(state, shared, tier, source):
+    """Recreate only the pinned Media service with the selected reference limits."""
+    stack._check_execution_target(state, shared)
+    stack._verify_installed_dispatch(state, shared)
+    env = stack._env_values(state)
+    transcode_override = stack._transcode_override(state, env)
+    if transcode_override is None:
+        raise stack.StackError("the pinned transcode target is required")
+    target = stack._load_json(state / "target.json")
+    owner_policy = stack._require_lifecycle_subscriber_policy_configuration(env)
+    rights = stack._source_rights_allowlist_configuration(env, target)
+    compose = stack._compose_args(state, shared, owner_policy_snapshot=owner_policy is not None,
+                                  source_rights_allowlist=rights is not None)
+    overrides = stack._capture_grpc_overrides(state, env) + ["-f", str(transcode_override),
+                    "-f", str(stack.COMPOSE_FILE.with_name("compose.capacity.yml"))]
+    index = compose.index("-p")
+    compose[index:index] = overrides
+    cpu, memory, tasks, _ = PROFILES[tier]
+    runtime_env = stack._compose_process_environment()
+    runtime_env.update({k: v for k, v in env.items() if k.startswith("MEDIA_DEV_TRANSCODE_")})
+    runtime_env.update(MEDIA_DEV_CAPACITY_CPUS=str(cpu), MEDIA_DEV_CAPACITY_MEMORY=str(memory) + "m",
+                       MEDIA_DEV_CAPACITY_PIDS=str(tasks), MEDIA_DEV_CAPACITY_TIER=str(tier),
+                       MEDIA_DEV_CAPACITY_SOURCE=source)
+    root = stack._grounded_model_root(state, env)
+    if root is not None:
+        compose[compose.index("-p"):compose.index("-p")] = ["-f", str(stack.COMPOSE_FILE.with_name("compose.grounded-models.yml"))]
+        runtime_env.update(GROUNDED_ROOT=str(root), GROUNDED_IMAGE=stack._di_image_id(target["composeProject"]))
+    stack._run(compose + ["up", "-d", "--no-build", "--pull", "never", "--no-deps", "--force-recreate", "media"],
+               cwd=stack.MEDIA_ROOT, env=runtime_env, timeout=180)
+    if root is not None:
+        stack._start_grounded_sidecar(compose, runtime_env)
+    stack._wait_media_readiness("http://127.0.0.1:18090/health/ready", timeout=180)
+    container = stack._verify_installed_dispatch(state, shared)["media"]
+    return verify_limits(container, tier)
+
+
+def require_idle(state, shared, target):
+    active = stack._psql(state, shared, target["mediaDatabase"],
+        "SELECT count(*) FROM media_processing_jobs WHERE status IN ('ACCEPTED','RUNNING');").decode().strip()
+    if active != "0":
+        raise stack.StackError("other Media jobs are active; capacity provisioning deferred")
+
+
+def require_installed_hold(container):
+    """Bind the running Compose mount to the installed launcher containing the hold."""
+    mounts = json.loads(stack._run(["docker", "inspect", "--format", "{{json .Mounts}}", container],
+                                  timeout=20).stdout)
+    expected = (stack.MEDIA_ROOT / "launcher/build/install/launcher").resolve()
+    if not any(m.get("Destination") == "/opt/media" and Path(m.get("Source", "")).resolve() == expected for m in mounts):
+        raise stack.StackError("the Media launcher mount differs from the installed target")
+    helper = "com/ghatana/media/launcher/MediaDevTranscodeQualificationHold.class"
+    provider = "com/ghatana/media/launcher/MediaDevFfmpegTranscodeProvider.class"
+    matches = []
+    for jar in (expected / "lib").glob("*.jar"):
+        with zipfile.ZipFile(jar) as archive:
+            names = set(archive.namelist())
+            if helper in names and provider in names:
+                matches.append(b"MediaDevTranscodeQualificationHold" in archive.read(provider))
+    if matches != [True]:
+        raise stack.StackError("the installed launcher does not contain the exact qualification hold")
+
+
+class Token:
+    def __init__(self, state, binding, initial):
+        self.state, self.binding, self.value = state, binding, initial
+        self.until = time.monotonic() + 120
+        self.lock = threading.Lock()
+        self.roles = set(stack._decode_jwt_claims(initial).get("realm_access", {}).get("roles", []))
+
+    def __call__(self):
+        with self.lock:
+            if time.monotonic() >= self.until:
+                secret = stack._read_private(self.state / "secrets/transcode-submitter-client-secret", max_bytes=4096).decode().strip()
+                response = transcode.request_json("http://127.0.0.1:18180/realms/ghatana-media/protocol/openid-connect/token",
+                    {"grant_type": "client_credentials", "client_id": self.binding["clientId"], "client_secret": secret},
+                    {"Content-Type": "application/x-www-form-urlencoded"})
+                token = response.get("access_token", "")
+                claims = stack._decode_jwt_claims(token)
+                if (claims.get("sub") != self.binding["subject"] or claims.get("azp") != self.binding["clientId"]
+                        or claims.get("iss") != stack.ISSUER or claims.get("tenant_id") != "media-local"
+                        or claims.get("tenantId") != "media-local" or claims.get("typ") != "Bearer"
+                        or claims.get("purpose") != "workspace-membership"
+                        or set(claims.get("realm_access", {}).get("roles", [])) != self.roles
+                        or claims.get("aud") not in (stack.AUDIENCE, [stack.AUDIENCE])
+                        or not isinstance(claims.get("exp"), int) or claims["exp"] <= time.time() + 30
+                        or not isinstance(claims.get("iat"), int) or not 0 < claims["exp"] - claims["iat"] <= 300):
+                    raise stack.StackError("refreshed capacity identity differs")
+                self.value, self.until = token, time.monotonic() + 120
+            return self.value
+
+
+def execute(state, shared):
+    stack._check_execution_target(state, shared)
+    installed = stack._verify_installed_dispatch(state, shared)
+    require_installed_hold(installed["media"])
+    facts = stack._load_json(state / "transcode-source.json")
+    target = stack._load_json(state / "target.json")
+    if (facts.get("targetBindingRef") != target["targetBindingRef"] or facts.get("tenantId") != "media-local"
+            or not re.fullmatch(r"[0-9a-f]{64}", facts.get("sha256", ""))):
+        raise stack.StackError("exact bound transcode source required")
+    gate = state / "transcode-spool/fault-gates"
+    if gate.is_symlink() or not gate.is_dir() or gate.stat().st_uid != os.getuid() or gate.stat().st_mode & 0o077:
+        raise stack.StackError("private transcode gate directory required")
+    legacy_hold = gate / ("hold-before-effect-" + facts["sha256"][:16])
+    if legacy_hold.exists() or any(gate.glob("qualification-*")):
+        raise stack.StackError("a transcode gate or qualification is already active")
+    if shutil.disk_usage(state).free < MAX_JOURNAL_BYTES * 2:
+        raise stack.StackError("insufficient private journal capacity")
+    # Do not interrupt other journeys when changing the isolated Media container.
+    require_idle(state, shared, target)
+    binding, initial = transcode.destination_identity(state, shared, source=True, cancel=True)
+    if binding["principal"] != facts["principalId"] or binding["workspaceId"] != facts["workspaceId"]:
+        raise stack.StackError("capacity source identity differs")
+    transcode.media_call(initial, "/api/v1/workspace-context", "PUT", {"workspaceId": binding["workspaceId"]}, 204)
+    journal = Journal(state / "capacity-profile-journal.jsonl")
+    backend = Backend(facts, Token(state, binding, initial), gate, journal)
+    report = {"schema": "media.dev.capacity-profile.v1", "scope": "DEV_ONLY_CONTROL_PLANE", "qualified": False,
+              "schedule": {"rate": RATE, "warmups": WARMUP, "measured": MEASURED, "repetitions": REPETITIONS},
+              "tiers": []}
+    can_restore = False
+    resources = None
+    targets_passed = True
+    created_hold = False
+    provision_attempted = False
+    try:
+        stack._write_private(legacy_hold, "hold\n", exclusive=True)
+        created_hold = True
+        for tier in PROFILES:
+            require_idle(state, shared, target)
+            provision_attempted = True
+            limits = provision(state, shared, tier, facts["sha256"])
+            container = stack._verify_installed_dispatch(state, shared)["media"]
+            resources = Resources(container)
+            resources.start()
+            # The legacy gate also prevents effects if an older launcher is installed.
+            with futures.ThreadPoolExecutor(max_workers=16) as pool:
+                seeded = list(pool.map(lambda _: backend.submit()[0], range(tier)))
+            lanes = seeded
+            backend.verify_lanes(lanes)
+            for repetition in range(1, REPETITIONS + 1):
+                warm = run_window(backend, lanes, WARMUP, RATE)
+                row = {"tier": tier, "repetition": repetition, "limits": limits, "warmup": warm}
+                report["tiers"].append(row)
+                if backend.halted.is_set():
+                    targets_passed = False
+                    break
+                if any(r["succeeded"] != WARMUP for r in warm.values()):
+                    targets_passed = False
+                backend.verify_lanes(lanes)
+                measured = run_window(backend, lanes, MEASURED, RATE)
+                row["measured"] = measured
+                if not backend.halted.is_set():
+                    backend.verify_lanes(lanes)
+                    row["heldJobsReadback"] = len(lanes)
+                if (any(r["succeeded"] != MEASURED for r in measured.values())
+                        or (measured["status"]["p95Ms"] or 0) > 300 or (measured["admission"]["p95Ms"] or 0) > 500):
+                    targets_passed = False
+                if backend.halted.is_set():
+                    break
+            for job in list(backend.owned.values()):
+                backend.cancel(job)
+            readings = resources.finish(tier)
+            resources = None
+            for row in report["tiers"]:
+                if row["tier"] == tier:
+                    row["resources"] = readings
+            if readings.get("state") != "MEASURED" or not readings.get("withinLimits"):
+                targets_passed = False
+            if backend.halted.is_set():
+                break
+        can_restore = not backend.unknown and not backend.owned
+        report["qualified"] = can_restore and targets_passed and not backend.halted.is_set() and len(report["tiers"]) == 9
+        if not report["qualified"]:
+            report["reason"] = "schedule, latency, resource, or finality requirements were not met"
+    except Exception:
+        report["reason"] = "execution incomplete; inspect original journal before any retry"
+        backend.halted.set()
+        for job in list(backend.owned.values()):
+            try:
+                backend.cancel(job)
+            except Exception:
+                pass
+        can_restore = not backend.unknown and not backend.owned
+    finally:
+        if resources is not None:
+            resources.stop.set()
+            resources.thread.join(25)
+        report["unknownRequestIds"] = sorted(backend.unknown)
+        report["unresolvedJobIds"] = sorted(backend.owned)
+        report["submitted"] = backend.sequence
+        journal.close()
+        if can_restore:
+            try:
+                if provision_attempted:
+                    require_idle(state, shared, target)
+                    stack.recreate_media_target(state, shared)
+                if created_hold:
+                    legacy_hold.unlink(missing_ok=True)
+                report["targetRestored"] = True
+            except Exception:
+                report["targetRestored"] = False
+                report["qualified"] = False
+                report["reason"] = "ordinary Media target restoration failed"
+        else:
+            report["targetRestored"] = False
+        stack._write_private(state / "capacity-profile-result.json", json.dumps(report, sort_keys=True) + "\n")
+    return report
+
+
+def inspect_journal(state):
+    """Read original identities only. Never redispatch an uncertain mutation."""
+    path = state / "capacity-profile-journal.jsonl"
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    unknown, jobs = {}, {}
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > MAX_JOURNAL_BYTES:
+            raise stack.StackError("capacity journal is not private and bounded")
+        with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as stream:
+            while line := stream.readline(8193):
+                if len(line) > 8192 or not line.endswith("\n"):
+                    raise stack.StackError("capacity journal contains an incomplete or oversized event")
+                event = json.loads(line)
+                state_name, request = event.get("state"), event.get("requestId")
+                if state_name == "SUBMITTING":
+                    unknown[request] = event.get("requestDigest")
+                elif state_name in ("REJECTED", "ACKNOWLEDGED"):
+                    unknown.pop(request, None)
+                if state_name == "ACKNOWLEDGED":
+                    jobs[event["jobId"]] = {"requestId": request, "requestFingerprint": event["requestFingerprint"]}
+                elif state_name == "CANCEL_SUBMITTING" and event["jobId"] in jobs:
+                    jobs[event["jobId"]]["cancellation"] = event["cancellation"]
+                elif state_name == "CANCELLED":
+                    jobs.pop(event["jobId"], None)
+    finally:
+        os.close(fd)
+    return {"unknownSubmissions": unknown, "unresolvedJobs": jobs, "mutationAttempted": False}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state-dir", required=True, type=Path)
+    parser.add_argument("--shared-root", type=Path, default=stack.MEDIA_ROOT.parent / "ghatana-shared")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--inspect-journal", action="store_true", help="read unresolved original identities without mutation")
+    mode.add_argument("--execute-full", action="store_true", help="recreate only the bound Media service and run the full load")
+    args = parser.parse_args()
+    if args.check:
+        print(json.dumps({"profiles": PROFILES, "rate": RATE, "warmups": WARMUP, "measured": MEASURED,
+                          "repetitions": REPETITIONS, "maximumSubmissions": MAX_SUBMISSIONS, "qualified": False}))
+        return
+    if args.inspect_journal:
+        print(json.dumps(inspect_journal(args.state_dir.resolve()), sort_keys=True))
+        return
+    report = execute(args.state_dir.resolve(), args.shared_root.resolve())
+    print(json.dumps({"qualified": report["qualified"], "submitted": report["submitted"],
+                      "reason": report.get("reason"), "unresolved": len(report["unresolvedJobIds"]),
+                      "unknown": len(report["unknownRequestIds"])}))
+    if not report["qualified"]:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
