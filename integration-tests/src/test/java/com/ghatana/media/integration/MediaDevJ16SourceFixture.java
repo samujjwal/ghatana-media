@@ -27,7 +27,7 @@ import static com.ghatana.media.integration.MediaDevLiveFixtures.*;
 final class MediaDevJ16SourceFixture implements AutoCloseable {
     static final String TENANT = "media-local";
     static final String AUDIO_CATALOG = "media-verified-generated-j16-stock-speech-v1";
-    static final String VIDEO_CATALOG = "media-verified-generated-j16-stock-video-v1";
+    static final String VIDEO_CATALOG = "media-verified-generated-j16-stock-video-v2";
     record Source(byte[] wav, byte[] mp4) { }
 
     private final PostgreSQLContainer<?> postgres;
@@ -113,15 +113,15 @@ final class MediaDevJ16SourceFixture implements AutoCloseable {
 
     static Source source() throws Exception {
         Path root = Path.of("").toAbsolutePath();
-        while (root != null && !Files.isRegularFile(root.resolve("examples/media-reference-pack/j16-generated-stock-v1/manifest.json"))) {
+        while (root != null && !Files.isRegularFile(root.resolve("examples/media-reference-pack/j16-generated-stock-v2/manifest.json"))) {
             root = root.getParent();
         }
         if (root == null) throw new AssertionError("J16 source root missing");
-        Path dir = root.resolve("examples/media-reference-pack/j16-generated-stock-v1");
+        Path dir = root.resolve("examples/media-reference-pack/j16-generated-stock-v2");
         byte[] wav = Files.readAllBytes(dir.resolve("stock-speech.wav"));
         byte[] mp4 = Files.readAllBytes(dir.resolve("source.mp4"));
         if (!sha256(wav).equals("1ce6942625a39df70e2663907111cc661a542127fa86a67abfd55a888e7d5fbe")
-                || !sha256(mp4).equals("4908a1ba6a1546c065f34952ccff21151fd06ad64799014f8e13c22505a891f1")) {
+                || !sha256(mp4).equals("139e3052ed399f692c16ce539cf42ddd01f5cc44c3c34d81eae8fbcbf914f96e")) {
             throw new AssertionError("J16 pinned source changed");
         }
         return new Source(wav, mp4);

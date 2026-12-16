@@ -1,0 +1,18 @@
+{
+  "audio": "J-03 synthetic Kokoro-82M af_heart stock speech with 250 ms silence at each end; no human performance or cloning",
+  "files": {
+    "source.mp4": "139e3052ed399f692c16ce539cf42ddd01f5cc44c3c34d81eae8fbcbf914f96e",
+    "stock-speech.wav": "1ce6942625a39df70e2663907111cc661a542127fa86a67abfd55a888e7d5fbe"
+  },
+  "generatorSha256": "b0e43c94b6bcf9be410373068fa3632188f2f66b67adfa54d276bf4a807858e2",
+  "humanConsent": "NOT_APPLICABLE",
+  "referenceText": "Big Buck Bunny is by the Blender Foundation. The music and tone are from Kenney.",
+  "schemaVersion": "ghatana.media.j16-stock-source.v2",
+  "scope": "DEV_ONLY",
+  "source": {
+    "manifestSha256": "8a4835f98b790ac7f4d2407cebb132c0ca70dd4e80a8d4dfb4755da71c02d8d1",
+    "path": "j03-generated-stock-v1/stock-speech.wav",
+    "sha256": "635b236f3eb05dbe1e5fcf81114df0d3c3388091bcf4ac68ec8183b4485bddef"
+  },
+  "video": "Programmatically authored title card and shapes; H.264 video, lossless ALAC audio"
+}

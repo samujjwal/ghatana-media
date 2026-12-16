@@ -641,10 +641,50 @@ def j28_generated_entries() -> list[dict[str, object]]:
     )]
 
 
+def j16_generated_entries() -> list[dict[str, object]]:
+    result = []
+    for version in (1, 2):
+        directory = ROOT / f"j16-generated-stock-v{version}"
+        manifest_path = directory / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if (manifest["schemaVersion"] != f"ghatana.media.j16-stock-source.v{version}"
+                or manifest["humanConsent"] != "NOT_APPLICABLE"
+                or manifest["source"]["sha256"] != "635b236f3eb05dbe1e5fcf81114df0d3c3388091bcf4ac68ec8183b4485bddef"):
+            raise ValueError("unexpected J-16 stock source provenance")
+        for name, digest in manifest["files"].items():
+            verify_digest(directory / name, digest)
+        verify_digest(ROOT / ("prepare-j16-stock-source.py" if version == 1 else
+                              "prepare-j16-stock-source-v2.py"), manifest["generatorSha256"])
+        license_path = J18_GENERATED / "LICENSE.txt"
+        for role, name, purposes, attribution in (
+            ("speech", "stock-speech.wav", ["transcription", "media.dev.translation.translate.v1",
+                "media.dev.translation.revise.v1", "media.dev.dub.create.v1", "media.dev.dub.mux.v1"],
+             "Silence-padded derivative of synthetic Kokoro-82M stock voice af_heart (Apache-2.0); "
+             "no human performance or voice cloning is claimed."),
+            ("video", "source.mp4", ["media.dev.dub.mux.v1"],
+             "Programmatically authored title card with synthetic Kokoro-82M stock voice af_heart (Apache-2.0); "
+             "no human performance or voice cloning is claimed."),
+        ):
+            if version == 2 and role == "speech":
+                continue  # The exact same audio remains covered by the immutable v1 entry.
+            result.append(entry(
+                preparation_manifest=manifest_path, entry_id=f"media-verified-generated-j16-stock-{role}-v{version}",
+                source_owner="Ghatana Media development generator", publisher="Ghatana Media",
+                license_id="CC0-1.0", license_version="1.0",
+                source_url=f"https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/{directory.name}/manifest.json",
+                source_asset_sha=sha256(manifest_path),
+                source_file_shas=[manifest["files"][name], manifest["generatorSha256"]], archive_sha="",
+                prepared_sha=manifest["files"][name], evidence_ref="repo:" + license_path.relative_to(REPO).as_posix(),
+                evidence_sha=sha256(license_path), purposes=purposes, requires_human_consent=False,
+                required_attribution=attribution,
+            ))
+    return result
+
+
 def main() -> None:
     entries = [*j07_entries(), *j17_entries(), *j18_entries(), *j19_entries(), *j08_entries(),
                *frame_entries(), *j06_entries(), *j06_generated_entries(), *j11_generated_entries(), *j11_project_entries(), *j28_generated_entries(),
-               *j18_generated_entries(), *j03_generated_entry()]
+               *j18_generated_entries(), *j03_generated_entry(), *j16_generated_entries()]
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(json.dumps({"entries": entries, "schemaVersion": 2}, indent=2, ensure_ascii=False) + "\n",
                       encoding="utf-8")

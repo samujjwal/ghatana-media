@@ -66,6 +66,25 @@ class MediaDevDubVideoMuxerTest {
         assertThrows(IOException.class, () -> MediaDevDubVideoMuxer.requireSameTimeline(source, shifted));
     }
 
+    @Test void muxesThePinnedJ16SourceOnItsCompleteAudioClock() throws Exception {
+        Path ffmpeg = Path.of("/usr/bin/ffmpeg"), ffprobe = Path.of("/usr/bin/ffprobe");
+        assumeTrue(Files.isExecutable(ffmpeg) && Files.isExecutable(ffprobe));
+        Path root = Path.of("").toAbsolutePath();
+        Path relative = Path.of("examples/media-reference-pack/j16-generated-stock-v2");
+        while (root != null && !Files.isDirectory(root.resolve(relative))) root = root.getParent();
+        assertNotNull(root, "J16 source root");
+        Path source = root.resolve(relative);
+        Path captions = work.resolve("captions.vtt");
+        Files.writeString(captions, "WEBVTT\n\n00:00:00.000 --> 00:00:06.000\nStock narration\n\n");
+        var measured = MediaDevDubVideoMuxer.muxVerified(ffmpeg, ffprobe, source.resolve("source.mp4"),
+                source.resolve("stock-speech.wav"), source.resolve("stock-speech.wav"), captions,
+                work.resolve("result.mp4"), "0".repeat(64), () -> { });
+        assertEquals("MATCHED", measured.get("videoTimelineReadback"));
+        assertEquals("MATCHED", measured.get("audioReadback"));
+        assertEquals("MATCHED", measured.get("captionReadback"));
+        assertEquals(65, measured.get("videoFrameCount"));
+    }
+
     @Test void productionMuxRejectsUnpinnedTools() {
         var muxer = new MediaDevDubVideoMuxer(Path.of("/usr/bin/ffmpeg"), Path.of("/usr/bin/ffprobe"), null, null);
         assertThrows(IOException.class, () -> muxer.mux(work.resolve("video"), work.resolve("source"),

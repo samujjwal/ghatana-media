@@ -1010,7 +1010,33 @@
         "verificationEvidenceSha256": "0643dec2ca523ec17043cdde584aebec4a90d3b842959dfb61a4e2b9adb26510",
         "preparationManifestRef": "repo:examples/media-reference-pack/j16-generated-stock-v1/manifest.json",
         "preparationManifestSha256": "aea012f53ab165d87e08096474a906fd623b861ee167ec7a1fb2ecd96b401c2f"
-      }
+      },
+    {
+      "allowedProcessingPurposes": [
+        "media.dev.dub.mux.v1"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "media-verified-generated-j16-stock-video-v2",
+      "requiresHumanConsent": false,
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "139e3052ed399f692c16ce539cf42ddd01f5cc44c3c34d81eae8fbcbf914f96e",
+      "publisher": "Ghatana Media",
+      "requiredAttribution": "Programmatically authored title card with synthetic Kokoro-82M stock voice af_heart (Apache-2.0); no human performance or voice cloning is claimed.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Ghatana Media development generator",
+      "sourceUrl": "https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j16-generated-stock-v2/manifest.json",
+      "upstreamAssetSha256": "e11991b7be43ee22dc69730d68a494daa5da88f26e15fc8e35760dfaf2089071",
+      "upstreamFileSha256s": [
+        "139e3052ed399f692c16ce539cf42ddd01f5cc44c3c34d81eae8fbcbf914f96e",
+        "b0e43c94b6bcf9be410373068fa3632188f2f66b67adfa54d276bf4a807858e2"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j18-generated-creative-v1/LICENSE.txt",
+      "verificationEvidenceSha256": "0643dec2ca523ec17043cdde584aebec4a90d3b842959dfb61a4e2b9adb26510",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j16-generated-stock-v2/manifest.json",
+      "preparationManifestSha256": "e11991b7be43ee22dc69730d68a494daa5da88f26e15fc8e35760dfaf2089071"
+    }
   ],
   "schemaVersion": 2
 }
