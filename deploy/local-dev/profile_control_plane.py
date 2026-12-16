@@ -178,11 +178,13 @@ class Backend:
 
 def run_window(backend, lanes, count, rate):
     """Offer both surfaces at fixed rate with bounded workers and no queued requests."""
-    results = {name: {"offered": count, "succeeded": 0, "failed": 0, "rejected": 0, "unknown": 0}
+    results = {name: {"offered": count, "succeeded": 0, "failed": 0, "rejected": 0, "unknown": 0,
+                      "peakInFlight": 0}
                for name in ("status", "admission")}
     samples = {"status": [], "admission": []}
     lock = threading.Lock()
     active_lanes = set()
+    in_flight = {"status": 0, "admission": 0}
     slots = {"status": threading.BoundedSemaphore(64), "admission": threading.BoundedSemaphore(len(lanes))}
     pending = []
 
@@ -226,17 +228,21 @@ def run_window(backend, lanes, count, rate):
                         results[kind]["rejected"] += 1
                         continue
                     active_lanes.add(key)
+                    in_flight[kind] += 1
+                    results[kind]["peakInFlight"] = max(results[kind]["peakInFlight"], in_flight[kind])
                 def task(k=kind, i=index, a=arrival, lane_key=key):
                     try:
                         work(k, i, a)
                     finally:
                         with lock:
                             active_lanes.discard(lane_key)
+                            in_flight[k] -= 1
                 pending.append(pool.submit(task))
         for task in pending:
             task.result()
     for kind in results:
         results[kind].update(summary(samples[kind]))
+        results[kind]["elapsedMs"] = (time.monotonic() - start) * 1000
     return results
 
 
@@ -423,6 +429,7 @@ def execute(state, shared):
     backend = Backend(facts, Token(state, binding, initial), gate, journal)
     report = {"schema": "media.dev.capacity-profile.v1", "scope": "DEV_ONLY_CONTROL_PLANE", "qualified": False,
               "schedule": {"rate": RATE, "warmups": WARMUP, "measured": MEASURED, "repetitions": REPETITIONS},
+              "externalWork": {"state": "NOT_MEASURED", "intervals": None},
               "tiers": []}
     can_restore = False
     resources = None
@@ -476,6 +483,8 @@ def execute(state, shared):
             if backend.halted.is_set():
                 break
         can_restore = not backend.unknown and not backend.owned
+        if can_restore:
+            report["externalWork"] = {"state": "EXCLUDED_BY_INSTALLED_HOLD", "intervals": []}
         report["qualified"] = can_restore and targets_passed and not backend.halted.is_set() and len(report["tiers"]) == 9
         if not report["qualified"]:
             report["reason"] = "schedule, latency, resource, or finality requirements were not met"
