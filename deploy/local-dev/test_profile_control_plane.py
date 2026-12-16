@@ -29,7 +29,7 @@ class CapacityProfileTest(unittest.TestCase):
         self.journal = Journal()
         self.jobs = {}
 
-    def call(self, token, path, method="GET", body=None, expected=200):
+    def call(self, token, path, method="GET", body=None, expected=200, headers=None):
         self.assertEqual(token, "token")
         if path == "/api/v2/jobs":
             job_id = "job-" + str(len(self.jobs) + 1)
@@ -40,13 +40,16 @@ class CapacityProfileTest(unittest.TestCase):
             (self.gate / ("qualification-" + job_id)).write_text(job_id + "\n" + body["requestId"] + "\n" + "a" * 64 + "\n")
             return {"outcome": "REQUEST_ACKNOWLEDGED", "requestId": body["requestId"],
                     "durableAdmissionReceipt": {"jobId": job_id, "requestFingerprint": job["requestFingerprint"]}}
-        if path.startswith("/api/v1/jobs/"):
+        if path.startswith("/api/v1/jobs/") and method == "GET":
             return dict(self.jobs[path.rsplit("/", 1)[1]])
-        if path.startswith("/dev/v1/jobs/"):
+        if path.startswith("/api/v1/jobs/") and path.endswith("/cancel"):
             job = self.jobs[path.split("/")[4]]
+            self.assertEqual(headers["Idempotency-Key"], body["requestId"])
+            self.assertEqual(body["expectedJobVersion"], job["version"])
             job["status"] = "CANCELLED"
             (self.gate / ("qualification-" + job["jobId"])).unlink()
-            return {"outcome": "CONFIRMED", "requestId": body["requestId"], "job": dict(job)}
+            return {"state": "CANCEL_REQUESTED", "requestId": body["requestId"],
+                    "cancellationRequestId": body["requestId"], "jobId": job["jobId"]}
         raise AssertionError(path)
 
     def test_exact_receipt_hold_and_cancel(self):
@@ -124,10 +127,10 @@ class CapacityProfileTest(unittest.TestCase):
     def test_unknown_cancel_is_never_resent(self):
         backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, self.call)
         job, _ = backend.submit()
-        def lost(token, path, *args):
-            if path.startswith("/dev/v1/jobs/"):
+        def lost(token, path, *args, **kwargs):
+            if path.endswith("/cancel"):
                 raise OSError("lost response")
-            return self.call(token, path, *args)
+            return self.call(token, path, *args, **kwargs)
         backend.call = lost
         with self.assertRaises(OSError):
             backend.cancel(job)

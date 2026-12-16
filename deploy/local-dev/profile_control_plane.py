@@ -166,18 +166,24 @@ class Backend:
                     raise RuntimeError("previous cancellation outcome is unknown; do not resend")
                 self.cancel_pending.add(job["jobId"])
             request_id = "pxd296-cancel-" + job["jobId"]
-            command = {"requestId": request_id, "expectedVersion": observed["version"]}
+            command = {"requestId": request_id, "expectedJobVersion": observed["version"]}
             self.journal.write({"state": "CANCEL_SUBMITTING", **job, "cancellation": command})
-            result = self.call(self.token(), "/dev/v1/jobs/" + job["jobId"] + "/cancel", "POST", command)
-            if (result.get("outcome") != "CONFIRMED" or result.get("requestId") != request_id
-                    or result.get("job", {}).get("jobId") != job["jobId"]
-                    or result["job"].get("status") != "CANCELLED"):
-                raise RuntimeError("cancellation finality is unknown")
+            result = self.call(self.token(), "/api/v1/jobs/" + job["jobId"] + "/cancel", "POST", command,
+                               (200, 202), headers={"Idempotency-Key": request_id})
+            if (result.get("state") not in ("CANCEL_REQUESTED", "ALREADY_TERMINAL")
+                    or result.get("requestId") != request_id or result.get("cancellationRequestId") != request_id
+                    or result.get("jobId") != job["jobId"]):
+                raise RuntimeError("canonical cancellation outcome is unknown")
         else:
             raise RuntimeError("held job has unexpected finality")
-        observed = self.get_job(job)
-        if observed.get("status") != "CANCELLED":
-            raise RuntimeError("cancellation readback is not terminal")
+        deadline = time.monotonic() + 10
+        while True:
+            observed = self.get_job(job)
+            if observed.get("status") == "CANCELLED":
+                break
+            if observed.get("status") != "RUNNING" or time.monotonic() >= deadline:
+                raise RuntimeError("cancellation readback is not terminal")
+            time.sleep(.05)
         with self.lock:
             self.journal.write({"state": "CANCELLED", **job})
             self.owned.pop(job["jobId"], None)
