@@ -127,7 +127,7 @@ final class MediaDevGroundedRoutes {
                     new TypeReference<Map<String, Object>>() { });
             if (body == null) throw new IllegalArgumentException("request body is required");
             Set<String> allowed = Set.of("requestId", "artifactId", "artifactVersionId", "question", "language",
-                    "allowPartial", "sceneTextOnly", "excerptModalities", "excerptSource");
+                    "allowPartial", "sceneTextOnly", "excerptModalities", "excerptSource", "excerptContract");
             Set<String> required = Set.of("requestId", "artifactId", "artifactVersionId", "question");
             if (!body.keySet().containsAll(required) || !allowed.containsAll(body.keySet())) {
                 throw new IllegalArgumentException("grounded-answer request fields do not match its declared shape");
@@ -174,7 +174,8 @@ final class MediaDevGroundedRoutes {
             }
             var request = new MediaDevGroundedAnswerRuntime.AskRequest(
                     requestId, artifactId, artifactVersionId,
-                    string(body.get("question"), "question"), (String) language, allowPartial, excerpts, excerptSource);
+                    string(body.get("question"), "question"), (String) language, allowPartial, excerpts, excerptSource,
+                    body.containsKey("excerptContract") ? string(body.get("excerptContract"), "excerptContract") : null);
             if (sceneTextOnly) {
                 out.json(exchange, 200, grounded.sceneText(context, tenantId, principalId, request));
                 return;

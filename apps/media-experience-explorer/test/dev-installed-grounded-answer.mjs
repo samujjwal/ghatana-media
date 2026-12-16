@@ -20,7 +20,7 @@ function validateDocument(document, source, request, frames) {
   assert.equal(document.question, request.question);
   if (excerpts) {
     assert.equal(document.answerModel.execution, 'DETERMINISTIC');
-    assert.equal(document.answerModel.generationContract, 'source-excerpts-v1');
+    assert.equal(document.answerModel.generationContract, 'source-excerpts-v2');
   } else {
     assert.equal(document.answerModel.id, 'Qwen/Qwen2.5-VL-7B-Instruct');
     assert.equal(document.answerModel.executionProfile,
@@ -248,11 +248,14 @@ async function run() {
     prior = JSON.parse(bytes);
     assert.deepEqual(prior, saved.document);
   }
-  const request = { requestId: groundedRequestId(bbb, source, excerpts, reuse),
+  const request = { requestId: groundedRequestId(bbb, source, excerpts, reuse, excerpts ? 'source-excerpts-v2' : null),
     artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
     question: 'What is said, what is visible and what text is printed? Cite speech, frame and on-screen text separately.',
     allowPartial: false, language: 'en' };
-  if (excerpts) request.excerptModalities = ['SPEECH', 'FRAME', 'SCREEN'];
+  if (excerpts) {
+    request.excerptModalities = ['SPEECH', 'FRAME', 'SCREEN'];
+    request.excerptContract = 'source-excerpts-v2';
+  }
   if (reuse) request.excerptSource = reuse;
   const answer = await call(answers, 'POST', request, [200, 201]);
   step = 'development artifact lineage';

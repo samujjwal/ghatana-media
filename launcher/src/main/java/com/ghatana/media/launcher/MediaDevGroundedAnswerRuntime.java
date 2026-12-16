@@ -61,7 +61,7 @@ public final class MediaDevGroundedAnswerRuntime {
     static final int MAX_CHILD_DROPPED_ITEMS = 5000;
     private static final List<String> LINEAGE_KEYS = List.of("groundedSchema", "scope", "kind", "requestId", "source",
             "question", "sourceClockId", "answerStatus", "children", "evidenceCompleteness", "models", "rightsDecision",
-            "resultSha256", "excerptModalities", "excerptSource");
+            "resultSha256", "excerptModalities", "excerptSource", "excerptContract");
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
     // ---- seams ----
@@ -189,7 +189,12 @@ public final class MediaDevGroundedAnswerRuntime {
 
     public record AskRequest(String requestId, String artifactId, String artifactVersionId, String question,
                              String language, boolean allowPartial, List<ExcerptModality> excerptModalities,
-                             ExcerptSource excerptSource) {
+                             ExcerptSource excerptSource, String excerptContract) {
+        public AskRequest(String requestId, String artifactId, String artifactVersionId, String question,
+                          String language, boolean allowPartial, List<ExcerptModality> excerptModalities,
+                          ExcerptSource excerptSource) {
+            this(requestId, artifactId, artifactVersionId, question, language, allowPartial, excerptModalities, excerptSource, null);
+        }
         public AskRequest(String requestId, String artifactId, String artifactVersionId, String question,
                           String language, boolean allowPartial) {
             this(requestId, artifactId, artifactVersionId, question, language, allowPartial, List.of(), null);
@@ -216,6 +221,9 @@ public final class MediaDevGroundedAnswerRuntime {
             }
             if (excerptSource != null && (excerptModalities.isEmpty() || allowPartial)) {
                 throw new IllegalArgumentException("evidence reuse requires complete explicit excerpts");
+            }
+            if (excerptContract != null && (excerptModalities.isEmpty() || !excerptContract.equals("source-excerpts-v2"))) {
+                throw new IllegalArgumentException("unsupported excerpt contract");
             }
         }
     }
@@ -352,6 +360,10 @@ public final class MediaDevGroundedAnswerRuntime {
                     request.excerptSource().artifactId(), request.excerptSource().artifactVersionId(),
                     request.excerptSource().sha256());
         }
+        if (request.excerptContract() != null) {
+            fingerprint = MediaDevRequestLedger.fingerprint("media.dev.grounded.excerpt-contract.v2", fingerprint,
+                    request.excerptContract());
+        }
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
                 outputs -> {
                     if (outputs.size() != 1 || !"answer".equals(outputs.getFirst().role())) {
@@ -371,6 +383,7 @@ public final class MediaDevGroundedAnswerRuntime {
                                                 .equals(found.lineage().get("excerptModalities")))
                                     && (request.excerptSource() == null ? !found.lineage().containsKey("excerptSource")
                                         : request.excerptSource().view().equals(found.lineage().get("excerptSource")))
+                                    && Objects.equals(request.excerptContract(), found.lineage().get("excerptContract"))
                                     && found.lineage().get("source") instanceof Map<?, ?> source
                                     && artifact.artifactId().equals(source.get("artifactId"))
                                     && artifact.versionId().equals(source.get("artifactVersionId"))
@@ -549,7 +562,8 @@ public final class MediaDevGroundedAnswerRuntime {
                         frame, box, (String) item.get("text"), (String) item.get("origin")));
             }
         } catch (RuntimeException invalid) { throw reuseUnavailable(); }
-        var excerpts = MediaDevGroundedEvidence.excerpts(request.excerptModalities(), evidence, clock);
+        var excerpts = MediaDevGroundedEvidence.excerpts(request.excerptModalities(), evidence, clock,
+                request.excerptContract() != null);
         RuntimeException cleanup = cleanupStagedSource(source.file());
         if (cleanup != null) throw cleanup;
         children.revalidateSource(artifact, context.authenticatedPrincipal());
@@ -567,17 +581,23 @@ public final class MediaDevGroundedAnswerRuntime {
                                 && a.expiresAt().isAfter(java.time.Instant.now())).isEmpty()) throw reuseUnavailable();
         context.authorize(MediaSharedWorkspaceMembership.MULTIMODAL_ANALYSIS_SCOPE);
         Map<String, Object> document = new LinkedHashMap<>(doc);
+        document.remove("excerptContract");
+        document.remove("excerptCorroboration");
         document.put("requestId", request.requestId());
         document.put("question", request.question());
         document.put("excerptModalities", request.excerptModalities().stream().map(Enum::name).toList());
         document.put("excerptSource", ref.view());
         document.put("missingExcerptModalities", excerpts.missingModalities().stream().map(Enum::name).toList());
-        document.put("excerptSelection", "Chronological observations by requested modality; question semantics are not evaluated.");
+        document.put("excerptSelection", excerptSelection(request));
+        if (request.excerptContract() != null) {
+            document.put("excerptContract", request.excerptContract());
+            document.put("excerptCorroboration", excerpts.corroboration());
+        }
         document.put("evidenceOffered", excerpts.offeredIds());
         document.put("evidenceOmittedForPromptBudget", 0);
         document.put("evidenceOmittedForExcerptSelection", excerpts.omitted());
         document.put("answer", excerpts.answer().view());
-        document.put("answerModel", Map.of("execution", "DETERMINISTIC", "generationContract", "source-excerpts-v1"));
+        document.put("answerModel", Map.of("execution", "DETERMINISTIC", "generationContract", excerptVersion(request)));
         document.put("modelReply", Map.of("applicable", false, "modelReplyChars", 0,
                 "modelReplySha256", MediaDevProjectRenderRuntime.sha256Hex("")));
         document.put("claims", Map.of("quality", "NONE", "note", "Exact observed excerpts with source-clock times. "
@@ -586,10 +606,12 @@ public final class MediaDevGroundedAnswerRuntime {
         try { bytes = JSON.writeValueAsBytes(document); }
         catch (RuntimeException failure) { throw new GroundedRegistrationFailedException(failure); }
         Map<String, Object> resultLineage = new LinkedHashMap<>(lineage);
+        resultLineage.remove("excerptContract");
         resultLineage.put("requestId", request.requestId());
         resultLineage.put("question", request.question());
         resultLineage.put("excerptModalities", document.get("excerptModalities"));
         resultLineage.put("excerptSource", ref.view());
+        if (request.excerptContract() != null) resultLineage.put("excerptContract", request.excerptContract());
         resultLineage.put("answerStatus", excerpts.answer().status());
         resultLineage.put("models", List.copyOf(models));
         Map<String, Object> decision = new LinkedHashMap<>();
@@ -602,6 +624,17 @@ public final class MediaDevGroundedAnswerRuntime {
         resultLineage.put("resultSha256", MediaDevProjectRenderRuntime.sha256Hex(bytes));
         children.revalidateSource(artifact, context.authenticatedPrincipal());
         return register(context, tenantId, principalId, request.requestId(), bytes, resultLineage, document, current);
+    }
+
+    private static String excerptVersion(AskRequest request) {
+        return request.excerptContract() == null ? "source-excerpts-v1" : request.excerptContract();
+    }
+
+    private static String excerptSelection(AskRequest request) {
+        return request.excerptContract() == null
+                ? "Chronological observations by requested modality; question semantics are not evaluated."
+                : "Chronological observations with two shared words in a time-overlapping observation of another modality. "
+                + "Lexical overlap does not establish semantic equivalence or answer question semantics.";
     }
 
     private static long exactMicros(Object value) {
@@ -802,14 +835,17 @@ public final class MediaDevGroundedAnswerRuntime {
         final MediaDevGroundedEvidence.Answer answer;
         int excerptOmitted = 0;
         List<ExcerptModality> missingExcerptModalities = List.of();
+        Map<String, List<String>> excerptCorroboration = Map.of();
         if (!request.excerptModalities().isEmpty()) {
             // This mode quotes only the requested observed modalities. It does not run an
             // answering model or infer that observations describe the same event.
-            var excerpts = MediaDevGroundedEvidence.excerpts(request.excerptModalities(), evidence, clock);
+            var excerpts = MediaDevGroundedEvidence.excerpts(request.excerptModalities(), evidence, clock,
+                    request.excerptContract() != null);
             prompt = new MediaDevGroundedEvidence.Prompt("", excerpts.offeredIds(), 0, Map.of());
             excerptOmitted = excerpts.omitted();
             missingExcerptModalities = excerpts.missingModalities();
-            answered = new Answered("", Map.of("execution", "DETERMINISTIC", "generationContract", "source-excerpts-v1"));
+            excerptCorroboration = excerpts.corroboration();
+            answered = new Answered("", Map.of("execution", "DETERMINISTIC", "generationContract", excerptVersion(request)));
             answer = excerpts.answer();
         } else {
             try {
@@ -858,7 +894,11 @@ public final class MediaDevGroundedAnswerRuntime {
             document.put("excerptModalities", request.excerptModalities().stream().map(Enum::name).toList());
             document.put("evidenceOmittedForExcerptSelection", excerptOmitted);
             document.put("missingExcerptModalities", missingExcerptModalities.stream().map(Enum::name).toList());
-            document.put("excerptSelection", "Chronological observations by requested modality; question semantics are not evaluated.");
+            document.put("excerptSelection", excerptSelection(request));
+            if (request.excerptContract() != null) {
+                document.put("excerptContract", request.excerptContract());
+                document.put("excerptCorroboration", excerptCorroboration);
+            }
             reply.put("applicable", false);
         }
         document.put("modelReply", reply);
@@ -882,6 +922,7 @@ public final class MediaDevGroundedAnswerRuntime {
         lineage.put("question", request.question());
         if (!request.excerptModalities().isEmpty()) {
             lineage.put("excerptModalities", request.excerptModalities().stream().map(Enum::name).toList());
+            if (request.excerptContract() != null) lineage.put("excerptContract", request.excerptContract());
         }
         lineage.put("sourceClockId", clock.clockId());
         lineage.put("answerStatus", answer.status());
@@ -1173,6 +1214,7 @@ public final class MediaDevGroundedAnswerRuntime {
                 && document.get("question") instanceof String question && question.equals(lineage.get("question"))
                 && Objects.equals(document.get("excerptModalities"), lineage.get("excerptModalities"))
                 && Objects.equals(document.get("excerptSource"), lineage.get("excerptSource"))
+                && Objects.equals(document.get("excerptContract"), lineage.get("excerptContract"))
                 && document.get("source") instanceof Map<?, ?> source && source.equals(lineage.get("source"))
                 && document.get("sourceClock") instanceof Map<?, ?> clock
                 && clock.get("clockId") instanceof String clockId && clockId.equals(lineage.get("sourceClockId"))

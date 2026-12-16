@@ -4,19 +4,20 @@ import { createHash } from 'node:crypto';
 // The modality-scoped v4 prompt changes generation semantics. A new request ID is needed
 // to preserve the previous immutable result and avoid replaying its old answer.
 // A6 retains its existing request namespace and result.
-export function groundedRequestId(bbb, source, excerpts = false, reuse = null) {
+export function groundedRequestId(bbb, source, excerpts = false, reuse = null, contract = null) {
   assert.ok(!bbb || !excerpts);
   assert.ok(!reuse || excerpts);
+  assert.ok(contract === null || (excerpts && contract === 'source-excerpts-v2'));
   if (reuse) {
     const digest = createHash('sha256').update(JSON.stringify([
       source.artifactId, source.artifactVersionId, source.sha256,
       reuse.artifactId, reuse.artifactVersionId, reuse.sha256,
     ])).digest('hex');
-    return 'j06-reuse-excerpts-v1-' + digest;
+    return (contract ? 'j06-reuse-corroborated-v2-' : 'j06-reuse-excerpts-v1-') + digest;
   }
   const digest = createHash('sha256')
     .update(source.artifactId + ':' + source.artifactVersionId + ':' + source.sha256).digest('hex');
-  return (bbb ? 'a6-cited-v3-' : excerpts ? 'j06-excerpts-v1-' : 'j06-cited-v6-') + digest;
+  return (bbb ? 'a6-cited-v3-' : contract ? 'j06-corroborated-v2-' : excerpts ? 'j06-excerpts-v1-' : 'j06-cited-v6-') + digest;
 }
 
 const ANSWER_STATUSES = ['GROUNDED', 'UNGROUNDED', 'PARTIALLY_GROUNDED'];
@@ -102,7 +103,9 @@ export function checkGroundedLineage(view, source, request, mode) {
     assert.deepEqual(doc.excerptModalities, request.excerptModalities);
     assert.deepEqual(lineage.excerptModalities, request.excerptModalities);
     assert.equal(doc.answerModel.execution, 'DETERMINISTIC');
-    assert.equal(doc.answerModel.generationContract, 'source-excerpts-v1');
+    assert.equal(doc.answerModel.generationContract, request.excerptContract ?? 'source-excerpts-v1');
+    assert.equal(doc.excerptContract, request.excerptContract);
+    assert.equal(lineage.excerptContract, request.excerptContract);
     assert.equal(doc.modelReply.applicable, false);
     assert.deepEqual(lineage.models, models);
     if (request.excerptSource) {

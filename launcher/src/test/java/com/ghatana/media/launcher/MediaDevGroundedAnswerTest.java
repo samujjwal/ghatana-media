@@ -1007,6 +1007,32 @@ class MediaDevGroundedAnswerTest {
     }
 
     @Test
+    void corroboratedExcerptsRequireDifferentModalitiesAtTheSameSourceTime() {
+        var clock = fixtureClock();
+        var atThree = new Frame(270_000, "1/90000", 640, 360, 72);
+        var atOne = new Frame(90_000, "1/90000", 640, 360, 24);
+        var box = new Box(1, 1, 20, 20);
+        var items = List.of(transcript("T0", 3_000_000, "the silver bicycle moves"),
+                new Item("F0", Kind.FRAME, 3_000_000, 3_000_000, atThree, null, "silver bicycle", "vision"),
+                new Item("D0", Kind.FRAME_TEXT, 3_000_000, 3_000_000, atThree, box, "SILVER BICYCLE", "di"),
+                new Item("F1", Kind.FRAME, 1_000_000, 1_000_000, atOne, null, "silver bicycle", "vision"),
+                new Item("D1", Kind.FRAME_TEXT, 1_000_000, 1_000_000, atOne, box, "the image", "di"));
+        var result = MediaDevGroundedEvidence.excerpts(List.of(MediaDevGroundedAnswerRuntime.ExcerptModality.SPEECH,
+                MediaDevGroundedAnswerRuntime.ExcerptModality.FRAME, MediaDevGroundedAnswerRuntime.ExcerptModality.SCREEN),
+                items, clock, true);
+        assertThat(result.answer().status()).isEqualTo("GROUNDED");
+        assertThat(result.offeredIds()).containsExactly("T0", "F0", "D0");
+        assertThat(result.corroboration().get("T0")).contains("F0", "D0");
+        assertThat(result.corroboration()).doesNotContainKeys("F1", "D1");
+
+        var missing = MediaDevGroundedEvidence.excerpts(List.of(MediaDevGroundedAnswerRuntime.ExcerptModality.SPEECH,
+                MediaDevGroundedAnswerRuntime.ExcerptModality.SCREEN), List.of(items.get(0), items.get(3), items.get(4)), clock, true);
+        assertThat(missing.answer().status()).isEqualTo("UNGROUNDED");
+        assertThat(missing.missingModalities()).containsExactly(MediaDevGroundedAnswerRuntime.ExcerptModality.SPEECH,
+                MediaDevGroundedAnswerRuntime.ExcerptModality.SCREEN);
+    }
+
+    @Test
     void explicitExcerptModeReplaysWithoutAnswerModelAndBindsModalities() throws Exception {
         Fixture f = new Fixture(Verdict.ADMITTED);
         try {
@@ -1054,6 +1080,17 @@ class MediaDevGroundedAnswerTest {
             assertThat(castMap(view.get("document"))).containsEntry("excerptSource", ref);
             assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(200);
             assertThat(f.get("/dev/v1/grounded-answers/" + view.get("outputId"), PRINCIPAL).statusCode()).isEqualTo(200);
+            body.put("requestId", "reuse-corroborated-evidence");
+            body.put("excerptContract", "source-excerpts-v2");
+            var v2 = f.post(body, PRINCIPAL);
+            assertThat(v2.statusCode()).as(new String(v2.body())).isEqualTo(201);
+            var v2View = map(v2);
+            assertThat(castMap(v2View.get("document"))).containsEntry("excerptContract", "source-excerpts-v2");
+            assertThat(castMap(v2View.get("lineage"))).containsEntry("excerptContract", "source-excerpts-v2");
+            assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(200);
+            body.put("excerptContract", "unknown");
+            assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(400);
+            body.remove("excerptContract");
             body.put("requestId", "wrong-frame-index");
             f.indexedFramePts = new long[] { 1 };
             assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(409);

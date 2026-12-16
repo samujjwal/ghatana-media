@@ -185,12 +185,22 @@ final class MediaDevGroundedEvidence {
 
     /** Exact observations only. Selection is chronological within each explicitly requested modality. */
     record Excerpts(Answer answer, List<String> offeredIds, int omitted,
-                    List<MediaDevGroundedAnswerRuntime.ExcerptModality> missingModalities) { }
+                    List<MediaDevGroundedAnswerRuntime.ExcerptModality> missingModalities,
+                    Map<String, List<String>> corroboration) { }
 
     static Excerpts excerpts(List<MediaDevGroundedAnswerRuntime.ExcerptModality> modalities,
                              List<Item> items, MediaDevGroundedClock clock) {
+        return excerpts(modalities, items, clock, false);
+    }
+
+    /** V2 requires two shared nontrivial words in a different modality at the same source time. */
+    static Excerpts excerpts(List<MediaDevGroundedAnswerRuntime.ExcerptModality> modalities,
+                             List<Item> items, MediaDevGroundedClock clock, boolean corroborated) {
         Map<String, Long> idCounts = items.stream().filter(item -> item.id() != null).collect(java.util.stream.Collectors.groupingBy(
                 Item::id, java.util.stream.Collectors.counting()));
+        Map<String, List<String>> support = corroborated ? corroboration(items.stream()
+                .filter(item -> item.id() != null && item.kind() != null && idCounts.get(item.id()) == 1)
+                .filter(item -> excerptEligible(item, clock)).toList()) : Map.of();
         List<List<Item>> groups = new ArrayList<>();
         List<MediaDevGroundedAnswerRuntime.ExcerptModality> missing = new ArrayList<>();
         for (var modality : modalities) {
@@ -201,6 +211,7 @@ final class MediaDevGroundedEvidence {
                         case FRAME -> item.kind() == Kind.FRAME || item.kind() == Kind.FRAME_OBJECT;
                         case SCREEN -> item.kind() == Kind.FRAME_TEXT;
                     }).filter(item -> excerptEligible(item, clock))
+                    .filter(item -> !corroborated || support.containsKey(item.id()))
                     .sorted(java.util.Comparator.comparingLong(Item::startMicros)
                             .thenComparing(Item::kind).thenComparing(Item::id)).toList();
             groups.add(group);
@@ -230,8 +241,68 @@ final class MediaDevGroundedEvidence {
             if (!added) break;
         }
         String status = claims.isEmpty() ? "UNGROUNDED" : missing.isEmpty() ? "GROUNDED" : "PARTIALLY_GROUNDED";
+        Map<String, List<String>> selectedSupport = new LinkedHashMap<>();
+        if (corroborated) for (String id : ids) selectedSupport.put(id, support.get(id));
         return new Excerpts(new Answer(status, List.copyOf(claims), List.of(), 0), List.copyOf(ids),
-                items.size() - ids.size(), List.copyOf(missing));
+                items.size() - ids.size(), List.copyOf(missing), Map.copyOf(selectedSupport));
+    }
+
+    private static final Set<String> COMMON_WORDS = Set.of("the", "and", "for", "with", "from", "that", "this", "there",
+            "are", "was", "were", "has", "have", "into", "onto", "its", "their", "they", "can", "not", "but",
+            "image", "frame", "text", "screen", "picture", "object", "video", "shows", "showing");
+    private static final java.util.regex.Pattern WORD = java.util.regex.Pattern.compile("[\\p{L}\\p{N}]{3,}");
+
+    private static int modality(Kind kind) {
+        return switch (kind) {
+            case TRANSCRIPT_SEGMENT -> 0;
+            case FRAME, FRAME_OBJECT -> 1;
+            case FRAME_TEXT -> 2;
+        };
+    }
+
+    /** Two distinct shared words are a selection heuristic, never proof of semantic equivalence. Closed intervals allow
+     * a frame exactly on a transcript boundary. A sweep keeps the work bounded for repeated words. */
+    private static Map<String, List<String>> corroboration(List<Item> eligible) {
+        Map<String, List<Item>> words = new java.util.TreeMap<>();
+        for (Item item : eligible) {
+            var matcher = WORD.matcher(item.text().toLowerCase(java.util.Locale.ROOT));
+            Set<String> distinct = new LinkedHashSet<>();
+            while (matcher.find() && distinct.size() < 64) {
+                String word = matcher.group();
+                if (!COMMON_WORDS.contains(word)) distinct.add(word);
+            }
+            for (String word : distinct) words.computeIfAbsent(word, ignored -> new ArrayList<>()).add(item);
+        }
+        Map<String, Map<String, Integer>> matches = new LinkedHashMap<>();
+        for (List<Item> spans : words.values()) {
+            spans.sort(java.util.Comparator.comparingLong(Item::startMicros).thenComparing(Item::id));
+            Item[] latestEnd = new Item[3];
+            for (Item item : spans) {
+                int own = modality(item.kind());
+                for (int m = 0; m < 3; m++) if (m != own && latestEnd[m] != null
+                        && latestEnd[m].endMicros() >= item.startMicros()) {
+                    matches.computeIfAbsent(item.id(), ignored -> new LinkedHashMap<>()).merge(latestEnd[m].id(), 1, Integer::sum);
+                }
+                if (latestEnd[own] == null || item.endMicros() > latestEnd[own].endMicros()) latestEnd[own] = item;
+            }
+            Item[] earliestStart = new Item[3];
+            for (int i = spans.size() - 1; i >= 0; i--) {
+                Item item = spans.get(i);
+                int own = modality(item.kind());
+                for (int m = 0; m < 3; m++) if (m != own && earliestStart[m] != null
+                        && earliestStart[m].startMicros() <= item.endMicros()) {
+                    matches.computeIfAbsent(item.id(), ignored -> new LinkedHashMap<>()).merge(earliestStart[m].id(), 1, Integer::sum);
+                }
+                earliestStart[own] = item;
+            }
+        }
+        Map<String, List<String>> result = new LinkedHashMap<>();
+        matches.forEach((id, supporting) -> {
+            List<String> qualified = supporting.entrySet().stream().filter(e -> e.getValue() >= 2)
+                    .map(Map.Entry::getKey).toList();
+            if (!qualified.isEmpty()) result.put(id, qualified);
+        });
+        return result;
     }
 
     private static boolean excerptEligible(Item item, MediaDevGroundedClock clock) {

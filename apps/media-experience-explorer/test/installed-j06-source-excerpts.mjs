@@ -35,4 +35,20 @@ export function checkSourceExcerpts(document, modalities) {
   }
   assert.deepEqual(document.evidenceOffered, cited);
   assert.deepEqual([...seen].sort(), [...modalities].sort());
+  if (document.excerptContract === 'source-excerpts-v2') {
+    const modality = item => kinds[item.kind]?.[0];
+    const words = text => new Set(String(text).toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
+    assert.deepEqual(Object.keys(document.excerptCorroboration).sort(), [...cited].sort());
+    for (const id of cited) {
+      const item = items.get(id);
+      const support = document.excerptCorroboration[id];
+      assert.ok(Array.isArray(support) && support.length > 0);
+      for (const otherId of support) {
+        const other = items.get(otherId);
+        assert.ok(other && modality(other) && modality(other) !== modality(item));
+        assert.ok(item.startMicros <= other.endMicros && other.startMicros <= item.endMicros);
+        assert.ok([...words(item.text)].filter(word => words(other.text).has(word)).length >= 2);
+      }
+    }
+  }
 }
