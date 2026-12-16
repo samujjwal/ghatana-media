@@ -82,6 +82,8 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
   const currentAttempt = React.useRef<ActiveAttempt | null>(null);
   const synthesisInFlight = React.useRef<symbol | null>(null);
   const resultHeading = React.useRef<HTMLHeadingElement | null>(null);
+  const resultSection = React.useRef<HTMLElement | null>(null);
+  const interactionGeneration = React.useRef(0);
   const voiceField = React.useRef<HTMLSelectElement | null>(null);
   const localeField = React.useRef<HTMLSelectElement | null>(null);
   const textField = React.useRef<HTMLTextAreaElement | null>(null);
@@ -120,6 +122,35 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     voiceGeneration.current += 1;
     return () => { voiceGeneration.current += 1; };
   }, [voice]);
+
+  // Locking withdraws the result and invalidates pending work even if the same host subsequently unlocks.
+  React.useLayoutEffect(() => {
+    interactionGeneration.current += 1;
+    if (locked) {
+      synthesisInFlight.current = null;
+      setPending(null);
+      setShown(null);
+      setFailure(null);
+      setPlacement({ phase: "idle" });
+    }
+    return () => { interactionGeneration.current += 1; };
+  }, [voice, locked]);
+
+  const ownsInteraction = (owner: DevVoiceSynthesisPort, generation: number): boolean =>
+    alive.current && currentVoice.current === owner && interactionGeneration.current === generation;
+
+  // Revoking a blob URL alone does not stop an already buffered media element.
+  React.useLayoutEffect(() => {
+    const result = resultSection.current;
+    return () => {
+      const audio = result?.querySelector("audio");
+      if (audio) {
+        audio.pause();
+        audio.removeAttribute("src");
+        audio.load();
+      }
+    };
+  }, [shown]);
 
   const loadCapabilities = React.useCallback(async (): Promise<void> => {
     const owner = voice;
@@ -195,7 +226,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
 
     // Hash the text so the retained retry key identifies the input without retaining its contents.
     const owner = voice;
-    const generation = voiceGeneration.current;
+    const generation = interactionGeneration.current;
     const operation = Symbol("voice-synthesis");
     synthesisInFlight.current = operation;
     setPending("synthesize"); setFailure(null); setShown(null); setPlacement({ phase: "idle" });
@@ -205,7 +236,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     let attempt: Attempt | null = null;
     try {
       const textFingerprint = await sha256Hex(new TextEncoder().encode(inputText));
-      if (!ownsCurrentView(owner, generation)) return;
+      if (!ownsInteraction(owner, generation)) return;
       fingerprint = JSON.stringify([selectedVoice, selectedLocale, speakingRate, textFingerprint]);
       history = attemptsByVoice.current.get(owner) ?? null;
       if (!history) {
@@ -228,7 +259,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       const response = await owner.synthesize(request);
       const view = await verifyVoiceSynthesisResponse(response, request, capabilities);
       settleAttempt(history, fingerprint, attempt, operation, "known");
-      if (!ownsCurrentView(owner, generation)) return;
+      if (!ownsInteraction(owner, generation)) return;
       setShown({ view, via: view.replayed ? "replayed" : "created", requestId, scope });
     } catch (error) {
       const invalidConfiguration = dispatched && error instanceof DevVoiceHostError
@@ -238,7 +269,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
         settleAttempt(history, fingerprint, attempt, operation,
           !invalidConfiguration && described?.tone === "unknown" ? "unknown" : "known");
       }
-      if (ownsCurrentView(owner, generation)) {
+      if (ownsInteraction(owner, generation)) {
         setShown(null);
         setFailure(described ?? {
           code: invalidConfiguration && error instanceof DevVoiceHostError ? error.code
@@ -249,7 +280,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       }
     } finally {
       if (synthesisInFlight.current === operation) synthesisInFlight.current = null;
-      if (ownsCurrentView(owner, generation)) setPending(null);
+      if (ownsInteraction(owner, generation)) setPending(null);
     }
   };
 
@@ -262,27 +293,27 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     event.preventDefault();
     if (locked || pending || placement.phase === "pending" || !validOutputId || !voice.readOutput) return;
     const owner = voice;
-    const generation = voiceGeneration.current;
+    const generation = interactionGeneration.current;
     setPending("read"); setFailure(null); setShown(null); setPlacement({ phase: "idle" });
     try {
       const id = outputId.trim();
       const view = parseVoiceSynthesisView(await owner.readOutput!(id), id);
-      if (ownsCurrentView(owner, generation)) setShown({ view, via: "reopened", requestId: view.requestId ?? id, scope: "text" });
+      if (ownsInteraction(owner, generation)) setShown({ view, via: "reopened", requestId: view.requestId ?? id, scope: "text" });
     } catch (error) {
-      if (ownsCurrentView(owner, generation)) setFailure({
+      if (ownsInteraction(owner, generation)) setFailure({
         code: error instanceof DevVoiceHostError ? error.code : "INVALID_RESPONSE",
         tone: error instanceof DevVoiceHostError && error.status === 403 ? "denied" : "unavailable",
         text: error instanceof DevVoiceHostError ? error.message : "The saved synthesis could not be read.",
       });
     } finally {
-      if (ownsCurrentView(owner, generation)) setPending(null);
+      if (ownsInteraction(owner, generation)) setPending(null);
     }
   };
 
   const addToTimeline = async (): Promise<void> => {
-    if (!shown || !voice.addToTimeline || placement.phase === "pending") return;
+    if (locked || !shown || !voice.addToTimeline || placement.phase === "pending") return;
     const owner = voice;
-    const generation = voiceGeneration.current;
+    const generation = interactionGeneration.current;
     const clip = shown;
     setPlacement({ phase: "pending" });
     try {
@@ -291,10 +322,10 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
         artifactVersionId: clip.view.artifact.artifactVersionId, sha256: clip.view.artifact.sha256,
         durationMillis: clip.view.durationMillis, sampleRate: clip.view.sampleRate,
       });
-      if (ownsCurrentView(owner, generation)) setPlacement({ phase: "placed", placement: result });
+      if (ownsInteraction(owner, generation)) setPlacement({ phase: "placed", placement: result });
     } catch (error) {
       const described = describeVoiceFailure(error);
-      if (ownsCurrentView(owner, generation)) setPlacement({ phase: "failed", text: `${described.code}: ${described.text}` });
+      if (ownsInteraction(owner, generation)) setPlacement({ phase: "failed", text: `${described.code}: ${described.text}` });
     }
   };
 
@@ -308,7 +339,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       {capabilities && usable && `Model ${capabilities.modelId ?? "unknown"} is verified on this host with ${capabilities.voices.length} admitted voice${capabilities.voices.length === 1 ? "" : "s"}.`}
       {capabilities && !usable && `Voice synthesis is not available on this host (model state ${capabilities.installState}). Nothing can be synthesized.`}
     </p>
-    {state.phase === "failed" && <p><button type="button" onClick={() => void loadCapabilities()}>Retry reading capabilities</button></p>}
+    {state.phase === "failed" && <p><button type="button" disabled={locked} onClick={() => void loadCapabilities()}>Retry reading capabilities</button></p>}
 
     {capabilities && <aside aria-labelledby={scopedId("voice-licence-title")} className="voice-licence" data-voice-licence>
       <h3 id={scopedId("voice-licence-title")}>Licence and attribution</h3>
@@ -409,7 +440,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
       <p><code>{failure.code}</code> {failure.text}</p>
     </div>}
 
-    {shown && <section aria-labelledby={scopedId("voice-result-title")} className="voice-result" data-synthesis-result>
+    {shown && <section ref={resultSection} aria-labelledby={scopedId("voice-result-title")} className="voice-result" data-synthesis-result>
       <h3 id={scopedId("voice-result-title")} ref={resultHeading} tabIndex={-1}>{shown.scope === "phrase" ? "Synthesized phrase preview" : "Synthesized clip"}</h3>
       <dl>
         <dt>Voice</dt><dd data-result-voice>{shown.view.voice}</dd>

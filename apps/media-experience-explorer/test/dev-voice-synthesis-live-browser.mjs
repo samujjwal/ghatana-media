@@ -401,10 +401,30 @@ try {
   await saved.getByText(VERIFIED_BYTES_STATUS).waitFor({ timeout: 30_000 });
   await saved.locator("audio[data-verified-preview='wav']").evaluate(async (audio) => { audio.muted = true; await audio.play(); });
   await reopenedPage.waitForFunction(() => document.querySelector("audio[data-verified-preview='wav']")?.currentTime > 0.1);
+  const previousAudio = await saved.locator("audio[data-verified-preview='wav']").elementHandle();
   await reopenedPage.getByLabel("Synthesis artifact ID").fill("missing-voice-output");
   await reopenedPage.getByRole("button", { name: "Reopen synthesis", exact: true }).click();
   await reopenedPage.locator("[data-failure-code=SPEECH_OUTPUT_NOT_FOUND]").waitFor({ timeout: 15_000 });
   assert.equal(await saved.count(), 0);
+  assert.ok(await previousAudio.evaluate((audio) => audio.paused && !audio.hasAttribute("src")),
+    "a failed recovery must unload the previous clip, including buffered audio");
+  await previousAudio.dispose();
+  await reopenedPage.setViewportSize({ width: 320, height: 710 });
+  const sourceId = reopenedPage.getByLabel("Artifact ID", { exact: true });
+  const sourceVersion = reopenedPage.getByLabel("Artifact version ID", { exact: true });
+  await sourceId.fill(first.artifact.artifactId);
+  await sourceVersion.fill(first.artifact.artifactVersionId);
+  await sourceVersion.press("Tab");
+  assert.equal(await reopenedPage.evaluate(() => document.activeElement?.id), "voice-source-inspect");
+  await reopenedPage.keyboard.press("Enter");
+  const rightsHeading = reopenedPage.getByRole("heading", { name: "Source rights and voice consent" });
+  await rightsHeading.waitFor({ timeout: 15_000 });
+  assert.ok(await reopenedPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+    "the rights panel must fit a 320px viewport");
+  await sourceVersion.fill("different-version");
+  await rightsHeading.waitFor({ state: "detached" });
+  assert.equal(await reopenedPage.locator("#voice-workflow-root :is(button, input, select, textarea)").count(), 0,
+    "editing a version removes every action bound to the previously inspected source");
   assert.deepEqual(reopenedWrites, [], "saved synthesis reopens without another synthesis request");
   await reopenedPage.close();
 

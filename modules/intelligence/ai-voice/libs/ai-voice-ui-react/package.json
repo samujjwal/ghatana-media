@@ -18,6 +18,10 @@
       "types": "./dist/components/index.d.ts",
       "import": "./dist/components/index.js"
     },
+    "./voice-production-workflow": {
+      "types": "./dist/components/VoiceProductionWorkflow.d.ts",
+      "import": "./dist/components/VoiceProductionWorkflow.js"
+    },
     "./hooks": {
       "types": "./dist/hooks/index.d.ts",
       "import": "./dist/hooks/index.js"

@@ -5,7 +5,9 @@ body { margin: 0; }
 .panel, .notice, .voice-synthesis, .voice-licence, .voice-result { background: Canvas; border: 1px solid GrayText; border-radius: 12px; padding: 1.25rem; margin: 1rem 0; }
 .notice { border-left: 5px solid GrayText; }
 .eyebrow { color: GrayText; text-transform: uppercase; letter-spacing: .08em; }
-form { display: grid; gap: .75rem; max-width: 40rem; }
+form { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; max-width: 40rem; }
+.voice-synthesis, #voice-workflow-root { overflow-wrap: anywhere; }
+#voice-workflow-root :is(fieldset, input, select, textarea, button), .voice-field > * { min-width: 0; max-width: 100%; box-sizing: border-box; }
 .voice-field { display: grid; gap: .3rem; }
 .voice-synthesis fieldset { box-sizing: border-box; min-width: 0; max-width: 100%; }
 .voice-synthesis fieldset select { box-sizing: border-box; width: 100%; min-width: 0; }

@@ -830,6 +830,48 @@ describe("VoiceSynthesisPanel", () => {
     for (const target of ariaTargets) expect(uniqueIds.has(target)).toBe(true);
   });
 
+  it("drops a late saved clip across lock and unlock and requires an explicit new read", async () => {
+    const first = deferred<DevVoiceHostResponse>();
+    const read = vi.fn().mockImplementationOnce(() => first.promise).mockImplementation(() => ok(200, synthBody()));
+    const port = asPort(fakePort({ readOutput: read }));
+    const panel = (locked: boolean) => React.createElement(VoiceSynthesisPanel, { voice: port, locked });
+    const view = render(panel(false));
+    await waitFor(() => expect(options("Voice")).toHaveLength(2));
+    fireEvent.change(screen.getByLabelText("Synthesis artifact ID"), { target: { value: "art-1" } });
+    const reopen = screen.getByRole("button", { name: "Reopen synthesis" });
+    fireEvent.click(reopen);
+    view.rerender(panel(true));
+    view.rerender(panel(false));
+    await act(async () => first.resolve({ status: 200, body: synthBody() }));
+    expect(document.querySelector("[data-synthesis-result]")).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    fireEvent.click(reopen);
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+    view.rerender(panel(true));
+    expect(document.querySelector("[data-synthesis-result]")).toBeNull();
+    view.rerender(panel(false));
+    expect(document.querySelector("[data-synthesis-result]")).toBeNull();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not start synthesis if the host locks while fingerprinting the text", async () => {
+    const pending = deferred<ArrayBuffer>();
+    const digest = vi.spyOn(globalThis.crypto.subtle, "digest").mockImplementationOnce(() => pending.promise);
+    const port = fakePort();
+    try {
+      const view = render(React.createElement(VoiceSynthesisPanel, { voice: asPort(port) }));
+      await waitFor(() => expect(options("Voice")).toHaveLength(2));
+      type("Wait for permission.");
+      fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+      expect(digest).toHaveBeenCalledTimes(1);
+      view.rerender(React.createElement(VoiceSynthesisPanel, { voice: asPort(port), locked: true }));
+      await act(async () => pending.resolve(new ArrayBuffer(32)));
+      expect(port.synthesize).not.toHaveBeenCalled();
+    } finally {
+      digest.mockRestore();
+    }
+  });
+
   it("locks every control while the host is locked", async () => {
     await mounted(fakePort(), true);
     for (const name of ["Voice", "Locale", "Text to speak", "Phrase to preview"]) expect((screen.getByLabelText(name) as HTMLElement).hasAttribute("disabled")).toBe(true);

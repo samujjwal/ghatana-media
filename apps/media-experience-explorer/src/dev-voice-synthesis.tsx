@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { VoiceProductionWorkflow } from "@ghatana/ai-voice-ui-react";
+// The page links the structural CSS externally. The package barrel would inject it again under strict CSP.
+import { VoiceProductionWorkflow } from "@ghatana/ai-voice-ui-react/voice-production-workflow";
 import { VoiceSynthesisPanel } from "@audio-video/ui/screens";
 import { createDevProjectOutputsClient } from "./dev-project-outputs-client";
 import { createDevVoiceSynthesisClient } from "./dev-voice-synthesis-client";
@@ -76,6 +77,7 @@ async function connectWithSession(session: OidcSession): Promise<void> {
     }
     if (connection !== attempt || attempt.signal.aborted) return;
     await auth.accessTokenFor(session);
+    if (connection !== attempt || attempt.signal.aborted || oidcSession !== session) return;
     hostContext = {
       tenantId: (context as { tenantId: string }).tenantId.trim(),
       principalId: (context as { principalId: string }).principalId.trim(),
@@ -101,6 +103,11 @@ async function connectWithSession(session: OidcSession): Promise<void> {
   }
 }
 
+// Never leave declaration or revocation controls for a previously inspected source beside edited IDs.
+sourceForm.addEventListener("input", () => {
+  if (hostContext) workflowRoot.render(<p role="status">Inspect the selected artifact and version to see its rights statements.</p>);
+});
+
 sourceForm.addEventListener("submit", (event) => {
   event.preventDefault();
   const artifactId = sourceArtifactField.value.trim();
@@ -110,6 +117,7 @@ sourceForm.addEventListener("submit", (event) => {
     return;
   }
   workflowRoot.render(<VoiceProductionWorkflow
+    key={JSON.stringify([hostContext.tenantId, artifactId, versionId])}
     projectName="Voice source rights"
     currentStep="capture"
     source={{
