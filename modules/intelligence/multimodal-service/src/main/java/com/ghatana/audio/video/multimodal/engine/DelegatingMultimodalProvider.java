@@ -339,7 +339,13 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
                 // lost, so resolve its deterministic request identity and cancel only an
                 // exact binding. A lookup failure or rebound row remains UNKNOWN upstream.
                 String triggerRequestId = childRequest == null ? "" : childRequest.requestId();
-                if (childRequest != null) cancelAmbiguousSubmissionQuietly(childRequest, context, attempt, dispatcher);
+                // A durable request-ID conflict proves the existing job belongs to a
+                // different normalized request. Its visible source fields can still
+                // match, so it must never be treated as this submission's lost ACK.
+                if (childRequest != null
+                        && !(failure instanceof com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStoreConflictException)) {
+                    cancelAmbiguousSubmissionQuietly(childRequest, context, attempt, dispatcher);
+                }
                 ChildCleanupTrigger trigger = ChildCleanupTrigger.PARTIAL_FANOUT;
                 if (failure instanceof ParentDeadlineExceededException) trigger = ChildCleanupTrigger.TIMEOUT;
                 else if (childRequest == null && context.cancellation().cancelled()) {

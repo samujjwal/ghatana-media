@@ -956,6 +956,40 @@ class DelegatingMultimodalProviderTest {
     }
 
     @Test
+    void conflictingChildRequestDoesNotCancelTheExistingDifferentRequest() throws Exception {
+        var scheduler = Executors.newSingleThreadScheduledExecutor();
+        try {
+            var provider = DelegatingMultimodalProvider.forTesting(
+                    scheduler, Duration.ofSeconds(5), Duration.ofMillis(10));
+            var dispatcher = new FixtureDispatcher() {
+                @Override public ProcessingJob submitChild(ProcessingJobRequest request) {
+                    // The same durable key already belongs to a different normalized
+                    // request. Its visible source and actor fields are identical.
+                    var prior = new ProcessingJobRequest(request.requestId(), request.tenantId(),
+                            request.principalId(), request.correlationId(), request.artifactId(),
+                            request.expectedArtifactVersion(), request.jobType(), request.providerHint(),
+                            Map.of("language", "different"), request.governanceContext());
+                    super.submitChild(prior);
+                    return super.submitChild(request);
+                }
+            }.with(JobStatus.RUNNING, Map.of());
+            var request = singleChildRequest(Map.of("language", "en"),
+                    MediaGovernanceContext.compatibilityDefault());
+
+            var submission = provider.processAttempt(context(dispatcher, request), attempt())
+                    .get(10, TimeUnit.SECONDS);
+
+            assertThat(submission.finality()).isEqualTo(AttemptFinality.UNKNOWN);
+            assertThat(submission.result()).isEmpty();
+            assertThat(dispatcher.cancelledJobIds()).isEmpty();
+            assertThat(dispatcher.findJobByRequest("req-1:stt"))
+                    .isPresent().get().extracting(ProcessingJob::status).isEqualTo(JobStatus.RUNNING);
+        } finally {
+            scheduler.shutdownNow();
+        }
+    }
+
+    @Test
     void lostChildSubmissionAcknowledgementRemainsUnknownThenExactReplayReadsSameJob() throws Exception {
         var scheduler = Executors.newSingleThreadScheduledExecutor();
         try {
