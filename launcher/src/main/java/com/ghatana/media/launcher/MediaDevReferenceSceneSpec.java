@@ -87,7 +87,8 @@ final class MediaDevReferenceSceneSpec {
         if (!(templateMap.get("id") instanceof String id) || !(STAGE.equals(id) || SPOTLIGHT.equals(id))) {
             throw invalid("$.template.id", "template id must be one of " + STAGE + ", " + SPOTLIGHT);
         }
-        if (!(integral(templateMap.get("version")) && ((Number) templateMap.get("version")).longValue() == TEMPLATE_VERSION)) {
+        if (!integral(templateMap.get("version"))
+                || ((Number) templateMap.get("version")).longValue() != TEMPLATE_VERSION) {
             throw invalid("$.template.version", "only template version " + TEMPLATE_VERSION + " exists");
         }
         if (!integral(seed)) throw invalid("$.seed", "seed must be an integer");
