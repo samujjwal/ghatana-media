@@ -127,6 +127,23 @@ class SttStreamingLatencyEnhancerTest {
     }
 
     @Test
+    void fatalEmitterFailureStillFencesTheStreamBeforePropagating() {
+        var fatal = new AssertionError("emitter stopped after dispatch");
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var failing = SttStreamingLatencyEnhancer.builder().maxBufferChunks(20)
+                .emitter(batch -> { calls.incrementAndGet(); throw fatal; }).build();
+        assertThat(failing.ingest(new byte[]{1, 2}, 1, 0)).isTrue();
+        assertThatThrownBy(failing::flush).isSameAs(fatal);
+        assertThat(failing.bufferedBytes()).isZero();
+        assertThat(failing.stats().batchesEmitted()).isZero();
+        assertThat(failing.isBackPressureActive()).isTrue();
+        assertThatThrownBy(() -> failing.ingest(new byte[]{3, 4}, 2, 10))
+                .hasMessageContaining("STT_STREAM_EMIT_OUTCOME_UNKNOWN");
+        assertThatThrownBy(failing::flush).hasMessageContaining("STT_STREAM_EMIT_OUTCOME_UNKNOWN");
+        assertThat(calls).hasValue(1);
+    }
+
+    @Test
     void unknownDeliveryDiscardsConcurrentlyQueuedAudioAndFencesFutureIngest() throws Exception {
         var entered = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);

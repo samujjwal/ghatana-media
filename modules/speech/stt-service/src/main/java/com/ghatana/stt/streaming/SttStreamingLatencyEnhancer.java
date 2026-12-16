@@ -242,7 +242,7 @@ public final class SttStreamingLatencyEnhancer {
 
             emitter.accept(batch);
             batchesEmitted.incrementAndGet();
-        } catch (Exception e) {
+        } catch (Exception | Error e) {
             LOG.error("Batch emitter failed failureType={}", e.getClass().getSimpleName());
             // The emitter may have delivered the batch before losing its reply.
             // Fence this stream and discard queued, undispatched bytes. Continuing
@@ -253,6 +253,9 @@ public final class SttStreamingLatencyEnhancer {
                 buffer.drainTo(queued);
                 releaseBytes(queued);
             }
+            // Fatal errors must still fence the stream before propagating. The emitter
+            // may have performed an effect before throwing, just as with a normal exception.
+            if (e instanceof Error fatal) throw fatal;
             // The emitter may have performed an external effect before throwing. Surface an
             // explicit unknown outcome instead of reporting an ordinary successful flush or
             // silently dropping the drained batch (which could invite unsafe blind retries).
