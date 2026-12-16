@@ -19,6 +19,18 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
+import com.ghatana.media.provider.aws.PostgresqlMediaRightsAttestationStore;
+import com.ghatana.media.provider.aws.PostgresqlMediaSourceAuthorizationAuthority;
+import com.ghatana.governance.PolicyDecisionOutcome;
+import com.ghatana.governance.PolicyDecisionRecord;
+import com.ghatana.governance.PolicyEngine;
+import com.ghatana.governance.PolicyEngineLifecycle;
+import com.ghatana.governance.PolicyEvaluationContext;
+import com.ghatana.governance.PolicyEvaluationRequest;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.VerifiedIdentity;
 import java.nio.charset.StandardCharsets;
@@ -34,6 +46,11 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.Assumptions;
+import org.testcontainers.DockerClientFactory;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
+import software.amazon.awssdk.services.s3.S3Client;
 
 class MediaVerifiedLicenseIngestionTest {
     private static final String TENANT = "tenant-license-ingestion";
@@ -116,6 +133,150 @@ class MediaVerifiedLicenseIngestionTest {
             assertThat(fixture.authority.listForVersion(
                     TENANT, wrongTenant.artifactId(), wrongTenant.versionId())).isEmpty();
         }
+    }
+
+    @Test
+    void openImagesRegisterExactBytesAttributionAndOnlyAnalysisPurpose() throws Exception {
+        Assumptions.assumeTrue(DockerClientFactory.instance().isDockerAvailable(),
+                "An isolated PostgreSQL container requires Docker");
+        try (PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>(
+                DockerImageName.parse("postgres:16-alpine"))) {
+            postgres.start();
+            try (AutoCloseable installed = installIsolatedPostgres(postgres);
+                 var policy = new AllowFixturePolicy();
+                 var sourceAuthority = new PostgresqlMediaSourceAuthorizationAuthority(policy, "policy-v1")) {
+                verifyOpenImagesRegistration(sourceAuthority);
+            }
+        }
+    }
+
+    private void verifyOpenImagesRegistration(PostgresqlMediaSourceAuthorizationAuthority sourceAuthority)
+            throws Exception {
+        Path repository = Path.of("").toAbsolutePath();
+        while (repository != null && !Files.isRegularFile(
+                repository.resolve("config/development/verified-source-license-catalog.json"))) {
+            repository = repository.getParent();
+        }
+        if (repository == null) throw new IllegalStateException("Media repository root is unavailable");
+        var catalog = MediaDevVerifiedLicenseCatalog.load(Map.of(MediaDevVerifiedLicenseCatalog.FILE_ENV,
+                repository.resolve("config/development/verified-source-license-catalog.json").toString()));
+        catalog.verifyEvidence(repository);
+        Path pack = repository.resolve("examples/media-reference-pack/open-images-vision-pilot-v1");
+        String purpose = MediaSourceAuthorizationContracts.VISION_ANALYSIS_PURPOSE;
+        try (Fixture fixture = new Fixture(tempDir.resolve("open-images"), "", TENANT, "workspace-a", catalog, true)) {
+            var ingestion = fixture.ingestion();
+            for (String imageId : List.of("00a36f96e31731c4", "02d3d8579d152a67", "06070528d72660ea")) {
+                byte[] bytes = Files.readAllBytes(pack.resolve(imageId + ".jpg"));
+                var entry = catalog.entry("open-images-vision-" + imageId);
+                MediaArtifact artifact = fixture.upload(bytes, "workspace-a", imageId + ".jpg", "image/jpeg");
+                ingestion.registerCompletedUpload(artifact);
+                ingestion.registerCompletedUpload(artifact);
+                var records = fixture.authority.listForVersion(TENANT, artifact.artifactId(), artifact.versionId());
+                assertThat(records).hasSize(1);
+                var attestation = records.getFirst().attestation();
+                var provenance = attestation.verifiedLicenseProvenance();
+                assertThat(attestation.origin()).isEqualTo(AttestationOrigin.VERIFIED_LICENSE);
+                assertThat(attestation.contentSha256()).isEqualTo(sha256(bytes));
+                assertThat(provenance.catalogEntryId()).isEqualTo(entry.id());
+                assertThat(provenance.preparedArtifactSha256()).isEqualTo(sha256(bytes));
+                assertThat(provenance.requiredAttribution()).isEqualTo(entry.requiredAttribution())
+                        .contains("CC BY 2.0", "CC BY 4.0", entry.sourceOwner());
+                assertThat(provenance.allowedProcessingPurposes()).containsExactly(purpose);
+
+                var exact = new ResolutionRequest(TENANT, artifact.artifactId(), artifact.versionId(),
+                        artifact.sha256(), Scope.PROCESSING, purpose);
+                assertThat(fixture.authority.resolve(exact).verdict()).isEqualTo(Verdict.ADMITTED);
+                var wrongPurpose = new ResolutionRequest(TENANT, artifact.artifactId(), artifact.versionId(),
+                        artifact.sha256(), Scope.PROCESSING, "vision.ask");
+                assertThat(fixture.authority.resolve(wrongPurpose).verdict()).isNotEqualTo(Verdict.ADMITTED);
+                var wrongDigest = new ResolutionRequest(TENANT, artifact.artifactId(), artifact.versionId(),
+                        "0".repeat(64), Scope.PROCESSING, purpose);
+                assertThat(fixture.authority.resolve(wrongDigest).verdict()).isNotEqualTo(Verdict.ADMITTED);
+                var wrongTenant = new ResolutionRequest("tenant-other", artifact.artifactId(), artifact.versionId(),
+                        artifact.sha256(), Scope.PROCESSING, purpose);
+                assertThat(fixture.authority.resolve(wrongTenant).verdict()).isNotEqualTo(Verdict.ADMITTED);
+
+                var owner = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                        TENANT, UPLOADER, TEST_CLOCK.instant());
+                for (String requestedPurpose : List.of(purpose, "vision.ask")) {
+                    var request = new MediaSourceAuthorizationContracts.Request(TENANT, UPLOADER,
+                            artifact.artifactId(), new ArtifactVersion("sha256:" + artifact.sha256()), artifact.sha256(),
+                            "VISION", requestedPurpose, "local-florence", "fixture-v1", ProcessingBoundary.LOCAL,
+                            "local", ProviderDataRetention.NONE, artifact.versionId());
+                    var decision = sourceAuthority.resolve(request, owner);
+                    assertThat(decision.status()).isEqualTo(requestedPurpose.equals(purpose)
+                            ? MediaSourceAuthorizationContracts.Status.ALLOWED
+                            : MediaSourceAuthorizationContracts.Status.DENIED);
+                    if (requestedPurpose.equals(purpose)) {
+                        assertThat(decision.evidence().matches(request)).isTrue();
+                        assertThat(sourceAuthority.revalidate(request, decision.evidence(), owner).status())
+                                .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+                    }
+                }
+                var mismatched = new MediaSourceAuthorizationContracts.Request(TENANT, UPLOADER,
+                        artifact.artifactId(), new ArtifactVersion("sha256:" + "0".repeat(64)), "0".repeat(64),
+                        "VISION", purpose, "local-florence", "fixture-v1", ProcessingBoundary.LOCAL,
+                        "local", ProviderDataRetention.NONE, artifact.versionId());
+                assertThat(sourceAuthority.resolve(mismatched, owner).status())
+                        .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+            }
+            byte[] changed = Files.readAllBytes(pack.resolve("00a36f96e31731c4.jpg"));
+            changed[changed.length - 1] ^= 1;
+            MediaArtifact unmatched = fixture.upload(changed, "workspace-a", "changed.jpg", "image/jpeg");
+            ingestion.registerCompletedUpload(unmatched);
+            assertThat(fixture.authority.listForVersion(TENANT, unmatched.artifactId(), unmatched.versionId())).isEmpty();
+        }
+    }
+
+    /** Installs an isolated database and suppresses S3 readiness only. No installed target is accessed. */
+    private static AutoCloseable installIsolatedPostgres(PostgreSQLContainer<?> postgres) throws Exception {
+        Map<String, String> environment = Map.of(
+                "MEDIA_RUNTIME_ENVIRONMENT", "test",
+                "MEDIA_POSTGRES_JDBC_URL", postgres.getJdbcUrl(),
+                "MEDIA_POSTGRES_USER", postgres.getUsername(),
+                "MEDIA_POSTGRES_PASSWORD_REFERENCE", "secret:env:MEDIA_TEST_PASSWORD",
+                "MEDIA_TEST_PASSWORD", postgres.getPassword(),
+                "MEDIA_POSTGRES_DRIVER", "org.postgresql.Driver",
+                "MEDIA_S3_BUCKET", "media-test-isolated",
+                "MEDIA_S3_REGION", "us-east-1",
+                "MEDIA_S3_ENDPOINT", "http://127.0.0.1:9");
+        var install = Class.forName("com.ghatana.media.provider.aws.MediaAwsPostgresqlRuntimeState")
+                .getDeclaredMethod("installForTesting", Map.class, java.util.function.UnaryOperator.class);
+        install.setAccessible(true);
+        java.util.function.UnaryOperator<S3Client> noS3 = client -> {
+            client.close();
+            return org.mockito.Mockito.mock(S3Client.class);
+        };
+        return (AutoCloseable) install.invoke(null, environment, noS3);
+    }
+
+    private static final class AllowFixturePolicy implements PolicyEngine {
+        @Override public java.util.concurrent.CompletionStage<PolicyDecisionRecord> evaluate(PolicyEvaluationRequest r) {
+            var context = new PolicyEvaluationContext(r.principalId(), r.tenantId(), r.actionClass(), r.targetType(),
+                    r.targetId(), r.toolId(), r.criticality(), r.reversibility(), r.attributes(), Instant.now(),
+                    r.correlationId(), r.verifiedContext());
+            var decision = new PolicyDecisionRecord("policy-fixture-" + r.actionClass(), PolicyDecisionOutcome.ALLOW,
+                    List.of("policy-v1:rule-allow-media"), List.of("rule-allow-media"), List.of("fixture policy"),
+                    context, Instant.now(), null, "policy-v1",
+                    List.of(com.ghatana.governance.PolicyReasonCode.POLICY_ALLOWED));
+            return java.util.concurrent.CompletableFuture.completedFuture(decision);
+        }
+        @Override public java.util.concurrent.CompletionStage<Boolean> policyExists(String id) {
+            return java.util.concurrent.CompletableFuture.completedFuture(true);
+        }
+        @Override public java.util.concurrent.CompletionStage<Boolean> policyExists(String id, String version) {
+            return policyExists(id);
+        }
+        @Override public boolean isOpen() { return true; }
+        @Override public PolicyEngineLifecycle.State lifecycleState() { return PolicyEngineLifecycle.State.OPEN; }
+        @Override public long inFlightEvaluations() { return 0; }
+        @Override public PolicyEngineLifecycle.Result drain(Duration timeout) {
+            return new PolicyEngineLifecycle.Result(PolicyEngineLifecycle.State.DRAINED, 0);
+        }
+        @Override public PolicyEngineLifecycle.Result close(Duration timeout) {
+            return new PolicyEngineLifecycle.Result(PolicyEngineLifecycle.State.CLOSED, 0);
+        }
+        @Override public void close() { }
     }
 
     @Test
@@ -206,15 +367,31 @@ class MediaVerifiedLicenseIngestionTest {
         private final MediaRightsConsentAuthority authority;
         private final MediaDevVerifiedLicenseCatalog catalog;
         private final ToggleReadyRightsStore store = new ToggleReadyRightsStore();
+        private final PostgresqlMediaRightsAttestationStore durableStore;
 
         Fixture(Path root, String digest, String catalogTenant, String catalogWorkspace) throws Exception {
+            this(root, digest, catalogTenant, catalogWorkspace, null);
+        }
+
+        Fixture(Path root, String digest, String catalogTenant, String catalogWorkspace,
+                MediaDevVerifiedLicenseCatalog override) throws Exception {
+            this(root, digest, catalogTenant, catalogWorkspace, override, false);
+        }
+
+        Fixture(Path root, String digest, String catalogTenant, String catalogWorkspace,
+                MediaDevVerifiedLicenseCatalog override, boolean durable) throws Exception {
             Files.createDirectories(root);
             Path catalogPath = root.resolve("catalog.json");
-            Files.writeString(catalogPath, catalogJson(digest, catalogTenant, catalogWorkspace));
-            catalog = MediaDevVerifiedLicenseCatalog.load(
-                    Map.of(MediaDevVerifiedLicenseCatalog.FILE_ENV, catalogPath.toString()));
-            authority = new MediaRightsConsentAuthority(store, TEST_CLOCK);
-            var config = new MediaRuntimeConfig(true, "local", 8093, 1_024, 256, 1_024,
+            if (override == null) {
+                Files.writeString(catalogPath, catalogJson(digest, catalogTenant, catalogWorkspace));
+                catalog = MediaDevVerifiedLicenseCatalog.load(
+                        Map.of(MediaDevVerifiedLicenseCatalog.FILE_ENV, catalogPath.toString()));
+            } else {
+                catalog = override;
+            }
+            durableStore = durable ? new PostgresqlMediaRightsAttestationStore() : null;
+            authority = new MediaRightsConsentAuthority(durable ? durableStore : store, TEST_CLOCK);
+            var config = new MediaRuntimeConfig(true, "local", 8093, 1_048_576, 1_048_576, 1_048_576,
                     Duration.ofSeconds(2), 1, "", "", true, false, root);
             runtime = new MediaRuntime(config, new LocalMediaRuntimeSupport.FileArtifactStore(root),
                     new LocalMediaRuntimeSupport.JobStore(), new LocalMediaRuntimeSupport.StreamStore(), null,
@@ -225,10 +402,14 @@ class MediaVerifiedLicenseIngestionTest {
         }
 
         MediaArtifact upload(byte[] bytes, String workspaceId) {
+            return upload(bytes, workspaceId, "source.wav", "audio/wav");
+        }
+
+        MediaArtifact upload(byte[] bytes, String workspaceId, String fileName, String contentType) {
             var authenticated = new AuthenticatedPrincipal(TENANT, UPLOADER, TEST_CLOCK.instant());
-            UploadRequest request = new UploadRequest(TENANT, UPLOADER, "source.wav", "audio/wav", bytes.length,
+            UploadRequest request = new UploadRequest(TENANT, UPLOADER, fileName, contentType, bytes.length,
                     sha256(bytes), "PUBLIC", Duration.ofDays(2), Map.of());
-            var session = runtime.beginUpload(request, "catalog-ingestion-" + workspaceId,
+            var session = runtime.beginUpload(request, "catalog-ingestion-" + workspaceId + "-" + sha256(bytes),
                     authenticated, "test-correlation", workspaceId);
             runtime.appendUploadChunk(authenticated, session.uploadId(), 0, bytes);
             return runtime.completeUpload(authenticated, session.uploadId());
@@ -245,7 +426,10 @@ class MediaVerifiedLicenseIngestionTest {
             return registrar;
         }
 
-        @Override public void close() { runtime.close(); }
+        @Override public void close() {
+            runtime.close();
+            if (durableStore != null) durableStore.close();
+        }
     }
 
     private static final class ToggleReadyRightsStore implements AttestationStore {
