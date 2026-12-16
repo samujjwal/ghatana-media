@@ -432,6 +432,9 @@ def _compose_args(state: pathlib.Path, shared_root: pathlib.Path, *,
         "-f", str(shared_compose), "-f", str(COMPOSE_FILE),
         "-p", _load_json(state / "target.json")["composeProject"],
     ]
+    selection = state / "runtime-candidate.env"
+    if selection.is_file():
+        args[args.index("-f"):args.index("-f")] = ["--env-file", str(selection)]
     if _private_ack_configuration(state) is not None:
         args[args.index("-p"):args.index("-p")] = ["-f", str(COMPOSE_FILE.with_name("compose.private-ack.yml"))]
     if owner_policy_snapshot:
@@ -531,6 +534,7 @@ def _compose_process_environment() -> dict[str, str]:
         "MEDIA_WHISPER_TINY_ROOT",
         "MEDIA_DEV_QWEN_CPU_PROFILE",
         "MEDIA_DEV_QWEN_MEMORY_LIMIT",
+        "MEDIA_RUNTIME_CANDIDATE",
     ):
         env.pop(name, None)
     # Receiver identity and credentials are provisioned only in this target's
@@ -2904,9 +2908,162 @@ def lifecycle_subscriber_target(state: pathlib.Path, shared_root: pathlib.Path, 
     print("No client credential, token, or owner credential was displayed.")
 
 
+def _runtime_tree_digest(root: pathlib.Path) -> str:
+    """Hash names, modes and bytes of a distribution or evidence tree."""
+    if root.is_symlink() or not root.is_dir():
+        raise StackError("runtime candidate tree is unavailable or is a symlink")
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        mode = path.lstat().st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            raise StackError("runtime candidate contains a symlink or special file")
+        name = path.relative_to(root).as_posix().encode()
+        digest.update(len(name).to_bytes(4, "big") + name + stat.S_IMODE(mode).to_bytes(2, "big"))
+        digest.update(b"f" if stat.S_ISREG(mode) else b"d")
+        if stat.S_ISREG(mode):
+            digest.update(bytes.fromhex(_runtime_file_digest(path)))
+    return digest.hexdigest()
+
+
+def _runtime_file_digest(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _runtime_candidate_manifest(candidate: pathlib.Path) -> dict:
+    catalog = candidate / "catalog.json"
+    if catalog.is_symlink() or not catalog.is_file() or not (candidate / "launcher/bin/launcher").is_file():
+        raise StackError("runtime candidate distribution or catalog is missing")
+    return {
+        "schemaVersion": 1,
+        "launcherSha256": _runtime_tree_digest(candidate / "launcher"),
+        "catalogSha256": _runtime_file_digest(catalog),
+        "evidenceSha256": _runtime_tree_digest(candidate / "evidence"),
+    }
+
+
+def _runtime_candidate_id(manifest: dict) -> str:
+    return hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _runtime_selection_path(state: pathlib.Path) -> pathlib.Path | None:
+    selection = state / "runtime-candidate.env"
+    if not selection.exists():
+        return None
+    if selection.is_symlink():
+        raise StackError("runtime candidate selection may not be a symlink")
+    value = selection.read_text()
+    prefix = f"MEDIA_RUNTIME_CANDIDATE='{state.resolve() / 'runtime-candidates'}/"
+    if not value.startswith(prefix) or not value.endswith("'\n"):
+        raise StackError("runtime candidate selection is malformed")
+    identity = value[len(prefix):-2]
+    if not re.fullmatch(r"[0-9a-f]{64}", identity):
+        raise StackError("runtime candidate identity is malformed")
+    candidate = state.resolve() / "runtime-candidates" / identity
+    if candidate.is_symlink() or _runtime_candidate_id(_runtime_candidate_manifest(candidate)) != identity:
+        raise StackError("selected runtime candidate has changed; restore a verified candidate")
+    return candidate
+
+
+def _select_runtime_candidate(state: pathlib.Path, identity: str, *, validated: bool = False) -> None:
+    if not re.fullmatch(r"[0-9a-f]{64}", identity):
+        raise StackError("runtime candidate identity is malformed")
+    root = state.resolve()
+    if any(char in str(root) for char in "'\n\r$\\"):
+        raise StackError("runtime candidate state path cannot be represented in Compose")
+    candidate = root / "runtime-candidates" / identity
+    if candidate.is_symlink() or _runtime_candidate_id(_runtime_candidate_manifest(candidate)) != identity:
+        raise StackError("runtime candidate has changed or is unavailable")
+    if not validated:
+        _probe_runtime_catalog(candidate)
+    _write_private(root / "runtime-candidate.env", f"MEDIA_RUNTIME_CANDIDATE='{candidate}'\n")
+
+
+def _probe_runtime_catalog(candidate: pathlib.Path) -> None:
+    # Run the actual installed loader against the exact bytes and evidence to be mounted.
+    java_env = _gradle_environment()
+    java = pathlib.Path(java_env["JAVA_HOME"]) / "bin/java"
+    result = _run([str(java), "-cp", str(candidate / "launcher/lib/*"),
+                   str(COMPOSE_FILE.with_name("LicenseCatalogProbe.java")),
+                   str(candidate / "catalog.json"), str(candidate / "evidence")],
+                  env=java_env, timeout=60, check=False)
+    if result.returncode:
+        raise StackError("installed launcher cannot read the selected license catalog or evidence; "
+                         "build a compatible launcher with 'gradle install' before staging")
+
+
+def stage_runtime_candidate(state: pathlib.Path) -> str:
+    """Snapshot and validate a coherent installed launcher/catalog without touching services."""
+    # The installed distribution is a managed Gradle output. Never copy it
+    # while another managed build can replace its jars.
+    with _gradle_lock():
+        return _stage_runtime_candidate_locked(state)
+
+
+def _stage_runtime_candidate_locked(state: pathlib.Path) -> str:
+    source = MEDIA_ROOT / "launcher/build/install/launcher"
+    catalog = MEDIA_ROOT / "config/development/verified-source-license-catalog.json"
+    if not (source / "bin/launcher").is_file() or not catalog.is_file():
+        raise StackError("Media installDist or verified license catalog is missing")
+    root = state.resolve() / "runtime-candidates"
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if root.is_symlink():
+        raise StackError("runtime candidate directory may not be a symlink")
+    with tempfile.TemporaryDirectory(prefix=".stage-", dir=root) as temporary:
+        candidate = pathlib.Path(temporary)
+        # Reject symlinks before copying, and verify the snapshot itself below.
+        _runtime_tree_digest(source)
+        shutil.copytree(source, candidate / "launcher")
+        shutil.copyfile(catalog, candidate / "catalog.json")
+        evidence = candidate / "evidence"
+        evidence.mkdir()
+        try:
+            entries = json.loads((candidate / "catalog.json").read_bytes())["entries"]
+            for entry in entries:
+                for field in ("verificationEvidenceRef", "preparationManifestRef"):
+                    reference = entry.get(field, "")
+                    if not reference:
+                        continue
+                    if "repo:" not in reference:
+                        raise ValueError("missing repository reference")
+                    relative = pathlib.PurePosixPath(reference.rsplit("repo:", 1)[1])
+                    if relative.is_absolute() or not relative.parts or ".." in relative.parts:
+                        raise ValueError("invalid repository reference")
+                    original = MEDIA_ROOT.joinpath(*relative.parts)
+                    if original.resolve(strict=True) != original or not original.is_file():
+                        raise ValueError("invalid evidence file")
+                    target = evidence.joinpath(*relative.parts)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(original, target)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+            raise StackError("license catalog evidence cannot be staged") from error
+        _probe_runtime_catalog(candidate)
+        identity = _runtime_candidate_id(_runtime_candidate_manifest(candidate))
+        destination = root / identity
+        if destination.exists():
+            if destination.is_symlink() or _runtime_candidate_id(_runtime_candidate_manifest(destination)) != identity:
+                raise StackError("existing runtime candidate has changed")
+        else:
+            # TemporaryDirectory tolerates its directory being moved on exit.
+            candidate.rename(destination)
+        _select_runtime_candidate(state, identity, validated=True)
+        return identity
+
+
+def _require_runtime_candidate(state: pathlib.Path) -> pathlib.Path:
+    selected = _runtime_selection_path(state)
+    if selected is None:
+        stage_runtime_candidate(state)
+        selected = _runtime_selection_path(state)
+    if selected is None:
+        raise StackError("runtime candidate selection is unavailable")
+    return selected
+
+
 def _verify_compose_paths(state: pathlib.Path, shared_root: pathlib.Path) -> None:
-    if not (MEDIA_ROOT / "launcher/build/install/launcher/bin/launcher").is_file():
-        raise StackError("Media installDist is missing; build the existing launcher distribution first")
     if not (shared_root / "shared-services/auth-gateway/docker-compose.yml").is_file():
         raise StackError("the existing Shared Auth Gateway Compose file is unavailable")
     _docker_context_endpoint()
@@ -3589,6 +3746,10 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     if str(shared_root) != target.get("sharedRoot"):
         raise StackError("Shared Compose root changed from the initialized target")
     _verify_compose_paths(state, shared_root)
+    if _runtime_selection_path(state) is None and env.get("MEDIA_DOCUMENT_INTELLIGENCE_ENABLED") == "true":
+        # Bootstrap the explicitly enabled DI profile before freezing the launcher.
+        run_gradle("install", shared_root, state=state)
+    _require_runtime_candidate(state)
     transcode_override = _transcode_override(state, env)
     grounded_root = _grounded_model_root(state, env)
     _run(["docker", "info", "--format", "{{.Name}}"], timeout=20)
@@ -3614,10 +3775,6 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     if transcode_override:
         index = compose.index("-p")
         compose[index:index] = ["-f", str(transcode_override)]
-    if env.get("MEDIA_DOCUMENT_INTELLIGENCE_ENABLED") == "true":
-        # The launcher install is bind-mounted into the runtime container. Build the
-        # explicitly enabled, source-free DI client profile before Compose can reuse it.
-        run_gradle("install", shared_root, state=state)
     di_image = None
     services = ["auth-gateway", "shared-https", "media"]
     if env.get("MEDIA_DOCUMENT_INTELLIGENCE_ENABLED") == "true":
@@ -4616,6 +4773,7 @@ def recreate_media_target(state: pathlib.Path, shared: pathlib.Path) -> None:
     _check_execution_target(state, shared)
     _verify_installed_dispatch(state, shared)
     _verify_compose_paths(state, shared)
+    _require_runtime_candidate(state)
     env = _env_values(state)
     owner_policy = _require_lifecycle_subscriber_policy_configuration(env)
     target = _load_json(state / "target.json")
@@ -4962,6 +5120,9 @@ def parser() -> argparse.ArgumentParser:
     managed.add_argument("operation", choices=GRADLE_OPERATIONS)
     managed.add_argument("--online", action="store_true",
                          help="allow Gradle to resolve declared dependencies from configured repositories")
+    sub.add_parser("stage-runtime", help="validate and select the installed launcher and exact license catalog")
+    select = sub.add_parser("select-runtime", help="select a previously staged, verified runtime without restarting")
+    select.add_argument("digest", help="runtime candidate SHA-256")
     init = sub.add_parser("init", help="create one new, private local target")
     init.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     init.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
@@ -5064,6 +5225,18 @@ def main(argv: list[str] | None = None) -> int:
             run_journey_batch(args.selectors, offline=not args.online, state=state)
         elif args.command == "gradle":
             run_gradle(args.operation, shared_root, offline=not args.online, state=state)
+            if args.operation == "install" and (state / "target.json").is_file():
+                _check_execution_target(state, shared_root)
+                identity = stage_runtime_candidate(state)
+                print(f"Selected verified runtime candidate {identity}; recreate Media to activate it.")
+        elif args.command in {"stage-runtime", "select-runtime"}:
+            _check_execution_target(state, shared_root)
+            if args.command == "stage-runtime":
+                identity = stage_runtime_candidate(state)
+            else:
+                _select_runtime_candidate(state, args.digest)
+                identity = args.digest
+            print(f"Selected verified runtime candidate {identity}; recreate Media to activate it.")
         elif args.command == "up":
             up_target(state, shared_root)
         elif args.command == "owner":

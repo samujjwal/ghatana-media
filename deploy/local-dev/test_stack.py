@@ -121,6 +121,7 @@ class LocalStackTest(unittest.TestCase):
         with (mock.patch.object(stack, "_check_execution_target"),
               mock.patch.object(stack, "_verify_installed_dispatch"),
               mock.patch.object(stack, "_verify_compose_paths"),
+              mock.patch.object(stack, "_require_runtime_candidate"),
               mock.patch.object(stack, "_env_values", return_value={}),
               mock.patch.object(stack, "_require_lifecycle_subscriber_policy_configuration", return_value=None),
               mock.patch.object(stack, "_load_json", return_value={"composeProject": "test"}),
@@ -1286,7 +1287,7 @@ class LocalStackTest(unittest.TestCase):
     def test_compose_mounts_verified_source_catalog_read_only(self):
         source = stack.COMPOSE_FILE.read_text()
         self.assertIn("MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE: /run/media/verified-source-license-catalog.json", source)
-        self.assertIn("${MEDIA_ROOT}/config/development/verified-source-license-catalog.json", source)
+        self.assertIn("source: ${MEDIA_RUNTIME_CANDIDATE:-${MEDIA_LOCAL_DEV_ROOT}/runtime-unselected}/catalog.json", source)
         self.assertIn("target: /run/media/verified-source-license-catalog.json", source)
         self.assertIn("read_only: true", source)
         self.assertIn("create_host_path: false", source)
@@ -1301,17 +1302,17 @@ class LocalStackTest(unittest.TestCase):
         }
         self.assertEqual(2, catalog["schemaVersion"])
         self.assertTrue(evidence_paths)
+        self.assertIn(
+            "      - type: bind\n"
+            "        source: ${MEDIA_RUNTIME_CANDIDATE:-${MEDIA_LOCAL_DEV_ROOT}/runtime-unselected}/evidence\n"
+            "        target: /run/media/license-evidence\n"
+            "        read_only: true\n"
+            "        bind:\n"
+            "          create_host_path: false",
+            source,
+        )
         for relative in evidence_paths:
-            self.assertIn(
-                "      - type: bind\n"
-                f"        source: ${{MEDIA_ROOT}}/{relative}\n"
-                f"        target: /run/media/license-evidence/{relative}\n"
-                "        read_only: true\n"
-                "        bind:\n"
-                "          create_host_path: false",
-                source,
-                f"catalog evidence {relative} must be mounted at its exact read-only path",
-            )
+            self.assertTrue((stack.MEDIA_ROOT / relative).is_file(), relative)
         self.assertIn("MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT: ${MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT:-}", source)
         self.assertIn("MEDIA_DEV_LICENSE_INPUT_SUBJECT: ${MEDIA_DEV_LICENSE_INPUT_SUBJECT:-}", source)
         self.assertIn("MEDIA_LICENSE_SOURCE_CATALOG_FILE: /run/media/verified-source-license-catalog.json", source)
@@ -1520,6 +1521,7 @@ class LocalStackTest(unittest.TestCase):
                 return {"status": "APPLIED", "membershipRevision": "1"}
 
             with mock.patch.object(stack, "_verify_compose_paths"), \
+                 mock.patch.object(stack, "_require_runtime_candidate"),  \
                  mock.patch.object(stack, "_compose", side_effect=compose), \
                  mock.patch.object(stack, "_run", side_effect=run) as run_mock, \
                  mock.patch.dict(os.environ, {"MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT": "ambient-override"}), \
@@ -1617,6 +1619,7 @@ class LocalStackTest(unittest.TestCase):
                 self.fail(f"unexpected command in offline preflight: {args}")
 
             with mock.patch.object(stack, "_verify_compose_paths"), \
+                 mock.patch.object(stack, "_require_runtime_candidate"),  \
                  mock.patch.object(stack, "_compose_config_for_port_preflight",
                                    return_value=subprocess.CompletedProcess(
                                        [], 0, stdout=json.dumps(config).encode(), stderr=b"")), \
@@ -1667,6 +1670,7 @@ class LocalStackTest(unittest.TestCase):
                 self.fail(f"unexpected command in offline preflight: {args}")
 
             with mock.patch.object(stack, "_verify_compose_paths"), \
+                 mock.patch.object(stack, "_require_runtime_candidate"),  \
                  mock.patch.object(stack, "_compose_config_for_port_preflight",
                                    return_value=subprocess.CompletedProcess(
                                        [], 0, stdout=json.dumps(config).encode(), stderr=b"")), \
@@ -1725,6 +1729,7 @@ class LocalStackTest(unittest.TestCase):
                 raise stack.StackError("build failed")
 
             with mock.patch.object(stack, "_verify_compose_paths"), \
+                 mock.patch.object(stack, "_require_runtime_candidate"),  \
                  mock.patch.object(stack, "_compose_config_for_port_preflight",
                                    return_value=subprocess.CompletedProcess(
                                        [], 0, stdout=json.dumps(config).encode(), stderr=b"")), \

@@ -320,177 +320,26 @@ services:
       MEDIA_LICENSE_REGISTRAR_CLIENT_SECRET_FILE: /run/secrets/media-product-license-registrar-client-secret
       JAVA_OPTS: -Djavax.net.ssl.trustStore=/run/media/trust.p12 -Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=${TRUSTSTORE_PASSWORD:?truststore password is required}
     volumes:
-      - ${MEDIA_ROOT}/launcher/build/install/launcher:/opt/media:ro
+      - type: bind
+        source: ${MEDIA_RUNTIME_CANDIDATE:-${MEDIA_LOCAL_DEV_ROOT}/runtime-unselected}/launcher
+        target: /opt/media
+        read_only: true
+        bind:
+          create_host_path: false
       - ${MEDIA_LOCAL_DEV_ROOT}/secrets/media-job-worker-client-secret:/run/secrets/media-job-worker-client-secret:ro
       - ${MEDIA_LOCAL_DEV_ROOT}/secrets/media-document-intelligence-client-secret:/run/secrets/media-document-intelligence-client-secret:ro
       - ${MEDIA_LOCAL_DEV_ROOT}/secrets/media-lifecycle-subscriber-client-secret:/run/secrets/media-lifecycle-subscriber-client-secret:ro
       - ${MEDIA_LOCAL_DEV_ROOT}/secrets/media-license-source-registrar-client-secret:/run/secrets/media-license-source-registrar-client-secret:ro
       - ${MEDIA_LOCAL_DEV_ROOT}/secrets/media-product-license-registrar-client-secret:/run/secrets/media-product-license-registrar-client-secret:ro
       - type: bind
-        source: ${MEDIA_ROOT}/config/development/verified-source-license-catalog.json
+        source: ${MEDIA_RUNTIME_CANDIDATE:-${MEDIA_LOCAL_DEV_ROOT}/runtime-unselected}/catalog.json
         target: /run/media/verified-source-license-catalog.json
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j06-generated-grounded-v1/LICENSE.txt
-        target: /run/media/license-evidence/examples/media-reference-pack/j06-generated-grounded-v1/LICENSE.txt
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j06-generated-grounded-v1/manifest.json
-        target: /run/media/license-evidence/examples/media-reference-pack/j06-generated-grounded-v1/manifest.json
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j11-generated-tracked-v1/LICENSE.txt
-        target: /run/media/license-evidence/examples/media-reference-pack/j11-generated-tracked-v1/LICENSE.txt
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j11-generated-tracked-v1/manifest.json
-        target: /run/media/license-evidence/examples/media-reference-pack/j11-generated-tracked-v1/manifest.json
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j11-generated-project-tracked-v1/LICENSE.txt
-        target: /run/media/license-evidence/examples/media-reference-pack/j11-generated-project-tracked-v1/LICENSE.txt
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j11-generated-project-tracked-v1/manifest.json
-        target: /run/media/license-evidence/examples/media-reference-pack/j11-generated-project-tracked-v1/manifest.json
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j03-generated-stock-v1/manifest.json
-        target: /run/media/license-evidence/examples/media-reference-pack/j03-generated-stock-v1/manifest.json
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j18-generated-creative-v1/LICENSE.txt
-        target: /run/media/license-evidence/examples/media-reference-pack/j18-generated-creative-v1/LICENSE.txt
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j18-generated-creative-v1/manifest.json
-        target: /run/media/license-evidence/examples/media-reference-pack/j18-generated-creative-v1/manifest.json
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j16-generated-stock-v1/manifest.json
-        target: /run/media/license-evidence/examples/media-reference-pack/j16-generated-stock-v1/manifest.json
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j16-generated-stock-v2/manifest.json
-        target: /run/media/license-evidence/examples/media-reference-pack/j16-generated-stock-v2/manifest.json
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j28-generated-sphere-v1/LICENSE.txt
-        target: /run/media/license-evidence/examples/media-reference-pack/j28-generated-sphere-v1/LICENSE.txt
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j28-generated-sphere-v1/manifest.json
-        target: /run/media/license-evidence/examples/media-reference-pack/j28-generated-sphere-v1/manifest.json
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j07-licensed-kenney-v1/sources/kenney-music-jingles-LICENSE.txt
-        target: /run/media/license-evidence/examples/media-reference-pack/j07-licensed-kenney-v1/sources/kenney-music-jingles-LICENSE.txt
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j07-licensed-kenney-v1/manifest.json
-        target: /run/media/license-evidence/examples/media-reference-pack/j07-licensed-kenney-v1/manifest.json
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j17-licensed-kenney-v1/sources/kenney-impact-sounds-LICENSE.txt
-        target: /run/media/license-evidence/examples/media-reference-pack/j17-licensed-kenney-v1/sources/kenney-impact-sounds-LICENSE.txt
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j17-licensed-kenney-v1/manifest.json
-        target: /run/media/license-evidence/examples/media-reference-pack/j17-licensed-kenney-v1/manifest.json
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j17-licensed-kenney-v1/sources/kenney-digital-audio-LICENSE.txt
-        target: /run/media/license-evidence/examples/media-reference-pack/j17-licensed-kenney-v1/sources/kenney-digital-audio-LICENSE.txt
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j18-licensed-v1/prepared/ATTRIBUTION.txt
-        target: /run/media/license-evidence/examples/media-reference-pack/j18-licensed-v1/prepared/ATTRIBUTION.txt
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/examples/media-reference-pack/j18-licensed-v1/prepared/manifest.json
-        target: /run/media/license-evidence/examples/media-reference-pack/j18-licensed-v1/prepared/manifest.json
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt
-        target: /run/media/license-evidence/test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/ATTRIBUTION.txt
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/provenance.json
-        target: /run/media/license-evidence/test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/provenance.json
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/test-fixtures/journeys/J-19/calibration-big-buck-bunny-360p-04801-04848/ATTRIBUTION.txt
-        target: /run/media/license-evidence/test-fixtures/journeys/J-19/calibration-big-buck-bunny-360p-04801-04848/ATTRIBUTION.txt
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/test-fixtures/journeys/J-08/big-buck-bunny-360p-02401-02448-restoration/ATTRIBUTION.txt
-        target: /run/media/license-evidence/test-fixtures/journeys/J-08/big-buck-bunny-360p-02401-02448-restoration/ATTRIBUTION.txt
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/test-fixtures/journeys/J-08/big-buck-bunny-360p-02401-02448-restoration/provenance.json
-        target: /run/media/license-evidence/test-fixtures/journeys/J-08/big-buck-bunny-360p-02401-02448-restoration/provenance.json
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1/sources/RIGHTS-BASIS.txt
-        target: /run/media/license-evidence/test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1/sources/RIGHTS-BASIS.txt
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${MEDIA_ROOT}/test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1/provenance.json
-        target: /run/media/license-evidence/test-fixtures/journeys/J-06/tears-of-steel-cross-modal-v1/provenance.json
+        source: ${MEDIA_RUNTIME_CANDIDATE:-${MEDIA_LOCAL_DEV_ROOT}/runtime-unselected}/evidence
+        target: /run/media/license-evidence
         read_only: true
         bind:
           create_host_path: false

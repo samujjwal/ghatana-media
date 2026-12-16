@@ -17,6 +17,22 @@ On the Linux worker, install Shared Auth Gateway and Media together from the Med
 python3 deploy/local-dev/stack.py gradle install
 ```
 
+For an initialized target, `gradle install` also stages and selects a coherent
+launcher, license catalog and evidence snapshot. The installed launcher itself
+must load and verify the exact catalog before selection changes. A failed check
+leaves the previous selection intact. No running service is restarted by staging.
+For an install built separately, use `stack.py stage-runtime` with the same
+`--state-dir` and `--shared-root` as the target. Managed `up` and Media
+recreation reuse the selected snapshot. An existing target without a selection
+is staged once before startup or recreation.
+
+To restore a previously staged pair, use `stack.py select-runtime <digest>`,
+then perform the managed Media recreation. Selection alone leaves the running
+service unchanged. Keep the target's `runtime-candidates` directory with its
+private state. A changed snapshot fails validation before recreation. Changes to
+the checkout catalog take effect only after staging a compatible installed
+launcher and recreating Media.
+
 The managed worker must have exclusive write access to its checkouts. Give raw Gradle, IDE and CI jobs separate writable copies of **all** composite roots (or mount managed roots read-only). Never bind a managed sibling or its outputs into an independent job writable. The portable wrapper does not enforce host filesystem permissions. On the shared checkouts use `stack.py gradle help`, `build` (launcher), `install`, `clean` (runtime integration), or `source-rights-installed` with the [disposable inputs](../../integration-tests/README.md#installed-source-rights-command). The runner accepts fixed operations only.
 
 ## Initialize and start
