@@ -105,6 +105,11 @@ def qualify(state, shared):
     stack._check_execution_target(state, shared)
     containers = stack._verify_installed_dispatch(state, shared)
     image = stack._run(["docker", "inspect", "--format", "{{.Image}}", containers["media"]]).stdout.decode().strip()
+    return qualify_image(image)
+
+
+def qualify_image(image):
+    """Measure an exact local image without requiring a running Media process."""
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise stack.StackError("installed Media image is not pinned")
     base = ["docker", "run", "--rm", "--network", "none", "--read-only", "--entrypoint"]
@@ -293,7 +298,7 @@ def media_call(token, path, method="GET", body=None, expected=200, headers=None,
     return data if raw else (json.loads(data) if data else None)
 
 
-def verify_destination(state, shared, report):
+def verify_destination(state, shared, report, *, existing_filename=None):
     """Register actual codec output and verify exact private version bytes through Media."""
     binding, token = destination_identity(state, shared)
     media_call(token, "/api/v1/workspace-context", "PUT", {"workspaceId": binding["workspaceId"]}, 204)
@@ -301,6 +306,8 @@ def verify_destination(state, shared, report):
     if context.get("principalId") != binding["principal"]:
         raise stack.StackError("destination authenticated principal differs")
     key = "transcode-qualification-" + report["configurationDigest"][7:39]
+    if existing_filename is not None:
+        key += "-requalification"
     project = media_call(token, "/dev/v1/projects", "POST", {
         "selectedAuthorizedWorkspaceId": binding["workspaceId"], "title": "Transcode qualification",
         "requestId": key}, (200, 201))["project"]
@@ -313,9 +320,9 @@ def verify_destination(state, shared, report):
         raise stack.StackError("qualification output changed")
     sha = digest(output)[7:]
     upload = media_call(token, "/api/v1/artifacts/uploads", "POST", {
-        "tenantId": "media-local", "principalId": binding["principal"], "fileName": key + ".flac",
+        "tenantId": "media-local", "principalId": binding["principal"], "fileName": existing_filename or key + ".flac",
         "contentType": "audio/flac", "expectedSizeBytes": len(output), "expectedSha256": sha,
-        "classification": "INTERNAL", "retention": "P1D", "metadata": {}}, 201, {"Idempotency-Key": key})
+        "classification": "INTERNAL", "retention": "PT1H" if existing_filename else "P1D", "metadata": {}}, 201, {"Idempotency-Key": key})
     upload_id = str(uuid.UUID(upload["uploadId"]))
     base = "/api/v1/artifacts/uploads/" + upload_id
     if upload["bytesReceived"] == 0:
@@ -353,6 +360,7 @@ def verify_destination(state, shared, report):
 
 def reread_destination(state, shared, report, destination):
     binding, token = destination_identity(state, shared)
+    media_call(token, "/api/v1/workspace-context", "PUT", {"workspaceId": binding["workspaceId"]}, 204)
     if (destination.get("principal") != binding["principal"]
             or destination.get("configurationDigest") != report["configurationDigest"]
             or "sha256:" + str(destination.get("sha256", "")) != report["outputDigest"]
@@ -370,7 +378,7 @@ def reread_destination(state, shared, report, destination):
         raise stack.StackError("cached destination no longer reads back exactly")
 
 
-def prepare_source(state, shared, report):
+def prepare_source(state, shared, report, *, requalify=False):
     """Register the exact CC0 J17 kick under a dedicated submitter identity."""
     binding, token = destination_identity(state, shared, source=True)
     media_call(token, "/api/v1/workspace-context", "PUT", {"workspaceId": binding["workspaceId"]}, 204)
@@ -393,7 +401,8 @@ def prepare_source(state, shared, report):
     upload = media_call(token, "/api/v1/artifacts/uploads", "POST", {
         "tenantId": "media-local", "principalId": binding["principal"], "fileName": "kick.wav",
         "contentType": "audio/wav", "expectedSizeBytes": len(source), "expectedSha256": sha,
-        "classification": "INTERNAL", "retention": "P30D", "metadata": {}}, 201, {"Idempotency-Key": key})
+        "classification": "INTERNAL", "retention": "PT1H" if requalify else "P30D", "metadata": {}}, 201,
+        {"Idempotency-Key": key + "-requalification" if requalify else key})
     upload_id = str(uuid.UUID(upload["uploadId"]))
     base = "/api/v1/artifacts/uploads/" + upload_id
     if upload["bytesReceived"] == 0:
@@ -851,6 +860,9 @@ def provision_decisions(state, shared, report, destination):
     proposal_id = digest(canonical({"target": target["targetBindingRef"], "configuration": report["configurationDigest"],
                                     "destination": destination}))
     decision_path = state / "secrets/transcode-decision-proposal.json"
+    if decision_path.exists() and stack._load_json(decision_path).get("id") != proposal_id:
+        # Preserve each historical decision when a materially different image is qualified.
+        decision_path = state / ("secrets/transcode-decision-" + proposal_id[7:] + ".json")
     proposal = {"id": proposal_id, "configurationDigest": report["configurationDigest"],
                 "schemaDigest": report["configuration"]["schema"], "destinationDigest": digest(canonical(destination))}
     if decision_path.exists():
@@ -878,10 +890,197 @@ def provision_decisions(state, shared, report, destination):
     return ref
 
 
-def restart_media(state, shared):
+def promotion_container(state, shared, previous_image, next_image):
+    """Check ownership without resolving the deleted image of the old container."""
+    stack._check_execution_target(state, shared)
+    target = stack._load_json(state / "target.json")
+    if stack._database_identity(state, shared) != target.get("databaseSystemIdentifier"):
+        raise stack.StackError("promotion database identity changed")
+    container = stack._compose(state, shared, ["ps", "--all", "--quiet", "media"], timeout=20).stdout.decode().strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", container):
+        raise stack.StackError("promotion Media container is ambiguous")
+    fields = stack._run(["docker", "inspect", "--format",
+        '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.Image}}',
+        container], timeout=20).stdout.decode().strip().split("|")
+    if len(fields) != 3 or fields[:2] != [target["composeProject"], "media"] or fields[2] not in (previous_image, next_image):
+        raise stack.StackError("promotion Media container changed")
+    tag = target["composeProject"] + "-media-runtime:local"
+    actual = stack._run(["docker", "image", "inspect", "--format", "{{.Id}}", tag], timeout=20).stdout.decode().strip()
+    if actual != next_image:
+        raise stack.StackError("promotion image tag changed")
+
+
+def withdraw_previous_decision(state, shared, report, destination):
+    """Withdraw only the exact superseded decision using the existing profile authority."""
+    proposal_id = digest(canonical({"target": stack._load_json(state / "target.json")["targetBindingRef"],
+                                    "configuration": report["configurationDigest"], "destination": destination}))
+    ref = "media-dev-transcode:" + proposal_id[7:]
+    proposal = stack._load_json(state / "secrets/transcode-decision-proposal.json")
+    if proposal.get("id") != proposal_id:
+        proposal = stack._load_json(state / ("secrets/transcode-decision-" + proposal_id[7:] + ".json"))
+    if proposal.get("id") != proposal_id or proposal.get("configurationDigest") != report["configurationDigest"]:
+        raise stack.StackError("superseded decision binding differs")
+    db = database_name(state)
+    event = "media-dev-transcode-replacement:" + proposal_id[7:]
+    query = ("SELECT json_build_object('approved',count(*),'withdrawn',count(e.event_ref)) "
+             "FROM media_transcode_profile_approvals a LEFT JOIN media_transcode_profile_approval_events e "
+             "ON e.decision_ref=a.decision_ref AND e.event_ref=" + sql_text(event) +
+             " " + "WHERE a.decision_ref=" + sql_text(ref) + " GROUP BY a.decision_ref;")
+    try:
+        status = json.loads(stack._psql(state, shared, db, query))
+    except (ValueError, TypeError) as exc:
+        raise stack.StackError("superseded decision is unavailable") from exc
+    if status == {"approved": 1, "withdrawn": 1}:
+        return
+    if status != {"approved": 1, "withdrawn": 0}:
+        raise stack.StackError("superseded decision is ambiguous")
+    credential = stack._load_json(state / "secrets/transcode-decision-logins.json")
+    decision_connection(state, shared, db, credential["roles"]["profile"], credential["passwords"]["profile"],
+        "SELECT media_pxd291.withdraw(" + sql_text(ref) + "," + sql_text(event) + "," +
+        sql_text("Replaced by separately qualified local image after proving no transcode dispatch") + ");")
+
+
+def validate_promotion(old, report):
+    old_config, new_config = old["report"]["configuration"], report["configuration"]
+    if ({k: v for k, v in old_config.items() if k != "image"} != {k: v for k, v in new_config.items() if k != "image"}
+            or old["report"]["outputDigest"] != report["outputDigest"]
+            or old["report"]["outputBytes"] != report["outputBytes"]
+            or old["report"]["sourceDigest"] != report["sourceDigest"]):
+        raise stack.StackError("rebuilt image changed codec, schema or independently checked output")
+    if (old["facts"]["configurationDigest"] != old["report"]["configurationDigest"]
+            or old["destination"]["configurationDigest"] != old["report"]["configurationDigest"]
+            or "sha256:" + old["destination"]["sha256"] != report["outputDigest"]):
+        raise stack.StackError("old qualification bindings differ")
+
+
+def promote_image(state, shared):
+    """Promote a local rebuild only after identical codec output and an undispatched J20 are proven."""
+    target = stack._load_json(state / "target.json")
+    tag = target["composeProject"] + "-media-runtime:local"
+    image = stack._run(["docker", "image", "inspect", "--format", "{{.Id}}", tag], timeout=20).stdout.decode().strip()
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        raise stack.StackError("promotion image is not pinned")
+    journal = state / ("transcode-promotion-" + image[7:] + ".json")
+    if journal.exists():
+        saved = stack._load_json(journal)
+        old = saved["old"]
+        candidate = saved["candidate"]
+        if saved.get("targetBindingRef") != target.get("targetBindingRef") or candidate["report"]["configuration"]["image"] != image:
+            raise stack.StackError("promotion journal binding changed")
+    else:
+        old = {"report": stack._load_json(state / "transcode-qualification.json"),
+               "destination": stack._load_json(state / "transcode-destination.json"),
+               "facts": stack._load_json(state / "transcode-source.json"),
+               "receipt": stack._load_json(state / "transcode-j20-v2-receipt.json")}
+        outcome_names = ("transcode-j20-result.json", "transcode-j20-held.json", "transcode-j20-recovery-command.json",
+                         "transcode-j24-binding.json", "transcode-j24-plan.json", "transcode-j24-report.json",
+                         "transcode-j24-attempt.json", "transcode-j24-package.json")
+        old["outcomes"] = {name: stack._load_json(state / name) for name in outcome_names if (state / name).exists()}
+        previous = old["report"]["configuration"]["image"]
+        if previous == image:
+            raise stack.StackError("promotion requires a different image")
+        promotion_container(state, shared, previous, image)
+        report = qualify_image(image)
+        report["targetBindingRef"] = target["targetBindingRef"]
+        validate_promotion(old, report)
+        candidate = {"report": report, "destination": {**old["destination"], "configurationDigest": report["configurationDigest"]},
+                     "facts": {**old["facts"], "configurationDigest": report["configurationDigest"]}}
+        saved = {"targetBindingRef": target["targetBindingRef"], "old": old, "candidate": candidate}
+        stack._write_private(journal, json.dumps(saved, sort_keys=True, indent=2) + "\n", 0o400, exclusive=True)
+    previous = old["report"]["configuration"]["image"]
+    validate_promotion(old, candidate["report"])
+    if (digest(canonical(candidate["report"]["configuration"])) != candidate["report"]["configurationDigest"]
+            or candidate["facts"] != {**old["facts"], "configurationDigest": candidate["report"]["configurationDigest"]}
+            or candidate["destination"] != {**old["destination"], "configurationDigest": candidate["report"]["configurationDigest"]}):
+        raise stack.StackError("promotion candidate bindings differ")
+    promotion_container(state, shared, previous, image)
+    receipt = old["receipt"]
+    request_id = "transcode-j20-" + digest(canonical(old["facts"]))[7:39] + "-v2"
+    if (receipt.get("requestId") != request_id or receipt.get("outcome") != "UNKNOWN_OUTCOME"
+            or receipt.get("requestDigest") != digest(canonical(transcode_request(old["facts"], request_id)))):
+        raise stack.StackError("promotion original request is not bound")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", request_id):
+        raise stack.StackError("invalid original request identity")
+    history_ids = set()
+    for path in state.glob("transcode-promotion-*.json"):
+        if path == journal:
+            continue
+        historic = stack._load_json(path)
+        prior = historic["old"]
+        prior_id = prior["receipt"].get("requestId", "")
+        if (historic.get("targetBindingRef") != target["targetBindingRef"]
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", prior_id)
+                or prior["receipt"].get("requestDigest") != digest(canonical(transcode_request(prior["facts"], prior_id)))):
+            raise stack.StackError("promotion history binding differs")
+        history_ids.add(prior_id)
+    history_filter = " AND x.request_id NOT IN (" + ",".join(sql_text(i) for i in sorted(history_ids)) + ")" if history_ids else ""
+    query = f"""SELECT json_build_object('jobId',j.job_id,'status',j.status,'workspace',j.workspace_id,
+      'artifact',j.artifact_id,'attempts',(SELECT count(*) FROM media_processing_attempts a
+        WHERE a.tenant_id=j.tenant_id AND a.job_id=j.job_id),
+      'succeededAttempts',(SELECT count(*) FROM media_processing_attempts a WHERE a.tenant_id=j.tenant_id
+        AND a.job_id=j.job_id AND a.state='SUCCEEDED'),
+      'delegations',(SELECT count(*) FROM media_job_workload_delegation_refs d
+        WHERE d.tenant_id=j.tenant_id AND d.job_id=j.job_id),
+      'otherActive',(SELECT count(*) FROM media_processing_jobs x WHERE x.tenant_id='media-local'
+        AND x.job_type='TRANSCODE' AND x.job_id<>j.job_id AND x.status NOT IN ('COMPLETED','FAILED','CANCELLED'){history_filter}),
+      'unsafeHistory',(SELECT count(*) FROM media_processing_jobs x WHERE x.tenant_id='media-local'
+        AND x.job_type='TRANSCODE' AND x.request_id IN ({','.join(sql_text(i) for i in sorted(history_ids)) or 'NULL'})
+        AND (x.status NOT IN ('COMPLETED','FAILED','CANCELLED','ACCEPTED')
+          OR (x.status='ACCEPTED' AND (EXISTS (SELECT FROM media_processing_attempts a WHERE a.tenant_id=x.tenant_id AND a.job_id=x.job_id
+              AND (a.state<>'DISPATCH_INTENDED' OR a.provider_operation_id IS NOT NULL OR a.provider_receipt_id IS NOT NULL))
+            OR EXISTS (SELECT FROM media_job_workload_delegation_refs d WHERE d.tenant_id=x.tenant_id AND d.job_id=x.job_id))))))
+      FROM media_processing_jobs j WHERE j.tenant_id='media-local' AND j.request_id='{request_id}' AND j.job_type='TRANSCODE';"""
+    try:
+        job = json.loads(stack._psql(state, shared, target["mediaDatabase"], query))
+    except (ValueError, TypeError) as exc:
+        raise stack.StackError("promotion original job is ambiguous") from exc
+    completed = old.get("outcomes", {}).get("transcode-j20-result.json", {})
+    undispatched = job.get("status") == "ACCEPTED" and job.get("attempts") == 0 and job.get("delegations") == 0
+    finalized = (job.get("status") == "COMPLETED" and job.get("attempts") == 1 and job.get("succeededAttempts") == 1 and job.get("delegations") == 1
+                 and completed.get("jobId") == job.get("jobId") == receipt.get("jobId")
+                 and completed.get("status") == "COMPLETED"
+                 and completed.get("requestFingerprint") == receipt.get("requestFingerprint"))
+    if (not (undispatched or finalized) or job.get("workspace") != old["facts"]["workspaceId"]
+            or job.get("artifact") != old["facts"]["artifactId"] or job.get("otherActive") != 0
+            or job.get("unsafeHistory") != 0):
+        raise stack.StackError("promotion requires an undispatched or verified terminal original and no other active transcodes")
+    for name, key in (("transcode-qualification.json", "report"), ("transcode-destination.json", "destination"),
+                      ("transcode-source.json", "facts")):
+        path = state / name
+        if stack._load_json(path) not in (old[key], candidate[key]):
+            raise stack.StackError("promotion active binding changed")
+    receipt_path = state / "transcode-j20-v2-receipt.json"
+    if receipt_path.exists() and stack._load_json(receipt_path) != receipt:
+        raise stack.StackError("promotion receipt changed")
+    withdraw_previous_decision(state, shared, old["report"], old["destination"])
+    provision_decisions(state, shared, candidate["report"], candidate["destination"])
+    for name, key in (("transcode-qualification.json", "report"), ("transcode-destination.json", "destination"),
+                      ("transcode-source.json", "facts")):
+        stack._write_private(state / name, json.dumps(candidate[key], sort_keys=True, indent=2) + "\n")
+    receipt_path.unlink(missing_ok=True)  # Original remains in the immutable promotion journal.
+    for name, value in old.get("outcomes", {}).items():
+        path = state / name
+        if path.exists():
+            if stack._load_json(path) != value:
+                raise stack.StackError("promotion outcome changed")
+            path.unlink()  # Preserved in the immutable promotion journal.
+    config = candidate["report"]["configuration"]
+    env = stack._env_values(state)
+    env.update({"MEDIA_DEV_TRANSCODE_ENABLED": "true", "MEDIA_DEV_TRANSCODE_IMAGE_ID": image,
+                "MEDIA_DEV_TRANSCODE_FFMPEG_DIGEST": config["ffmpeg"], "MEDIA_DEV_TRANSCODE_FFPROBE_DIGEST": config["ffprobe"],
+                "MEDIA_DEV_TRANSCODE_CONFIGURATION_DIGEST": candidate["report"]["configurationDigest"],
+                "MEDIA_DEV_TRANSCODE_SCHEMA_DIGEST": config["schema"]})
+    stack._save_env(state, env)
+    return previous, image
+
+
+def restart_media(state, shared, *, promotion=None):
     """Recreate only the pinned Media service and network-sharing sidecars."""
     stack._check_execution_target(state, shared)
-    stack._verify_installed_dispatch(state, shared)
+    if promotion is None:
+        stack._verify_installed_dispatch(state, shared)
+    else:
+        promotion_container(state, shared, *promotion)
     stack._verify_compose_paths(state, shared)
     env = stack._env_values(state)
     override = stack._transcode_override(state, env)
@@ -912,6 +1111,10 @@ def restart_media(state, shared):
     if root is not None:
         stack._start_grounded_sidecar(compose, runtime_env)
     ready = stack._wait_media_readiness("http://127.0.0.1:18090/health/ready", timeout=180)
+    if promotion is not None:
+        stack._verify_installed_dispatch(state, shared)
+        reread_destination(state, shared, stack._load_json(state / "transcode-qualification.json"),
+                           stack._load_json(state / "transcode-destination.json"))
     print("Media restarted with pinned transcode profile: " + ready["readinessScope"])
 
 
@@ -923,12 +1126,26 @@ def main():
                         help="retry the same request only after a recorded definitive rejection")
     parser.add_argument("--resume-accepted", action="store_true",
                         help="replay only after proving the original accepted job has no attempt or delegation")
-    parser.add_argument("action", choices=("qualify", "prepare", "prepare-source", "activate", "restart", "run-j20",
+    parser.add_argument("action", choices=("qualify", "prepare", "prepare-source", "activate", "restart", "promote-image", "restart-promoted", "run-j20",
                                           "hold-j20", "recover-j20", "run-j24"))
     args = parser.parse_args()
     try:
         state, shared = args.state.resolve(strict=True), args.shared.resolve(strict=True)
         stack._check_execution_target(state, shared)
+        if args.action == "promote-image":
+            previous, image = promote_image(state, shared)
+            print("Qualified and staged replacement transcode image: " + previous + " -> " + image)
+            return
+        if args.action == "restart-promoted":
+            image = stack._env_values(state).get("MEDIA_DEV_TRANSCODE_IMAGE_ID", "")
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+                raise stack.StackError("promoted image is not pinned")
+            journal = stack._load_json(state / ("transcode-promotion-" + image[7:] + ".json"))
+            if (journal["targetBindingRef"] != stack._load_json(state / "target.json")["targetBindingRef"]
+                    or journal["candidate"]["report"] != stack._load_json(state / "transcode-qualification.json")):
+                raise stack.StackError("promoted image journal differs")
+            restart_media(state, shared, promotion=(journal["old"]["report"]["configuration"]["image"], image))
+            return
         if args.action == "restart":
             restart_media(state, shared)
             return

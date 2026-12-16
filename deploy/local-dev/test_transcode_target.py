@@ -37,6 +37,21 @@ class TranscodeTargetTest(unittest.TestCase):
                                        {"configurationDigest": "sha256:one", "outputDigest": "sha256:two"},
                                        {"configurationDigest": "sha256:other"})
 
+    def test_promotion_requires_identical_codec_schema_and_output(self):
+        report = {"configuration": {"image": "old", "ffmpeg": "binary", "schema": "schema"},
+                  "configurationDigest": "old-config", "outputDigest": "sha256:abc",
+                  "outputBytes": 12, "sourceDigest": "source"}
+        old = {"report": report, "facts": {"configurationDigest": "old-config"},
+               "destination": {"configurationDigest": "old-config", "sha256": "abc"}}
+        candidate = {**report, "configuration": {**report["configuration"], "image": "new"},
+                     "configurationDigest": "new-config"}
+        target.validate_promotion(old, candidate)
+        for changed in ({**candidate, "configuration": {**candidate["configuration"], "ffmpeg": "other"}},
+                        {**candidate, "configuration": {**candidate["configuration"], "schema": "other"}},
+                        {**candidate, "outputDigest": "sha256:other"}, {**candidate, "outputBytes": 13}):
+            with self.assertRaises(target.stack.StackError):
+                target.validate_promotion(old, changed)
+
     def test_database_binding_rejects_other_hosts(self):
         with patch.object(target.stack, "_env_values", return_value={"MEDIA_DB_URL": "jdbc:postgresql://elsewhere/media"}):
             with self.assertRaises(target.stack.StackError):
