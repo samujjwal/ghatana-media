@@ -48,8 +48,15 @@ It binds 127.0.0.1 only and requires `Authorization: Bearer <token>`. Then start
 `MEDIA_LOCAL_VISION_SIDECAR_TOKEN` (see `docs/surfaces/launcher/README.md`). The first Qwen request also loads the model
 (about 90 s including digest verification; set `MEDIA_LOCAL_MODEL_DIGEST_CACHE` to a file path to reuse digests of
 unchanged files, keyed by size, mtime and inode, across restarts, or start with `--preload` / warm up from the host);
-later requests take a few seconds. Keep VRAM modest on shared GPUs: Florence-2
+GPU latency depends on the host. Keep VRAM modest on shared GPUs: Florence-2
 about 1.5 GB, Qwen2.5-VL 4-bit about 6 GB.
+
+For the isolated managed CPU target, the default is `nf4` with a 20 GiB memory ceiling. On hosts without the
+AVX512BF16 bitsandbytes kernel, an operator may select `MEDIA_DEV_QWEN_CPU_PROFILE=fp32` and
+`MEDIA_DEV_QWEN_MEMORY_LIMIT=48g` in the private target environment. The managed worker remains limited to 6 CPUs,
+with six OpenMP and MKL threads. FP32 loads the same pinned local weights in native precision and requires sufficient
+host memory. Other profile and memory combinations are refused. The sidecar reports the actual execution profile in
+question and translation results. Measure latency and memory on the selected host before claiming qualification.
 
 ## Request cancellation
 

@@ -528,6 +528,8 @@ def _compose_process_environment() -> dict[str, str]:
         "MEDIA_POLICY_SNAPSHOT_HOST_PATH",
         "MEDIA_POLICY_SNAPSHOT_SHA256",
         "MEDIA_WHISPER_TINY_ROOT",
+        "MEDIA_DEV_QWEN_CPU_PROFILE",
+        "MEDIA_DEV_QWEN_MEMORY_LIMIT",
     ):
         env.pop(name, None)
     # Receiver identity and credentials are provisioned only in this target's
@@ -3338,6 +3340,13 @@ def _frame_worker(state: pathlib.Path, image: str) -> None:
                       "com.ghatana.audio.video.vision.video.DevFrameExtractionHost"], env)
 
 
+def _validate_qwen_cpu_profile(env: dict[str, str]) -> None:
+    profile = env.get("MEDIA_DEV_QWEN_CPU_PROFILE", "nf4")
+    memory = env.get("MEDIA_DEV_QWEN_MEMORY_LIMIT", "20g")
+    if (profile, memory) not in {("nf4", "20g"), ("fp32", "48g")}:
+        raise StackError("Qwen CPU profile and memory ceiling must be nf4/20g or fp32/48g")
+
+
 def _grounded_model_root(state: pathlib.Path, env: dict[str, str], *,
                          provision: bool = True) -> pathlib.Path | None:
     enabled = env.get("MEDIA_DEV_GROUNDED_MODELS_ENABLED", "false")
@@ -3347,6 +3356,7 @@ def _grounded_model_root(state: pathlib.Path, env: dict[str, str], *,
             or env.get("MEDIA_DOCUMENT_INTELLIGENCE_ENABLED") != "true"
             or os.uname().machine != "x86_64" or sys.platform != "linux"):
         raise StackError("grounded models require the selected Linux x86_64 target and DI profile")
+    _validate_qwen_cpu_profile(env)
     root = pathlib.Path.home() / ".local/share/ghatana-media"
     pins = {
         "models/whisper-large-v3-turbo/manifest.json":

@@ -43,11 +43,11 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    # Bound the CPU-only model worker while allowing its pinned Qwen checkpoint
-    # to load and generate within the existing ten-minute request deadline.
+    # The managed target admits only nf4/20g or fp32/48g. FP32 avoids the
+    # per-token dequantization fallback on CPUs without AVX512BF16.
     cpus: 6
-    mem_limit: 20g
-    memswap_limit: 20g
+    mem_limit: ${MEDIA_DEV_QWEN_MEMORY_LIMIT:-20g}
+    memswap_limit: ${MEDIA_DEV_QWEN_MEMORY_LIMIT:-20g}
     pids_limit: 128
     tmpfs: ["/tmp:size=256m,noexec,nosuid"]
     environment:
@@ -66,7 +66,7 @@ services:
     command:
       - |
         export GHATANA_VISION_SIDECAR_TOKEN="$$(cat /run/secrets/vision-token)"
-        exec /usr/local/bin/python -B /opt/vision_sidecar.py --device cpu --port 18637 --models-root /opt/grounded/models
+        exec /usr/local/bin/python -B /opt/vision_sidecar.py --device cpu --port 18637 --models-root /opt/grounded/models --qwen-cpu-profile ${MEDIA_DEV_QWEN_CPU_PROFILE:-nf4}
     healthcheck:
       test:
         - CMD

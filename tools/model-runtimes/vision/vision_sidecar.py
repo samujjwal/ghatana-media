@@ -206,11 +206,14 @@ class ActiveOperations:
 
 
 class Engines:
-    def __init__(self, florence_dir, qwen_dir, device, qwen_max_pixels):
+    def __init__(self, florence_dir, qwen_dir, device, qwen_max_pixels, qwen_cpu_profile="nf4"):
+        if qwen_cpu_profile not in ("nf4", "fp32") or (qwen_cpu_profile == "fp32" and device != "cpu"):
+            raise ValueError("Qwen FP32 requires the explicit CPU profile")
         self.florence_dir = florence_dir
         self.qwen_dir = qwen_dir
         self.device = device
         self.qwen_max_pixels = qwen_max_pixels
+        self.qwen_cpu_profile = qwen_cpu_profile
         self.lock = threading.Lock()
         self._florence = None
         self._qwen = None
@@ -254,19 +257,28 @@ class Engines:
         if self._qwen is not None:
             return self._qwen
         import torch
-        from transformers import AutoProcessor, BitsAndBytesConfig, Qwen2_5_VLForConditionalGeneration
+        from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration
         self.qwen_manifest = verify_manifest(self.qwen_dir, "Qwen/Qwen2.5-VL-7B-Instruct", "Apache-2.0")
-        quant = BitsAndBytesConfig(
-            load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True,
-            bnb_4bit_compute_dtype=torch.float16)
+        if self.device == "cpu" and self.qwen_cpu_profile == "fp32":
+            # AVX2 hosts lack the fused AVX512BF16 bitsandbytes kernel. Native FP32
+            # avoids dequantizing every layer for every generated token on those hosts.
+            options = {"dtype": torch.float32, "low_cpu_mem_usage": True}
+        else:
+            from transformers import BitsAndBytesConfig
+            quant = BitsAndBytesConfig(
+                load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True,
+                bnb_4bit_compute_dtype=torch.float16)
+            options = {"dtype": torch.float16, "quantization_config": quant}
         model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-            self.qwen_dir, local_files_only=True, quantization_config=quant,
-            dtype=torch.float16, device_map={"": self.device}).eval()
+            self.qwen_dir, local_files_only=True, device_map={"": self.device}, **options).eval()
         processor = AutoProcessor.from_pretrained(
             self.qwen_dir, local_files_only=True,
             min_pixels=64 * 28 * 28, max_pixels=self.qwen_max_pixels)
         self._qwen = (model, processor)
         return self._qwen
+
+    def qwen_execution_profile(self):
+        return "qwen-cpu-fp32" if self.device == "cpu" and self.qwen_cpu_profile == "fp32" else "qwen-nf4"
 
     @staticmethod
     def _stopping_criteria(cancel_event):
@@ -513,6 +525,7 @@ def make_handler(engines, token):
                     finally:
                         engines.lock.release()
                     output = {"translation": translation, "sourceLanguage": source, "targetLanguage": target,
+                              "executionProfile": engines.qwen_execution_profile(),
                               "elapsedMillis": int((time.monotonic() - started) * 1000)}
                     return self._terminal_response(operation_id, cancel_event, 200, output)
                 image = decode_image(request.get("imageBase64", ""))
@@ -534,7 +547,8 @@ def make_handler(engines, token):
                                   "imageSize": {"width": image.width, "height": image.height}}
                     else:
                         output = {"answer": engines.ask(image, question, max_new, cancel_event),
-                                  "imageSize": {"width": image.width, "height": image.height}}
+                                  "imageSize": {"width": image.width, "height": image.height},
+                                  "executionProfile": engines.qwen_execution_profile()}
                 finally:
                     engines.lock.release()
                 output["elapsedMillis"] = int((time.monotonic() - started) * 1000)
@@ -564,6 +578,7 @@ def main():
     parser.add_argument("--token-env", default="GHATANA_VISION_SIDECAR_TOKEN")
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--qwen-max-pixels", type=int, default=1024 * 28 * 28)
+    parser.add_argument("--qwen-cpu-profile", choices=("nf4", "fp32"), default="nf4")
     parser.add_argument("--preload", action="store_true")
     args = parser.parse_args()
     if args.host not in ("127.0.0.1", "::1", "localhost"):
@@ -573,8 +588,11 @@ def main():
         sys.exit("a bearer token of at least 24 characters is required in $" + args.token_env)
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    if args.qwen_cpu_profile == "fp32" and args.device != "cpu":
+        sys.exit("the FP32 Qwen profile requires the CPU device")
     engines = Engines(os.path.join(args.models_root, args.florence_dir),
-                      os.path.join(args.models_root, args.qwen_dir), args.device, args.qwen_max_pixels)
+                      os.path.join(args.models_root, args.qwen_dir), args.device, args.qwen_max_pixels,
+                      args.qwen_cpu_profile)
     if args.preload:
         engines.load_florence()
         engines.load_qwen()

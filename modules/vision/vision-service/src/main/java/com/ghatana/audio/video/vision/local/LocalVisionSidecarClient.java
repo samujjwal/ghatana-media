@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -80,9 +81,18 @@ public final class LocalVisionSidecarClient {
 
     public record AnalyzeResponse(Map<String, Object> results, int width, int height) { }
 
-    public record AskResponse(String answer, int width, int height) { }
+    public record AskResponse(String answer, int width, int height, String executionProfile) { }
 
-    public record TranslateResponse(String translation) { }
+    public record TranslateResponse(String translation, String executionProfile) { }
+
+    private static String qwenProfile(JsonNode response) {
+        JsonNode profile = response.get("executionProfile");
+        if (profile == null) return ""; // Older sidecars did not report their execution profile.
+        if (!profile.isString() || !Set.of("qwen-nf4", "qwen-cpu-fp32").contains(profile.asString())) {
+            throw new SidecarRejectedException(502, "MALFORMED_RESPONSE");
+        }
+        return profile.asString();
+    }
 
     private final URI base;
     private final String token;
@@ -186,7 +196,7 @@ public final class LocalVisionSidecarClient {
             throw new SidecarRejectedException(502, "MALFORMED_RESPONSE");
         }
         return new AskResponse(answer.asString(), response.path("imageSize").path("width").asInt(),
-                response.path("imageSize").path("height").asInt());
+                response.path("imageSize").path("height").asInt(), qwenProfile(response));
     }
 
     /** Text-only machine translation (no image); the sidecar admits only the pairs it names (en/es). */
@@ -201,7 +211,7 @@ public final class LocalVisionSidecarClient {
         if (translation == null || !translation.isString()) {
             throw new SidecarRejectedException(502, "MALFORMED_RESPONSE");
         }
-        return new TranslateResponse(translation.asString());
+        return new TranslateResponse(translation.asString(), qwenProfile(response));
     }
 
     private JsonNode post(String path, Map<String, Object> body) {

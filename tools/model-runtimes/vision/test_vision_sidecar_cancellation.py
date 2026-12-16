@@ -7,8 +7,8 @@ import json
 import pathlib
 import sys
 import threading
-import time
 import types
+import time
 import unittest
 import uuid
 from unittest.mock import patch
@@ -21,6 +21,32 @@ sys.modules[SPEC.name] = sidecar
 SPEC.loader.exec_module(sidecar)
 
 TOKEN = "test-token-for-local-sidecar-cancellation"
+
+
+class QwenCpuProfileTest(unittest.TestCase):
+    def test_fp32_uses_pinned_local_weights_without_quantization(self):
+        calls = []
+        model = types.SimpleNamespace(eval=lambda: "model")
+        transformers = types.SimpleNamespace(
+            AutoProcessor=types.SimpleNamespace(from_pretrained=lambda *a, **kw: "processor"),
+            Qwen2_5_VLForConditionalGeneration=types.SimpleNamespace(
+                from_pretrained=lambda *a, **kw: calls.append((a, kw)) or model))
+        torch = types.SimpleNamespace(float32="float32")
+        with patch.dict(sys.modules, {"torch": torch, "transformers": transformers}), \
+                patch.object(sidecar, "verify_manifest", return_value={"verified": True}) as verify:
+            engine = sidecar.Engines("florence", "qwen", "cpu", 1024, "fp32")
+            self.assertEqual(engine.load_qwen(), ("model", "processor"))
+            self.assertEqual(engine.load_qwen(), ("model", "processor"))
+            verify.assert_called_once_with("qwen", "Qwen/Qwen2.5-VL-7B-Instruct", "Apache-2.0")
+            self.assertEqual(calls, [(("qwen",), {"local_files_only": True, "device_map": {"": "cpu"},
+                                                   "dtype": "float32", "low_cpu_mem_usage": True})])
+            self.assertEqual(engine.qwen_execution_profile(), "qwen-cpu-fp32")
+
+    def test_fp32_requires_cpu_and_unknown_profiles_fail_closed(self):
+        for device, profile in (("cuda:0", "fp32"), ("cpu", "other")):
+            with self.subTest(device=device, profile=profile), self.assertRaises(ValueError):
+                sidecar.Engines("florence", "qwen", device, 1024, profile)
+        self.assertEqual(sidecar.Engines("f", "q", "cpu", 1024).qwen_execution_profile(), "qwen-nf4")
 
 
 def jpeg_with_orientation(orientation):
@@ -111,6 +137,9 @@ class FakeEngines:
 
     def device_info(self):
         return {"kind": "CPU", "name": "test", "torch": "fake"}
+
+    def qwen_execution_profile(self):
+        return "qwen-nf4"
 
     @staticmethod
     def _check_cancelled(cancel_event):

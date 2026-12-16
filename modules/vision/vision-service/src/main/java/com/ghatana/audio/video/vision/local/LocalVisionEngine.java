@@ -175,6 +175,10 @@ public final class LocalVisionEngine {
         if (!admission.qualified()) throw new NotAdmittedException(QWEN_MODEL_ID, admission.reasonCode());
         LocalVisionSidecarClient.AskResponse response = client.ask(image, question, maxNewTokens);
         Map<String, Object> out = base("IMAGE_QUESTION", admission, imageSha256, response.width(), response.height());
+        if (!response.executionProfile().isEmpty()) {
+            @SuppressWarnings("unchecked") Map<String, Object> model = (Map<String, Object>) out.get("model");
+            model.put("executionProfile", response.executionProfile());
+        }
         out.put("question", question);
         out.put("answer", clean(response.answer()));
         return out;
@@ -194,7 +198,8 @@ public final class LocalVisionEngine {
         }
         LocalModelAdmission.Admission admission = qwen.evaluate();
         if (!admission.qualified()) throw new NotAdmittedException(QWEN_MODEL_ID, admission.reasonCode());
-        String translation = clean(client.translate(text, sourceLanguage, targetLanguage, 256).translation());
+        var response = client.translate(text, sourceLanguage, targetLanguage, 256);
+        String translation = clean(response.translation());
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("schema", RESULT_SCHEMA);
         out.put("kind", "TEXT_TRANSLATION");
@@ -205,6 +210,7 @@ public final class LocalVisionEngine {
         model.put("spdxLicense", m.license().spdx());
         model.put("fileSetSha256", m.fileSetSha256());
         model.put("runtime", m.runtime().name() + "/" + m.runtime().version());
+        if (!response.executionProfile().isEmpty()) model.put("executionProfile", response.executionProfile());
         out.put("model", model);
         out.put("sourceLanguage", sourceLanguage);
         out.put("targetLanguage", targetLanguage);

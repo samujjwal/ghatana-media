@@ -24,6 +24,14 @@ SPEC.loader.exec_module(stack)
 
 
 class LocalStackTest(unittest.TestCase):
+    def test_qwen_cpu_profile_has_a_fixed_resource_ceiling(self):
+        stack._validate_qwen_cpu_profile({})
+        stack._validate_qwen_cpu_profile({"MEDIA_DEV_QWEN_CPU_PROFILE": "fp32", "MEDIA_DEV_QWEN_MEMORY_LIMIT": "48g"})
+        for profile, memory in (("fp32", "20g"), ("nf4", "48g"), ("fp32", "unlimited"), ("other", "20g")):
+            with self.subTest(profile=profile, memory=memory), self.assertRaises(stack.StackError):
+                stack._validate_qwen_cpu_profile({"MEDIA_DEV_QWEN_CPU_PROFILE": profile,
+                                                  "MEDIA_DEV_QWEN_MEMORY_LIMIT": memory})
+
     def test_managed_browser_cache_is_used_only_when_needed(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
