@@ -1,0 +1,48 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { checkGroundedLineage } from './installed-grounded-lineage.mjs';
+
+const source = { artifactId: 'input', artifactVersionId: 'v1', sha256: 'b'.repeat(64), contentType: 'video/mp4' };
+const request = { artifactId: 'input', artifactVersionId: 'v1', question: 'fixture?', requestId: 'req' };
+function fixture() {
+  const schema = 'media.dev.grounded-answer.v1';
+  const common = { scope: 'DEV_ONLY', kind: 'LOCAL_GROUNDED_ANSWER', source, question: request.question,
+    requestId: request.requestId, evidenceCompleteness: 'COMPLETE' };
+  const children = ['STT', 'VISION', 'DOCUMENT_INTELLIGENCE'].map(kind => ({ kind, status: 'COMPLETED' }));
+  const right = { scope: 'PROCESSING', verdict: 'ADMITTED', resolverId: 'fixture-resolver' };
+  const artifact = { artifactId: 'out', artifactVersionId: 'v2', artifactPath: '/api/v1/artifacts/out',
+    sizeBytes: 200, contentType: 'application/json', sha256: 'c'.repeat(64) };
+  return { schema, scope: common.scope, outputId: 'out', replayed: false, artifact,
+    admission: { ...right, attestationIds: ['test'] },
+    document: { ...common, schema, sourceClock: { clockId: 'clock' }, answer: { status: 'GROUNDED', flaggedClaims: [] },
+      children: children.map(child => ({ ...child, model: { id: child.kind } })), answerModel: { id: 'qa' } },
+    lineage: { ...structuredClone(common), groundedSchema: schema, sourceClockId: 'clock', answerStatus: 'GROUNDED',
+      children, models: [...children.map(child => ({ id: child.kind })), { id: 'qa' }],
+      rightsDecision: { ...right, kind: 'RIGHTS_CONSENT_ATTESTATION', productionGrant: false },
+      resultSha256: artifact.sha256 } };
+}
+
+test('historical GET and currently admitted replay are distinct', () => {
+  const view = fixture();
+  checkGroundedLineage(view, source, request, 'create');
+  view.replayed = true;
+  checkGroundedLineage(view, source, request, 'replay');
+  delete view.admission;
+  checkGroundedLineage(view, source, request, 'reopen');
+  assert.throws(() => checkGroundedLineage(view, source, request, 'replay'));
+});
+for (const [name, change] of Object.entries({
+  digest: v => { v.lineage.resultSha256 = 'd'.repeat(64); },
+  scope: v => { v.document.scope = 'PRODUCTION'; },
+  version: v => { v.lineage.source.artifactVersionId = 'other'; },
+  clock: v => { v.lineage.sourceClockId = 'other'; },
+  child: v => { v.lineage.children[0].status = 'UNAVAILABLE'; },
+  model: v => { v.lineage.models[1].id = 'other'; },
+  authority: v => { v.admission.verdict = 'DENIED'; },
+  partial: v => { v.document.answer.flaggedClaims.push({}); },
+  grant: v => { v.lineage.rightsDecision.productionGrant = true; },
+})) test('rejects mismatched ' + name, () => {
+  const view = fixture();
+  change(view);
+  assert.throws(() => checkGroundedLineage(view, source, request, 'create'));
+});

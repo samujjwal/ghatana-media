@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { checkGroundedLineage } from './installed-grounded-lineage.mjs';
 import { client, issuer, signIn } from './installed-owner-pkce.mjs';
 const sha = data => createHash('sha256').update(data).digest('hex');
 const media = 'http://127.0.0.1:18090';
@@ -23,11 +24,24 @@ function validateDocument(document, source, request, frames) {
   }
   const items = new Map(document.evidence.map(item => [item.evidenceId, item]));
   assert.equal(items.size, document.evidence.length);
-  const text = document.evidence.filter(item => item.kind === 'FRAME_TEXT');
-  assert.ok(text.length > 0);
-  for (const item of text) {
-    assert.match(item.origin, /^Document Intelligence\/ghatana\.paddleocr@/u);
+  const start = Math.round(Number(frames.format.start_time) * 1e6);
+  const duration = Math.round(Number(frames.format.duration) * 1e6);
+  assert.equal(document.sourceClock.containerStartMicros, start);
+  assert.equal(document.sourceClock.containerDurationMicros, duration);
+  assert.equal(document.sourceClock.video.timebase, frames.streams[0].time_base);
+  for (const item of document.evidence) {
     assert.ok(item.text.trim());
+    assert.ok(Number.isSafeInteger(item.startMicros) && Number.isSafeInteger(item.endMicros));
+    assert.ok(item.startMicros >= start && item.endMicros >= item.startMicros && item.endMicros <= start + duration);
+    if (item.kind === 'TRANSCRIPT_SEGMENT') {
+      assert.match(item.origin, /^whisper\.cpp\//u);
+      continue;
+    }
+    if (item.kind === 'FRAME_TEXT') assert.match(item.origin, /^Document Intelligence\/ghatana\.paddleocr@/u);
+    else {
+      assert.ok(['FRAME', 'FRAME_OBJECT'].includes(item.kind));
+      assert.match(item.origin, /^florence-2-large /u);
+    }
     const frame = frames.frames[item.frame.frameNumber];
     assert.equal(item.frame.ptsTicks, frame.pts);
     assert.equal(item.frame.timebase, frames.streams[0].time_base);
@@ -35,6 +49,7 @@ function validateDocument(document, source, request, frames) {
     assert.equal(item.endMicros, item.startMicros);
     assert.equal(item.frame.width, frame.width);
     assert.equal(item.frame.height, frame.height);
+    if (item.kind === 'FRAME') continue;
     const { x, y, width, height } = item.box;
     assert.ok(x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= frame.width && y + height <= frame.height);
   }
@@ -63,7 +78,7 @@ async function run() {
   const digest = sha(bytes);
   assert.equal(digest, '93dca2e12921689b681dbb21fc761fb852b1753279171a992ce848e2789f24f7');
   const frames = JSON.parse(execFileSync(env.MEDIA_DEV_RENDER_FFPROBE, ['-v', 'error', '-select_streams', 'v:0',
-    '-show_entries', 'stream=time_base:frame=pts,pts_time,width,height', '-of', 'json', sourceFile],
+    '-show_entries', 'format=start_time,duration:stream=time_base:frame=pts,pts_time,width,height', '-of', 'json', sourceFile],
   { maxBuffer: 4 * 1024 * 1024, timeout: 60000 }));
   const workspaceId = env.MEDIA_J06_WORKSPACE;
   step = 'owner PKCE';
@@ -145,8 +160,8 @@ async function run() {
     question: 'What is said, what is visible and what text is printed? Cite speech, frame and on-screen text separately.',
     allowPartial: false, language: 'en' };
   const answer = await call(answers, 'POST', request, 201);
-  assert.equal(answer.replayed, false);
-  assert.equal(answer.admission.verdict, 'ADMITTED');
+  step = 'development artifact lineage';
+  checkGroundedLineage(answer, source, request, 'create');
   validateDocument(answer.document, source, request, frames);
   // CPU OCR, speech and vision may outlive the original short-lived access token.
   token = await signIn(owner);
@@ -157,6 +172,7 @@ async function run() {
     const query = new URLSearchParams({ versionId: output.artifactVersionId, version: 'sha256:' + output.sha256 });
     const result = await call('/dev/v1/artifacts/' + encodeURIComponent(answer.outputId) + '/content?' + query,
       'GET', undefined, 200, {}, true);
+    assert.equal(result.length, output.sizeBytes);
     assert.equal(sha(result), output.sha256);
     assert.deepEqual(JSON.parse(result), answer.document);
   };
@@ -166,13 +182,16 @@ async function run() {
     { timeout: 320000, stdio: 'ignore' });
   token = await signIn(owner);
   await select();
-  for (const reopened of [await call(answers + '/' + encodeURIComponent(answer.outputId)), await call(answers, 'POST', request)]) {
+  for (const mode of ['reopen', 'replay']) {
+    const reopened = mode === 'reopen' ? await call(answers + '/' + encodeURIComponent(answer.outputId))
+      : await call(answers, 'POST', request);
+    step = 'development artifact ' + mode + ' lineage';
+    checkGroundedLineage(reopened, source, request, mode);
     assert.deepEqual(reopened.document, answer.document);
     assert.deepEqual(reopened.artifact, output);
     assert.deepEqual(reopened.lineage, answer.lineage);
-    assert.equal(reopened.replayed, true);
+    await content();
   }
-  await content();
 }
 run().catch(() => {
   console.error('J-06 installed check failed at ' + step);
