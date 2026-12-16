@@ -4765,6 +4765,8 @@ def parser() -> argparse.ArgumentParser:
                      help="also verify stock Kokoro spool erasure using a temporary target-bound scope")
     j26.add_argument("--speech-stream", action="store_true",
                      help="verify isolated stock speech streaming, restart and bounded replay")
+    j26.add_argument("--voice-ui", action="store_true",
+                     help="verify hosted stock voice playback and durable isolated readback")
     worker = sub.add_parser("frame-worker", help="serve isolated exact-frame extraction for the local DEV launcher")
     worker.add_argument("--image", required=True)
     sub.add_parser("prepare-a6-source", help="prepare the licensed nonhuman OCR source without issuing policy")
@@ -4828,7 +4830,11 @@ def main(argv: list[str] | None = None) -> int:
             _check_execution_target(state, shared_root)
             import verify_j26
             try:
-                if args.speech_stream:
+                if sum((args.speech_spool, args.speech_stream, args.voice_ui)) > 1:
+                    raise StackError("choose only one speech verification mode")
+                if args.voice_ui:
+                    verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256, voice_ui=True)
+                elif args.speech_stream:
                     verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256, speech_stream=True)
                 elif args.speech_spool:
                     verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256, speech_spool=True)

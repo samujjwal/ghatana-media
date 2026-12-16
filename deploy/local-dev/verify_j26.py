@@ -84,7 +84,7 @@ def check_restore_candidate(current, candidate):
     return "METADATA_COMPATIBLE"
 
 
-def run(state, username, provider_sha256=None, speech_spool=False, speech_stream=False):
+def run(state, username, provider_sha256=None, speech_spool=False, speech_stream=False, voice_ui=False):
     env = dict(os.environ, MEDIA_J26_OWNER_USERNAME=username)
     env.setdefault("MEDIA_DEV_CHROMIUM_EXECUTABLE", "/usr/bin/google-chrome")
     stack._installed_owner_environment(state, env, "J26")
@@ -106,7 +106,7 @@ def run(state, username, provider_sha256=None, speech_spool=False, speech_stream
     with contextlib.ExitStack() as cleanup:
         overlay = provider_mount(installed, provider_sha256, cleanup)
         speech_env = {}
-        if speech_spool or speech_stream:
+        if speech_spool or speech_stream or voice_ui:
             speech_mounts, speech_env = j26_speech.runtime_mounts()
             cleanup.enter_context(j26_speech.temporary_scope(state, username))
             overlay.extend(speech_mounts)
@@ -245,6 +245,7 @@ def run(state, username, provider_sha256=None, speech_spool=False, speech_stream
         wait_for(ready)
         require(sql("SELECT count(*) FROM media_artifacts;") == "0", "nonempty artifact table")
         script = stack.MEDIA_ROOT / "apps/media-experience-explorer/test" / (
+            "dev-isolated-voice-ui.mjs" if voice_ui else
             "dev-isolated-speech-stream.mjs" if speech_stream else "dev-isolated-owner-erasure.mjs")
         child = subprocess.Popen(["node", str(script)], env=env, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, text=True)
@@ -254,7 +255,7 @@ def run(state, username, provider_sha256=None, speech_spool=False, speech_stream
         def step(phase, expect, **fields):
             child.stdin.write(json.dumps(dict(phase=phase, port=port(), container=app, **fields)) + "\n")
             child.stdin.flush()
-            timeout = 300 if speech_stream else (240 if phase == "speech-create" else 100)
+            timeout = 420 if voice_ui else (300 if speech_stream else (240 if phase == "speech-create" else 100))
             require(select.select([child.stdout], [], [], timeout)[0], "owner operation timed out")
             line = child.stdout.readline(2048)
             require(line, "owner operation stopped")
@@ -274,6 +275,27 @@ def run(state, username, provider_sha256=None, speech_spool=False, speech_stream
             require(metadata["wavSha256"] == speech["sha256"] and metadata["lineage"]["requestId"] == speech["requestId"],
                     "speech spool metadata differs from the registered request")
             return path
+
+        if voice_ui:
+            tested = step("fresh", "voice-tested")
+            clips = tested["clips"]
+            require(len(clips) == 2 and all(re.fullmatch(r"[0-9a-f-]{36}", c["artifactId"])
+                    and re.fullmatch(r"[0-9a-f]{64}", c["sha256"]) for c in clips), "invalid voice UI results")
+            rows = json.loads(sql("SELECT json_agg(json_build_object('id',artifact_id,'sha',sha256,"
+                                  "'owner',principal_id,'version',version_id)) FROM media_artifacts;"))
+            require(len(rows) == 2 and {r["id"]: (r["sha"], r["version"]) for r in rows} ==
+                    {c["artifactId"]: (c["sha256"], c["artifactVersionId"]) for c in clips}
+                    and all(r["owner"] == env["MEDIA_J26_PRINCIPAL"] for r in rows), "voice UI artifact mismatch")
+            require(versions(), "voice UI objects are absent")
+            docker("restart", app)
+            wait_for(ready)
+            step("voice-restarted", "voice-reopened")
+            require(sql("SELECT count(*) FROM media_artifacts;") == "0" and not versions(),
+                    "voice UI artifacts survived erasure")
+            child.stdin.close()
+            require(child.wait(10) == 0, "voice UI verification failed")
+            print("Hosted stock voice UI playback, exact restart readback and erasure passed.", flush=True)
+            return
 
         if speech_stream:
             speech = step("fresh", "speech-created")
