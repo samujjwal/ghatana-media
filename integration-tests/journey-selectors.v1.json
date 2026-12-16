@@ -6,6 +6,16 @@
   "gradleTag": "integration",
   "note": "Derived from verificationEvidence of each media.dev.outcome-* task in docs/development/remaining-work.json. A class is listed for a journey only when its simple name appears in that journey's evidence text and the class exists under integration-tests/src/test/java. classes[] maps each FQCN to source flags: needsLocalModel = direct reference to MEDIA_LOCAL_MODEL_ROOT / MEDIA_LOCAL_VISION_MODELS_ROOT / MEDIA_LOCAL_MODEL_DIGEST_CACHE / MEDIA_LOCAL_MODEL_PRELOAD / GHATANA_MEDIA_WHISPER_* (GPU use itself is not determinable from these sources); needsChromium = Playwright or Chromium reference; needsNode = node or .mjs helper; needsFfmpeg = FFmpeg env reference. Flags are direct references only, not transitive through support classes. Exact testMethods[] entries may override these class flags for method-specific runtime requirements; journey flags are recomputed from the exact selected methods. faultKinds are keyword matches in the journey evidence text. cpuOnly = runnable and no selected class or method needs a local model (Chromium/Node/FFmpeg still allowed). Journeys with evidenceEmpty or runnable=false name no integration class in evidence and must not be run through this manifest until evidence names one. MediaTestHarnessCatalogTest is excluded as a catalog meta-test. Gradle selection needs @Tag(\"integration\") and no @Disabled; the validator enforces both.",
   "classes": {
+    "com.ghatana.media.integration.MediaCapturePostgresqlRestartIT": {
+      "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaCapturePostgresqlRestartIT.java",
+      "tagIntegration": true,
+      "disabled": false,
+      "hasTestMethod": true,
+      "needsLocalModel": false,
+      "needsChromium": false,
+      "needsNode": false,
+      "needsFfmpeg": false
+    },
     "com.ghatana.media.integration.MediaDevAgentDelegationIT": {
       "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevAgentDelegationIT.java",
       "tagIntegration": true,
@@ -1395,8 +1405,9 @@
       "taskId": "media.dev.outcome-live-session-recovery",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 2,
+      "selectorCount": 3,
       "classes": [
+        "com.ghatana.media.integration.MediaCapturePostgresqlRestartIT",
         "com.ghatana.media.integration.MediaDevExplorerLiveSessionLiveIT",
         "com.ghatana.media.integration.MediaDevLiveSessionIT"
       ],
@@ -1407,6 +1418,7 @@
       "needsFfmpeg": true,
       "faultKinds": [
         "revocation",
+        "unknownAmbiguity",
         "restartKill"
       ],
       "evidenceEmpty": false,
