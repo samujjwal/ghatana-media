@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
-// The revised J06 prompt changes generation semantics. A new request ID is needed
+// The revised J06 token constraint changes generation semantics. A new request ID is needed
 // to preserve the previous immutable result and avoid replaying its old answer.
 // A6 retains its existing request namespace and result.
 export function groundedRequestId(bbb, source) {
   const digest = createHash('sha256')
     .update(source.artifactId + ':' + source.artifactVersionId + ':' + source.sha256).digest('hex');
-  return (bbb ? 'a6-cited-v3-' : 'j06-cited-v4-') + digest;
+  return (bbb ? 'a6-cited-v3-' : 'j06-cited-v5-') + digest;
 }
 
 const ANSWER_STATUSES = ['GROUNDED', 'UNGROUNDED', 'PARTIALLY_GROUNDED'];
