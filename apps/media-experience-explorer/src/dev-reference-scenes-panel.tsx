@@ -28,6 +28,57 @@ function orderedJson(value: unknown): string {
   });
 }
 
+/** Bind the returned set to the exact source versions entered by the user. */
+export function assertReferenceSetBinding(view: Json, requested: readonly RefRow[]): void {
+  const invalid = (): never => { throw new ReferenceScenesHostError("INVALID_RESPONSE", 200,
+    "The registered reference set does not match the requested exact source versions."); };
+  const artifact = view?.artifact;
+  const references = view?.document?.references;
+  if (view?.schema !== "media.dev.reference-set.v1" || view.scope !== "DEV_ONLY"
+    || typeof view.referenceSetId !== "string" || !OPAQUE_ID.test(view.referenceSetId)
+    || artifact?.artifactId !== view.referenceSetId || typeof artifact.artifactVersionId !== "string"
+    || !OPAQUE_ID.test(artifact.artifactVersionId) || /^(?:sha256:)?[0-9a-f]{64}$/u.test(artifact.artifactVersionId)
+    || typeof artifact.sha256 !== "string" || !SHA256.test(artifact.sha256)
+    || artifact.contentType !== "application/json" || !Number.isSafeInteger(artifact.sizeBytes) || artifact.sizeBytes < 1
+    || view.document?.schema !== "media.dev.reference-set.v1" || !Array.isArray(references)
+    || references.length !== requested.length) return invalid();
+  for (const [index, ref] of references.entries()) {
+    const expected = requested[index];
+    if (!expected || ref?.referenceId !== expected.referenceId || ref.artifactId !== expected.artifactId
+      || ref.artifactVersionId !== expected.artifactVersionId || typeof ref.sha256 !== "string" || !SHA256.test(ref.sha256)
+      || typeof ref.contentType !== "string" || !ref.contentType.startsWith("image/")) return invalid();
+  }
+}
+
+/** Check the manifest's exact set and source versions against the verified registered set. */
+export function assertReferenceSceneBinding(manifest: Json, request: Json, set: Json): void {
+  const invalid = (): never => { throw new ReferenceScenesHostError("INVALID_RESPONSE", 200,
+    "The continuity manifest does not bind the requested reference set and exact source versions."); };
+  const spec = manifest?.request;
+  const requestedSlots = request.parameters?.slots ?? [request.parameters?.subject];
+  const savedSlots = spec?.parameters?.slots ?? [spec?.parameters?.subject];
+  if (!set?.artifact || request.referenceSetId !== set.referenceSetId
+    || manifest?.set?.artifactId !== set.artifact.artifactId
+    || manifest.set.artifactVersionId !== set.artifact.artifactVersionId || manifest.set.sha256 !== set.artifact.sha256
+    || spec?.template?.id !== request.template?.id || spec.template.version !== request.template.version
+    || spec.seed !== request.seed || spec.sceneCount !== request.sceneCount
+    || !Array.isArray(requestedSlots) || !Array.isArray(savedSlots) || requestedSlots.length !== savedSlots.length
+    || !Array.isArray(manifest.references) || !Array.isArray(set.document?.references)) return invalid();
+  const ids = new Set<string>();
+  for (const [index, slot] of requestedSlots.entries()) {
+    if (!slot || typeof slot.referenceId !== "string" || savedSlots[index]?.referenceId !== slot.referenceId) return invalid();
+    ids.add(slot.referenceId);
+  }
+  if (manifest.references.length !== ids.size) return invalid();
+  for (const [index, id] of [...ids].entries()) {
+    const source = manifest.references[index];
+    const expected = set.document.references.find((ref: Json) => ref.referenceId === id);
+    if (!expected || source?.assetId !== id || source.artifactId !== expected.artifactId
+      || source.artifactVersionId !== expected.artifactVersionId || source.sha256 !== expected.sha256
+      || source.contentType !== expected.contentType) return invalid();
+  }
+}
+
 export function readRegenerationProof(response: unknown, runId: string, manifestScenes: readonly Json[]): Json {
   const proof = response as Json | null;
   const invalid = (): never => {
@@ -126,6 +177,14 @@ export function ReferenceScenesPanel({ scenes, readContent }: { scenes: Referenc
     const key = JSON.stringify(references);
     try {
       const view = await scenes.registerSet({ requestId: reuse(lastSet, key, "refset"), name: "Explorer reference set", references }) as Json;
+      assertReferenceSetBinding(view, references);
+      const { bytes } = await readVerifiedContent({ readArtifactContent: readContent }, view.artifact, { maxBytes: MAX_SCENE_BYTES });
+      let stored: unknown;
+      try { stored = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+      catch { throw new ReferenceScenesHostError("INVALID_RESPONSE", 200, "The registered reference set is not valid JSON."); }
+      if (orderedJson(stored) !== orderedJson(view.document)) {
+        throw new ReferenceScenesHostError("INVALID_RESPONSE", 200, "The registered reference set differs from its stored document.");
+      }
       setSet(view);
       setAnnounce(`Reference set registered${view.replayed ? " (replay)" : ""}. Every reference holds a processing rights statement.`);
     } catch (error) { fail(error); } finally { setBusy(false); }
@@ -196,6 +255,7 @@ export function ReferenceScenesPanel({ scenes, readContent }: { scenes: Referenc
         throw new ReferenceScenesHostError("MANIFEST_REPORT_MISMATCH", 200,
           "The registered continuity manifest disagrees with the host report. Retry the same request to reconcile.");
       }
+      assertReferenceSceneBinding(view.manifest, body, set!);
       setAnnounce(`Verifying ${view.scenes.length} registered scenes.`);
       const verified: Uint8Array[] = [];
       for (const [index, scene] of (view.scenes as Json[]).entries()) {
