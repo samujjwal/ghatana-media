@@ -267,6 +267,7 @@ OWNER_SCOPES = [
     "media.operation.artifact.derive.v1",
     "media.operation.multimodal-analysis.v1",
 ]
+VISION_OWNER_SCOPES = [*OWNER_SCOPES, "media.operation.vision-analysis.v1"]
 PRE_MULTIMODAL_OWNER_SCOPES = [
     scope for scope in OWNER_SCOPES if scope != "media.operation.multimodal-analysis.v1"
 ]
@@ -2272,6 +2273,16 @@ def _owner_workspace_request(state: pathlib.Path, username: str) -> dict:
                 raise StackError("saved owner scope update differs from the original membership binding")
         if request.get("requestId") == prior.get("requestId"):
             raise StackError("saved owner multimodal scope update reuses the prior membership request ID")
+        vision_path = owner_dir / f"{owner_stem}-membership-request-r4.json"
+        if vision_path.exists():
+            vision = _load_json(vision_path)
+            _validate_owner_membership_request(vision, "media-local", principal,
+                                               expected_revision="3", scopes=VISION_OWNER_SCOPES)
+            if (any(vision.get(field) != request.get(field) for field in
+                    ("tenantId", "workspaceId", "principalId", "expiresAt"))
+                    or vision.get("requestId") == request.get("requestId")):
+                raise StackError("saved vision scope update differs from the prior membership binding")
+            return vision
         return request
     if update_path.exists():
         original = _load_json(original_path)
@@ -3552,7 +3563,7 @@ def _workspace_id(tenant: str, principal: str) -> str:
 
 def owner_target(
         state: pathlib.Path, shared_root: pathlib.Path, username: str, tenant: str, *,
-        update_shared_scopes: bool = False) -> None:
+        update_shared_scopes: bool = False, update_vision_scope: bool = False) -> None:
     if tenant != "media-local":
         raise StackError("the isolated local target only provisions tenant media-local")
     target = _load_json(state / "target.json")
@@ -3567,7 +3578,21 @@ def owner_target(
     workspace = _workspace_id(tenant, principal)
     owner_request_file = owner_file.with_name(owner_file.stem + "-membership-request.json")
     owner_update_request_file = owner_file.with_name(owner_file.stem + "-membership-request-r2.json")
-    if owner_update_request_file.exists():
+    vision_file = owner_file.with_name(owner_file.stem + "-membership-request-r4.json")
+    if vision_file.exists():
+        request = _owner_workspace_request(state, username)
+    elif update_vision_scope:
+        prior = _owner_workspace_request(state, username)
+        if prior["scopes"] != OWNER_SCOPES or prior["expectedRevision"] != "2":
+            raise StackError("vision scope requires the existing exact multimodal membership revision")
+        # The Shared administrator must confirm the prior grant before a new revision is prepared.
+        _apply_membership_grant(state, shared_root, prior, target)
+        request = {**prior, "requestId": str(uuid.uuid4()), "expectedRevision": "3",
+                   "scopes": VISION_OWNER_SCOPES}
+        _validate_owner_membership_request(request, tenant, principal,
+                                           expected_revision="3", scopes=VISION_OWNER_SCOPES)
+        _write_private(vision_file, json.dumps(request, indent=2, sort_keys=True) + "\n", 0o400, exclusive=True)
+    elif owner_update_request_file.exists():
         original = _load_json(owner_request_file)
         request = _owner_scope_update_request(state, username, original, allow_new_revision=update_shared_scopes)
         _validate_owner_membership_request(request, tenant, principal,
@@ -4292,7 +4317,7 @@ def _verify_installed_dispatch(state: pathlib.Path, shared: pathlib.Path) -> dic
 
 
 def _installed_owner_environment(state: pathlib.Path, env: dict[str, str], journey: str, *, prepare: bool = False) -> None:
-    if journey not in {"J06", "J23", "J26", "A6"}:
+    if journey not in {"J06", "J11", "J23", "J26", "A6"}:
         raise StackError("unknown installed journey")
     needs_di = journey in {"J06", "A6"}
     target = _load_json(state / "target.json")
@@ -4304,9 +4329,13 @@ def _installed_owner_environment(state: pathlib.Path, env: dict[str, str], journ
     if not username:
         raise StackError(f"explicitly select MEDIA_{journey}_OWNER_USERNAME")
     membership = _owner_workspace_request(state, username)
+    if journey == "J11" and not prepare and not {
+        "media.operation.vision-analysis.v1", "media.operation.artifact.derive.v1"
+    }.issubset(membership["scopes"]):
+        raise StackError("J11 requires current owner vision-analysis and artifact-derive workspace grants")
     if needs_di and "media.operation.multimodal-analysis.v1" not in membership["scopes"]:
         raise StackError(f"{journey} requires a current owner multimodal workspace grant")
-    if needs_di and not prepare:
+    if (needs_di or journey == "J11") and not prepare:
         for key in (f"MEDIA_{journey}_SOURCE_ID", f"MEDIA_{journey}_SOURCE_VERSION"):
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", env.get(key, "")):
                 raise StackError(f"{journey} needs {key} for the exact registered source")
@@ -4681,6 +4710,8 @@ def parser() -> argparse.ArgumentParser:
     owner.add_argument("--tenant", required=True)
     owner.add_argument("--update-shared-scopes", action="store_true",
                        help="append the current exact owner scopes using a target-bound CAS grant")
+    owner.add_argument("--update-vision-scope", action="store_true",
+                       help="append only vision-analysis to the existing isolated owner membership")
     subscriber = sub.add_parser("lifecycle-subscriber",
                                 help="grant the private subscriber exact lifecycle scopes in an existing owner workspace")
     subscriber.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
@@ -4704,6 +4735,8 @@ def parser() -> argparse.ArgumentParser:
     worker.add_argument("--image", required=True)
     sub.add_parser("prepare-a6-source", help="prepare the licensed nonhuman OCR source without issuing policy")
     sub.add_parser("prepare-j06-source", help="upload and verify the licensed source without issuing consent")
+    sub.add_parser("prepare-j11-source", help="upload the generated video-only source without issuing rights")
+    sub.add_parser("verify-j11-source", help="read back the exact J-11 source and its current rights")
     warm = sub.add_parser("warm-qwen", help="load Qwen in the running DEV CPU sidecar without inference")
     warm.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     warm.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
@@ -4747,7 +4780,7 @@ def main(argv: list[str] | None = None) -> int:
             up_target(state, shared_root)
         elif args.command == "owner":
             owner_target(state, shared_root, args.username, args.tenant,
-                         update_shared_scopes=args.update_shared_scopes)
+                         update_shared_scopes=args.update_shared_scopes, update_vision_scope=args.update_vision_scope)
         elif args.command == "lifecycle-subscriber":
             lifecycle_subscriber_target(state, shared_root, args.owner_username)
         elif args.command == "verify-j26-owner":
@@ -4757,6 +4790,12 @@ def main(argv: list[str] | None = None) -> int:
                 verify_j26.run(state.resolve(strict=True), args.owner_username, args.provider_sha256)
             except verify_j26.stack.StackError as error:
                 raise StackError(str(error)) from error
+        elif args.command in {"prepare-j11-source", "verify-j11-source"}:
+            env = os.environ.copy()
+            _installed_owner_environment(state, env, "J11", prepare=args.command == "prepare-j11-source")
+            _run(["node", "apps/media-experience-explorer/test/prepare-j11-source.mjs",
+                  "--upload" if args.command == "prepare-j11-source" else "--verify"],
+                 cwd=MEDIA_ROOT, env=env, timeout=300, capture=False)
         elif args.command in {"prepare-j06-source", "prepare-a6-source"}:
             env = os.environ.copy()
             _configure_render_tool_environment(env)

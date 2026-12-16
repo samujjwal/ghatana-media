@@ -8,6 +8,7 @@ import pathlib
 import re
 import secrets
 import select
+import shutil
 import subprocess
 import time
 import uuid
@@ -102,6 +103,30 @@ def run(state, username, provider_sha256=None):
     print("Verified installed issuer, workspace and launcher. Starting disposable stores.", flush=True)
     with contextlib.ExitStack() as cleanup:
         overlay = provider_mount(installed, provider_sha256, cleanup)
+        # Freeze only the catalog's hash-bound evidence for the disposable app.
+        # The product registrar remains a separately authenticated workload.
+        registrar = stack._ensure_product_license_registrar_identity(state, settings)
+        registrar_secret = state / "secrets/media-product-license-registrar-client-secret"
+        stack._read_private(registrar_secret, max_bytes=4096)
+        evidence = pathlib.Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
+        catalog_path = stack.MEDIA_ROOT / "config/development/verified-source-license-catalog.json"
+        catalog = json.loads(catalog_path.read_text())
+        for entry in catalog["entries"]:
+            for ref_key, hash_key in (("verificationEvidenceRef", "verificationEvidenceSha256"),
+                                      ("preparationManifestRef", "preparationManifestSha256")):
+                ref = entry.get(ref_key)
+                if not ref:
+                    continue
+                relative = pathlib.PurePosixPath(ref.rsplit("repo:", 1)[-1])
+                require(not relative.is_absolute() and ".." not in relative.parts, "invalid catalog evidence path")
+                source = stack.MEDIA_ROOT.joinpath(*relative.parts)
+                require(source.resolve(strict=True) == source and source.is_file(), "invalid catalog evidence")
+                content = source.read_bytes()
+                require(hashlib.sha256(content).hexdigest() == entry[hash_key], "catalog evidence digest mismatch")
+                target = evidence.joinpath(*relative.parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+        shutil.copyfile(catalog_path, evidence / "catalog.json")
         network = docker("network", "create", "--internal", "--label", label, run_id)
         require(re.fullmatch("[0-9a-f]{64}", network), "unknown disposable network")
         cleanup.callback(docker, "network", "rm", network)
@@ -160,12 +185,22 @@ def run(state, username, provider_sha256=None):
                        MEDIA_S3_ACCESS_KEY="test", MEDIA_S3_SECRET_KEY="test",
                        JAVA_OPTS="-Djavax.net.ssl.trustStore=/run/media/trust.p12 -Djavax.net.ssl.trustStoreType=PKCS12 "
                                  "-Djavax.net.ssl.trustStorePassword=" + settings["TRUSTSTORE_PASSWORD"])
+        private.update(MEDIA_RIGHTS_DEV_ENABLED="true", MEDIA_LICENSE_REGISTRAR_SUBJECT=registrar,
+                       MEDIA_LICENSE_REGISTRAR_CLIENT_ID=stack.PRODUCT_LICENSE_REGISTRAR_CLIENT,
+                       MEDIA_LICENSE_REGISTRAR_TOKEN_URL=f"https://shared-https:9443/realms/{stack.REALM}/protocol/openid-connect/token",
+                       MEDIA_LICENSE_REGISTRAR_CLIENT_SECRET_FILE="/run/secrets/media-product-license-registrar-client-secret",
+                       MEDIA_LICENSE_SOURCE_CATALOG_FILE="/run/media/license-evidence/catalog.json",
+                       MEDIA_LICENSE_EVIDENCE_ROOT="/run/media/license-evidence")
+        env["MEDIA_J26_REGISTRAR_SECRET_FILE"] = str(registrar_secret)
+        env["MEDIA_J26_LICENSE_SOURCE"] = str(stack.MEDIA_ROOT / "examples/media-reference-pack/j07-licensed-kenney-v1/clean-reference.wav")
         for key in ("MEDIA_LIFECYCLE_FEED_TOKEN_KEY", "MEDIA_LIFECYCLE_REDACTION_KEY"):
             private[key] = secrets.token_urlsafe(48)
             private[key + "_REFERENCE"] = "secret:env:" + key
         app = create(run_id + "-app", installed_image, shared, private,
                      ["--user", f"{os.getuid()}:{os.getgid()}", "-p", "127.0.0.1::8090",
                       "-v", f"{installed}:/opt/media:ro", *overlay,
+                      "-v", f"{evidence}:/run/media/license-evidence:ro",
+                      "-v", f"{registrar_secret}:/run/secrets/media-product-license-registrar-client-secret:ro",
                       "-v", f"{state}/certs/trust.p12:/run/media/trust.p12:ro",
                       "--entrypoint", "/bin/sh"], "-ec",
                      f"socat TCP-LISTEN:15432,bind=127.0.0.1,reuseaddr,fork TCP:{db_name}:5432 & "
@@ -296,8 +331,19 @@ def run(state, username, provider_sha256=None):
         docker("restart", app)
         wait_for(ready)
         step("restarted", "confirmed")
-        child.stdin.close()
-        require(child.wait(10) == 0 and not versions(), "recovery verification failed")
+        require(not versions(), "recovery verification failed")
         require(sql("SELECT count(*) FROM media_artifacts;") == "0", "unexpected restoration")
+        uploaded = step("revoke-license", "license-uploaded")
+        require(re.fullmatch(r"[0-9a-f-]{36}", uploaded["artifactId"])
+                and uploaded["sha256"] == "4b79d476123db27bbac38735fa59e8dbb13b4ad8317317990650a21851484a4e",
+                "unexpected licensed artifact")
+        licensed = json.loads(sql("SELECT row_to_json(a) FROM media_artifacts a WHERE tenant_id='media-local' "
+                                  "AND artifact_id='" + uploaded["artifactId"] + "';"))
+        require(licensed["principal_id"] == env["MEDIA_J26_PRINCIPAL"]
+                and licensed["sha256"] == uploaded["sha256"], "licensed artifact owner mismatch")
+        step("license-version", "license-revoked", version=licensed["version_id"])
+        step("confirm-license-erasure", "license-erased")
+        child.stdin.close()
+        require(child.wait(10) == 0 and not versions(), "license revocation verification failed")
         print("J-26 isolated owner erasure passed. OIDC verified, version inventory empty, "
-              "partial restore rejected and receipt replay confirmed after restart.")
+              "partial restore rejected, receipt replay confirmed and catalog license revoked.")

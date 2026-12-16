@@ -785,6 +785,36 @@
       "verificationEvidenceSha256": "65e7e24fcea0baff6aa177e7dee07d69e7a48ab85a005ac6a8ab897a0fd78dc5",
       "preparationManifestRef": "repo:examples/media-reference-pack/j06-generated-grounded-v1/manifest.json",
       "preparationManifestSha256": "6ccf9d925a2e0db5affbbe5a1dfb633ef4e2ee60f316feaece6c2ae8da8bde64"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "vision.track",
+        "vision.roi",
+        "region.edit",
+        "region.undo",
+        "region.project"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "media-verified-generated-j11-tracked-v1",
+      "requiresHumanConsent": false,
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "07188badcd49a1510b4ce9ad03ac94d074617e8ff265cb15813422f4e70df994",
+      "publisher": "Ghatana Media",
+      "requiredAttribution": "Original programmatic geometry generated for Ghatana Media development. The video-only derivative preserves the source frames and timestamps. See its manifest for provenance.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Ghatana Media development generator",
+      "sourceUrl": "https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j11-generated-tracked-v1/manifest.json",
+      "upstreamAssetSha256": "6ccf9d925a2e0db5affbbe5a1dfb633ef4e2ee60f316feaece6c2ae8da8bde64",
+      "upstreamFileSha256s": [
+        "7c8b7066110f514a359a542e7747ffaeb66542e965281f3fad1599a9ee8b2e08",
+        "cdebeb566ac363a7a9af0d96bea69dde0b8a98ef425cd901fa0f0ffbec13851d"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j11-generated-tracked-v1/LICENSE.txt",
+      "verificationEvidenceSha256": "8a610e723b20f68241e181d77f0c5ec626d9fe0af6246dc1e1d9a27cca30b09d",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j11-generated-tracked-v1/manifest.json",
+      "preparationManifestSha256": "e5fff16fbd2e66e6bdce87d261537f2fa4a602be9bbb9a6264515e7c5d35cae6"
     }
   ],
   "schemaVersion": 2

@@ -1,4 +1,4 @@
-// Only run through verify_j26.py. The sole erasable input is generated in this process.
+// Only run through verify_j26.py. Inputs are generated noise and a pinned CC0 reference.
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -139,6 +139,63 @@ async function run() {
   assert.equal(denied.error.code, 'ARTIFACT_ERASED');
   assert.equal(denied.error.details.erasureId, key);
   send({ phase: 'confirmed' });
+  assert.equal((await signal('revoke-license')).port, target.port);
+  const reference = readFileSync(env.MEDIA_J26_LICENSE_SOURCE);
+  const referenceSha = createHash('sha256').update(reference).digest('hex');
+  assert.equal(referenceSha, '4b79d476123db27bbac38735fa59e8dbb13b4ad8317317990650a21851484a4e');
+  const licenseKey = 'j26-license-' + randomUUID();
+  const licensedUpload = await call(uploads, 'POST', { tenantId: owner.tenant, principalId,
+    fileName: licenseKey + '.wav', contentType: 'audio/wav', expectedSizeBytes: reference.length,
+    expectedSha256: referenceSha, classification: 'INTERNAL', retention: 'P1D', metadata: {} },
+  201, { 'Idempotency-Key': licenseKey });
+  assert.equal(licensedUpload.bytesReceived, 0);
+  const licensedPath = uploads + '/' + encodeURIComponent(licensedUpload.uploadId);
+  await call(licensedPath + '/chunks/0', 'PUT', reference, 200, { 'X-Chunk-SHA256': referenceSha });
+  const licensed = await call(licensedPath + '/complete', 'POST', undefined, 201);
+  assert.equal(licensed.sha256, referenceSha);
+  assert.match(licensed.artifactId, /^[a-f0-9-]{36}$/u);
+  send({ phase: 'license-uploaded', artifactId: licensed.artifactId, sha256: referenceSha });
+  const { version: versionId } = await signal('license-version');
+  assert.match(versionId, /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u);
+  const rightsPath = '/dev/v1/rights/artifacts/' + encodeURIComponent(licensed.artifactId)
+    + '/versions/' + encodeURIComponent(versionId) + '/attestations';
+  const rights = await call(rightsPath);
+  const catalogId = 'kenney-music-jingles-j07-clean-reference';
+  const grant = rights.attestations.find(a => a.origin === 'VERIFIED_LICENSE'
+    && a.contentSha256 === referenceSha && a.licenseProvenance?.catalogEntryId === catalogId);
+  assert.ok(grant);
+  assert.equal(rights.processingAdmissionByPurpose['audio.restore'].verdict, 'ADMITTED');
+  step = 'product registrar authentication';
+  const secret = readFileSync(env.MEDIA_J26_REGISTRAR_SECRET_FILE, 'utf8').trim();
+  const auth = await fetch(issuer + '/protocol/openid-connect/token', {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+    body: new URLSearchParams({ grant_type: 'client_credentials', client_id: 'media-license-registrar',
+      client_secret: secret }),
+  });
+  assert.equal(auth.status, 200);
+  const registrarToken = (await auth.json()).access_token;
+  const revokePath = '/api/v1/rights/verified-license-registrations/' + encodeURIComponent(grant.attestationId) + '/revoke';
+  const revokeBody = { catalogEntryId: catalogId, artifactId: licensed.artifactId,
+    artifactVersionId: versionId, reason: 'Isolated J-26 rights revocation verification' };
+  const registrarHeaders = { Authorization: 'Bearer ' + registrarToken };
+  const revoked = await call(revokePath, 'POST', revokeBody, 200, registrarHeaders);
+  assert.equal(revoked.status, 'REVOKED');
+  assert.equal(revoked.contentSha256, referenceSha);
+  assert.equal(revoked.artifactVersionId, versionId);
+  assert.equal((await call(revokePath, 'POST', revokeBody, 200, registrarHeaders)).replayed, true);
+  const revokedRights = await call(rightsPath);
+  assert.notEqual(revokedRights.processingAdmissionByPurpose['audio.restore'].verdict, 'ADMITTED');
+  send({ phase: 'license-revoked' });
+  assert.equal((await signal('confirm-license-erasure')).port, target.port);
+  const licensedPlan = await call('/dev/v1/erasure-plans/' + licensed.artifactId);
+  assert.equal(licensedPlan.erasable, true);
+  const licensedReceipt = await call('/dev/v1/erasures', 'POST', {
+    artifactId: licensed.artifactId, erasureId: licenseKey, confirm: true, expectedArtifactCount: 1,
+  }, 201);
+  assert.equal(licensedReceipt.phase, 'COMPLETED');
+  const erasedLicense = await call('/dev/v1/artifacts/' + licensed.artifactId + '/content', 'GET', undefined, 410);
+  assert.equal(erasedLicense.error.code, 'ARTIFACT_ERASED');
+  send({ phase: 'license-erased' });
 }
 try {
   await run();

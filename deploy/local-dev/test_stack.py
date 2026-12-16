@@ -1826,6 +1826,40 @@ class LocalStackTest(unittest.TestCase):
             self.assertEqual(owner_request["workspaceId"],
                              stack._load_json(state / "target.json")["lifecycleSubscriberWorkspaceId"])
 
+    def test_vision_owner_update_preserves_binding_and_requires_admin_readback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state, shared, owner_file, subject, original, target = self._owner_target_fixture(pathlib.Path(temp))
+            original["scopes"] = stack.PRE_MULTIMODAL_OWNER_SCOPES
+            stack._write_private(owner_file.with_name(owner_file.stem + "-membership-request.json"),
+                                 json.dumps(original), 0o400)
+            prior = {**original, "requestId": "01a4d470-f9e6-41f5-896b-31d52905f477", "expectedRevision": "1"}
+            current = {**prior, "requestId": "a3efef78-4c10-4cea-9b08-9c11c909711b",
+                       "expectedRevision": "2", "scopes": stack.OWNER_SCOPES}
+            for suffix, request in (("r2", prior), ("r3", current)):
+                stack._write_private(owner_file.with_name(owner_file.stem + "-membership-request-" + suffix + ".json"),
+                                     json.dumps(request), 0o400)
+            def apply_grant(_state, _shared, request, _target):
+                return {"scopes": request["scopes"]}
+            with (mock.patch.object(stack, "_env_values", return_value={}),
+                  mock.patch.object(stack, "_verify_compose_paths"),
+                  mock.patch.object(stack, "_ensure_owner", return_value=(subject, owner_file)),
+                  mock.patch.object(stack, "_apply_membership_grant", side_effect=apply_grant) as admin,
+                  mock.patch.object(stack, "_compose", side_effect=lambda *a, **kw: self._membership_result(
+                      json.loads(kw["input_bytes"]), target)) as compose,
+                  contextlib.redirect_stdout(io.StringIO())):
+                stack.owner_target(state, shared, "media-owner", "media-local", update_vision_scope=True)
+            self.assertEqual(admin.call_args.args[2], current)
+            updated = json.loads(compose.call_args.kwargs["input_bytes"])
+            self.assertEqual(updated["scopes"], stack.VISION_OWNER_SCOPES)
+            self.assertEqual(updated["expiresAt"], original["expiresAt"])
+            self.assertEqual(updated["expectedRevision"], "3")
+            self.assertEqual(updated, stack._owner_workspace_request(state, "media-owner"))
+            updated["expiresAt"] = "2099-01-01T00:00:00Z"
+            stack._write_private(owner_file.with_name(owner_file.stem + "-membership-request-r4.json"),
+                                 json.dumps(updated), 0o400)
+            with self.assertRaises(stack.StackError):
+                stack._owner_workspace_request(state, "media-owner")
+
     def test_owner_target_requires_exact_active_target_bound_grant_readback(self):
         invalid_readbacks = (
             {"action": "REVOKE"},
