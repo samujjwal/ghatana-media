@@ -61,7 +61,7 @@ public final class MediaDevGroundedAnswerRuntime {
     static final int MAX_CHILD_DROPPED_ITEMS = 5000;
     private static final List<String> LINEAGE_KEYS = List.of("groundedSchema", "scope", "kind", "requestId", "source",
             "question", "sourceClockId", "answerStatus", "children", "evidenceCompleteness", "models", "rightsDecision",
-            "resultSha256", "excerptModalities", "excerptSource", "excerptContract");
+            "resultSha256", "excerptModalities", "excerptSource", "excerptContract", "speechGuidedSampling");
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
     // ---- seams ----
@@ -73,6 +73,8 @@ public final class MediaDevGroundedAnswerRuntime {
         private final AuthenticatedPrincipal authenticatedPrincipal;
         private final String requestId;
         private volatile long[] framePts;
+        private volatile List<MediaDevGroundedSpeechFrames.Selection> guidedFrames;
+        private volatile String guidedClockId;
 
         Source(MediaArtifact artifact, Path file, AuthenticatedPrincipal authenticatedPrincipal, String requestId) {
             this.artifact = Objects.requireNonNull(artifact, "artifact");
@@ -103,6 +105,35 @@ public final class MediaDevGroundedAnswerRuntime {
         long[] framePts() {
             long[] decodedFramePts = framePts;
             return decodedFramePts == null ? null : decodedFramePts.clone();
+        }
+
+        void bindGuidedFrames(MediaDevGroundedClock clock, List<MediaDevGroundedSpeechFrames.Selection> frames) {
+            if (guidedFrames != null || clock == null || frames == null || frames.isEmpty()
+                    || frames.size() > MediaDevGroundedLocalChildren.FRAME_SAMPLES) {
+                throw new IllegalArgumentException("invalid guided frame binding");
+            }
+            guidedClockId = clock.clockId();
+            guidedFrames = List.copyOf(frames);
+        }
+
+        void requireGuidedClock(MediaDevGroundedClock clock) {
+            if (guidedFrames != null && !clock.clockId().equals(guidedClockId)) {
+                throw new MediaDevGroundedClock.ClockBindingException("SOURCE_CLOCK_MISMATCH",
+                        "guided sampling clock differs from the source clock");
+            }
+        }
+
+        List<MediaDevGroundedSpeechFrames.Selection> guidedFrames(long[] decoded) {
+            var selected = guidedFrames;
+            if (selected == null) return null;
+            for (var frame : selected) {
+                if (decoded == null || frame.ordinal() < 0 || frame.ordinal() >= decoded.length
+                        || decoded[frame.ordinal()] != frame.pts()) {
+                    throw new MediaDevGroundedClock.ClockBindingException("SOURCE_CLOCK_MISMATCH",
+                            "guided frame ordinal and PTS differ from the decoded source");
+                }
+            }
+            return selected;
         }
     }
 
@@ -222,7 +253,11 @@ public final class MediaDevGroundedAnswerRuntime {
             if (excerptSource != null && (excerptModalities.isEmpty() || allowPartial)) {
                 throw new IllegalArgumentException("evidence reuse requires complete explicit excerpts");
             }
-            if (excerptContract != null && (excerptModalities.isEmpty() || !excerptContract.equals("source-excerpts-v2"))) {
+            if (excerptContract != null && (excerptModalities.isEmpty()
+                    || !(excerptContract.equals("source-excerpts-v2") || excerptContract.equals("speech-guided-excerpts-v1"))
+                    || (excerptContract.equals("speech-guided-excerpts-v1") && (excerptSource == null
+                        || !Set.copyOf(excerptModalities).equals(Set.of(ExcerptModality.SPEECH, ExcerptModality.FRAME,
+                                ExcerptModality.SCREEN)))))) {
                 throw new IllegalArgumentException("unsupported excerpt contract");
             }
         }
@@ -451,7 +486,9 @@ public final class MediaDevGroundedAnswerRuntime {
                                          String tenantId, String principalId, AskRequest request,
                                          MediaArtifact artifact, Resolution admission) {
         return withSource(context, tenantId, principalId, request, artifact,
-                source -> request.excerptSource() == null
+                source -> "speech-guided-excerpts-v1".equals(request.excerptContract())
+                        ? guidedExcerpts(context, tenantId, principalId, request, admission, source)
+                        : request.excerptSource() == null
                         ? run(context, tenantId, principalId, request, admission, source)
                         : reuseExcerpts(context, tenantId, principalId, request, source));
     }
@@ -492,17 +529,18 @@ public final class MediaDevGroundedAnswerRuntime {
         return new Reusable(original, entry);
     }
 
-    /** Reuses only evidence from an owned, completed ledger output. No child or answering model is invoked. */
-    private GroundedResult reuseExcerpts(MediaDevProjectRenderRuntime.RegistrationContext context,
-            String tenantId, String principalId, AskRequest request, Source source) {
-        ExcerptSource ref = request.excerptSource();
+    private record VerifiedReuse(Reusable reusable, MediaDevGroundedClock clock, long[] framePts,
+                                 List<MediaDevGroundedEvidence.Item> evidence, List<Object> models) { }
+
+    /** Rebind an owned, completed result to the current exact source and decoded frame index. */
+    private VerifiedReuse verifiedReuse(MediaDevProjectRenderRuntime.RegistrationContext context,
+            String tenantId, String principalId, ExcerptSource ref, Source source) {
         MediaArtifact artifact = source.artifact();
         Reusable reusable = loadReusable(context, tenantId, principalId, artifact, ref);
         GroundedResult original = reusable.result();
         Map<String, Object> doc = original.document();
         Map<String, Object> lineage = original.lineage();
         var entry = reusable.entry();
-        String originalRequestId = entry.key().requestId();
         if (!(doc.get("children") instanceof List<?> childrenViews) || childrenViews.size() != 3
                 || !(lineage.get("children") instanceof List<?> childBindings) || childBindings.size() != 3
                 || !(doc.get("evidence") instanceof List<?> rawEvidence)
@@ -562,6 +600,23 @@ public final class MediaDevGroundedAnswerRuntime {
                         frame, box, (String) item.get("text"), (String) item.get("origin")));
             }
         } catch (RuntimeException invalid) { throw reuseUnavailable(); }
+        return new VerifiedReuse(reusable, clock, framePts, List.copyOf(evidence), List.copyOf(models));
+    }
+
+    /** Reuses only evidence from an owned, completed ledger output. No child or answering model is invoked. */
+    private GroundedResult reuseExcerpts(MediaDevProjectRenderRuntime.RegistrationContext context,
+            String tenantId, String principalId, AskRequest request, Source source) {
+        ExcerptSource ref = request.excerptSource();
+        MediaArtifact artifact = source.artifact();
+        VerifiedReuse verified = verifiedReuse(context, tenantId, principalId, ref, source);
+        var reusable = verified.reusable();
+        var doc = reusable.result().document();
+        var lineage = reusable.result().lineage();
+        var entry = reusable.entry();
+        String originalRequestId = entry.key().requestId();
+        var clock = verified.clock();
+        var evidence = verified.evidence();
+        var models = verified.models();
         var excerpts = MediaDevGroundedEvidence.excerpts(request.excerptModalities(), evidence, clock,
                 request.excerptContract() != null);
         RuntimeException cleanup = cleanupStagedSource(source.file());
@@ -626,11 +681,53 @@ public final class MediaDevGroundedAnswerRuntime {
         return register(context, tenantId, principalId, request.requestId(), bytes, resultLineage, document, current);
     }
 
+    /** Reuse only verified speech; independently execute vision and DI on source-clock selected frames. */
+    private GroundedResult guidedExcerpts(MediaDevProjectRenderRuntime.RegistrationContext context,
+            String tenantId, String principalId, AskRequest request, Resolution admission, Source source) {
+        VerifiedReuse verified = verifiedReuse(context, tenantId, principalId, request.excerptSource(), source);
+        Map<String, Object> document = verified.reusable().result().document();
+        if (!(document.get("children") instanceof List<?> views)) throw reuseUnavailable();
+        Map<String, Object> speechModel = null;
+        for (Object raw : views) {
+            if (raw instanceof Map<?, ?> child && "STT".equals(child.get("kind"))
+                    && child.get("model") instanceof Map<?, ?> model) {
+                if (!request.language().equals(model.get("language"))) throw reuseUnavailable();
+                @SuppressWarnings("unchecked") Map<String, Object> typed = (Map<String, Object>) model;
+                speechModel = Map.copyOf(typed);
+            }
+        }
+        if (speechModel == null || !verified.clock().audio().present()) throw reuseUnavailable();
+        List<MediaDevGroundedEvidence.Item> speech = verified.evidence().stream()
+                .filter(item -> item.kind() == MediaDevGroundedEvidence.Kind.TRANSCRIPT_SEGMENT).toList();
+        if (speech.isEmpty() || speech.stream().anyMatch(item -> item.frame() != null || item.box() != null
+                || item.id() == null || !item.id().matches("T[0-9]+") || item.text() == null
+                || item.text().isBlank() || item.startMicros() < verified.clock().audio().startMicros()
+                        - MediaDevGroundedEvidence.TIME_TOLERANCE_MICROS
+                || !MediaDevGroundedEvidence.inRange(item, verified.clock()))
+                || speech.stream().map(MediaDevGroundedEvidence.Item::id).distinct().count() != speech.size()) {
+            throw reuseUnavailable();
+        }
+        final List<MediaDevGroundedSpeechFrames.Selection> frames;
+        try { frames = MediaDevGroundedSpeechFrames.select(verified.framePts(), verified.clock(), speech); }
+        catch (RuntimeException invalid) { throw reuseUnavailable(); }
+        if (frames.isEmpty()) throw new GroundedRefusedException(422, "SOURCE_FRAME_TIME_NOT_REPRESENTABLE",
+                "no decoded video frame has a representable source time within the verified speech intervals");
+        source.bindGuidedFrames(verified.clock(), frames);
+        ChildResult reusedSpeech = new ChildResult("STT", ChildStatus.COMPLETED,
+                verified.clock().pin(source.artifact().versionId(), source.artifact().sha256()), speech, speechModel,
+                "REUSED_FROM_COMPLETED_RESULT", 0, null);
+        return run(context, tenantId, principalId, request, admission, source, reusedSpeech, frames);
+    }
+
     private static String excerptVersion(AskRequest request) {
         return request.excerptContract() == null ? "source-excerpts-v1" : request.excerptContract();
     }
 
     private static String excerptSelection(AskRequest request) {
+        if ("speech-guided-excerpts-v1".equals(request.excerptContract())) {
+            return "Frames are sampled within verified speech intervals. Chronological excerpts require two shared words "
+                    + "in time-overlapping observations; lexical overlap does not establish semantic equivalence.";
+        }
         return request.excerptContract() == null
                 ? "Chronological observations by requested modality; question semantics are not evaluated."
                 : "Chronological observations with two shared words in a time-overlapping observation of another modality. "
@@ -745,8 +842,16 @@ public final class MediaDevGroundedAnswerRuntime {
     private GroundedResult run(MediaDevProjectRenderRuntime.RegistrationContext context,
                                String tenantId, String principalId, AskRequest request, Resolution admission,
                                Source source) {
+        return run(context, tenantId, principalId, request, admission, source, null, List.of());
+    }
+
+    private GroundedResult run(MediaDevProjectRenderRuntime.RegistrationContext context,
+                               String tenantId, String principalId, AskRequest request, Resolution admission,
+                               Source source, ChildResult reusedSpeech,
+                               List<MediaDevGroundedSpeechFrames.Selection> guidedFrames) {
         MediaArtifact artifact = source.artifact();
         MediaDevGroundedClock clock = sourceClock(source);
+        source.requireGuidedClock(clock);
         MediaDevGroundedClock.Pin pin = clock.pin(artifact.versionId(), artifact.sha256());
 
         Map<String, Long> droppedByChild = new LinkedHashMap<>();
@@ -754,7 +859,8 @@ public final class MediaDevGroundedAnswerRuntime {
                 droppedByChild, false);
         // Independent speech/vision attempts. A child that throws is recorded as FAILED; it never aborts its sibling.
         children.revalidateSource(artifact, source.authenticatedPrincipal());
-        ChildResult speech = attempt("STT", () -> children.speech(source, clock, pin, request.language()));
+        ChildResult speech = reusedSpeech != null ? reusedSpeech
+                : attempt("STT", () -> children.speech(source, clock, pin, request.language()));
         children.revalidateSource(artifact, source.authenticatedPrincipal());
         ChildResult vision = attempt("VISION", () -> children.vision(source, clock, pin));
         List<ChildResult> results = new ArrayList<>(List.of(speech, vision, documentIntelligence));
@@ -763,6 +869,7 @@ public final class MediaDevGroundedAnswerRuntime {
         // or output registration so a cleanup failure cannot follow a durable answer side effect.
         RuntimeException stagingCleanupFailure = cleanupStagedSource(source.file());
         if (stagingCleanupFailure != null) throw stagingCleanupFailure;
+        if (reusedSpeech != null) loadReusable(context, tenantId, principalId, artifact, request.excerptSource());
 
         // Clock/version binding is checked before any status handling: a mismatched child is refused outright.
         List<MediaDevGroundedEvidence.Item> evidence = new ArrayList<>();
@@ -777,6 +884,22 @@ public final class MediaDevGroundedAnswerRuntime {
             }
             clock.requireBound(pin, child.pin() == null ? null : child.pin(), child.kind());
             for (MediaDevGroundedEvidence.Item item : child.items()) {
+                if (reusedSpeech != null && !child.kind().equals("STT")) {
+                    var frame = item.frame();
+                    if (frame == null || !clock.video().timebase().equals(frame.timebase())
+                            || frame.width() != clock.video().width() || frame.height() != clock.video().height()
+                            || !guidedFrames.contains(new MediaDevGroundedSpeechFrames.Selection(
+                                    frame.frameNumber(), frame.ptsTicks()))) {
+                        throw new MediaDevGroundedClock.ClockBindingException("SOURCE_CLOCK_MISMATCH",
+                                child.kind() + " returned evidence outside the selected source frames");
+                    }
+                    long frameMicros = MediaDevGroundedClock.ticksToMicros(frame.ptsTicks(),
+                            clock.video().timebaseNum(), clock.video().timebaseDen());
+                    if (item.startMicros() != frameMicros || item.endMicros() != frameMicros) {
+                        throw new MediaDevGroundedClock.ClockBindingException("SOURCE_CLOCK_MISMATCH",
+                                child.kind() + " returned evidence at a different source time");
+                    }
+                }
                 if (item.startMicros() > item.endMicros()
                         || item.startMicros() < clock.containerStartMicros() - MediaDevGroundedEvidence.TIME_TOLERANCE_MICROS
                         || item.endMicros() > clock.containerEndMicros() + MediaDevGroundedEvidence.TIME_TOLERANCE_MICROS) {
@@ -902,6 +1025,14 @@ public final class MediaDevGroundedAnswerRuntime {
             reply.put("applicable", false);
         }
         document.put("modelReply", reply);
+        Map<String, Object> speechGuidedSampling = reusedSpeech == null ? Map.of() : Map.of(
+                "contract", "speech-guided-excerpts-v1", "speechSource", request.excerptSource().view(),
+                "speechExecution", "REUSED_VERIFIED_RESULT", "videoTimebase", clock.video().timebase(),
+                "frames", guidedFrames.stream().map(f -> Map.of("frameNumber", f.ordinal(), "ptsTicks", f.pts())).toList());
+        if (reusedSpeech != null) {
+            document.put("excerptSource", request.excerptSource().view());
+            document.put("speechGuidedSampling", speechGuidedSampling);
+        }
         document.put("claims", Map.of("quality", "NONE", "note",
                 request.excerptModalities().isEmpty() ? "Local open-model output. Citation integrity is validated server-side; entailment of a claim by its "
                         + "cited evidence is not verified and no accuracy, rights or production claim is made."
@@ -925,6 +1056,10 @@ public final class MediaDevGroundedAnswerRuntime {
             if (request.excerptContract() != null) lineage.put("excerptContract", request.excerptContract());
         }
         lineage.put("sourceClockId", clock.clockId());
+        if (reusedSpeech != null) {
+            lineage.put("excerptSource", request.excerptSource().view());
+            lineage.put("speechGuidedSampling", speechGuidedSampling);
+        }
         lineage.put("answerStatus", answer.status());
         lineage.put("children", childViews.stream().map(view -> Map.of("kind", view.get("kind"),
                 "status", view.get("status"))).toList());
@@ -1215,11 +1350,19 @@ public final class MediaDevGroundedAnswerRuntime {
                 && Objects.equals(document.get("excerptModalities"), lineage.get("excerptModalities"))
                 && Objects.equals(document.get("excerptSource"), lineage.get("excerptSource"))
                 && Objects.equals(document.get("excerptContract"), lineage.get("excerptContract"))
+                && sameJsonValue(document.get("speechGuidedSampling"), lineage.get("speechGuidedSampling"))
                 && document.get("source") instanceof Map<?, ?> source && source.equals(lineage.get("source"))
                 && document.get("sourceClock") instanceof Map<?, ?> clock
                 && clock.get("clockId") instanceof String clockId && clockId.equals(lineage.get("sourceClockId"))
                 && document.get("answer") instanceof Map<?, ?> answer
                 && answer.get("status") instanceof String status && status.equals(lineage.get("answerStatus"));
+    }
+
+    private static boolean sameJsonValue(Object left, Object right) {
+        if (left == null || right == null) return left == right;
+        // Stored metadata may retain a Long while JSON readback uses an Integer for the same number.
+        return com.ghatana.media.runtime.MediaJobRequestFingerprint.canonicalJson(left).equals(
+                com.ghatana.media.runtime.MediaJobRequestFingerprint.canonicalJson(right));
     }
 
     static String preview(byte[] bytes) { return new String(bytes, StandardCharsets.UTF_8); }

@@ -7,13 +7,15 @@ import { createHash } from 'node:crypto';
 export function groundedRequestId(bbb, source, excerpts = false, reuse = null, contract = null) {
   assert.ok(!bbb || !excerpts);
   assert.ok(!reuse || excerpts);
-  assert.ok(contract === null || (excerpts && contract === 'source-excerpts-v2'));
+  assert.ok(contract === null || (excerpts && ['source-excerpts-v2', 'speech-guided-excerpts-v1'].includes(contract)));
+  if (contract === 'speech-guided-excerpts-v1') assert.ok(reuse);
   if (reuse) {
     const digest = createHash('sha256').update(JSON.stringify([
       source.artifactId, source.artifactVersionId, source.sha256,
       reuse.artifactId, reuse.artifactVersionId, reuse.sha256,
     ])).digest('hex');
-    return (contract ? 'j06-reuse-corroborated-v2-' : 'j06-reuse-excerpts-v1-') + digest;
+    return (contract === 'speech-guided-excerpts-v1' ? 'j06-speech-guided-v1-'
+      : contract ? 'j06-reuse-corroborated-v2-' : 'j06-reuse-excerpts-v1-') + digest;
   }
   const digest = createHash('sha256')
     .update(source.artifactId + ':' + source.artifactVersionId + ':' + source.sha256).digest('hex');
@@ -114,6 +116,11 @@ export function checkGroundedLineage(view, source, request, mode) {
     } else {
       assert.equal(doc.excerptSource, undefined);
       assert.equal(lineage.excerptSource, undefined);
+    }
+    if (request.excerptContract === 'speech-guided-excerpts-v1') {
+      assert.deepEqual(doc.speechGuidedSampling, lineage.speechGuidedSampling);
+      assert.deepEqual(doc.speechGuidedSampling.speechSource, request.excerptSource);
+      assert.equal(doc.speechGuidedSampling.speechExecution, 'REUSED_VERIFIED_RESULT');
     }
   } else {
     assert.deepEqual(lineage.models, [...models, doc.answerModel]);

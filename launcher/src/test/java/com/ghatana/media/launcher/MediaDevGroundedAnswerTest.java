@@ -1108,6 +1108,48 @@ class MediaDevGroundedAnswerTest {
         } finally { f.close(); }
     }
 
+    @Test
+    void guidedExcerptsReuseOnlyBoundSpeechAndExecuteNewVisualChildren() throws Exception {
+        Fixture f = new Fixture(Verdict.ADMITTED);
+        try {
+            var original = f.ask("guided-original", false);
+            assertThat(original.statusCode()).as(new String(original.body())).isEqualTo(201);
+            var output = castMap(map(original).get("artifact"));
+            var ref = Map.of("artifactId", output.get("artifactId"), "artifactVersionId", output.get("artifactVersionId"),
+                    "sha256", output.get("sha256"));
+            f.indexedFramePts = new long[] {0, 315000, 360000, 405000};
+            f.children.guidedFixturePts = f.indexedFramePts;
+            var body = new java.util.LinkedHashMap<String, Object>(Map.of("requestId", "guided-new",
+                    "artifactId", f.source.artifactId(), "artifactVersionId", f.source.versionId(),
+                    "question", "Quote speech and visual observations", "excerptModalities", List.of("SPEECH", "FRAME", "SCREEN"),
+                    "excerptSource", ref, "excerptContract", "speech-guided-excerpts-v1"));
+            int speech = f.children.speechCalls.get(), vision = f.children.visionCalls.get();
+            int di = f.children.documentIntelligenceCalls.get();
+            var result = f.post(body, PRINCIPAL);
+            assertThat(result.statusCode()).as(new String(result.body())).isEqualTo(201);
+            var view = map(result);
+            var document = castMap(view.get("document"));
+            var sampling = castMap(document.get("speechGuidedSampling"));
+            assertThat(sampling).containsEntry("speechExecution", "REUSED_VERIFIED_RESULT").containsEntry("speechSource", ref);
+            assertThat(castMap(view.get("lineage"))).containsEntry("speechGuidedSampling", sampling).containsEntry("excerptSource", ref);
+            assertThat(f.children.observedGuidedFrames).containsExactly(new MediaDevGroundedSpeechFrames.Selection(2, 360000));
+            assertThat(f.children.speechCalls.get()).isEqualTo(speech);
+            assertThat(f.children.visionCalls.get()).isEqualTo(vision + 1);
+            assertThat(f.children.documentIntelligenceCalls.get()).isEqualTo(di + 1);
+            assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(200);
+            body.put("requestId", "guided-wrong-language");
+            body.put("language", "fr");
+            assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(409);
+            body.remove("language");
+            body.put("requestId", "guided-invalid-pts");
+            f.indexedFramePts = new long[] {0};
+            assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(422);
+            f.verdict.set(Verdict.REVOKED);
+            assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(403);
+            assertThat(f.children.speechCalls.get()).isEqualTo(speech);
+        } finally { f.close(); }
+    }
+
     /** FIXTURE children: controlled child results; external DI inference is not simulated as journey evidence. */
     private static final class FixtureChildren implements MediaDevGroundedAnswerRuntime.Children {
         boolean sourceConsentCurrent = true;
@@ -1141,6 +1183,8 @@ class MediaDevGroundedAnswerTest {
         Runnable afterVision = () -> { };
         Runnable afterRecognition = () -> { };
         List<MediaDevGroundedAnswerRuntime.SceneTextFrame> sampledCrops = List.of();
+        long[] guidedFixturePts = {0};
+        List<MediaDevGroundedSpeechFrames.Selection> observedGuidedFrames = List.of();
         RuntimeException answerFailure;
         String reply = "{\"claims\":[{\"text\":\"The speaker greets the viewer\",\"evidence\":[\"T0\"]},"
                 + "{\"text\":\"The screen shows GHATANA\",\"evidence\":[\"D0\",\"F0\"]}]}";
@@ -1154,9 +1198,13 @@ class MediaDevGroundedAnswerTest {
                 return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
                         documentIntelligenceStatus, "FIXTURE_" + documentIntelligenceStatus);
             }
-            Frame frame = new Frame(0, "1/90000", 640, 360, 0);
+            var guided = source.guidedFrames(guidedFixturePts);
+            if (guided != null) observedGuidedFrames = guided;
+            var selected = guided == null ? new MediaDevGroundedSpeechFrames.Selection(0, 0) : guided.getFirst();
+            Frame frame = new Frame(selected.pts(), "1/90000", 640, 360, selected.ordinal());
+            long micros = MediaDevGroundedClock.ticksToMicros(selected.pts(), 1, 90000);
             List<Item> items = documentIntelligenceItems == null
-                    ? List.of(new Item("T0", Kind.FRAME_TEXT, 0, 0, frame,
+                    ? List.of(new Item("T0", Kind.FRAME_TEXT, micros, micros, frame,
                             new Box(40, 40, 300, 50), "GHATANA", "fixture-document-intelligence"))
                     : documentIntelligenceItems;
             afterRecognition.run();
@@ -1174,7 +1222,8 @@ class MediaDevGroundedAnswerTest {
             }
             return new MediaDevGroundedAnswerRuntime.ChildResult("STT", sttStatus, sttPin,
                     List.of(new Item("T0", Kind.TRANSCRIPT_SEGMENT, sttSegmentStartMicros, sttSegmentStartMicros + 1_000_000L,
-                            null, null, "hello and welcome", "fixture-stt")), Map.of("id", "fixture-stt"), "", 0, null);
+                            null, null, "hello and welcome", "fixture-stt")),
+                    Map.of("id", "fixture-stt", "language", language), "", 0, null);
         }
 
         @Override public MediaDevGroundedAnswerRuntime.ChildResult vision(MediaDevGroundedAnswerRuntime.Source source,
@@ -1186,10 +1235,13 @@ class MediaDevGroundedAnswerTest {
                     return MediaDevGroundedAnswerRuntime.ChildResult.failed("VISION", visionStatus,
                             "FIXTURE_" + visionStatus);
                 }
-                Frame frame = new Frame(0, "1/90000", 640, 360, 0);
+                var guided = source.guidedFrames(guidedFixturePts);
+                var selected = guided == null ? new MediaDevGroundedSpeechFrames.Selection(0, 0) : guided.getFirst();
+                long micros = MediaDevGroundedClock.ticksToMicros(selected.pts(), 1, 90000);
+                Frame frame = new Frame(selected.pts(), "1/90000", 640, 360, selected.ordinal());
                 return new MediaDevGroundedAnswerRuntime.ChildResult("VISION", visionStatus, visionPin, List.of(
-                        new Item("F0", Kind.FRAME, 0, 0, frame, null, "a title card", "fixture-vision"),
-                        new Item("F0.O0", Kind.FRAME_OBJECT, 0, 0, frame, new Box(500, 300, 400, 100),
+                        new Item("F0", Kind.FRAME, micros, micros, frame, null, "a title card", "fixture-vision"),
+                        new Item("F0.O0", Kind.FRAME_OBJECT, micros, micros, frame, new Box(500, 300, 400, 100),
                                 "a box that leaves the frame", "fixture-vision")),
                         Map.of("id", "fixture-vision"), "", 0, new byte[] {1});
             } finally {

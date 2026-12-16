@@ -30,6 +30,9 @@ test('excerpt scenario verifies exact observations and distinct request identity
     groundedRequestId(false, source, true, { ...reuse, artifactVersionId: 'v2' }));
   assert.notEqual(groundedRequestId(false, source, true, reuse, 'source-excerpts-v2'),
     groundedRequestId(false, source, true, reuse));
+  assert.notEqual(groundedRequestId(false, source, true, reuse, 'speech-guided-excerpts-v1'),
+    groundedRequestId(false, source, true, reuse, 'source-excerpts-v2'));
+  assert.throws(() => groundedRequestId(false, source, true, null, 'speech-guided-excerpts-v1'));
 });
 
 test('corroboration must resolve to a different modality at overlapping source time', () => {
@@ -45,6 +48,7 @@ test('corroboration must resolve to a different modality at overlapping source t
         { status: 'GROUNDED', evidenceIds: ['F'], text: 'Frame caption at 1.5 s: silver bicycle' },
       ] } };
   checkSourceExcerpts(doc, modalities);
+  checkSourceExcerpts({ ...doc, excerptContract: 'speech-guided-excerpts-v1' }, modalities);
   assert.throws(() => checkSourceExcerpts({ ...doc, excerptCorroboration: { T: ['T'], F: ['T'] } }, modalities));
   assert.throws(() => checkSourceExcerpts({ ...doc, evidence: [evidence[0], { ...evidence[1], startMicros: 3000000,
     endMicros: 3000000 }] }, modalities));

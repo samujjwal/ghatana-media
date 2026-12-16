@@ -35,7 +35,7 @@ export function checkSourceExcerpts(document, modalities) {
   }
   assert.deepEqual(document.evidenceOffered, cited);
   assert.deepEqual([...seen].sort(), [...modalities].sort());
-  if (document.excerptContract === 'source-excerpts-v2') {
+  if (['source-excerpts-v2', 'speech-guided-excerpts-v1'].includes(document.excerptContract)) {
     const modality = item => kinds[item.kind]?.[0];
     const words = text => new Set(String(text).toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
     assert.deepEqual(Object.keys(document.excerptCorroboration).sort(), [...cited].sort());

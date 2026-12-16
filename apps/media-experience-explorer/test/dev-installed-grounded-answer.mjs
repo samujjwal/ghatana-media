@@ -20,7 +20,7 @@ function validateDocument(document, source, request, frames) {
   assert.equal(document.question, request.question);
   if (excerpts) {
     assert.equal(document.answerModel.execution, 'DETERMINISTIC');
-    assert.equal(document.answerModel.generationContract, 'source-excerpts-v2');
+    assert.equal(document.answerModel.generationContract, request.excerptContract);
   } else {
     assert.equal(document.answerModel.id, 'Qwen/Qwen2.5-VL-7B-Instruct');
     assert.equal(document.answerModel.executionProfile,
@@ -85,6 +85,7 @@ function validateDocument(document, source, request, frames) {
 
 const bbb = process.argv[2] === '--prepare-a6-source';
 const excerpts = process.argv[2] === '--excerpts';
+const guided = excerpts && process.env.MEDIA_J06_SPEECH_GUIDED === '1';
 async function run() {
   const env = process.env;
   const owner = JSON.parse(readFileSync(bbb ? env.MEDIA_A6_OWNER_FILE : env.MEDIA_J06_OWNER_FILE, 'utf8'));
@@ -248,20 +249,40 @@ async function run() {
     prior = JSON.parse(bytes);
     assert.deepEqual(prior, saved.document);
   }
-  const request = { requestId: groundedRequestId(bbb, source, excerpts, reuse, excerpts ? 'source-excerpts-v2' : null),
+  const contract = guided ? 'speech-guided-excerpts-v1' : excerpts ? 'source-excerpts-v2' : null;
+  const request = { requestId: groundedRequestId(bbb, source, excerpts, reuse, contract),
     artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
     question: 'What is said, what is visible and what text is printed? Cite speech, frame and on-screen text separately.',
     allowPartial: false, language: 'en' };
   if (excerpts) {
     request.excerptModalities = ['SPEECH', 'FRAME', 'SCREEN'];
-    request.excerptContract = 'source-excerpts-v2';
+    request.excerptContract = contract;
   }
   if (reuse) request.excerptSource = reuse;
   const answer = await call(answers, 'POST', request, [200, 201]);
   step = 'development artifact lineage';
   checkGroundedLineage(answer, source, request, groundedMode);
   validateDocument(answer.document, source, request, frames);
-  if (prior) {
+  if (prior && guided) {
+    assert.deepEqual(answer.document.sourceClock, prior.sourceClock);
+    const speech = doc => doc.evidence.filter(item => item.kind === 'TRANSCRIPT_SEGMENT');
+    assert.deepEqual(speech(answer.document), speech(prior));
+    const sampling = answer.document.speechGuidedSampling;
+    assert.equal(sampling.contract, contract);
+    assert.deepEqual(sampling.speechSource, reuse);
+    assert.equal(sampling.speechExecution, 'REUSED_VERIFIED_RESULT');
+    assert.equal(sampling.videoTimebase, frames.streams[0].time_base);
+    assert.ok(sampling.frames.length > 0 && sampling.frames.length <= 3);
+    for (const selected of sampling.frames) {
+      assert.equal(frames.frames[selected.frameNumber].pts, selected.ptsTicks);
+      const time = Math.round(Number(frames.frames[selected.frameNumber].pts_time) * 1e6);
+      assert.ok(speech(prior).some(item => item.startMicros <= time && time <= item.endMicros));
+    }
+    for (const item of answer.document.evidence.filter(item => item.kind !== 'TRANSCRIPT_SEGMENT')) {
+      assert.ok(sampling.frames.some(selected => selected.frameNumber === item.frame?.frameNumber
+        && selected.ptsTicks === item.frame.ptsTicks));
+    }
+  } else if (prior) {
     for (const key of ['sourceClock', 'children', 'evidence']) assert.deepEqual(answer.document[key], prior[key]);
   }
   // CPU OCR, speech and vision may outlive the original short-lived access token.

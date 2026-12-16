@@ -143,7 +143,9 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                 return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
                         MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "SOURCE_FRAME_INDEX_UNAVAILABLE");
             }
-            List<Integer> chosen = sampledFrames(ptsList, clock.video());
+            var guided = source.guidedFrames(ptsList);
+            List<Integer> chosen = guided == null ? sampledFrames(ptsList, clock.video())
+                    : guided.stream().map(MediaDevGroundedSpeechFrames.Selection::ordinal).toList();
             if (chosen.isEmpty()) {
                 return MediaDevGroundedAnswerRuntime.ChildResult.failed("DOCUMENT_INTELLIGENCE",
                         MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "SOURCE_FRAME_TIME_NOT_REPRESENTABLE");
@@ -381,11 +383,16 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                 return MediaDevGroundedAnswerRuntime.ChildResult.failed("VISION",
                         MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "SOURCE_FRAME_INDEX_UNAVAILABLE");
             }
-            int samples = Math.min(FRAME_SAMPLES, ptsList.length);
+            var guided = source.guidedFrames(ptsList);
             List<Integer> chosen = new ArrayList<>();
-            for (int i = 0; i < samples; i++) {
-                int index = samples == 1 ? 0 : (int) Math.round(i * (ptsList.length - 1) / (double) (samples - 1));
-                chosen.add(index);
+            if (guided != null) {
+                chosen.addAll(guided.stream().map(MediaDevGroundedSpeechFrames.Selection::ordinal).toList());
+            } else {
+                int samples = Math.min(FRAME_SAMPLES, ptsList.length);
+                for (int i = 0; i < samples; i++) {
+                    int index = samples == 1 ? 0 : (int) Math.round(i * (ptsList.length - 1) / (double) (samples - 1));
+                    chosen.add(index);
+                }
             }
             List<MediaDevGroundedEvidence.Item> items = new ArrayList<>();
             Map<String, Object> model = null;
