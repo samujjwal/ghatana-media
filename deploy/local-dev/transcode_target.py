@@ -524,7 +524,36 @@ def verify_registered_output(token, job):
             "decodedFrames": frames, "sampleRateHz": 8000, "channels": 1}
 
 
-def submit_j20(state, shared, retry_rejected=False):
+def accepted_without_dispatch(state, shared, facts, request_id, token):
+    """Read the exact durable acceptance before replaying an ambiguous pre-dispatch request."""
+    if not re.fullmatch(r"transcode-j20-[0-9a-f]{32}-v2", request_id):
+        raise stack.StackError("invalid transcode request identity")
+    target = stack._load_json(state / "target.json")
+    query = f"""SELECT json_build_object('jobId',j.job_id,'status',j.status,'workspace',j.workspace_id,
+      'attempts',(SELECT count(*) FROM media_processing_job_attempts a
+        WHERE a.tenant_id=j.tenant_id AND a.job_id=j.job_id),
+      'delegations',(SELECT count(*) FROM media_job_workload_delegation_refs d
+        WHERE d.tenant_id=j.tenant_id AND d.job_id=j.job_id))
+      FROM media_processing_jobs j WHERE j.tenant_id='media-local' AND j.request_id='{request_id}';"""
+    try:
+        record = json.loads(stack._psql(state, shared, target["mediaDatabase"], query))
+    except (ValueError, TypeError) as exc:
+        raise stack.StackError("no unique durable transcode acceptance exists") from exc
+    job_id = record.get("jobId", "")
+    if (record.get("status") != "ACCEPTED" or record.get("workspace") != facts["workspaceId"]
+            or record.get("attempts") != 0 or record.get("delegations") != 0
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", job_id)):
+        raise stack.StackError("transcode is not proven un-dispatched")
+    job = media_call(token, "/api/v1/jobs/" + job_id, headers={"X-Request-ID": request_id})
+    if (job.get("jobId") != job_id or job.get("requestId") != request_id or job.get("status") != "ACCEPTED"
+            or job.get("tenantId") != facts["tenantId"] or job.get("principalId") != facts["principalId"]
+            or job.get("artifactId") != facts["artifactId"] or job.get("jobType") != "TRANSCODE"
+            or not job.get("requestFingerprint")):
+        raise stack.StackError("accepted transcode does not match the authenticated source")
+    return job
+
+
+def submit_j20(state, shared, retry_rejected=False, resume_accepted=False):
     facts = stack._load_json(state / "transcode-source.json")
     target = stack._load_json(state / "target.json")
     if facts["targetBindingRef"] != target["targetBindingRef"]:
@@ -536,14 +565,17 @@ def submit_j20(state, shared, retry_rejected=False):
     request_id = "transcode-j20-" + digest(canonical(facts))[7:39] + "-v2"
     request = transcode_request(facts, request_id)
     receipt_path = state / "transcode-j20-v2-receipt.json"
+    accepted = None
     if receipt_path.exists():
         receipt = stack._load_json(receipt_path)
         if receipt.get("requestId") != request_id or receipt.get("requestDigest") != digest(canonical(request)):
             raise stack.StackError("transcode submission identity changed")
         if not receipt.get("jobId") and not (retry_rejected and receipt.get("outcome") in ("REJECTED", "HTTP_422")):
-            raise stack.StackError("transcode submission outcome unknown; reconcile the original request before retrying")
-    if not receipt_path.exists() or (retry_rejected and not receipt.get("jobId")):
-        receipt = {"requestId": request_id, "requestDigest": digest(canonical(request))}
+            if not resume_accepted or receipt.get("outcome") != "UNKNOWN_OUTCOME":
+                raise stack.StackError("transcode submission outcome unknown; reconcile the original request before retrying")
+            accepted = accepted_without_dispatch(state, shared, facts, request_id, token)
+    if not receipt_path.exists() or (not receipt.get("jobId") and (retry_rejected or accepted is not None)):
+        receipt = {"requestId": request_id, "requestDigest": digest(canonical(request)), "outcome": "UNKNOWN_OUTCOME"}
         stack._write_private(receipt_path, json.dumps(receipt, sort_keys=True) + "\n", exclusive=not receipt_path.exists())
         response = media_call(token, "/api/v2/jobs", "POST", request, (202, 422, 503))
         if response.get("requestId") != request_id:
@@ -557,6 +589,9 @@ def submit_j20(state, shared, retry_rejected=False):
         admission = response["durableAdmissionReceipt"]
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", admission["jobId"]):
             raise stack.StackError("transcode admission job ID is invalid")
+        if accepted is not None and (admission["jobId"] != accepted["jobId"]
+                or admission["requestFingerprint"] != accepted["requestFingerprint"]):
+            raise stack.StackError("replayed transcode differs from its original durable acceptance")
         receipt.update(jobId=admission["jobId"], requestFingerprint=admission["requestFingerprint"])
         stack._write_private(receipt_path, json.dumps(receipt, sort_keys=True) + "\n")
     return facts, token, request_id, receipt
@@ -585,7 +620,7 @@ def run_j20(state, shared, retry_rejected=False):
     raise stack.StackError("transcode job not final; resume readback of the same job")
 
 
-def hold_j20(state, shared, retry_rejected=False):
+def hold_j20(state, shared, retry_rejected=False, resume_accepted=False):
     """Hold the real provider after its durable commit; prepare exact-job recovery authority."""
     facts = stack._load_json(state / "transcode-source.json")
     gate = state / "transcode-spool/fault-gates"
@@ -598,7 +633,7 @@ def hold_j20(state, shared, retry_rejected=False):
         if reached.exists() or (state / "transcode-j20-recovery-command.json").exists():
             raise stack.StackError("recovery has already been attempted; read the original command")
         stack._write_private(hold, "hold\n", exclusive=True)
-    facts, token, request_id, receipt = submit_j20(state, shared, retry_rejected)
+    facts, token, request_id, receipt = submit_j20(state, shared, retry_rejected, resume_accepted)
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         job = media_call(token, "/api/v1/jobs/" + receipt["jobId"], headers={"X-Request-ID": request_id})
@@ -886,6 +921,8 @@ def main():
     parser.add_argument("--shared", required=True, type=pathlib.Path)
     parser.add_argument("--retry-rejected", action="store_true",
                         help="retry the same request only after a recorded definitive rejection")
+    parser.add_argument("--resume-accepted", action="store_true",
+                        help="replay only after proving the original accepted job has no attempt or delegation")
     parser.add_argument("action", choices=("qualify", "prepare", "prepare-source", "activate", "restart", "run-j20",
                                           "hold-j20", "recover-j20", "run-j24"))
     args = parser.parse_args()
@@ -899,7 +936,8 @@ def main():
             print("Completed canonical transcode job: " + run_j20(state, shared, args.retry_rejected))
             return
         if args.action == "hold-j20":
-            print("Held committed transcode job for restart: " + hold_j20(state, shared, args.retry_rejected))
+            print("Held committed transcode job for restart: " + hold_j20(
+                state, shared, args.retry_rejected, args.resume_accepted))
             return
         if args.action == "recover-j20":
             print("Recovered canonical transcode job: " + recover_j20(state, shared))
