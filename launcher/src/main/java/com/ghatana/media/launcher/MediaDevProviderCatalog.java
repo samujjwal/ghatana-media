@@ -456,12 +456,15 @@ final class MediaDevProviderCatalog {
                 return identity.build(State.UNAVAILABLE, "BINARY_UNREADABLE", "");
             }
             if (pin.version() != null) identity.extras.put("runtimeVersion", pin.version());
+            identity.extras.put("artifactAdmission", stt.install().manifest().admission().scope());
+            stt.speechToTextProfile().ifPresent(profile ->
+                    identity.extras.put("qualityQualification", profile.qualification().name()));
             identity.device = unreportedDevice("whisper-cli reports its compute device only while it runs inference");
+            var runner = stt.runner();
+            if (runner == null) return identity.build(State.UNAVAILABLE, "RUNTIME_NOT_READY", "");
             long started = System.nanoTime();
             try {
-                BoundedProcessRunner.Result run = BoundedProcessRunner.run(List.of(executable.toString(), "-h"),
-                        executable.getParent(), Map.of(), TOOL_PROBE_BUDGET, 64 * 1024, 4096,
-                        BoundedProcessRunner.CancellationToken.NEVER, null, 0);
+                BoundedProcessRunner.Result run = runner.probe(TOOL_PROBE_BUDGET);
                 long elapsed = (System.nanoTime() - started) / 1_000_000;
                 if (run.end() == BoundedProcessRunner.End.TIMED_OUT) {
                     return identity.build(State.DEGRADED, "BINARY_PROBE_TIMEOUT", "");

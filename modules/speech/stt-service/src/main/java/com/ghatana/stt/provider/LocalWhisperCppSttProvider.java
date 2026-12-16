@@ -51,6 +51,9 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
     public static final String PROVIDER_ID = "whisper-cpp-local";
     public static final String PROFILE_ID = "whisper-large-v3-turbo-cpp-local";
     public static final String MODEL_KEY = "whisper-large-v3-turbo";
+    public static final String DEV_TINY_PROFILE_ID = "whisper-tiny-cpp-local";
+    public static final String ENV_DEV_MODEL_KEY = "MEDIA_WHISPER_DEV_MODEL_KEY";
+    public static final String ENV_WHISPER_MODEL_ROOT = "MEDIA_WHISPER_MODEL_ROOT";
     public static final String ENV_MODEL_ROOT = "MEDIA_LOCAL_MODEL_ROOT";
     public static final String ENV_WHISPER_BIN = "MEDIA_WHISPER_CPP_BIN";
     public static final String ENV_THREADS = "MEDIA_WHISPER_CPP_THREADS";
@@ -68,6 +71,7 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
     private final LocalModelInstall install;
     private final Path executable;
     private final int threads;
+    private final boolean requireReadOnly;
     private final LocalMediaAudioExtractor extractor;
     private volatile LocalWhisperCppRunner runner;
     private final ThreadPoolExecutor execution = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
@@ -84,7 +88,8 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
 
     LocalWhisperCppSttProvider(Map<String, String> environment) {
         this(installFrom(environment), path(environment.get(ENV_WHISPER_BIN)), threads(environment),
-                path(environment.get(ENV_FFMPEG)));
+                path(environment.get(ENV_FFMPEG)),
+                "true".equalsIgnoreCase(environment.get("MEDIA_WHISPER_TINY_REQUIRE_READ_ONLY")));
         if ("true".equalsIgnoreCase(environment.get(ENV_PRELOAD))) warmUp();
     }
 
@@ -119,9 +124,15 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
     }
 
     public LocalWhisperCppSttProvider(LocalModelInstall install, Path executable, int threads, Path ffmpeg) {
+        this(install, executable, threads, ffmpeg, false);
+    }
+
+    private LocalWhisperCppSttProvider(LocalModelInstall install, Path executable, int threads, Path ffmpeg,
+                                       boolean requireReadOnly) {
         this.install = java.util.Objects.requireNonNull(install, "install");
         this.executable = executable;
         this.threads = threads;
+        this.requireReadOnly = requireReadOnly;
         this.extractor = LocalMediaAudioExtractor.forExecutable(ffmpeg, MAX_RUN);
         this.runner = buildRunner();
     }
@@ -131,13 +142,19 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
         LocalModelManifest manifest = install.manifest();
         return LocalWhisperCppRunner.forVerified(manifest,
                 install.verification().path(manifest.first(LocalModelManifest.FileRole.WEIGHTS).path()),
-                executable, threads, MAX_RUN);
+                executable, threads, MAX_RUN, requireReadOnly);
     }
 
     private static LocalModelInstall installFrom(Map<String, String> environment) {
-        String root = environment.get(ENV_MODEL_ROOT);
+        String root = environment.getOrDefault(ENV_WHISPER_MODEL_ROOT, environment.get(ENV_MODEL_ROOT));
         if (root == null || root.isBlank()) return LocalModelInstall.absent(ENV_MODEL_ROOT + " is not set");
-        return LocalModelInstall.inspectShared(Path.of(root).resolve("models").resolve(MODEL_KEY), MODEL_KEY,
+        String key = environment.getOrDefault(ENV_DEV_MODEL_KEY, MODEL_KEY);
+        if (!MODEL_KEY.equals(key) && !(LocalModelManifest.DEV_TINY_MODEL_KEY.equals(key)
+                && "dev".equalsIgnoreCase(environment.getOrDefault("MEDIA_RUNTIME_ENVIRONMENT",
+                        environment.getOrDefault("MEDIA_PROFILE", ""))))) {
+            return LocalModelInstall.absent("unknown or non-development Whisper model selection");
+        }
+        return LocalModelInstall.inspectShared(Path.of(root).resolve("models").resolve(key), key,
                 LocalModelManifest.Modality.SPEECH_TO_TEXT);
     }
 
@@ -145,6 +162,18 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
     public LocalWhisperCppRunner runner() { return ready() ? runner : null; }
 
     public LocalModelInstall install() { return install; }
+
+    public String modelKey() { return install.usable() ? install.manifest().modelKey() : "unavailable"; }
+
+    private boolean devTiny() { return LocalModelManifest.DEV_TINY_MODEL_KEY.equals(modelKey()); }
+
+    /** Binds a DEV stream to the verified manifest, decoder settings and execution configuration. */
+    public String streamConfigurationDigest() {
+        if (!ready()) return "";
+        String binding = "media-dev-whisper-stream-v1\n" + install.manifestSha256() + "\n"
+                + install.manifest().configurationDigest(DECODING) + "\nthreads=" + threads + "\n";
+        return sha256(binding.getBytes(StandardCharsets.UTF_8));
+    }
 
     /** Server-owned composition from an explicit environment map (shares the verified install with ServiceLoader). */
     public static LocalWhisperCppSttProvider fromEnvironment(Map<String, String> environment) {
@@ -196,12 +225,13 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
     @Override public Optional<MediaSpeechToTextAdmission.Profile> speechToTextProfile() {
         if (!ready()) return Optional.empty();
         LocalModelManifest manifest = install.manifest();
-        return Optional.of(new MediaSpeechToTextAdmission.Profile(PROVIDER_ID, providerVersion(), PROFILE_ID,
+        return Optional.of(new MediaSpeechToTextAdmission.Profile(PROVIDER_ID, providerVersion(), devTiny() ? DEV_TINY_PROFILE_ID : PROFILE_ID,
                 manifest.source().revision(), "sha256:" + manifest.configurationDigest(DECODING),
-                MediaSpeechToTextAdmission.ProfileQualification.QUALIFIED, manifest.verifiedLanguages(), false,
+                devTiny() ? MediaSpeechToTextAdmission.ProfileQualification.NOT_QUALIFIED
+                        : MediaSpeechToTextAdmission.ProfileQualification.QUALIFIED, manifest.verifiedLanguages(), false,
                 MediaSpeechToTextAdmission.TimingDisposition.SOURCE_CLOCK_BOUND,
                 // Evidence reference = the exact verified manifest. It proves artifact identity and licence only.
-                "local-model-manifest:sha256:" + install.manifestSha256()));
+                devTiny() ? "" : "local-model-manifest:sha256:" + install.manifestSha256()));
     }
 
     @Override public CompletableFuture<Map<String, Object>> process(ProcessingContext context) {
@@ -211,6 +241,8 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
 
     @Override public CompletableFuture<ProviderSubmission> processAttempt(
             ProcessingContext context, ProviderAttemptContext attempt) {
+        if (devTiny()) return CompletableFuture.failedFuture(new IllegalStateException(
+                "DEV Tiny is not qualified for canonical provider effects"));
         try {
             return CompletableFuture.supplyAsync(() -> {
                 try { return run(context, attempt); }
@@ -275,7 +307,7 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
         String operationId = "whisper-cpp-local:" + attempt.jobId() + ":" + attempt.attemptNumber();
         String receiptId = "whisper-cpp-receipt:" + sha256(
                 (operationId + "|" + attempt.requestFingerprint()).getBytes(StandardCharsets.UTF_8));
-        String provenance = sha256((MODEL_KEY + "|" + result.modelSha256() + "|" + sha256(source) + "|" + outputSha)
+        String provenance = sha256((modelKey() + "|" + result.modelSha256() + "|" + sha256(source) + "|" + outputSha)
                 .getBytes(StandardCharsets.UTF_8));
 
         Map<String, Object> transcriptResponse = new LinkedHashMap<>();

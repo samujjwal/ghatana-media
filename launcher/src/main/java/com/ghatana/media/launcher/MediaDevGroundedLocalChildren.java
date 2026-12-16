@@ -343,10 +343,10 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                 if (text.isEmpty()) continue;
                 items.add(new MediaDevGroundedEvidence.Item("T" + n++, MediaDevGroundedEvidence.Kind.TRANSCRIPT_SEGMENT,
                         audioStart + segment.startMillis() * 1000L, audioStart + segment.endMillis() * 1000L, null,
-                        null, text, "whisper.cpp/" + LocalWhisperCppSttProvider.MODEL_KEY));
+                        null, text, "whisper.cpp/" + stt.modelKey()));
             }
             Map<String, Object> model = new LinkedHashMap<>();
-            model.put("id", LocalWhisperCppSttProvider.MODEL_KEY);
+            model.put("id", stt.modelKey());
             model.put("engine", "whisper.cpp/" + stt.providerVersion());
             model.put("modelSha256", transcription.modelSha256());
             model.put("language", language);

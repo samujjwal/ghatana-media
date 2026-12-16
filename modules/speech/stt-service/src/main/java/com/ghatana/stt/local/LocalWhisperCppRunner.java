@@ -45,17 +45,24 @@ public final class LocalWhisperCppRunner {
 
     private final Config config;
     private final String executableSha256;
+    private final Map<String, String> librarySha256;
+    private final boolean requireReadOnly;
+    private final boolean usePinnedLoader;
 
     public LocalWhisperCppRunner(Config config) {
-        this(config, digestExecutable(Objects.requireNonNull(config, "config").executable()));
+        this(config, digestExecutable(Objects.requireNonNull(config, "config").executable()), Map.of(), false, false);
     }
 
-    private LocalWhisperCppRunner(Config config, String executableSha256) {
+    private LocalWhisperCppRunner(Config config, String executableSha256, Map<String, String> librarySha256,
+                                  boolean requireReadOnly, boolean usePinnedLoader) {
         this.config = Objects.requireNonNull(config, "config");
         if (executableSha256 == null || !executableSha256.matches("[0-9a-f]{64}")) {
             throw new IllegalArgumentException("executable must have an exact SHA-256 pin");
         }
         this.executableSha256 = executableSha256;
+        this.librarySha256 = Map.copyOf(librarySha256);
+        this.requireReadOnly = requireReadOnly;
+        this.usePinnedLoader = usePinnedLoader;
     }
 
     /**
@@ -64,6 +71,11 @@ public final class LocalWhisperCppRunner {
      */
     public static LocalWhisperCppRunner forVerified(LocalModelManifest manifest, Path modelFile, Path executable,
                                                     int threads, Duration maxTimeout) {
+        return forVerified(manifest, modelFile, executable, threads, maxTimeout, false);
+    }
+
+    public static LocalWhisperCppRunner forVerified(LocalModelManifest manifest, Path modelFile, Path executable,
+                                                    int threads, Duration maxTimeout, boolean requireReadOnly) {
         if (executable == null || !executable.isAbsolute()
                 || !Files.isRegularFile(executable, LinkOption.NOFOLLOW_LINKS) || !Files.isExecutable(executable)) {
             return null;
@@ -79,9 +91,11 @@ public final class LocalWhisperCppRunner {
         } catch (IOException unreadable) {
             return null;
         }
-        return new LocalWhisperCppRunner(new Config(executable.toAbsolutePath().normalize(), modelFile,
+        var runner = new LocalWhisperCppRunner(new Config(executable.toAbsolutePath().normalize(), modelFile,
                 manifest.first(LocalModelManifest.FileRole.WEIGHTS).sha256(), threads, maxTimeout),
-                binding.executableSha256());
+                binding.executableSha256(), binding.librarySha256(), requireReadOnly,
+                LocalModelManifest.DEV_TINY_MODEL_KEY.equals(manifest.modelKey()));
+        return runner.executableMatchesPin() ? runner : null;
     }
 
     /** Revalidate the local binary against the captured owner pin before advertising or dispatching inference. */
@@ -90,10 +104,58 @@ public final class LocalWhisperCppRunner {
         if (!executable.isAbsolute() || !Files.isRegularFile(executable, LinkOption.NOFOLLOW_LINKS)
                 || !Files.isExecutable(executable)) return false;
         try {
-            return executableSha256.equals(LocalModelManifest.sha256(executable));
+            if (!executableSha256.equals(LocalModelManifest.sha256(executable))) return false;
+            if (usePinnedLoader && (!LocalModelManifest.DEV_TINY_RUNTIME_LIBRARIES.equals(librarySha256)
+                    || !Files.isExecutable(executable.getParent().resolve("ld-linux-x86-64.so.2")))) return false;
+            if (requireReadOnly && (!Files.getFileStore(executable).isReadOnly()
+                    || !Files.getFileStore(config.modelFile()).isReadOnly())) return false;
+            if (!librarySha256.isEmpty()) {
+                var expected = new java.util.HashSet<>(librarySha256.keySet());
+                expected.add(executable.getFileName().toString());
+                try (var entries = Files.list(executable.getParent())) {
+                    if (!entries.map(path -> path.getFileName().toString())
+                            .collect(java.util.stream.Collectors.toSet()).equals(expected)) return false;
+                }
+            }
+            for (var pin : librarySha256.entrySet()) {
+                Path library = executable.getParent().resolve(pin.getKey());
+                if (!Files.isRegularFile(library, LinkOption.NOFOLLOW_LINKS)
+                        || requireReadOnly && !Files.getFileStore(library).isReadOnly()
+                        || !pin.getValue().equals(LocalModelManifest.sha256(library))) return false;
+            }
+            return true;
         } catch (IOException unreadable) {
             return false;
         }
+    }
+
+    private List<String> commandPrefix() {
+        List<String> command = new ArrayList<>();
+        if (usePinnedLoader) {
+            Path runtime = config.executable().getParent();
+            // The DEV image uses musl; invoke the pinned glibc loader for this child only.
+            command.add(runtime.resolve("ld-linux-x86-64.so.2").toString());
+            command.add("--library-path");
+            command.add(runtime.toString());
+        }
+        command.add(config.executable().toString());
+        return command;
+    }
+
+    private Map<String, String> processEnvironment() {
+        return Map.of("PATH", "/usr/bin:/bin", "LC_ALL", "C.UTF-8",
+                "LD_LIBRARY_PATH", config.executable().getParent().toString());
+    }
+
+    /** Executes the same pinned runtime as inference, without loading a model. */
+    public BoundedProcessRunner.Result probe(Duration budget) throws IOException {
+        if (!executableMatchesPin()) throw new IOException("whisper.cpp runtime does not match its pin");
+        List<String> command = commandPrefix();
+        command.add("-h");
+        var result = BoundedProcessRunner.run(command, config.executable().getParent(), processEnvironment(), budget,
+                64 * 1024, 4096, BoundedProcessRunner.CancellationToken.NEVER, null, 0);
+        if (!executableMatchesPin()) throw new IOException("whisper.cpp runtime changed during probe");
+        return result;
     }
 
     public Transcription transcribe(byte[] wav, String language, Duration budget,
@@ -123,18 +185,21 @@ public final class LocalWhisperCppRunner {
             Path outputBase = work.resolve("out");
             Path outputJson = work.resolve("out.json");
             Files.write(input, wav);
-            List<String> command = List.of(config.executable().toString(),
-                    "-m", config.modelFile().toString(), "-f", input.toString(),
-                    "-l", language, "-t", Integer.toString(config.threads()),
-                    "-np", "-oj", "-of", outputBase.toString());
+            List<String> command = commandPrefix();
+            command.addAll(List.of("-m", config.modelFile().toString(),
+                    "-f", input.toString(), "-l", language, "-t", Integer.toString(config.threads()),
+                    "-np", "-oj", "-of", outputBase.toString()));
             if (!executableMatchesPin()) {
                 throw new LocalSpeechException(LocalSpeechException.Code.RUNTIME_UNAVAILABLE,
                         "whisper.cpp executable changed before dispatch");
             }
             BoundedProcessRunner.Result result = BoundedProcessRunner.run(command, work,
-                    Map.of("PATH", "/usr/bin:/bin", "LC_ALL", "C.UTF-8",
-                            "LD_LIBRARY_PATH", config.executable().getParent().toString()),
+                    processEnvironment(),
                     timeout, 64 * 1024, 64 * 1024, cancellation, outputJson, MAX_JSON_BYTES);
+            if (!executableMatchesPin()) {
+                throw new LocalSpeechException(LocalSpeechException.Code.RUNTIME_UNAVAILABLE,
+                        "whisper.cpp runtime changed during inference");
+            }
             switch (result.end()) {
                 case TIMED_OUT -> throw new LocalSpeechException(LocalSpeechException.Code.TIMEOUT,
                         "whisper.cpp exceeded its time budget");

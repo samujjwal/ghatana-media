@@ -184,4 +184,44 @@ class LocalWhisperCppSttProviderTest {
         assertThat(provider.providerVersion()).isEqualTo("unavailable");
         provider.close();
     }
+
+    @Test
+    void tinySelectionIsExplicitAndRestrictedToDevelopment() throws Exception {
+        String root = dir.toString();
+        String key = LocalModelManifest.DEV_TINY_MODEL_KEY;
+        for (String model : Set.of(LocalWhisperCppSttProvider.MODEL_KEY, key)) {
+            Path modelDir = Files.createDirectories(dir.resolve("models").resolve(model));
+            Files.writeString(modelDir.resolve("manifest.json"), "{}");
+        }
+        try (var normal = LocalWhisperCppSttProvider.fromEnvironment(Map.of("MEDIA_LOCAL_MODEL_ROOT", root));
+             var tiny = LocalWhisperCppSttProvider.fromEnvironment(Map.of("MEDIA_LOCAL_MODEL_ROOT", root,
+                     "MEDIA_WHISPER_DEV_MODEL_KEY", key, "MEDIA_RUNTIME_ENVIRONMENT", "dev"));
+             var production = LocalWhisperCppSttProvider.fromEnvironment(Map.of("MEDIA_LOCAL_MODEL_ROOT", root,
+                     "MEDIA_WHISPER_DEV_MODEL_KEY", key, "MEDIA_RUNTIME_ENVIRONMENT", "production", "MEDIA_PROFILE", "dev"));
+             var unknown = LocalWhisperCppSttProvider.fromEnvironment(Map.of("MEDIA_LOCAL_MODEL_ROOT", root,
+                     "MEDIA_WHISPER_DEV_MODEL_KEY", "../other", "MEDIA_PROFILE", "dev"))) {
+            assertThat(normal.install().modelDir()).isEqualTo(dir.resolve("models/whisper-large-v3-turbo"));
+            assertThat(tiny.install().modelDir()).isEqualTo(dir.resolve("models/" + key));
+            assertThat(tiny.ready()).isFalse();
+            assertThat(tiny.speechToTextProfile()).isEmpty();
+            assertThat(production.install().detail()).contains("non-development");
+            assertThat(unknown.install().detail()).contains("unknown");
+        }
+    }
+
+    @Test
+    void streamBindingIncludesTheVerifiedInstallAndExecutionConfiguration() throws Exception {
+        Path cli = LocalSpeechTestSupport.fakeCli(dir, "{\"transcription\":[]}", 0, "");
+        Path modelDir = LocalSpeechTestSupport.syntheticWhisperInstall(dir, cli, true);
+        var install = LocalModelInstall.inspect(modelDir, LocalWhisperCppSttProvider.MODEL_KEY,
+                LocalModelManifest.Modality.SPEECH_TO_TEXT);
+        try (var first = new LocalWhisperCppSttProvider(install, cli, 1);
+             var same = new LocalWhisperCppSttProvider(install, cli, 1);
+             var changed = new LocalWhisperCppSttProvider(install, cli, 2)) {
+            assertThat(first.streamConfigurationDigest()).matches("[0-9a-f]{64}")
+                    .isEqualTo(same.streamConfigurationDigest()).isNotEqualTo(changed.streamConfigurationDigest());
+            Files.writeString(cli, "changed executable");
+            assertThat(first.streamConfigurationDigest()).isEmpty();
+        }
+    }
 }

@@ -497,7 +497,8 @@ public final class MediaDevSpeechRuntime {
         var stream = new com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionRequest(tenant, principal,
                 request.requestId(), com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind.AUDIO,
                 MediaDevWhisperStreamProvider.ID, MediaDevSpeechStream.FRAME_BYTES, Duration.ofSeconds(30),
-                Map.of(MediaDevWhisperStreamProvider.LANGUAGE_KEY, request.language()), governance, "pcm-16000");
+                Map.of(MediaDevWhisperStreamProvider.LANGUAGE_KEY, request.language(),
+                        MediaDevWhisperStreamProvider.MODEL_BINDING_KEY, stt.streamConfigurationDigest()), governance, "pcm-16000");
         var canonical = new com.ghatana.media.runtime.MediaRuntimeContracts.CanonicalStreamSessionOpenRequest(
                 stream, MediaDevSpeechStream.sourceRef(source.artifactId(), source.versionId()), 0);
         var opened = runtime.openDevSpeechStream(canonical, context.authenticatedPrincipal(), context.workspaceId());
@@ -883,7 +884,7 @@ public final class MediaDevSpeechRuntime {
         shared.put(SCHEMA_FIELD, SCHEMA);
         shared.put("scope", "DEV_ONLY");
         shared.put("requestId", request.requestId());
-        shared.put("engine", "whisper.cpp/" + stt.providerVersion() + "+" + LocalWhisperCppSttProvider.MODEL_KEY);
+        shared.put("engine", "whisper.cpp/" + stt.providerVersion() + "+" + stt.modelKey());
         Map<String, Object> sourceRef = new LinkedHashMap<>();
         sourceRef.put("artifactId", source.artifactId());
         sourceRef.put("artifactVersionId", source.versionId());

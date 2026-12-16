@@ -9,6 +9,11 @@ import com.ghatana.media.launcher.MediaDevProviderCatalog.Observation;
 import com.ghatana.media.launcher.MediaDevProviderCatalog.Probe;
 import com.ghatana.media.launcher.MediaDevProviderCatalog.State;
 import com.ghatana.media.runtime.localmodel.LocalModelManifest;
+import com.ghatana.media.runtime.localmodel.LocalModelInstall;
+import com.ghatana.media.runtime.MediaSpeechToTextAdmission;
+import com.ghatana.media.production.rendering.BoundedProcessRunner;
+import com.ghatana.stt.local.LocalWhisperCppRunner;
+import com.ghatana.stt.provider.LocalWhisperCppSttProvider;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -39,6 +44,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.*;
 
 /**
  * The DEV_ONLY provider catalog: bounded probing (TTL cache, single-flight refresh, concurrency cap, per-probe deadline),
@@ -611,6 +617,46 @@ class MediaDevProviderCatalogTest {
     void speechProvidersThatAreNotComposedAreUnavailableNotReady() {
         assertThat(new MediaDevProviderCatalog.WhisperProbe(null, Map.of()).observe().state()).isEqualTo(State.UNAVAILABLE);
         assertThat(new MediaDevProviderCatalog.KokoroProbe(null).observe().reason()).isEqualTo("NOT_CONFIGURED");
+    }
+
+    @Test
+    void whisperCatalogReportsSelectedModelAndItsUnqualifiedStatus() throws Exception {
+        Path executable = Files.writeString(tmp.resolve("whisper-cli"), "fixture");
+        assertThat(executable.toFile().setExecutable(true)).isTrue();
+        var manifest = mock(LocalModelManifest.class);
+        var install = mock(LocalModelInstall.class);
+        var stt = mock(LocalWhisperCppSttProvider.class);
+        var runner = mock(LocalWhisperCppRunner.class);
+        when(stt.install()).thenReturn(install);
+        when(install.state()).thenReturn(LocalModelInstall.State.VERIFIED);
+        when(install.stillCurrent()).thenReturn(true);
+        when(install.manifestSha256()).thenReturn("b".repeat(64));
+        when(install.manifest()).thenReturn(manifest);
+        when(manifest.modelId()).thenReturn("openai/whisper-tiny multilingual");
+        when(manifest.source()).thenReturn(new LocalModelManifest.Source("fixture", "tiny-revision"));
+        when(manifest.license()).thenReturn(new LocalModelManifest.License("MIT", "fixture", "2026-12-16"));
+        when(manifest.attribution()).thenReturn(new LocalModelManifest.Attribution(true, "fixture"));
+        when(manifest.admission()).thenReturn(new LocalModelManifest.Admission("DEV_ONLY_ARTIFACT_IDENTITY_AND_LICENSE_ONLY", false));
+        when(manifest.verifiedLanguages()).thenReturn(Set.of("en"));
+        when(manifest.first(LocalModelManifest.FileRole.WEIGHTS)).thenReturn(
+                new LocalModelManifest.FileEntry(LocalModelManifest.FileRole.WEIGHTS, "weights.bin", "a".repeat(64), 1));
+        when(manifest.runtime()).thenReturn(new LocalModelManifest.RuntimeBinding("whisper.cpp", "v1.9.6", "rev",
+                LocalModelManifest.sha256(executable)));
+        when(stt.runner()).thenReturn(runner);
+        when(stt.ready()).thenReturn(true);
+        when(stt.speechToTextProfile()).thenReturn(java.util.Optional.of(new MediaSpeechToTextAdmission.Profile(
+                "whisper-cpp-local", "v1.9.6", "whisper-tiny-cpp-local", "tiny-revision", "sha256:" + "a".repeat(64),
+                MediaSpeechToTextAdmission.ProfileQualification.NOT_QUALIFIED, Set.of("en"), false,
+                MediaSpeechToTextAdmission.TimingDisposition.SOURCE_CLOCK_BOUND, "")));
+        when(runner.probe(any())).thenReturn(new BoundedProcessRunner.Result(BoundedProcessRunner.End.EXITED, 0,
+                new byte[0], 0, ""));
+        var observed = new MediaDevProviderCatalog.WhisperProbe(stt,
+                Map.of(LocalWhisperCppSttProvider.ENV_WHISPER_BIN, executable.toString())).observe();
+        assertThat(observed.state()).isIn(State.READY, State.DEGRADED);
+        assertThat(observed.modelId()).isEqualTo("openai/whisper-tiny multilingual");
+        assertThat(observed.extras()).containsEntry("qualityQualification", "NOT_QUALIFIED")
+                .containsEntry("artifactAdmission", "DEV_ONLY_ARTIFACT_IDENTITY_AND_LICENSE_ONLY");
+        verify(runner).probe(any());
     }
 
     @SuppressWarnings("unchecked")

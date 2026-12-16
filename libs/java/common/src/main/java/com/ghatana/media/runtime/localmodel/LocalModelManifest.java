@@ -58,6 +58,27 @@ public record LocalModelManifest(
                     + "Kokoro-82M for text-to-speech (Apache-2.0, no voice cloning). Florence-2 for vision (MIT). "
                     + "Qwen2.5-VL-7B for multimodal (Apache-2.0). Media stays on this machine, with no per-use cost.";
     public static final String OWNER_LICENSE_STATEMENT = "we will abide by all license requirements.";
+    // The current development plan selects multilingual Tiny for local evaluation only.
+    public static final String DEV_TINY_MODEL_KEY = "whisper-tiny-multilingual";
+    public static final String DEV_TINY_SOURCE_REVISION = "86098128c0b4f24f0e2aa2994de830614b474227";
+    public static final String DEV_TINY_CHECKPOINT_URL = "https://openaipublic.azureedge.net/main/whisper/models/"
+            + "65147644a518d12f04e32d6f3b26facc3f8dd46e5390956a9424a650c0ce22b9/tiny.pt";
+    public static final String DEV_TINY_WEIGHTS_SHA256 = "a38bcb31dcd68cf7d9a630e2148ccf0656f95ac87c5bcbc4064a689f383b2059";
+    public static final String DEV_TINY_RUNTIME_REVISION = "96ec4d9823e9d0211944172da35f9f29134af990";
+    public static final String DEV_TINY_RUNTIME_SHA256 = "317a49f84b54d5bca8a55095bbc017496da557837d39c664178663f32bef1e5f";
+    public static final Map<String, String> DEV_TINY_RUNTIME_LIBRARIES = Map.of(
+            "libwhisper.so.1", "3ecb833d5a340cc079ee3e9aeebc3819e719d9ee0edf6acd6a7f8e9baf698796",
+            "libggml.so.0", "66926a3697d2b61046a74ee942a1a6ac6fe15be43aedc11dbbbfb879b9c6aa69",
+            "libggml-base.so.0", "9d05bdeff4687f9fca1c1e21adb93598f5ba752c32420bbec4f44edcb571b99d",
+            "libggml-cpu.so.0", "c19f2341b1c89a0116e583531640ab69f91827d0c1a5e3f58f07fba951541e1e",
+            "ld-linux-x86-64.so.2", "8ca1a184ad6a9326fa2a9aca9b21e78ee73b74eaf2970ee92131e17b1ba531df",
+            "libc.so.6", "84039e504775f21108120293af37094656c586ae974c9b9b13aae26463e4a476",
+            "libm.so.6", "5b6e6e88a31ee02d3b4587bdfe7a116a4cb21b941b1b3af09d03ff59b2212cb0",
+            "libstdc++.so.6", "131f4348936e57fe0dbc4aa5ea3cf6299795bee082349be9d5bd5adf595ca768",
+            "libgcc_s.so.1", "e898b75d98406c52d1297317440c172d435f2f2d8edfe0cc067681a990923343",
+            "libgomp.so.1", "c59c2608949603a69f768bd4e1867c00d8cf0801369b893bbcd36932d8e40046");
+    public static final String DEV_TINY_DECISION_DATE = "2026-12-16";
+    public static final String DEV_TINY_DECISION_QUOTE = "Existing Whisper Tiny multilingual";
     /** Date of the Spanish DEV_ONLY speech-lane admission by the Media owner delegate (quoted verbatim below). */
     public static final String SPANISH_ADMISSION_DATE = "2026-11-15";
     /**
@@ -108,9 +129,16 @@ public record LocalModelManifest(
      * manifest without it stays valid and simply offers no worker.
      */
     public record RuntimeBinding(String name, String version, String revision, String executableSha256,
-                                 String workerSha256, Set<String> additionalWorkerSha256) {
+                                 String workerSha256, Set<String> additionalWorkerSha256,
+                                 Map<String, String> librarySha256) {
         public RuntimeBinding {
             additionalWorkerSha256 = additionalWorkerSha256 == null ? Set.of() : Set.copyOf(additionalWorkerSha256);
+            librarySha256 = librarySha256 == null ? Map.of() : Map.copyOf(librarySha256);
+        }
+
+        public RuntimeBinding(String name, String version, String revision, String executableSha256,
+                              String workerSha256, Set<String> additionalWorkerSha256) {
+            this(name, version, revision, executableSha256, workerSha256, additionalWorkerSha256, Map.of());
         }
 
         public RuntimeBinding(String name, String version, String revision, String executableSha256,
@@ -237,6 +265,22 @@ public record LocalModelManifest(
             }
         }
         JsonNode runtimeNode = root.get("runtime");
+        Map<String, String> libraries = new LinkedHashMap<>();
+        JsonNode libraryNodes = runtimeNode == null ? null : runtimeNode.get("librarySha256");
+        if (libraryNodes != null) {
+            if (!libraryNodes.isObject() || libraryNodes.size() > 16) {
+                throw new IllegalArgumentException("runtime.librarySha256 must be a bounded object");
+            }
+            libraryNodes.properties().forEach(entry -> {
+                String name = entry.getKey();
+                String sha = entry.getValue().asString("");
+                if (!(name.matches("lib[A-Za-z0-9._+-]+") || name.equals("ld-linux-x86-64.so.2"))
+                        || !sha.matches("[0-9a-f]{64}")) {
+                    throw new IllegalArgumentException("runtime library pin is malformed");
+                }
+                libraries.put(name, sha);
+            });
+        }
         Set<String> additionalWorkers = new LinkedHashSet<>();
         if (runtimeNode != null && runtimeNode.path("additionalWorkerSha256").isArray()) {
             for (JsonNode digest : runtimeNode.path("additionalWorkerSha256")) {
@@ -249,7 +293,7 @@ public record LocalModelManifest(
         RuntimeBinding runtime = runtimeNode == null || !runtimeNode.isObject() ? null
                 : new RuntimeBinding(text(runtimeNode, "name"), text(runtimeNode, "version"),
                         runtimeNode.path("revision").asString(""), runtimeNode.path("executableSha256").asString(""),
-                        runtimeNode.path("workerSha256").asString(""), additionalWorkers);
+                        runtimeNode.path("workerSha256").asString(""), additionalWorkers, libraries);
         if (runtime != null && !runtime.executableSha256().isEmpty()
                 && !runtime.executableSha256().matches("[0-9a-f]{64}")) {
             throw new IllegalArgumentException("runtime.executableSha256 must be lowercase hex");
@@ -367,7 +411,23 @@ public record LocalModelManifest(
             return fail(Status.LICENSE_NOT_ALLOWED, "licence " + license.spdx() + " is not the owner-approved "
                     + modality.allowedSpdx(), manifestSha256);
         }
-        if (!OWNER_DECISION_DATE.equals(ownerDecision.date()) || !OWNER_DECISION_QUOTE.equals(ownerDecision.quote())
+        boolean tiny = DEV_TINY_MODEL_KEY.equals(modelKey);
+        boolean tinySelection = tiny && modality == Modality.SPEECH_TO_TEXT
+                && DEV_TINY_DECISION_DATE.equals(ownerDecision.date())
+                && DEV_TINY_DECISION_QUOTE.equals(ownerDecision.quote()) && "MIT".equals(ownerDecision.licenseStatement())
+                && DEV_TINY_SOURCE_REVISION.equals(source.revision()) && DEV_TINY_CHECKPOINT_URL.equals(source.url())
+                && !admission.productionEligible()
+                && "DEV_ONLY_ARTIFACT_IDENTITY_AND_LICENSE_ONLY".equals(admission.scope())
+                && verifiedLanguages.equals(Set.of("en")) && runtime != null && "whisper.cpp".equals(runtime.name())
+                && "v1.9.6".equals(runtime.version()) && DEV_TINY_RUNTIME_REVISION.equals(runtime.revision())
+                && DEV_TINY_RUNTIME_SHA256.equals(runtime.executableSha256())
+                && DEV_TINY_RUNTIME_LIBRARIES.equals(runtime.librarySha256())
+                && files.stream().filter(f -> f.role() == FileRole.WEIGHTS).count() == 1
+                && files.stream().anyMatch(f -> f.role() == FileRole.WEIGHTS && DEV_TINY_WEIGHTS_SHA256.equals(f.sha256()))
+                && files.stream().anyMatch(f -> f.role() == FileRole.LICENSE && "b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d".equals(f.sha256()))
+                && files.stream().anyMatch(f -> f.role() == FileRole.LICENSE && "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d".equals(f.sha256()));
+        if (tiny ? !tinySelection : !OWNER_DECISION_DATE.equals(ownerDecision.date())
+                || !OWNER_DECISION_QUOTE.equals(ownerDecision.quote())
                 || !OWNER_LICENSE_STATEMENT.equals(ownerDecision.licenseStatement())) {
             return fail(Status.OWNER_DECISION_MISMATCH, "owner decision text/date does not match the record",
                     manifestSha256);

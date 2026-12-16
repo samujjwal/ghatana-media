@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 final class MediaDevWhisperStreamProvider implements MediaStreamingProvider {
     static final String ID = "whisper-cpp-dev-stream";
     static final String LANGUAGE_KEY = "dev.speech.language";
+    static final String MODEL_BINDING_KEY = "dev.speech.model-configuration-sha256";
     private final LocalWhisperCppSttProvider whisper;
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(2), task -> {
@@ -52,6 +53,13 @@ final class MediaDevWhisperStreamProvider implements MediaStreamingProvider {
     @Override public String processingRegion() { return "local"; }
     @Override public ProviderDataRetention providerDataRetention() { return ProviderDataRetention.NONE; }
 
+    String modelBinding() { return whisper.streamConfigurationDigest(); }
+
+    boolean matchesModelBinding(Map<String, Object> metadata) {
+        String current = modelBinding();
+        return current.matches("[0-9a-f]{64}") && current.equals(metadata.get(MODEL_BINDING_KEY));
+    }
+
     @Override public CompletableFuture<StreamAck> accept(StreamContext context, StreamFrame frame) {
         var session = context.session();
         String language = (String) session.metadata().get(LANGUAGE_KEY);
@@ -60,6 +68,7 @@ final class MediaDevWhisperStreamProvider implements MediaStreamingProvider {
                 || !"pcm-16000".equals(session.clockDomainRef())
                 || !"transcription".equals(context.governanceContext().purpose())
                 || language == null || !language.matches("[a-z]{2,3}") || !ready()
+                || !matchesModelBinding(session.metadata())
                 || !whisper.install().manifest().verifiedLanguages().contains(language)) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("invalid DEV speech stream"));
         }

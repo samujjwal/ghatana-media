@@ -1191,7 +1191,7 @@ public final class MediaDevAudioRestorationRuntime {
             Double sourceWer = MediaDevAudioMetrics.wordErrorRate(clean, sourceText);
             Double restoredWer = MediaDevAudioMetrics.wordErrorRate(clean, restoredText);
             out.put("status", sourceWer == null || restoredWer == null ? "NOT_MEASURED" : "MEASURED");
-            out.put("engine", "whisper.cpp/" + stt.providerVersion() + "+" + LocalWhisperCppSttProvider.MODEL_KEY);
+            out.put("engine", "whisper.cpp/" + stt.providerVersion() + "+" + stt.modelKey());
             out.put("language", request.language());
             out.put("cleanTranscriptFrom", cleanFrom);
             out.put("cleanText", clean);

@@ -10133,7 +10133,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     public MediaProcessingRuntimePort modalityPort() { return this; }
 
     /** A DEV speech stream may only use an explicitly configured, real local audio provider. */
-    private void requireDevSpeechStreamProvider(String providerId) {
+    private MediaDevWhisperStreamProvider requireDevSpeechStreamProvider(String providerId) {
         if (!"dev".equalsIgnoreCase(config.profile()) || config.productionLike()
                 || providerId == null || providerId.isBlank()
                 || "local-stream-diagnostic".equalsIgnoreCase(providerId)) {
@@ -10147,7 +10147,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             throw new MediaCapabilityNotAdmittedException(
                     MediaCapabilityNotAdmittedException.Reason.PROVIDER_UNAVAILABLE, "DEV_SPEECH_STREAM_PROVIDER");
         }
-        if (!(selected instanceof MediaDevWhisperStreamProvider)
+        if (!(selected instanceof MediaDevWhisperStreamProvider whisper)
                 || selected.processingBoundary() != ProcessingBoundary.LOCAL
                 || selected.providerDataRetention() != com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention.NONE
                 || consentAuthority == null || !consentAuthority.ready()) {
@@ -10155,15 +10155,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "DEV_SPEECH_STREAM_PROVIDER",
                     "a local no-retention provider and ready consent authority are required");
         }
+        return whisper;
     }
 
     StreamSessionRegistration openDevSpeechStream(CanonicalStreamSessionOpenRequest request,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated, String workspaceId) {
-        requireDevSpeechStreamProvider(request.sessionRequest().providerHint());
+        var whisper = requireDevSpeechStreamProvider(request.sessionRequest().providerHint());
         if (request.sessionRequest().streamKind() != com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind.AUDIO) {
             throw new IllegalArgumentException("DEV speech requires an audio stream");
         }
         var streamRequest = request.sessionRequest();
+        if (!whisper.matchesModelBinding(streamRequest.metadata())) throw MediaDevSpeechStream.bindingUnavailable();
         if (!authenticated.tenantId().equals(streamRequest.tenantId())
                 || !authenticated.principalId().equals(streamRequest.principalId())
                 || workspaceId == null || workspaceId.isBlank() || !workspaceId.equals(workspaceId.strip())) {
@@ -10178,9 +10180,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             String workspaceId, String language) {
         var session = stream(tenantId, principalId, sessionId)
                 .orElseThrow(MediaDevSpeechStream::bindingUnavailable);
-        requireDevSpeechStreamProvider(session.providerId());
+        var whisper = requireDevSpeechStreamProvider(session.providerId());
         if (!streamWorkspaceId(tenantId, principalId, sessionId).filter(workspaceId::equals).isPresent()
                 || !language.equals(session.metadata().get(MediaDevWhisperStreamProvider.LANGUAGE_KEY))
+                || !whisper.matchesModelBinding(session.metadata())
                 || !streamConnectionTokenMatches(tenantId, sessionId, connectionToken)) {
             throw MediaDevSpeechStream.bindingUnavailable();
         }
@@ -10192,8 +10195,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             String workspaceId) {
         var session = stream(tenantId, principalId, sessionId)
                 .orElseThrow(MediaDevSpeechStream::bindingUnavailable);
-        requireDevSpeechStreamProvider(session.providerId());
-        if (!streamWorkspaceId(tenantId, principalId, sessionId).filter(workspaceId::equals).isPresent()) {
+        var whisper = requireDevSpeechStreamProvider(session.providerId());
+        if (!streamWorkspaceId(tenantId, principalId, sessionId).filter(workspaceId::equals).isPresent()
+                || !whisper.matchesModelBinding(session.metadata())) {
             throw MediaDevSpeechStream.bindingUnavailable();
         }
         connectStream(tenantId, principalId, sessionId, token);

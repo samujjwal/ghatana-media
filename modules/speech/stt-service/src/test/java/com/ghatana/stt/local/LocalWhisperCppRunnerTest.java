@@ -4,15 +4,46 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ghatana.media.production.rendering.BoundedProcessRunner;
+import com.ghatana.media.runtime.localmodel.LocalModelManifest;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import static org.mockito.Mockito.*;
 
 class LocalWhisperCppRunnerTest {
     @TempDir Path dir;
+
+    @Test
+    void pinnedRuntimeRejectsChangedExtraOrLinkedLibrariesAndWritableMounts() throws Exception {
+        Path runtime = Files.createDirectory(dir.resolve("runtime"));
+        Path cli = LocalSpeechTestSupport.fakeCli(runtime, GOOD, 0, "");
+        Path library = Files.writeString(runtime.resolve("libfixture.so.1"), "library");
+        Path model = Files.writeString(dir.resolve("model.bin"), "model");
+        var manifest = mock(LocalModelManifest.class);
+        when(manifest.runtime()).thenReturn(new LocalModelManifest.RuntimeBinding("whisper.cpp", "test", "",
+                LocalModelManifest.sha256(cli), "", Set.of(), Map.of(library.getFileName().toString(),
+                LocalModelManifest.sha256(library))));
+        when(manifest.first(LocalModelManifest.FileRole.WEIGHTS)).thenReturn(
+                new LocalModelManifest.FileEntry(LocalModelManifest.FileRole.WEIGHTS, "model.bin", "a".repeat(64), 5));
+        var runner = LocalWhisperCppRunner.forVerified(manifest, model, cli, 1, Duration.ofSeconds(10));
+        assertThat(runner).isNotNull();
+        if (!Files.getFileStore(model).isReadOnly()) {
+            assertThat(LocalWhisperCppRunner.forVerified(manifest, model, cli, 1, Duration.ofSeconds(10), true)).isNull();
+        }
+        Path extra = Files.writeString(runtime.resolve("libextra.so"), "extra");
+        assertThat(runner.executableMatchesPin()).isFalse();
+        Files.delete(extra);
+        Files.writeString(library, "changed");
+        assertThat(runner.executableMatchesPin()).isFalse();
+        Files.delete(library);
+        Files.createSymbolicLink(library, model);
+        assertThat(runner.executableMatchesPin()).isFalse();
+    }
 
     private LocalWhisperCppRunner runner(Path cli) throws Exception {
         Path model = Files.writeString(dir.resolve("m.bin"), "weights");

@@ -18,6 +18,48 @@ import org.junit.jupiter.api.io.TempDir;
 class LocalModelManifestTest {
     @TempDir Path dir;
 
+    @Test
+    void tinySelectionIsPinnedAndCannotClaimProductionOrAnotherLanguage() {
+        var tiny = tinyManifest(false, java.util.Set.of("en"), LocalModelManifest.DEV_TINY_WEIGHTS_SHA256);
+        // The pin is accepted, but this synthetic manifest has no installed files.
+        assertThat(tiny.verify(dir, "fixture").status()).isEqualTo(Status.FILE_MISSING);
+        assertThat(tinyManifest(true, java.util.Set.of("en"), LocalModelManifest.DEV_TINY_WEIGHTS_SHA256)
+                .verify(dir, "fixture").status()).isEqualTo(Status.OWNER_DECISION_MISMATCH);
+        assertThat(tinyManifest(false, java.util.Set.of("en", "es"), LocalModelManifest.DEV_TINY_WEIGHTS_SHA256)
+                .verify(dir, "fixture").status()).isEqualTo(Status.OWNER_DECISION_MISMATCH);
+        assertThat(tinyManifest(false, java.util.Set.of("en"), "0".repeat(64))
+                .verify(dir, "fixture").status()).isEqualTo(Status.OWNER_DECISION_MISMATCH);
+        assertThat(tinyManifest(false, java.util.Set.of("en"), LocalModelManifest.DEV_TINY_WEIGHTS_SHA256, false)
+                .verify(dir, "fixture").status()).isEqualTo(Status.OWNER_DECISION_MISMATCH);
+    }
+
+    private static LocalModelManifest tinyManifest(boolean production, java.util.Set<String> languages, String weights) {
+        return tinyManifest(production, languages, weights, true);
+    }
+
+    private static LocalModelManifest tinyManifest(boolean production, java.util.Set<String> languages, String weights,
+                                                    boolean libraryPins) {
+        return new LocalModelManifest(LocalModelManifest.SCHEMA, LocalModelManifest.DEV_TINY_MODEL_KEY,
+                Modality.SPEECH_TO_TEXT, "synthetic fixture",
+                new LocalModelManifest.Source(LocalModelManifest.DEV_TINY_CHECKPOINT_URL,
+                        LocalModelManifest.DEV_TINY_SOURCE_REVISION),
+                java.util.List.of(
+                        new LocalModelManifest.FileEntry(LocalModelManifest.FileRole.WEIGHTS, "weights.bin", weights, 1),
+                        new LocalModelManifest.FileEntry(LocalModelManifest.FileRole.LICENSE, "openai.txt",
+                                "b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d", 1),
+                        new LocalModelManifest.FileEntry(LocalModelManifest.FileRole.LICENSE, "cpp.txt",
+                                "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d", 1)),
+                new LocalModelManifest.License("MIT", "https://example.invalid/license", "2026-12-16"),
+                new LocalModelManifest.OwnerDecision(LocalModelManifest.DEV_TINY_DECISION_DATE,
+                        LocalModelManifest.DEV_TINY_DECISION_QUOTE, "MIT"),
+                new LocalModelManifest.Attribution(true, "fixture"),
+                new LocalModelManifest.Admission("DEV_ONLY_ARTIFACT_IDENTITY_AND_LICENSE_ONLY", production), languages,
+                new LocalModelManifest.RuntimeBinding("whisper.cpp", "v1.9.6", LocalModelManifest.DEV_TINY_RUNTIME_REVISION,
+                        LocalModelManifest.DEV_TINY_RUNTIME_SHA256, "", java.util.Set.of(),
+                        libraryPins ? LocalModelManifest.DEV_TINY_RUNTIME_LIBRARIES : java.util.Map.of()),
+                "", "", java.util.List.of());
+    }
+
     static String sha(byte[] bytes) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     }

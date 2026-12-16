@@ -1,0 +1,17 @@
+services:
+  media:
+    environment:
+      MEDIA_WHISPER_MODEL_ROOT: /opt/media-whisper-tiny
+      MEDIA_WHISPER_CPP_BIN: /opt/media-whisper-tiny/runtime/whisper-cli
+      MEDIA_WHISPER_CPP_THREADS: "4"
+      MEDIA_WHISPER_DEV_MODEL_KEY: whisper-tiny-multilingual
+      MEDIA_WHISPER_TINY_REQUIRE_READ_ONLY: "true"
+    volumes:
+      - type: bind
+        source: ${MEDIA_WHISPER_TINY_ROOT:?verified private Tiny root required}/models/whisper-tiny-multilingual
+        target: /opt/media-whisper-tiny/models/whisper-tiny-multilingual
+        read_only: true
+      - type: bind
+        source: ${MEDIA_WHISPER_TINY_ROOT:?verified private Tiny root required}/runtimes/whisper-tiny-v1
+        target: /opt/media-whisper-tiny/runtime
+        read_only: true

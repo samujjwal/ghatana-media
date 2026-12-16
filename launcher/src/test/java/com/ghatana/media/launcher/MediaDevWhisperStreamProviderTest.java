@@ -24,6 +24,7 @@ class MediaDevWhisperStreamProviderTest {
         var manifest = mock(LocalModelManifest.class);
         var runner = mock(LocalWhisperCppRunner.class);
         when(whisper.ready()).thenReturn(true);
+        when(whisper.streamConfigurationDigest()).thenReturn("a".repeat(64));
         when(whisper.install()).thenReturn(install);
         when(install.manifest()).thenReturn(manifest);
         when(manifest.verifiedLanguages()).thenReturn(Set.of("en"));
@@ -33,7 +34,8 @@ class MediaDevWhisperStreamProviderTest {
         when(session.providerId()).thenReturn(MediaDevWhisperStreamProvider.ID);
         when(session.sourceRef()).thenReturn("artifact:audio@version");
         when(session.clockDomainRef()).thenReturn("pcm-16000");
-        when(session.metadata()).thenReturn(Map.of(MediaDevWhisperStreamProvider.LANGUAGE_KEY, "en"));
+        when(session.metadata()).thenReturn(Map.of(MediaDevWhisperStreamProvider.LANGUAGE_KEY, "en",
+                MediaDevWhisperStreamProvider.MODEL_BINDING_KEY, "a".repeat(64)));
         var governance = new MediaGovernanceContext("consent", "transcription", DataClassification.INTERNAL,
                 "local", Set.of("local"), false, "none", false, false, "", BiometricSensitivity.NONE,
                 AutomationRisk.ASSISTIVE);
@@ -54,5 +56,16 @@ class MediaDevWhisperStreamProviderTest {
 
     @Test void disabledByDefault() {
         assertThat(MediaDevWhisperStreamProvider.from(Map.of())).isEmpty();
+    }
+
+    @Test void resumedStreamRequiresTheSameModelAndExecutionConfiguration() {
+        var whisper = mock(LocalWhisperCppSttProvider.class);
+        when(whisper.streamConfigurationDigest()).thenReturn("a".repeat(64), "b".repeat(64), "");
+        try (var provider = new MediaDevWhisperStreamProvider(whisper)) {
+            var saved = Map.<String, Object>of(MediaDevWhisperStreamProvider.MODEL_BINDING_KEY, "a".repeat(64));
+            assertThat(provider.matchesModelBinding(saved)).isTrue();
+            assertThat(provider.matchesModelBinding(saved)).isFalse();
+            assertThat(provider.matchesModelBinding(Map.of())).isFalse();
+        }
     }
 }
