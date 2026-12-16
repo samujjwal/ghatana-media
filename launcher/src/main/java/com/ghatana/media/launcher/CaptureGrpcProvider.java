@@ -116,7 +116,20 @@ public final class CaptureGrpcProvider {
         }
     }
 
-    private record Lookup(Decision decision, Source source) { }
+    private record Lookup(Decision decision, Source source, long sessionVersion) {
+        // A live producer may append or seal during a pull. The already observed index,
+        // including every native timestamp and digest, must remain an immutable prefix.
+        boolean continues(Lookup previous) {
+            if (source == null || sessionVersion != previous.sessionVersion) return false;
+            Source before = previous.source;
+            if (before == source) return true;
+            if (before.sealed()) return before.equals(source);
+            int size = before.frames().size();
+            return before.scope().equals(source.scope()) && before.firstCursor() == source.firstCursor()
+                    && before.file().equals(source.file()) && source.frames().size() >= size
+                    && before.frames().equals(source.frames().subList(0, size));
+        }
+    }
 
     private static final class Service extends CaptureSourceGrpc.CaptureSourceImplBase {
         private final MediaRuntime runtime;
@@ -128,7 +141,7 @@ public final class CaptureGrpcProvider {
         }
 
         private static Lookup refused(Decision.Status status) {
-            return new Lookup(Decision.newBuilder().setStatus(status).build(), null);
+            return new Lookup(Decision.newBuilder().setStatus(status).build(), null, -1);
         }
 
         private Lookup lookup(Position p, boolean batch) {
@@ -163,7 +176,7 @@ public final class CaptureGrpcProvider {
             if (p.hasCursor() && p.getCursor() != cursor) return refused(Decision.Status.DENIED);
             if (!runtime.captureDisclosureAllowed(session)) return refused(Decision.Status.DENIED);
             return new Lookup(Decision.newBuilder().setStatus(Decision.Status.AUTHORIZED)
-                    .setAuthorizedPosition(p.toBuilder().setCursor(cursor)).build(), source);
+                    .setAuthorizedPosition(p.toBuilder().setCursor(cursor)).build(), source, session.version());
         }
 
         @Override public void readback(Position p, StreamObserver<Decision> out) {
@@ -187,7 +200,8 @@ public final class CaptureGrpcProvider {
                 return;
             }
             try {
-                Source source = lookup(start, true).source();
+                Lookup observed = lookup(start, true);
+                Source source = observed.source();
                 if (source == null) {
                     out.onError(Status.PERMISSION_DENIED.asRuntimeException());
                     return;
@@ -212,10 +226,12 @@ public final class CaptureGrpcProvider {
                         if (!segment.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(bytes.array()))) {
                             throw new IOException("Source version changed");
                         }
-                        if (!source.equals(lookup(start, true).source())) {
+                        Lookup refreshed = lookup(start, true);
+                        if (!refreshed.continues(observed)) {
                             out.onError(Status.PERMISSION_DENIED.asRuntimeException());
                             return;
                         }
+                        observed = refreshed;
                         var position = start.toBuilder().setCursor(start.getCursor() + count)
                                 .setSequence(start.getSequence() + count);
                         var frame = CapturedFrame.newBuilder().setPosition(position)
@@ -226,12 +242,13 @@ public final class CaptureGrpcProvider {
                         index++;
                     }
                 }
-                if (!source.equals(lookup(start, true).source())) {
+                Lookup completed = lookup(start, true);
+                if (!completed.continues(observed)) {
                     out.onError(Status.PERMISSION_DENIED.asRuntimeException());
                     return;
                 }
                 out.onNext(BatchItem.newBuilder().setCompletion(Completion.newBuilder().setStart(start)
-                        .setEndOfStream(source.sealed() && index == source.frames().size())).build());
+                        .setEndOfStream(completed.source().sealed() && index == completed.source().frames().size())).build());
                 out.onCompleted();
             } catch (IOException | RuntimeException failure) {
                 out.onError(Status.UNAVAILABLE.asRuntimeException());

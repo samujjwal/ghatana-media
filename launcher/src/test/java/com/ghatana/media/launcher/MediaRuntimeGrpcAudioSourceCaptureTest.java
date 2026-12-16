@@ -190,6 +190,66 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
     }
 
     @Test
+    void liveAppendPreservesBatchBoundaryAndRejectsPrefixRollbackOrReconnect(@TempDir Path dir) throws Exception {
+        issueTestIdentities(dir);
+        var provider = new LocalAudioProvider();
+        try (var runtime = runtime(dir, provider)) {
+            var registration = openCanonical(runtime, provider);
+            String id = registration.session().sessionId();
+            runtime.connectStream("tenant-capture", id, registration.connectionToken());
+            var scope = scope(id, Scope.Kind.AUDIO);
+            var file = Files.write(dir.resolve("source.pcm"), new byte[]{1, 2, 3, 4});
+            var first = segment(0, new byte[]{1, 2}, null);
+            var second = segment(2, new byte[]{3, 4}, null);
+            var prefix = new CaptureGrpcProvider.Source(scope, 17, file, List.of(first), false);
+            var sealed = new CaptureGrpcProvider.Source(scope, 17, file, List.of(first, second), true);
+            var replaced = new CaptureGrpcProvider.Source(scope, 17, file, List.of(second), false);
+            var reads = new java.util.concurrent.atomic.AtomicInteger();
+            var refresh = new AtomicReference<java.util.function.IntFunction<CaptureGrpcProvider.Source>>(n -> prefix);
+            var server = CaptureGrpcProvider.start(0, dir.resolve("client.pem"), dir.resolve("server.pem"),
+                    dir.resolve("server.key"), runtime, (peer, request) -> new CaptureGrpcProvider.Access(
+                            Decision.Status.AUTHORIZED, refresh.get().apply(reads.incrementAndGet())));
+            try (var client = connect(dir, server.getPort(), "client")) {
+                var reader = client.audio(scope.getWorkspace());
+                var request = new GrpcAudioSourceCapture.Request("tenant-capture", id, "principal-capture",
+                        scope.getPurpose(), "v1", scope.getSource(), 8, scope.getClockEpoch());
+                var position = reader.readback(request, -1, 8);
+                reads.set(0);
+                refresh.set(n -> n == 1 ? prefix : sealed);
+                var batch = reader.readBatch(request, position, 2, 4);
+                assertThat(batch.frames()).singleElement().satisfies(f -> assertThat(f.payload()).containsExactly(1, 2));
+                assertThat(batch.endOfStream()).isFalse();
+                reads.set(0);
+                refresh.set(n -> n == 2 ? sealed : prefix);
+                assertThatThrownBy(() -> reader.readBatch(request, position, 2, 4))
+                        .isInstanceOf(StatusRuntimeException.class);
+                reads.set(0);
+                refresh.set(n -> n == 1 ? prefix : replaced);
+                assertThatThrownBy(() -> reader.readBatch(request, position, 2, 4))
+                        .isInstanceOf(StatusRuntimeException.class);
+                reads.set(0);
+                refresh.set(n -> {
+                    if (n == 2) runtime.connectStream("tenant-capture", id, registration.connectionToken());
+                    return prefix;
+                });
+                assertThatThrownBy(() -> reader.readBatch(request, position, 2, 4))
+                        .isInstanceOf(StatusRuntimeException.class);
+                assertThat(provider.calls()).isZero();
+                assertThat(runtime.stream("tenant-capture", id).orElseThrow().sourceCursor()).isNull();
+                refresh.set(n -> sealed);
+                var result = client.captureAudio(runtime, scope.getTenant(), scope.getPrincipal(), id,
+                        registration.connectionToken(), scope.getVersion());
+                assertThat(result.disposition()).isEqualTo(GrpcAudioSourceCapture.Disposition.EOS);
+                assertThat(provider.calls()).isEqualTo(3);
+                assertThat(provider.payloads.get(0)).containsExactly(1, 2);
+                assertThat(provider.payloads.get(1)).containsExactly(3, 4);
+            } finally {
+                server.shutdownNow();
+            }
+        }
+    }
+
+    @Test
     void mutualTlsSourceReplaysOnlyUncommittedBytesAndResumesAfterBackpressure(@TempDir Path dir) throws Exception {
         issueTestIdentities(dir);
         var provider = new LocalAudioProvider();
