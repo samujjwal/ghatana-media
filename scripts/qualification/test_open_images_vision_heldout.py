@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -35,6 +36,29 @@ class HeldOutVisionTest(unittest.TestCase):
             (model / 'ghatana-model-manifest.json').write_text('{}')
             with self.assertRaisesRegex(ValueError, 'HELD_OUT_BINDING_MISMATCH'):
                 evaluation.held_out_preflight(model)
+
+    def test_recorded_result_matches_frozen_annotations_and_thresholds(self):
+        manifest = evaluation.validate_pack(evaluation.HELD_OUT)
+        result = json.loads((evaluation.HELD_OUT / 'result-cpu.json').read_text())
+        self.assertEqual(result['manifestSha256'], evaluation.HELD_OUT_MANIFEST_SHA)
+        self.assertEqual(result['licenseEvidenceSha256'], evaluation.HELD_OUT_LICENSE_SHA)
+        self.assertEqual(result['model'], manifest['model'])
+        self.assertEqual(len(result['samples']), len(manifest['samples']))
+        totals = dict.fromkeys(('truePositive', 'falsePositive', 'falseNegative', 'ignoredPrediction'), 0)
+        for sample, observed in zip(manifest['samples'], result['samples']):
+            self.assertEqual((sample['imageId'], sample['targetLabel']), (observed['imageId'], observed['targetLabel']))
+            counts = evaluation.score(sample['boxes'], observed['targetPredictions'], manifest['evaluation']['iouThreshold'])
+            self.assertEqual(counts, {k: observed[k] for k in totals})
+            for key in totals:
+                totals[key] += counts[key]
+        self.assertEqual(totals, result['counts'])
+        precision = totals['truePositive'] / (totals['truePositive'] + totals['falsePositive'])
+        recall = totals['truePositive'] / (totals['truePositive'] + totals['falseNegative'])
+        self.assertEqual((precision, recall), (result['microPrecision'], result['microRecall']))
+        policy = manifest['evaluation']
+        self.assertEqual(result['developmentThresholdsMet'], precision >= policy['minimumMicroPrecision']
+                         and recall >= policy['minimumMicroRecall'])
+        self.assertEqual(result['qualification'], 'HELD_OUT_DEV_ONLY_NOT_PRODUCTION_QUALIFICATION')
 
 
 if __name__ == '__main__':

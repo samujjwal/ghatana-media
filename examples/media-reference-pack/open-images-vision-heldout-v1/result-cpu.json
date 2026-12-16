@@ -1,0 +1,164 @@
+{
+  "schemaVersion": "ghatana.media.open-images-vision-heldout-result.v1",
+  "manifestSha256": "b648995f099101b15e1c7871b909ac3f73a3a0d2b8cad7f49154a1bb2240bc85",
+  "model": {
+    "id": "florence-community/Florence-2-large",
+    "revision": "4271c66b88cdbc05735372ec13b2360108de5317",
+    "fileSetSha256": "3bed675710103bd27a160d7f2fbf1702747c85c0f7cf91e9b51b8cd6f4f1d660",
+    "license": "MIT"
+  },
+  "device": "CPU",
+  "torchVersion": "2.15.0+cu132",
+  "samples": [
+    {
+      "imageId": "b3097e618ad7c428",
+      "targetLabel": "car",
+      "targetPredictions": [
+        [
+          0.3203125,
+          0.196875,
+          0.9990234375,
+          0.9953125
+        ]
+      ],
+      "seconds": 35.414,
+      "truePositive": 1,
+      "falsePositive": 0,
+      "falseNegative": 0,
+      "ignoredPrediction": 0
+    },
+    {
+      "imageId": "a6c7d5a6f8255267",
+      "targetLabel": "coffee cup",
+      "targetPredictions": [
+        [
+          0.185546875,
+          0.05859375,
+          0.35546875,
+          0.2666015625
+        ]
+      ],
+      "seconds": 23.363,
+      "truePositive": 1,
+      "falsePositive": 0,
+      "falseNegative": 0,
+      "ignoredPrediction": 0
+    },
+    {
+      "imageId": "c1e3d0a2886a93c7",
+      "targetLabel": "umbrella",
+      "targetPredictions": [],
+      "seconds": 16.32,
+      "truePositive": 0,
+      "falsePositive": 0,
+      "falseNegative": 3,
+      "ignoredPrediction": 0
+    },
+    {
+      "imageId": "aece65cdc2d9781b",
+      "targetLabel": "book",
+      "targetPredictions": [
+        [
+          0.7158203125,
+          0.059895833333333336,
+          0.8076171875,
+          0.15364583333333334
+        ],
+        [
+          0.7216796875,
+          0.17838541666666666,
+          0.8056640625,
+          0.2708333333333333
+        ],
+        [
+          0.7138671875,
+          0.0,
+          0.810546875,
+          0.0703125
+        ]
+      ],
+      "seconds": 22.985,
+      "truePositive": 0,
+      "falsePositive": 3,
+      "falseNegative": 0,
+      "ignoredPrediction": 0
+    },
+    {
+      "imageId": "dde53ade42ccb8bb",
+      "targetLabel": "aircraft",
+      "targetPredictions": [],
+      "seconds": 20.276,
+      "truePositive": 0,
+      "falsePositive": 0,
+      "falseNegative": 1,
+      "ignoredPrediction": 0
+    },
+    {
+      "imageId": "002f8241bd829022",
+      "targetLabel": "bus",
+      "targetPredictions": [],
+      "seconds": 20.904,
+      "truePositive": 0,
+      "falsePositive": 0,
+      "falseNegative": 2,
+      "ignoredPrediction": 0
+    },
+    {
+      "imageId": "bc052e81ba63c54b",
+      "targetLabel": "laptop",
+      "targetPredictions": [
+        [
+          0.0,
+          0.0,
+          0.9990234375,
+          0.9986979166666666
+        ]
+      ],
+      "seconds": 21.411,
+      "truePositive": 1,
+      "falsePositive": 0,
+      "falseNegative": 0,
+      "ignoredPrediction": 0
+    },
+    {
+      "imageId": "0f1ff2eae5a3c919",
+      "targetLabel": "motorcycle",
+      "targetPredictions": [
+        [
+          0.0,
+          0.0,
+          0.9990234375,
+          0.9986979166666666
+        ]
+      ],
+      "seconds": 22.538,
+      "truePositive": 1,
+      "falsePositive": 0,
+      "falseNegative": 0,
+      "ignoredPrediction": 0
+    }
+  ],
+  "counts": {
+    "truePositive": 4,
+    "falsePositive": 3,
+    "falseNegative": 6,
+    "ignoredPrediction": 0
+  },
+  "microPrecision": 0.5714285714285714,
+  "microRecall": 0.4,
+  "developmentThresholdsMet": false,
+  "peakRssKiB": 5297448,
+  "qualification": "HELD_OUT_DEV_ONLY_NOT_PRODUCTION_QUALIFICATION",
+  "sidecarSha256": "d51e10c7be87da800813dd311b9e862f4fe832177788e04a8b339838a8b47c3f",
+  "modelManifestSha256": "879a7da5d88ac4b651cf50275adf1673beaa6519e1a71e3e5a23513d82ec57aa",
+  "licenseEvidenceSha256": "deeff0a993b1463f5968a61eb504c56ef3a1caf4930c40a38d29cf0855fba073",
+  "precisionConfidence": "UNAVAILABLE",
+  "runtimeVersions": {
+    "torch": "2.15.0+cu132",
+    "transformers": "5.23.0",
+    "pillow": "13.0.0",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0"
+  },
+  "computeDtype": "float32"
+}

@@ -20,3 +20,5 @@ Images are distributed by Open Images CVDF under [CC BY 2.0](https://creativecom
 The manifest preserves the pilot’s 0.5 IoU, 0.5 micro-precision and 0.5 micro-recall floors. It scores one target class per image with one-to-one box matching. The exact model manifest, sidecar, runtime versions and image evidence are checked before the CPU run. The model loader verifies the pinned model files. This small development evaluation cannot establish calibrated confidence, tracking quality, generalization or production qualification.
 
 Run once against the installed pinned model with `vision-venv/bin/python scripts/qualification/evaluate-open-images-vision-pilot.py --held-out --model-dir <florence-2-large>`. Offline source verification uses `scripts/qualification/open_images_license.py` with `verify_local` on this directory.
+
+The recorded CPU run in `result-cpu.json` produced 4 true positives, 3 false positives and 6 false negatives. Micro-precision was 57.14% and micro-recall was 40%, so the unchanged 50% recall floor was not met. Peak resident memory was 5,297,448 KiB. This result grants no provider admission.
