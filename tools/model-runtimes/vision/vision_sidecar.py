@@ -246,34 +246,56 @@ class EvidenceIdConstraint:
     """Constrain a generated JSON field to a tokenized offered ID or explicit abstention."""
     def __init__(self, tokenizer, offered_ids, prompt_length):
         self.prompt_length = prompt_length
+        self.tokenizer = tokenizer
         self.eos = tokenizer.eos_token_id
         if not isinstance(self.eos, int):
             raise ValueError("grounded tokenizer has no end token")
-        self.root = {}
+        self.vocabulary = tokenizer.get_vocab()
+        self.fragments = {}
+        self.allowed_cache = {}
         # Structure is supplied here. The model chooses the ID and generates the claim text.
-        candidates = [(json.dumps(value) + '],"text":"', False) for value in offered_ids]
-        candidates.append(('],"text":""}', True))
-        for literal, abstain in candidates:
+        self.candidates = [(json.dumps(value) + '],"text":"', False) for value in offered_ids]
+        self.candidates.append(('],"text":""}', True))
+        for literal, _ in self.candidates:
             tokens = tokenizer.encode(literal, add_special_tokens=False)
             if not tokens or tokenizer.decode(tokens, skip_special_tokens=False,
                     clean_up_tokenization_spaces=False) != literal or self.eos in tokens:
                 raise ValueError("grounded evidence tokenization cannot be represented exactly")
-            node = self.root
-            for token in tokens:
-                node = node.setdefault(token, {})
-            node[None] = abstain
 
     def allowed_tokens(self, generated):
-        node = self.root
-        for token in generated:
-            if None in node:
-                return [self.eos] if node[None] else None
-            if token not in node:
-                raise ValueError("invalid grounded evidence token sequence")
-            node = node[token]
-        if None in node:
-            return [self.eos] if node[None] else None
-        return list(node)
+        # Qwen's byte-level vocabulary can split the same ASCII JSON at several
+        # boundaries. Constraining to encode(literal) alone excludes valid model
+        # tokens such as a standalone quote or bracket. Match decoded text so
+        # every representable segmentation follows the same exact grammar.
+        decoded = self.tokenizer.decode(generated, skip_special_tokens=False,
+                                        clean_up_tokenization_spaces=False)
+        for literal, abstain in self.candidates:
+            if decoded.startswith(literal):
+                return [self.eos] if abstain else None
+        if decoded in self.allowed_cache:
+            return self.allowed_cache[decoded]
+        allowed = set()
+        for literal, _ in self.candidates:
+            if not literal.startswith(decoded):
+                continue
+            remaining = literal[len(decoded):]
+            for end in range(1, len(remaining) + 1):
+                fragment = remaining[:end]
+                if fragment not in self.fragments:
+                    token = self.vocabulary.get(fragment)
+                    if token is not None and (token == self.eos or self.tokenizer.decode(
+                            [token], skip_special_tokens=False,
+                            clean_up_tokenization_spaces=False) != fragment):
+                        token = None
+                    self.fragments[fragment] = token
+                token = self.fragments[fragment]
+                if token is not None:
+                    allowed.add(token)
+        if not allowed:
+            raise ValueError("invalid grounded evidence token sequence")
+        result = sorted(allowed)
+        self.allowed_cache[decoded] = result
+        return result
 
     def __call__(self, input_ids, scores):
         allowed = self.allowed_tokens(input_ids[0, self.prompt_length:].tolist())

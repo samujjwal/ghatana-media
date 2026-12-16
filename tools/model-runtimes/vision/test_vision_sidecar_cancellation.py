@@ -51,6 +51,9 @@ class QwenCpuProfileTest(unittest.TestCase):
     class CharacterTokenizer:
         eos_token_id = 0
 
+        def get_vocab(self):
+            return {chr(c): c for c in range(1, 128)}
+
         def encode(self, value, **kwargs):
             return [ord(c) for c in value]
 
@@ -71,12 +74,49 @@ class QwenCpuProfileTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             constraint.allowed_tokens(encode('"T2'))
         with self.assertRaises(ValueError):
-            sidecar.EvidenceIdConstraint(types.SimpleNamespace(eos_token_id=0,
+            sidecar.EvidenceIdConstraint(types.SimpleNamespace(eos_token_id=0, get_vocab=lambda: {},
                 encode=lambda *a, **kw: [1], decode=lambda *a, **kw: "different"), ["T0"], 1)
         for invalid in ({"speech": ["T0", "T0"]}, {"frame": ["bad id"]}, {"other": ["T0"]},
                         {"speech": []}, {"speech": ["T0"], "screen": ["T0"]}):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 sidecar.grounded_evidence_groups(invalid)
+
+    def test_evidence_constraint_accepts_alternate_token_boundaries_without_new_ids(self):
+        class MergedTokenizer(self.CharacterTokenizer):
+            merges = {'"T': 1001, '],"': 1002}
+
+            def get_vocab(self):
+                return {**super().get_vocab(), **self.merges}
+
+            def encode(self, value, **kwargs):
+                result = []
+                while value:
+                    merge = next((s for s in self.merges if value.startswith(s)), None)
+                    if merge:
+                        result.append(self.merges[merge])
+                        value = value[len(merge):]
+                    else:
+                        result.append(ord(value[0]))
+                        value = value[1:]
+                return result
+
+            def decode(self, values, **kwargs):
+                reverse = {v: k for k, v in self.merges.items()}
+                return ''.join(reverse[v] if v in reverse else chr(v) for v in values)
+
+        tokenizer = MergedTokenizer()
+        constraint = sidecar.EvidenceIdConstraint(tokenizer, ["T0"], 0)
+        # Synthetic logits prefer a standalone quote. The old whole-suffix
+        # encoding masked it out, forcing the lower-scoring abstention token.
+        logits = {ord('"'): 9, 1001: 2, ord(']'): 1, 1002: 5}
+        allowed = constraint.allowed_tokens([])
+        self.assertEqual(max(allowed, key=lambda token: logits.get(token, -100)), ord('"'))
+        split = [ord('"'), ord('T'), ord('0')] + tokenizer.encode('"],"text":"')
+        self.assertIsNone(constraint.allowed_tokens(split))
+        self.assertIsNone(constraint.allowed_tokens(tokenizer.encode('"T0"],"text":"')))
+        self.assertEqual(constraint.allowed_tokens([ord(']')] + tokenizer.encode(',"text":""}')), [0])
+        with self.assertRaisesRegex(ValueError, "invalid grounded evidence"):
+            constraint.allowed_tokens(tokenizer.encode('"T9'))
 
     def test_grounded_generation_uses_model_text_and_selected_ids_and_honors_abstention(self):
         tokenizer = self.CharacterTokenizer()
