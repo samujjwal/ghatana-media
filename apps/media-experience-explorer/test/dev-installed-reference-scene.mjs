@@ -320,6 +320,35 @@ print(minimum)`;
       sceneGraphs: saved.sceneGraphs.map(g => g.sceneGraphRef), candidate: binding.candidate.artifactId }));
     return;
   }
+  if (process.argv[2] === '--faults-project') {
+    const binding = JSON.parse(readFileSync(env.MEDIA_J10_BINDING_FILE, 'utf8'));
+    assert.equal(binding.bindingRevision, 2);
+    const result = await call(base + '/runs/' + encodeURIComponent(binding.runId));
+    assert.equal(result.manifestArtifact.artifactId, binding.runId);
+    const request = { requestId: result.manifest.requestId, mode: 'TEMPLATE', referenceSetId: binding.referenceSetId,
+      template: { id: 'product-spotlight', version: 1 }, seed: 12, sceneCount: 3,
+      parameters: { palette: ['#101828', '#334155', '#FACC15'], subject: { referenceId: 'hero', height: 0.5 }, sparkles: 12 } };
+    const replay = await call(base + '/runs', 'POST', request);
+    assert.equal(replay.runId, binding.runId);
+    assert.equal(replay.replayed, true);
+    const conflict = await call(base + '/runs', 'POST', { ...request, seed: 13 }, 409);
+    assert.equal(conflict.error.code, 'REFERENCE_SCENE_REQUEST_ID_REUSED');
+    const invalid = await call(base + '/runs', 'POST', { ...request, requestId: request.requestId + '-missing',
+      parameters: { ...request.parameters, subject: { referenceId: 'not-in-set', height: 0.5 } } }, 422);
+    assert.equal(invalid.error.code, 'REFERENCE_NOT_IN_SET');
+    const strict = await call(base + '/runs', 'POST', { ...request, requestId: request.requestId + '-strict',
+      parameters: { ...request.parameters, subject: { ...request.parameters.subject, tint: { color: '#00FF00', strength: 1 } } },
+      continuity: { maxHistogramDistance: 0.0001 } }, 422);
+    assert.equal(strict.error.code, 'CONTINUITY_THRESHOLD_FAILED');
+    assert.equal(strict.error.details.artifactsCreated, 0);
+    const unavailable = await call(base + '/runs', 'POST', { requestId: request.requestId + '-model', mode: 'MODEL',
+      seed: 12, prompt: 'A product spotlight' }, 503);
+    assert.equal(unavailable.error.code, 'MODEL_UNAVAILABLE');
+    assert.equal(unavailable.error.details.artifactsCreated, 0);
+    console.log(JSON.stringify({ runId: binding.runId, replay: true, conflict: true, missingReference: true,
+      continuityFailure: true, modelUnavailable: true }));
+    return;
+  }
   if (process.argv[2] === '--readback') {
     const binding = JSON.parse(readFileSync(env.MEDIA_J10_BINDING_FILE, 'utf8'));
     assert.equal(binding.bindingRevision, 2);
