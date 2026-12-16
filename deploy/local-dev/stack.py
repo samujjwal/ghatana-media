@@ -103,6 +103,7 @@ DOCUMENT_INTELLIGENCE_MODEL_CACHE = pathlib.Path.home() / ".local/share/ghatana-
 LICENSE_INGESTER_CLIENT = "media-licensed-source-ingester"
 LICENSE_INGESTER_PURPOSE = "workspace-membership"
 LICENSE_INGESTER_ROLES = [
+    "media:project:dev:create",
     "media:project:dev:read",
     "media:project:dev:write",
     "media:artifact:create",

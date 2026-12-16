@@ -83,7 +83,91 @@ class MediaDevTranslatedDubbedVideoIT {
     private static final double DUB_WER_MAX = 0.30;
 
     @Test
-    void translatedDubCandidateSurvivesFaultSuiteWhileProjectRenderFailsClosedWithoutWorkspaceAuthority() throws Exception {
+    void protectedRecorderOciPreflight() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(MediaDevJ16OciFixture.enabled());
+        MediaDevJ16OciFixture.prove();
+    }
+
+    @Test
+    void licensedVideoRenderPolicyIsBoundToTheExactProjectRevision() throws Exception {
+        try (Live live = Live.start()) {
+            var source = MediaDevJ16SourceFixture.source();
+            String video = live.upload("licensed-video.mp4", "video/mp4", source.mp4());
+            var stored = storedArtifact(POSTGRES, live.tenant, live.owner, video);
+            live.fixture.register(live.port, video, stored.versionId(), MediaDevJ16SourceFixture.VIDEO_CATALOG);
+            var first = videoProject(live, video, stored.versionId(), "first");
+            var other = videoProject(live, video, stored.versionId(), "other");
+            MediaDevJ16ProjectRenderFixture.install(POSTGRES, live.services.resolve("j16-project-policy.json"),
+                    live.environment, live.tenant, live.owner, live.fixture.workspace, first.project(),
+                    first.revision(), first.timelineVersion(),
+                    List.of(new MediaDevJ16ProjectRenderFixture.Source(video, stored.versionId(), stored.sha256())));
+            live.restart();
+            Map<String, Object> request = Map.of("requestId", "j16-policy-" + live.run, "revisionId", first.revision(),
+                    "timelineId", "timeline-main", "width", 64, "height", 36, "framesPerSecond", 10, "format", "mp4");
+            String path = "/dev/v1/projects/" + first.project() + "/renders";
+            JsonNode rendered = live.ownerPost(path, request, 201);
+            assertThat(rendered.path("lineage").path("revisionId").asString()).isEqualTo(first.revision());
+            assertThat(rendered.path("lineage").path("sources").get(0).path("artifactId").asString()).isEqualTo(video);
+            String renderId = rendered.path("renderId").asString();
+            var output = storedArtifact(POSTGRES, live.tenant, live.owner, renderId);
+            assertThat(sha256(s3Bytes(LOCALSTACK, live.bucket, output)))
+                    .isEqualTo(rendered.path("artifact").path("sha256").asString());
+            int before = live.rows("renderSchema");
+            HttpResponse<String> denied = live.owner("POST", "/dev/v1/projects/" + other.project() + "/renders",
+                    Map.of("requestId", "j16-other-" + live.run, "revisionId", other.revision(),
+                            "timelineId", "timeline-main", "width", 64, "height", 36, "framesPerSecond", 10, "format", "mp4"));
+            assertThat(denied.statusCode()).as(denied.body()).isIn(403, 503);
+            assertThat(denied.body()).contains("SOURCE_USE_");
+            assertThat(live.rows("renderSchema")).isEqualTo(before);
+            live.restart();
+            assertThat(live.ownerGet(path + "/" + renderId, 200).path("lineage")).isEqualTo(rendered.path("lineage"));
+            assertThat(live.ownerPost(path, request, 200).path("renderId").asString()).isEqualTo(renderId);
+            live.passed = true;
+        }
+    }
+
+    private record ProjectBinding(String project, String revision, String timelineVersion) { }
+
+    private static ProjectBinding videoProject(Live live, String video, String version, String name) throws Exception {
+        JsonNode project = live.ownerPost("/dev/v1/projects", Map.of("selectedAuthorizedWorkspaceId", live.fixture.workspace,
+                "title", "J16 " + name + " " + live.run, "requestId", "j16-project-" + name + "-" + live.run), 201);
+        String id = project.path("project").path("projectId").asString();
+        JsonNode timeline = live.ownerPost("/dev/v1/projects/" + id + "/timelines", Map.of("expectedHeadRevisionId",
+                project.path("initialRevision").path("revisionId").asString(), "timelineId", "timeline-main",
+                "requestId", "j16-timeline-" + name + "-" + live.run), 201).path("revision");
+        String head = timeline.path("revisionId").asString();
+        installAttachment(live, id, head, timeline.path("timelines").get(0).path("semanticVersionId").asString(),
+                List.of(video));
+        JsonNode edited = live.ownerPost("/dev/v1/projects/" + id + "/timelines/timeline-main/edits", Map.of(
+                "expectedHeadRevisionId", head, "requestId", "j16-edit-" + name + "-" + live.run,
+                "edits", List.of(Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
+                        Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main",
+                                "trackKind", "VIDEO", "order", 0),
+                        clip("clip-video", "video-main", video, version, 12, 12))), 201).path("revision");
+        return new ProjectBinding(id, edited.path("revisionId").asString(),
+                edited.path("timelines").get(0).path("semanticVersionId").asString());
+    }
+
+    private static List<MediaDevJ16ProjectRenderFixture.Source> projectSources(Live live, List<String> ids) throws Exception {
+        List<MediaDevJ16ProjectRenderFixture.Source> result = new ArrayList<>();
+        for (String id : ids) {
+            var stored = storedArtifact(POSTGRES, live.tenant, live.owner, id);
+            result.add(new MediaDevJ16ProjectRenderFixture.Source(id, stored.versionId(), stored.sha256()));
+        }
+        return result;
+    }
+
+    private static void installAttachment(Live live, String project, String revision, String timelineVersion,
+                                          List<String> ids) throws Exception {
+        MediaDevJ16ProjectRenderFixture.installAttachment(POSTGRES,
+                live.services.resolve("j16-project-policy.json"), live.environment, live.tenant, live.owner,
+                live.fixture.workspace, project, revision, timelineVersion, projectSources(live, ids));
+        live.restart();
+    }
+
+    @Test
+    void translatedDubCandidateRendersWithExactProjectAuthorityAndSurvivesFaultSuite() throws Exception {
+        requireProtectedMuxTools();
         try (Live live = Live.start()) {
             // ---- real input: Kokoro English narration over generated on-screen content, muxed to MP4 ----
             Source source = live.buildSource();
@@ -346,40 +430,62 @@ class MediaDevTranslatedDubbedVideoIT {
             assertThat(live.ownerPost("/dev/v1/dubs/mux", muxRequest, 200).path("video").path("artifact")
                     .path("artifactId").asString()).isEqualTo(muxId);
 
-            // ---- candidate composition is authored; the render boundary must fail closed without exact
-            //      workspace/project/revision-scoped source-use authority ----
-            byte[] frame = live.extractFrame(source);
-            String frameId = live.upload("source-frame.png", "image/png", frame);
-            String frameVersion = storedArtifact(POSTGRES, live.tenant, live.owner, frameId).versionId();
+            // ---- bind the licensed video, derived dub and captions to an exact project revision ----
             long ticks = Math.max(1, (long) Math.floor(wavSeconds * 24));
             String workspaceId = live.ownerGet("/dev/v1/context", 200).path("selectedAuthorizedWorkspaceId").asString();
             JsonNode project = live.ownerPost("/dev/v1/projects", Map.of("selectedAuthorizedWorkspaceId", workspaceId,
                     "title", "J-16 dubbed video " + live.run, "requestId", "j16-project-" + live.run), 201);
             String projectId = project.path("project").path("projectId").asString();
-            String head = live.ownerPost("/dev/v1/projects/" + projectId + "/timelines", Map.of("expectedHeadRevisionId",
+            JsonNode timeline = live.ownerPost("/dev/v1/projects/" + projectId + "/timelines", Map.of("expectedHeadRevisionId",
                     project.path("initialRevision").path("revisionId").asString(), "timelineId", "timeline-main",
-                    "requestId", "j16-timeline-create-" + live.run), 201)
-                    .path("revision").path("revisionId").asString();
-            String revisionId = live.ownerPost("/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits", Map.of(
+                    "requestId", "j16-timeline-create-" + live.run), 201).path("revision");
+            String head = timeline.path("revisionId").asString();
+            installAttachment(live, projectId, head, timeline.path("timelines").get(0).path("semanticVersionId").asString(),
+                    List.of(videoId, audioId, captionsId));
+            JsonNode edited = live.ownerPost("/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits", Map.of(
                     "expectedHeadRevisionId", head, "requestId", "j16-timeline-edit-" + live.run + "-" + head,
                     "edits", List.of(
                             Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
                             Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main", "trackKind", "VIDEO", "order", 0),
-                            clip("clip-frame", "video-main", frameId, frameVersion, 1, ticks),
+                            clip("clip-video", "video-main", videoId, videoVersion, ticks, ticks),
                             Map.of("type", "addTrack", "trackId", "audio-dub", "sceneId", "scene-main", "trackKind", "AUDIO", "order", 1),
                             clip("clip-dub", "audio-dub", audioId, audioVersion, ticks, ticks),
                             Map.of("type", "addTrack", "trackId", "caption-es", "sceneId", "scene-main", "trackKind", "CAPTION", "order", 2),
-                            clip("clip-captions", "caption-es", captionsId, captionsVersion, ticks, ticks))), 201)
-                    .path("revision").path("revisionId").asString();
+                            clip("clip-captions", "caption-es", captionsId, captionsVersion, ticks, ticks))), 201);
+            String revisionId = edited.path("revision").path("revisionId").asString();
+            String timelineVersion = edited.path("revision").path("timelines").get(0).path("semanticVersionId").asString();
             int renderRowsBefore = live.rows("renderSchema");
-            HttpResponse<String> renderBlocked = live.owner("POST", "/dev/v1/projects/" + projectId + "/renders",
-                    Map.of("requestId", "j16-render-" + live.run, "revisionId", revisionId,
-                            "timelineId", "timeline-main", "width", 320, "height", 180,
-                            "framesPerSecond", 10, "format", "mp4"));
+            String renderPath = "/dev/v1/projects/" + projectId + "/renders";
+            Map<String, Object> renderRequest = Map.of("requestId", "j16-render-" + live.run, "revisionId", revisionId,
+                    "timelineId", "timeline-main", "width", 320, "height", 180,
+                    "framesPerSecond", 10, "format", "mp4");
+            HttpResponse<String> renderBlocked = live.owner("POST", renderPath, renderRequest);
             assertThat(renderBlocked.statusCode()).as(renderBlocked.body()).isEqualTo(503);
             assertThat(renderBlocked.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE", "UNAVAILABLE");
             assertThat(live.rows("renderSchema")).as("blocked project render registered no output")
                     .isEqualTo(renderRowsBefore);
+            List<MediaDevJ16ProjectRenderFixture.Source> renderSources = new ArrayList<>();
+            for (String id : List.of(videoId, audioId, captionsId)) {
+                var stored = storedArtifact(POSTGRES, live.tenant, live.owner, id);
+                renderSources.add(new MediaDevJ16ProjectRenderFixture.Source(id, stored.versionId(), stored.sha256()));
+            }
+            MediaDevJ16ProjectRenderFixture.install(POSTGRES, live.services.resolve("j16-project-policy.json"),
+                    live.environment, live.tenant, live.owner, workspaceId, projectId, revisionId, timelineVersion, renderSources);
+            live.restart();
+            JsonNode rendered = live.ownerPost(renderPath, renderRequest, 201);
+            String renderId = rendered.path("renderId").asString();
+            String renderSha = rendered.path("artifact").path("sha256").asString();
+            assertThat(rendered.path("artifact").path("contentType").asString()).isEqualTo("video/mp4");
+            assertThat(rendered.path("lineage").path("revisionId").asString()).isEqualTo(revisionId);
+            assertThat(rendered.path("lineage").path("sources").size()).isEqualTo(3);
+            byte[] renderBytes = s3Bytes(LOCALSTACK, live.bucket, storedArtifact(POSTGRES, live.tenant, live.owner, renderId));
+            assertThat(sha256(renderBytes)).isEqualTo(renderSha);
+            JsonNode renderProbe = probe(renderBytes, "mp4");
+            assertThat(stream(renderProbe, "video").path("codec_name").asString()).isEqualTo("h264");
+            assertThat(stream(renderProbe, "audio").path("codec_name").asString()).isEqualTo("aac");
+            assertThat(stream(renderProbe, "subtitle").path("codec_name").asString()).isEqualTo("mov_text");
+            assertThat(live.subtitleText(renderBytes)).contains(finalText.getFirst());
+            assertThat(live.rows("renderSchema")).isEqualTo(renderRowsBefore + 1);
 
             // ---- idempotent dub: the same request replays and runs no model ----
             int dubRowsAfter = live.rows("dubSchema");
@@ -445,6 +551,11 @@ class MediaDevTranslatedDubbedVideoIT {
 
             // ---- restart readback: everything reads back and the replays still run no model ----
             live.restart();
+            JsonNode reopenedRender = live.ownerGet(renderPath + "/" + renderId, 200);
+            assertThat(reopenedRender.path("artifact").path("sha256").asString()).isEqualTo(renderSha);
+            assertThat(reopenedRender.path("lineage")).isEqualTo(rendered.path("lineage"));
+            assertThat(live.ownerPost(renderPath, renderRequest, 200).path("renderId").asString()).isEqualTo(renderId);
+            assertThat(live.rows("renderSchema")).isEqualTo(renderRowsBefore + 1);
             JsonNode reread = live.ownerGet("/dev/v1/dubs/" + dubId, 200);
             assertThat(reread.path("timing")).isEqualTo(timing);
             HttpClient contentClient = HttpClient.newHttpClient();
@@ -498,11 +609,27 @@ class MediaDevTranslatedDubbedVideoIT {
                 HttpResponse<String> revokedNewDub = live.owner("POST", "/dev/v1/dubs", dubBody("dub-after-revoke-" + attempt + "-" + live.run,
                         revisedId, revisedVersion, null, "ALLOW_SPILL"));
                 assertThat(revokedNewDub.statusCode()).as(revokedNewDub.body()).isEqualTo(403);
+                HttpResponse<String> revokedRender = live.owner("POST", renderPath, renderRequest);
+                assertThat(revokedRender.statusCode()).as(revokedRender.body()).isEqualTo(403);
+                assertThat(revokedRender.body()).containsAnyOf("SOURCE_USE_REVOKED", "SOURCE_USE_NOT_AUTHORIZED")
+                        .doesNotContain("\"artifact\"");
             }
             assertThat(live.rows("translationSchema")).isEqualTo(translationsBeforeRevoke);
             assertThat(live.rows("dubSchema")).isEqualTo(dubsBeforeRevoke);
             live.passed = true;
         }
+    }
+
+    private static void requireProtectedMuxTools() throws Exception {
+        if (MediaDevJ16OciFixture.enabled()) {
+            MediaDevJ16OciFixture.prove();
+            return;
+        }
+        Path ffmpegPath = Path.of(ffmpeg());
+        Path ffprobePath = Path.of(ffprobe());
+        ProtectedRecorderToolchain.prove(ffmpegPath, ffprobePath,
+                sha256(Files.readAllBytes(ffmpegPath.toRealPath())),
+                sha256(Files.readAllBytes(ffprobePath.toRealPath())));
     }
 
     // ---- helpers ----
@@ -642,7 +769,12 @@ class MediaDevTranslatedDubbedVideoIT {
             new SecureRandom().nextBytes(tokenBytes);
             sidecarToken = HexFormat.of().formatHex(tokenBytes);
             work = Files.createTempDirectory("media-dev-j16-work-");
-            services = Files.createTempDirectory("media-dev-j16-services-");
+            if (MediaDevJ16OciFixture.enabled()) {
+                Path sharedBuild = Path.of(System.getenv("MEDIA_DEV_LICENSE_EVIDENCE_ROOT"), "integration-tests", "build");
+                services = Files.createTempDirectory(sharedBuild, "media-dev-j16-services-");
+            } else {
+                services = Files.createTempDirectory("media-dev-j16-services-");
+            }
             fixture = new MediaDevJ16SourceFixture(POSTGRES, services);
             owner = fixture.principal;
             log = Files.createTempFile("media-dev-j16-process-", ".log");
@@ -665,22 +797,20 @@ class MediaDevTranslatedDubbedVideoIT {
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
             // The test host selects these exact local tools. The muxer independently verifies their hashes.
-            environment.put("MEDIA_DEV_RECORDER_FFMPEG_SHA256", sha256(Files.readAllBytes(Path.of(ffmpeg()).toRealPath())));
-            environment.put("MEDIA_DEV_RECORDER_FFPROBE_SHA256", sha256(Files.readAllBytes(Path.of(ffprobe()).toRealPath())));
+            if (MediaDevJ16OciFixture.enabled()) {
+                MediaDevJ16OciFixture.configure(environment);
+            } else {
+                environment.put("MEDIA_DEV_RECORDER_FFMPEG_SHA256", sha256(Files.readAllBytes(Path.of(ffmpeg()).toRealPath())));
+                environment.put("MEDIA_DEV_RECORDER_FFPROBE_SHA256", sha256(Files.readAllBytes(Path.of(ffprobe()).toRealPath())));
+            }
             fixture.configure(environment);
         }
 
         static Live start() throws Exception {
-            // Match the production mux proof before loading the translation model or creating outputs.
-            Path ffmpegPath = Path.of(ffmpeg());
-            Path ffprobePath = Path.of(ffprobe());
-            ProtectedRecorderToolchain.prove(ffmpegPath, ffprobePath,
-                    sha256(Files.readAllBytes(ffmpegPath.toRealPath())),
-                    sha256(Files.readAllBytes(ffprobePath.toRealPath())));
             Live live = new Live();
             try {
                 live.startSidecar();
-                live.launcher = startLauncher(live.classpath, live.environment, live.log);
+                live.launcher = live.startJ16Launcher();
                 awaitReady(live.launcher, live.port);
                 MediaDevProjectTimelineRestartIT.selectWorkspaceContext(live.port, live.tenant,
                         live.ownerToken(), live.fixture.workspace);
@@ -739,6 +869,7 @@ class MediaDevTranslatedDubbedVideoIT {
         }
 
         List<ProcessHandle> workers() {
+            if (MediaDevJ16OciFixture.enabled()) return MediaDevJ16OciFixture.workers(containerName());
             List<ProcessHandle> workers = new ArrayList<>();
             launcher.toHandle().descendants().forEach(handle -> {
                 if (handle.info().commandLine().orElse("").contains("kokoro_worker.py")) workers.add(handle);
@@ -747,10 +878,23 @@ class MediaDevTranslatedDubbedVideoIT {
         }
 
         void restart() throws Exception {
-            stopLauncher(launcher);
-            launcher = startLauncher(classpath, environment, log);
+            stopJ16Launcher();
+            launcher = startJ16Launcher();
             awaitReady(launcher, port);
             MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, ownerToken(), fixture.workspace);
+        }
+
+        String containerName() { return "media-dev-j16-" + run; }
+
+        Process startJ16Launcher() throws Exception {
+            return MediaDevJ16OciFixture.enabled()
+                    ? MediaDevJ16OciFixture.start(containerName(), classpath, environment, services, log)
+                    : startLauncher(classpath, environment, log);
+        }
+
+        void stopJ16Launcher() throws Exception {
+            if (MediaDevJ16OciFixture.enabled()) MediaDevJ16OciFixture.stop(containerName(), launcher);
+            else stopLauncher(launcher);
         }
 
         String ownerToken() throws Exception { return fixture.ownerToken(); }
@@ -820,7 +964,7 @@ class MediaDevTranslatedDubbedVideoIT {
         }
 
         @Override public void close() throws Exception {
-            if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            if (launcher != null && launcher.isAlive()) stopJ16Launcher();
             if (sidecar != null) {
                 sidecar.destroyForcibly();
                 sidecar.waitFor(15, TimeUnit.SECONDS);
@@ -829,7 +973,10 @@ class MediaDevTranslatedDubbedVideoIT {
                 try {
                     List<String> lines = Files.readAllLines(log);
                     System.out.println("J16 launcher log tail:\n" + String.join("\n",
-                            lines.subList(Math.max(0, lines.size() - 40), lines.size())));
+                            lines.subList(Math.max(0, lines.size() - 40), lines.size()).stream()
+                                    .filter(line -> !line.startsWith("Picked up JAVA_TOOL_OPTIONS:"))
+                                    .map(line -> line.replaceAll("\\b[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}\\b", "[REDACTED-JWT]"))
+                                    .toList()));
                 } catch (java.io.IOException ignored) { }
             }
             fixture.close();

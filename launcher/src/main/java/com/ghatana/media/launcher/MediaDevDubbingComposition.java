@@ -17,7 +17,39 @@ import java.util.Set;
  * defaults to the fail-closed one.
  */
 final class MediaDevDubbingComposition {
+    static final String RECORDER_FFMPEG = "MEDIA_DEV_RECORDER_FFMPEG";
+    static final String RECORDER_FFPROBE = "MEDIA_DEV_RECORDER_FFPROBE";
+
     private MediaDevDubbingComposition() { }
+
+    record RecorderTools(Path ffmpeg, Path ffprobe) { }
+
+    static RecorderTools recorderTools(Map<String, String> environment) {
+        String ffmpeg = environment.get(RECORDER_FFMPEG);
+        String ffprobe = environment.get(RECORDER_FFPROBE);
+        boolean explicit = (ffmpeg != null && !ffmpeg.isBlank()) || (ffprobe != null && !ffprobe.isBlank());
+        if (!explicit) {
+            ffmpeg = environment.get(MediaDevProjectRenderRuntime.FFMPEG_ENV);
+            ffprobe = environment.get(MediaDevProjectRenderRuntime.FFPROBE_ENV);
+        }
+        if (ffmpeg == null || ffmpeg.isBlank() || ffprobe == null || ffprobe.isBlank()) {
+            if (explicit) throw new IllegalArgumentException("both recorder executable paths are required");
+            return new RecorderTools(null, null);
+        }
+        Path encoder = Path.of(ffmpeg), probe = Path.of(ffprobe);
+        if (!encoder.isAbsolute() || !probe.isAbsolute() || !encoder.equals(encoder.normalize())
+                || !probe.equals(probe.normalize())) {
+            throw new IllegalArgumentException("recorder executable paths must be absolute and normalized");
+        }
+        String encoderPin = environment.get(MediaDevCompositeRenderRuntime.RECORDER_FFMPEG_PIN_ENV);
+        String probePin = environment.get(MediaDevCompositeRenderRuntime.RECORDER_FFPROBE_PIN_ENV);
+        if ((encoderPin == null) != (probePin == null)
+                || (encoderPin != null && (!encoderPin.matches("[0-9a-f]{64}") || !probePin.matches("[0-9a-f]{64}")))) {
+            throw new IllegalArgumentException("both recorder executable digests are required");
+        }
+        if (explicit && encoderPin == null) throw new IllegalArgumentException("explicit recorder tools require both digests");
+        return new RecorderTools(encoder, probe);
+    }
 
     static MediaDevDubRoutes compose(MediaRuntime runtime, Map<String, String> environment,
                                      Map<String, String> speechEnvironment, RightsConsentResolver resolver,
@@ -37,9 +69,8 @@ final class MediaDevDubbingComposition {
         MediaDevDubbingRuntime dubbing = new MediaDevDubbingRuntime(runtime, support, translations, speech,
                 tts == null ? null : MediaDevDubbingRuntime.localSynthesizer(tts), tempo,
                 MediaDevSpeechRuntime.canonicalJobLaneTtsGate(runtime), ledger);
-        String ffprobe = environment.get(MediaDevProjectRenderRuntime.FFPROBE_ENV);
-        var muxer = new MediaDevDubVideoMuxer(ffmpeg == null || ffmpeg.isBlank() ? null : Path.of(ffmpeg),
-                ffprobe == null || ffprobe.isBlank() ? null : Path.of(ffprobe),
+        RecorderTools recorder = recorderTools(environment);
+        var muxer = new MediaDevDubVideoMuxer(recorder.ffmpeg(), recorder.ffprobe(),
                 environment.get(MediaDevCompositeRenderRuntime.RECORDER_FFMPEG_PIN_ENV),
                 environment.get(MediaDevCompositeRenderRuntime.RECORDER_FFPROBE_PIN_ENV));
         return new MediaDevDubRoutes(translations, dubbing, runtime)

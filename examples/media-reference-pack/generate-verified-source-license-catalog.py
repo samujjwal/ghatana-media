@@ -384,8 +384,8 @@ def frame_entries() -> list[dict[str, object]]:
         )
 
     return [
-        frame_entry(2401, "blender-big-buck-bunny-j10-reference-frame-02401", "1.3",
-                    ["reference-scene.set", "reference-scene.run"],
+        frame_entry(2401, "blender-big-buck-bunny-j10-reference-frame-02401", "1.4",
+                    ["media.project.source-asset.attach", "reference-scene.set", "reference-scene.run"],
                     "source PNG was resized and composited into deterministic authored-template scenes; "
                     "the template/version and seed are recorded in the scene-run provenance."),
         frame_entry(2402, "blender-big-buck-bunny-storyboard-frame-02402", "1.0",
@@ -643,6 +643,7 @@ def j28_generated_entries() -> list[dict[str, object]]:
 
 def j16_generated_entries() -> list[dict[str, object]]:
     result = []
+    project_entries = []
     for version in (1, 2):
         directory = ROOT / f"j16-generated-stock-v{version}"
         manifest_path = directory / "manifest.json"
@@ -678,7 +679,13 @@ def j16_generated_entries() -> list[dict[str, object]]:
                 evidence_sha=sha256(license_path), purposes=purposes, requires_human_consent=False,
                 required_attribution=attribution,
             ))
-    return result
+            if (version, role) in ((1, "speech"), (2, "video")):
+                # Separate immutable catalog identities admit the additional local project-render use.
+                project_entry = dict(result[-1])
+                project_entry["id"] = f"media-verified-generated-j16-stock-{role}-project-v{version}"
+                project_entry["allowedProcessingPurposes"] = [*purposes, "media.project.source-asset.attach", "media.project.render"]
+                project_entries.append(project_entry)
+    return [*result, *project_entries]
 
 
 def main() -> None:

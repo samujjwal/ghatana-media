@@ -26,8 +26,8 @@ import static com.ghatana.media.integration.MediaDevLiveFixtures.*;
 /** Isolated, OIDC-authenticated J-16 source and registrar fixture. No human consent is asserted. */
 final class MediaDevJ16SourceFixture implements AutoCloseable {
     static final String TENANT = "media-local";
-    static final String AUDIO_CATALOG = "media-verified-generated-j16-stock-speech-v1";
-    static final String VIDEO_CATALOG = "media-verified-generated-j16-stock-video-v2";
+    static final String AUDIO_CATALOG = "media-verified-generated-j16-stock-speech-project-v1";
+    static final String VIDEO_CATALOG = "media-verified-generated-j16-stock-video-project-v2";
     record Source(byte[] wav, byte[] mp4) { }
 
     private final PostgreSQLContainer<?> postgres;
