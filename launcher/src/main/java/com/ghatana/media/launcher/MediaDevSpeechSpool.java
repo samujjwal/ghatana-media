@@ -54,17 +54,28 @@ final class MediaDevSpeechSpool {
     Optional<Entry> find(String key) {
         Path meta = directory.resolve(key + ".json");
         Path wav = directory.resolve(key + ".wav");
-        if (!Files.isRegularFile(meta) || !Files.isRegularFile(wav)) return Optional.empty();
+        // A WAV without metadata can be left by a crash before publication. Once metadata
+        // exists, an incomplete or mismatched pair must not trigger a second synthesis.
+        if (Files.notExists(meta, LinkOption.NOFOLLOW_LINKS)) return Optional.empty();
         try {
+            if (!Files.isRegularFile(meta, LinkOption.NOFOLLOW_LINKS)
+                    || !Files.isRegularFile(wav, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IllegalStateException("speech spool entry is incomplete");
+            }
             Map<String, Object> document = JSON.readValue(Files.readString(meta, StandardCharsets.UTF_8),
                     new TypeReference<Map<String, Object>>() { });
             Object fingerprint = document.get("fingerprint");
             Object lineage = document.get("lineage");
-            if (!(fingerprint instanceof String text) || !(lineage instanceof Map<?, ?>)) return Optional.empty();
+            Object expectedDigest = document.get("wavSha256");
+            byte[] bytes = Files.readAllBytes(wav);
+            if (!(fingerprint instanceof String text) || !(lineage instanceof Map<?, ?>)
+                    || !MediaDevProjectRenderRuntime.sha256Hex(bytes).equals(expectedDigest)) {
+                throw new IllegalStateException("speech spool entry failed integrity validation");
+            }
             @SuppressWarnings("unchecked") Map<String, Object> typed = (Map<String, Object>) lineage;
-            return Optional.of(new Entry(text, Files.readAllBytes(wav), typed));
+            return Optional.of(new Entry(text, bytes, typed));
         } catch (IOException | RuntimeException unreadable) {
-            return Optional.empty();
+            throw new IllegalStateException("speech spool entry could not be verified", unreadable);
         }
     }
 
@@ -78,7 +89,8 @@ final class MediaDevSpeechSpool {
             Path metaTmp = Files.createTempFile(directory, key, ".json.tmp");
             try {
                 Files.write(wavTmp, wav);
-                Files.writeString(metaTmp, JSON.writeValueAsString(Map.of("fingerprint", fingerprint, "lineage", lineage)),
+                Files.writeString(metaTmp, JSON.writeValueAsString(Map.of("fingerprint", fingerprint, "lineage", lineage,
+                                "wavSha256", MediaDevProjectRenderRuntime.sha256Hex(wav))),
                         StandardCharsets.UTF_8);
                 for (Path tmp : List.of(wavTmp, metaTmp)) {
                     try { Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------")); }

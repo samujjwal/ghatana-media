@@ -48,7 +48,23 @@ class MediaDevSpeechSpoolTest {
         assertThat(spool.find("k2")).as("a wav without its json is not an entry").isEmpty();
         Files.writeString(directory.resolve("k3.json"), "{not json");
         Files.write(directory.resolve("k3.wav"), new byte[]{1});
-        assertThat(spool.find("k3")).as("an unreadable entry is absent, never partially used").isEmpty();
+        assertThatThrownBy(() -> spool.find("k3"))
+                .as("an unreadable published entry must not cause a second synthesis")
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void aPublishedEntryRejectsCorruptedOrMissingAudioInsteadOfResynthesizing() throws Exception {
+        MediaDevSpeechSpool spool = new MediaDevSpeechSpool(directory);
+        spool.put("k4", "fp", new byte[]{1, 2, 3}, lineage(1));
+        Files.write(directory.resolve("k4.wav"), new byte[]{1, 2, 4});
+        assertThatThrownBy(() -> new MediaDevSpeechSpool(directory).find("k4"))
+                .as("same-length corruption cannot be registered as the original output")
+                .isInstanceOf(IllegalStateException.class);
+        Files.delete(directory.resolve("k4.wav"));
+        assertThatThrownBy(() -> spool.find("k4"))
+                .as("a published entry without its bytes cannot be regenerated")
+                .isInstanceOf(IllegalStateException.class);
     }
 
     @Test
