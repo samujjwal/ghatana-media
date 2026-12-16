@@ -119,6 +119,39 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
     }
 
     @Test
+    void acknowledgedCloseRequiresExactReservationAndCommitsWithLifecycle() throws Exception {
+        String bucket = "media-stream-close-ack-" + UUID.randomUUID().toString().replace("-", "");
+        createBucket(bucket);
+        String tenant = "tenant-close-ack";
+        Instant now = Instant.now();
+        var session = new StreamSession(tenant, "ack-" + UUID.randomUUID(), "owner", StreamKind.AUDIO,
+                "fixture-provider", StreamState.OPEN, -1, 0, 1024, 0, now.plusSeconds(60), now, now, null, Map.of(), 1);
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var streams = new PostgresqlMediaStreamSessionStore()) {
+            var opened = streams.createWithLifecycleIntent(session, TOKEN_HASH, streamOpenedIntent(session), "workspace-" + tenant);
+            var ack = new com.ghatana.media.runtime.MediaRuntimeContracts.StreamCloseAcknowledgement(
+                    tenant, opened.sessionId(), opened.providerId(), opened.version());
+            assertThatThrownBy(() -> streams.closeAcknowledged(opened, ack))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("reservation");
+            assertThat(streams.reserveProviderClose(opened)).isTrue();
+            var wrong = new com.ghatana.media.runtime.MediaRuntimeContracts.StreamCloseAcknowledgement(
+                    tenant, opened.sessionId(), opened.providerId(), opened.version() + 1);
+            assertThatThrownBy(() -> streams.closeAcknowledged(opened, wrong))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("reservation");
+            var closed = streams.closeAcknowledged(opened, ack);
+            assertThat(closed.finality()).isEqualTo(StreamFinality.FINAL_ACKNOWLEDGED);
+            assertThat(countOutbox("media:media.stream.closed:" + opened.sessionId() + ":" + closed.version())).isEqualTo(1);
+        }
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var recovered = new PostgresqlMediaStreamSessionStore()) {
+            var closed = recovered.find(tenant, session.sessionId()).orElseThrow();
+            assertThat(closed.state()).isEqualTo(StreamState.CLOSED);
+            assertThat(closed.finality()).isEqualTo(StreamFinality.FINAL_ACKNOWLEDGED);
+            assertThat(recovered.reserveProviderClose(closed)).isFalse();
+        }
+    }
+
+    @Test
     void providerCloseReservationSurvivesReconstructionAndDoesNotConfuseEosDrain() throws Exception {
         String bucket = "media-stream-close-reservation-" + UUID.randomUUID().toString().replace("-", "");
         createBucket(bucket);

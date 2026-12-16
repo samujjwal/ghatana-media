@@ -4310,6 +4310,23 @@ public final class MediaRuntimeContracts {
     /** The outcome of a reserved terminal frame, independent of provider-close finality. */
     public enum StreamTerminalFrameOutcome { EOS_ACKNOWLEDGED, UNKNOWN }
 
+    /** A provider's explicit final acknowledgment of the one reserved close attempt. */
+    public record StreamCloseAcknowledgement(String tenantId, String sessionId, String providerId, long sessionVersion) {
+        public StreamCloseAcknowledgement {
+            tenantId = required(tenantId, "tenantId");
+            sessionId = required(sessionId, "sessionId");
+            providerId = required(providerId, "providerId");
+            if (sessionVersion < 1) throw new IllegalArgumentException("Invalid close session version");
+        }
+        /** The store permits one close reservation per tenant and session. */
+        public String attemptId() { return "close-" + sessionVersion; }
+        public boolean matches(StreamSession session) {
+            return tenantId.equals(session.tenantId()) && sessionId.equals(session.sessionId())
+                    && providerId.equals(session.providerId()) && sessionVersion == session.version()
+                    && session.inFlightSequence() == null && session.finality() == StreamFinality.NONE;
+        }
+    }
+
     public record StreamTerminalFrameReceipt(long sequence, String attemptId, StreamTerminalFrameOutcome outcome,
             long sessionVersion, long acknowledgementRevision) {
         public StreamTerminalFrameReceipt {
@@ -4389,6 +4406,11 @@ public final class MediaRuntimeContracts {
         default boolean reserveProviderClose(StreamSession expected) { return !durable(); }
         /** Whether this store atomically persists the stream-close intent with the CLOSED transition. */
         default boolean supportsAtomicStreamClosedLifecycleEvent() { return false; }
+        /** Whether a verified provider acknowledgment can be committed with the close transition. */
+        default boolean supportsAcknowledgedStreamClose() { return false; }
+        default StreamSession closeAcknowledged(StreamSession expected, StreamCloseAcknowledgement acknowledgement) {
+            throw new UnsupportedOperationException("Acknowledged stream close is not supported");
+        }
         /** Commits the CLOSED transition and its native intent together when supported. */
         default StreamSession closeWithLifecycleIntent(StreamSession expected) {
             throw new UnsupportedOperationException(
@@ -4751,6 +4773,12 @@ public final class MediaRuntimeContracts {
         }
         default void closeSession(StreamContext context) { }
         @Override default void close() { }
+    }
+
+    /** Providers that can verify an explicit, attempt-bound final close response. */
+    public interface AcknowledgingMediaStreamingProvider extends MediaStreamingProvider {
+        /** Empty means the close was attempted without a final acknowledgment. */
+        Optional<StreamCloseAcknowledgement> closeSessionAcknowledged(StreamContext context);
     }
 
     public record ProcessingContext(

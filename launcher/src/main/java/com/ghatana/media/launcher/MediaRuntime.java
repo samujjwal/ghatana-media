@@ -10179,8 +10179,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             activeStreams.remove(streamKey);
             Cancellation cancellation = activeControl == null ? new Cancellation() : activeControl.cancellation();
             cancellation.cancel();
+            Optional<com.ghatana.media.runtime.MediaRuntimeContracts.StreamCloseAcknowledgement> acknowledgement = Optional.empty();
             try {
-                provider.closeSession(new StreamContext(closing, cancellation, terminationConsent, governance));
+                var closeContext = new StreamContext(closing, cancellation, terminationConsent, governance);
+                if (provider instanceof com.ghatana.media.runtime.MediaRuntimeContracts.AcknowledgingMediaStreamingProvider acknowledging) {
+                    acknowledgement = acknowledging.closeSessionAcknowledged(closeContext);
+                    if (acknowledgement.isPresent() && !acknowledgement.get().matches(closing)) {
+                        throw new IllegalStateException("Media stream close acknowledgment does not match its reservation");
+                    }
+                } else {
+                    provider.closeSession(closeContext);
+                }
             } catch (RuntimeException failure) {
                 MediaStreamOutcomeUnknownException unknown = new MediaStreamOutcomeUnknownException(
                         "Media stream provider close outcome is unknown", failure);
@@ -10195,7 +10204,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             }
             StreamSession closed;
             try {
-                closed = streamStore.supportsAtomicStreamClosedLifecycleEvent()
+                closed = acknowledgement.isPresent() && streamStore.supportsAcknowledgedStreamClose()
+                        ? streamStore.closeAcknowledged(closing, acknowledgement.get())
+                        : streamStore.supportsAtomicStreamClosedLifecycleEvent()
                         ? streamStore.closeWithLifecycleIntent(closing)
                         : streamStore.transition(closing, StreamState.CLOSED);
             } catch (RuntimeException persistenceFailure) {

@@ -2,7 +2,8 @@ package com.ghatana.media.provider.aws;
 
 import tools.jackson.databind.JsonNode;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext;
-import com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamingProvider;
+import com.ghatana.media.runtime.MediaRuntimeContracts.AcknowledgingMediaStreamingProvider;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamCloseAcknowledgement;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamAck;
@@ -18,6 +19,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -27,17 +29,23 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Remote adapter for consent-, purpose-, and residency-governed Media streaming.
+ * When MEDIA_HTTP_PROVIDER_STREAM_CLOSE_ACK_V1_ENABLED is true, the close endpoint must return
+ * HTTP 200 with the request's protocol, tenantId, sessionId, providerId, sessionVersion and attemptId,
+ * plus finality FINAL_ACKNOWLEDGED. The provider must send this only after the session is finalized.
+ * Legacy HTTP 200/204 responses carry no finality acknowledgment.
  *
  * @doc.type class
  * @doc.purpose Provide Http Media Streaming Provider behavior
  * @doc.layer product
  * @doc.pattern Provider
  */
-public final class HttpMediaStreamingProvider implements MediaStreamingProvider {
+public final class HttpMediaStreamingProvider implements AcknowledgingMediaStreamingProvider {
     private static final Duration MAX_STREAM_LEASE = Duration.ofHours(1);
+    private static final String CLOSE_ACK_PROTOCOL = "media.stream.close.ack.v1";
 
     private final MediaHttpProviderClient client;
     private final Set<StreamKind> capabilities;
+    private final boolean closeAcknowledgementsEnabled;
     private final ConcurrentMap<String, Object> sessionLocks = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, Instant> closingSessions = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, Set<CompletableFuture<HttpResponse<byte[]>>>> activeFrames =
@@ -49,6 +57,8 @@ public final class HttpMediaStreamingProvider implements MediaStreamingProvider 
         client = new MediaHttpProviderClient(environment);
         capabilities = streamKinds(environment.getOrDefault(
                 "MEDIA_HTTP_PROVIDER_STREAM_KINDS", "AUDIO,VIDEO,MULTIMODAL"));
+        closeAcknowledgementsEnabled = "true".equalsIgnoreCase(environment.getOrDefault(
+                "MEDIA_HTTP_PROVIDER_STREAM_CLOSE_ACK_V1_ENABLED", "false").trim());
     }
 
     @Override public String providerId() { return "http-media-streaming"; }
@@ -159,6 +169,18 @@ public final class HttpMediaStreamingProvider implements MediaStreamingProvider 
 
     @Override
     public void closeSession(StreamContext context) {
+        closeSession(context, false);
+    }
+
+    @Override
+    public Optional<StreamCloseAcknowledgement> closeSessionAcknowledged(StreamContext context) {
+        var session = context.session();
+        var attempt = new StreamCloseAcknowledgement(session.tenantId(), session.sessionId(), providerId(), session.version());
+        return closeSession(context, closeAcknowledgementsEnabled && attempt.matches(session))
+                ? Optional.of(attempt) : Optional.empty();
+    }
+
+    private boolean closeSession(StreamContext context, boolean requestAcknowledgement) {
         client.requireConfigured();
         java.util.Objects.requireNonNull(context, "context");
         requireTerminationGovernance(context);
@@ -171,27 +193,62 @@ public final class HttpMediaStreamingProvider implements MediaStreamingProvider 
             if (active != null) active.forEach(future -> future.cancel(true));
             scheduleCloseCleanup(sessionKey, lock, closeExpiresAt);
             try {
+                var session = context.session();
+                var attempt = new StreamCloseAcknowledgement(session.tenantId(), session.sessionId(), providerId(), session.version());
+                String body = requestAcknowledgement ? client.mapper().writeValueAsString(Map.of(
+                        "protocol", CLOSE_ACK_PROTOCOL, "tenantId", attempt.tenantId(), "sessionId", attempt.sessionId(),
+                        "providerId", attempt.providerId(), "sessionVersion", attempt.sessionVersion(),
+                        "attemptId", attempt.attemptId())) : "{}";
                 HttpRequest request = client.request(client.resolve(
                                 "v1/streams/" + url(context.session().sessionId()) + "/close"))
                         .header("Content-Type", "application/json")
+                        .header("Accept", "application/json")
                         .header("X-Tenant-Id", context.session().tenantId())
                         .header("X-Consent-Id", context.consentDecision().consentId())
                         .header("X-Processing-Region", processingRegion())
                         .timeout(client.timeout())
-                        .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                        .POST(HttpRequest.BodyPublishers.ofString(body))
                         .build();
-                client.send(request).thenAccept(response -> {
+                var response = client.send(request).join();
                     client.requireSuccess(response, "Media stream close");
                     int status = response.statusCode();
                     if (status != 200 && status != 204) {
                         throw new IllegalStateException("Media stream close is not confirmed by status " + status);
                     }
-                }).join();
+                if (!requestAcknowledgement) return false;
+                if (status != 200) throw new IllegalStateException("Media stream close has no final acknowledgment");
+                JsonNode ack;
+                try {
+                    ack = client.mapper().reader()
+                            .with(tools.jackson.databind.DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                            .with(tools.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                            .readTree(response.body());
+                } catch (Exception malformed) {
+                    throw new IllegalStateException("Media stream close acknowledgment is malformed", malformed);
+                }
+                if (ack == null || !ack.isObject() || ack.size() != 7
+                        || !matchesString(ack, "protocol", CLOSE_ACK_PROTOCOL)
+                        || !matchesString(ack, "tenantId", attempt.tenantId())
+                        || !matchesString(ack, "sessionId", attempt.sessionId())
+                        || !matchesString(ack, "providerId", attempt.providerId())
+                        || !matchesString(ack, "attemptId", attempt.attemptId())
+                        || !matchesString(ack, "finality", "FINAL_ACKNOWLEDGED")
+                        || ack.get("sessionVersion") == null || !ack.get("sessionVersion").isIntegralNumber()
+                        || !ack.get("sessionVersion").canConvertToLong()
+                        || ack.get("sessionVersion").longValue() != attempt.sessionVersion()) {
+                    throw new IllegalStateException("Media stream close acknowledgment does not match the reserved attempt");
+                }
+                return true;
             } catch (java.util.concurrent.CompletionException failure) {
                 throw new IllegalStateException(
                         "Unable to close Media stream provider session", failure.getCause());
             }
         }
+    }
+
+    private static boolean matchesString(JsonNode object, String key, String expected) {
+        JsonNode value = object.get(key);
+        return value != null && value.isString() && expected.equals(value.stringValue());
     }
 
     private void scheduleCloseCleanup(String sessionKey, Object lock, Instant closeExpiresAt) {

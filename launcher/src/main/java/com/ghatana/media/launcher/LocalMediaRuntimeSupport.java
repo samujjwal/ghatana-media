@@ -1338,7 +1338,7 @@ public final class LocalMediaRuntimeSupport {
     public static final class StreamStore implements MediaStreamSessionStore {
         private final ConcurrentMap<String, StoredStream> sessions = new ConcurrentHashMap<>();
         private final ConcurrentMap<String, String> workspaceIds = new ConcurrentHashMap<>();
-        private final Set<String> providerCloseReservations = ConcurrentHashMap.newKeySet();
+        private final Map<String, Long> providerCloseReservations = new ConcurrentHashMap<>();
         @Override public String storeId() { return "local-stream-store"; }
         @Override public boolean supportsSourcePresentationTimeCheckpoint() { return true; }
         @Override public boolean supportsPerFrameModalityCheckpoint() { return true; }
@@ -1727,7 +1727,28 @@ public final class LocalMediaRuntimeSupport {
             boolean terminalUnknownCleanup = expected.state() == StreamState.FAILED
                     && expected.finality() == StreamFinality.UNKNOWN;
             if (!allowed(expected.state(), StreamState.CLOSED) && !terminalUnknownCleanup) return false;
-            return providerCloseReservations.add(key(expected.tenantId(), expected.sessionId()));
+            return providerCloseReservations.putIfAbsent(key(expected.tenantId(), expected.sessionId()), expected.version()) == null;
+        }
+        @Override public boolean supportsAcknowledgedStreamClose() { return true; }
+        @Override public StreamSession closeAcknowledged(StreamSession expected,
+                MediaRuntimeContracts.StreamCloseAcknowledgement acknowledgement) {
+            String id = key(expected.tenantId(), expected.sessionId());
+            if (!acknowledgement.matches(expected) || !allowed(expected.state(), StreamState.CLOSED)
+                    || !java.util.Objects.equals(providerCloseReservations.get(id), expected.version())) {
+                throw new IllegalStateException("Media stream close acknowledgment does not match its reservation");
+            }
+            var closed = copy(expected, StreamState.CLOSED, expected.lastSequence(), expected.bufferedBytes(),
+                    expected.reconnectCount(), expected.leaseExpiresAt(), expected.version() + 1, null, "");
+            var acknowledged = new StreamSession(closed.tenantId(), closed.sessionId(), closed.principalId(),
+                    closed.streamKind(), closed.providerId(), closed.state(), closed.lastSequence(), closed.bufferedBytes(),
+                    closed.maximumBufferedBytes(), closed.reconnectCount(), closed.leaseExpiresAt(), closed.createdAt(),
+                    closed.updatedAt(), closed.closedAt(), closed.metadata(), closed.version(), closed.sequenceTokenHash(),
+                    closed.acknowledgementRevision(), StreamFinality.FINAL_ACKNOWLEDGED, null, "", closed.sourceVersion(),
+                    closed.sourceCursor(), closed.sourcePresentationTime(), closed.clockDomainRef(), closed.sourceRef(),
+                    closed.sequenceStart(), null, closed.lastFrameModality());
+            var current = sessions.get(id);
+            replace(expected, acknowledged, current == null ? "" : current.tokenHash());
+            return acknowledged;
         }
         @Override public boolean durable() { return false; }
         @Override public boolean productionEligible() { return false; }

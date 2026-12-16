@@ -89,6 +89,44 @@ class HttpMediaStreamingCloseFenceTest {
     }
 
     @Test
+    void explicitCloseAcknowledgmentRequiresExactAttemptAndFinality() throws Exception {
+        var request = new AtomicReference<String>();
+        var response = new AtomicReference<String>();
+        var status = new AtomicInteger(200);
+        String valid = """
+                {"protocol":"media.stream.close.ack.v1","tenantId":"tenant-a","sessionId":"session-a",
+                 "providerId":"http-media-streaming","sessionVersion":1,"attemptId":"close-1",
+                 "finality":"FINAL_ACKNOWLEDGED"}
+                """;
+        response.set(valid);
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/streams/session-a/close", exchange -> {
+            request.set(new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            respond(exchange, status.get(), response.get());
+        });
+        server.start();
+        var context = context("session-a", new Cancellation());
+        assertThat(provider().closeSessionAcknowledged(context)).isEmpty();
+        assertThat(request.get()).isEqualTo("{}");
+        var provider = new HttpMediaStreamingProvider(Map.of(
+                "MEDIA_HTTP_PROVIDER_ENDPOINT", endpoint(), "MEDIA_HTTP_PROVIDER_REGION", "us-west-2",
+                "MEDIA_HTTP_PROVIDER_DATA_RETENTION", "NONE",
+                "MEDIA_HTTP_PROVIDER_STREAM_CLOSE_ACK_V1_ENABLED", "true"));
+        var ack = provider.closeSessionAcknowledged(context).orElseThrow();
+        assertThat(ack.matches(context.session())).isTrue();
+        assertThat(request.get()).contains("\"attemptId\":\"close-1\"", "\"sessionVersion\":1");
+        for (String invalid : new String[] {"{}", valid + "{}", valid.replace("\"tenantId\":", "\"tenantId\":\"tenant-a\",\"tenantId\":"),
+                valid.replace("session-a", "session-b"),
+                valid.replace("tenant-a", "tenant-b"), valid.replace("close-1", "close-2"),
+                valid.replace("FINAL_ACKNOWLEDGED", "UNKNOWN"), valid.replace("\"sessionVersion\":1", "\"sessionVersion\":2")}) {
+            response.set(invalid);
+            assertThatThrownBy(() -> provider.closeSessionAcknowledged(context)).isInstanceOf(IllegalStateException.class);
+        }
+        status.set(204);
+        assertThatThrownBy(() -> provider.closeSessionAcknowledged(context)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
     void acceptsOnlyCompleteTypedBoundedAcknowledgement() throws Exception {
         AtomicInteger frameCalls = new AtomicInteger();
         AtomicInteger closeCalls = new AtomicInteger();

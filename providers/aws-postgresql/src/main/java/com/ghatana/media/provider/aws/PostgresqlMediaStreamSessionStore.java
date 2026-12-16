@@ -12,6 +12,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionReadSnapshot;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamTerminalFrameOutcome;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamTerminalFrameReceipt;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamCloseAcknowledgement;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTime;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTimeStatus;
@@ -836,6 +837,17 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
 
     @Override
     public StreamSession closeWithLifecycleIntent(StreamSession expected) {
+        return closeWithLifecycleIntent(expected, null);
+    }
+
+    @Override public boolean supportsAcknowledgedStreamClose() { return true; }
+
+    @Override public StreamSession closeAcknowledged(StreamSession expected, StreamCloseAcknowledgement acknowledgement) {
+        java.util.Objects.requireNonNull(acknowledgement, "acknowledgement");
+        return closeWithLifecycleIntent(expected, acknowledgement);
+    }
+
+    private StreamSession closeWithLifecycleIntent(StreamSession expected, StreamCloseAcknowledgement acknowledgement) {
         ensureOpen();
         java.util.Objects.requireNonNull(expected, "expected");
         if (!allowed(expected.state(), StreamState.CLOSED)) {
@@ -849,6 +861,10 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 if (current == null || !current.session().equals(expected)) {
                     throw new IllegalStateException("Media stream session version or ownership changed");
                 }
+                if (acknowledgement != null && (!acknowledgement.matches(expected)
+                        || !hasExactProviderCloseReservation(connection, expected))) {
+                    throw new IllegalStateException("Media stream close acknowledgment does not match its reservation");
+                }
                 Instant occurredAt = currentDatabaseTime(connection);
                 StreamSession closed = persistedPrecision(new StreamSession(
                         expected.tenantId(), expected.sessionId(), expected.principalId(), expected.streamKind(),
@@ -856,7 +872,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                         expected.maximumBufferedBytes(), expected.reconnectCount(), expected.leaseExpiresAt(),
                         expected.createdAt(), occurredAt, occurredAt, expected.metadata(), expected.version() + 1,
                         expected.sequenceTokenHash(), expected.acknowledgementRevision() + 1,
-                        expected.finality() == StreamFinality.NONE || expected.inFlightSequence() != null
+                        acknowledgement != null ? StreamFinality.FINAL_ACKNOWLEDGED
+                                : expected.finality() == StreamFinality.NONE || expected.inFlightSequence() != null
                                 ? StreamFinality.UNKNOWN : expected.finality(),
                         expected.inFlightSequence(), expected.inFlightAttemptId(), expected.sourceVersion(),
                         expected.sourceCursor(), expected.sourcePresentationTime(), expected.clockDomainRef(),
@@ -895,6 +912,18 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             }
         } catch (SQLException failure) {
             throw databaseFailure("close Media stream with native lifecycle intent", failure);
+        }
+    }
+
+    private static boolean hasExactProviderCloseReservation(Connection connection, StreamSession session) throws SQLException {
+        try (PreparedStatement query = connection.prepareStatement("""
+                SELECT 1 FROM media_stream_provider_close_reservations
+                WHERE tenant_id=? AND session_id=? AND reserved_session_version=?
+                """)) {
+            query.setString(1, session.tenantId());
+            query.setString(2, session.sessionId());
+            query.setLong(3, session.version());
+            try (ResultSet rows = query.executeQuery()) { return rows.next(); }
         }
     }
 
