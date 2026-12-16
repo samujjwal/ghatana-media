@@ -49,6 +49,7 @@ import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
 /**
@@ -99,6 +100,27 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
     private static final Duration PIPELINE_TIMEOUT = Duration.ofMinutes(5);
     private static final ObjectMapper JSON = JsonMapper.builder().build();
     private static final Logger log = LoggerFactory.getLogger(MediaDevRegionEditRuntime.class);
+
+    private record ActiveKey(String tenant, String principal, String lineage, String request) { }
+
+    /** Cancellation wins only before registration starts. A requested stop is not a commit receipt. */
+    static final class ActiveEdit implements BoundedProcessRunner.CancellationToken {
+        private volatile boolean cancelled;
+        private boolean committing;
+        @Override public boolean isCancelled() { return cancelled; }
+        synchronized boolean cancel() {
+            if (committing) return false;
+            cancelled = true;
+            return true;
+        }
+        void check() {
+            if (cancelled) throw new RegionEditRefusedException(409, "REGION_EDIT_CANCELLED",
+                    "the region render was cancelled before registration; nothing was registered", Map.of());
+        }
+        synchronized void beginCommit() { check(); committing = true; }
+    }
+
+    private final Map<ActiveKey, ActiveEdit> activeEdits = new ConcurrentHashMap<>();
 
     /** A typed refusal with an HTTP status; carries no request content or process output. */
     static final class RegionEditRefusedException extends RuntimeException {
@@ -375,14 +397,23 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
                     return replay(tenantId, principalId, lineageId, request.requestId(), request.baseVersion(),
                             Kind.EDIT, LANE_EDIT, outputs);
                 },
-                () -> produceEdit(context, tenantId, principalId, lineageId, request, decision),
+                () -> {
+                    ActiveKey key = new ActiveKey(tenantId, principalId, lineageId, request.requestId());
+                    ActiveEdit active = new ActiveEdit();
+                    if (activeEdits.putIfAbsent(key, active) != null) {
+                        throw new RegionEditRefusedException(409, "REGION_EDIT_IN_PROGRESS",
+                                "the region edit is already active", Map.of());
+                    }
+                    try { return produceEdit(context, tenantId, principalId, lineageId, request, decision, active); }
+                    finally { activeEdits.remove(key, active); }
+                },
                 outcome -> outputsOf(outcome.version()),
                 RegionEditRequestReusedException::new);
     }
 
     private Outcome produceEdit(MediaDevProjectRenderRuntime.RegistrationContext context,
                                 String tenantId, String principalId, String lineageId, EditRequest request,
-                                MediaDevDubSupport.Rights decision) {
+                                MediaDevDubSupport.Rights decision, ActiveEdit active) {
         List<Version> rows = existing(tenantId, principalId, lineageId);
         Optional<Version> done = rows.stream().filter(version -> version.requestId().equals(request.requestId())).findFirst();
         if (done.isPresent()) {
@@ -406,7 +437,9 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
                 runtime.copyArtifactContent(tenantId, principalId, headArtifact.artifactId(), headArtifact.version(), out,
                         MAX_SOURCE_BYTES).orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
             }
-            Geometry geometry = probeSource(input, dir);
+            active.check();
+            Geometry geometry = probeSource(input, dir, active);
+            active.check();
             VideoTimeline timeline = geometry.timeline();
             TrackInput track = loadTrack(tenantId, principalId, request.track(), rootArtifact, timeline);
             long[] pts = timeline.frames().stream().mapToLong(VideoTimeline.FrameTime::pts).toArray();
@@ -429,9 +462,11 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
             }
             String maskSha = MediaDevProjectRenderRuntime.sha256Hex(MediaDevRegionMask.canonical(masks));
             Path output = dir.resolve("out.mp4");
-            renderPipeline(input, output, dir, geometry, pts, masks, request, maskSha);
-            Verification verification = verify(input, output, dir, geometry, pts, masks, request);
+            renderPipeline(input, output, dir, geometry, pts, masks, request, maskSha, active);
+            active.check();
+            Verification verification = verify(input, output, dir, geometry, pts, masks, request, active);
             byte[] mp4 = Files.readAllBytes(output);
+            active.beginCommit();
             return register(context, tenantId, principalId, lineageId, request, headArtifact, rootArtifact, head, track, geometry,
                     masks, drift, maskSha, verification, mp4, decision);
         } catch (IOException failure) {
@@ -440,6 +475,19 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         } finally {
             deleteTree(dir);
         }
+    }
+
+    void cancel(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId, String principalId,
+                String lineageId, String requestId) {
+        ensureOpen();
+        requestId = MediaDevDubSupport.boundedId(requestId, "requestId");
+        requireContext(context, tenantId, principalId, requestId);
+        context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
+        ActiveEdit active = activeEdits.get(new ActiveKey(tenantId, principalId, lineageId, requestId));
+        if (active == null) throw new RegionEditRefusedException(404, "REGION_EDIT_NOT_ACTIVE",
+                "no active region edit exists in this owner scope", Map.of());
+        if (!active.cancel()) throw new RegionEditRefusedException(409, "REGION_EDIT_COMMITTING",
+                "registration has started and cancellation can no longer be confirmed", Map.of());
     }
 
     // ------------------------------------------------------------------ undo
@@ -753,11 +801,12 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
 
     // ------------------------------------------------------------------ probe
 
-    private Geometry probeSource(Path video, Path dir) throws IOException {
+    private Geometry probeSource(Path video, Path dir, ActiveEdit active) throws IOException {
         BoundedProcessRunner.Result streams = BoundedProcessRunner.run(List.of(ffprobe.toString(), "-v", "error",
                 "-show_entries", "stream=index,codec_type,pix_fmt,width,height,color_space,color_primaries,color_transfer,color_range",
                 "-of", "json", video.toString()), dir, Map.of(), PROBE_TIMEOUT, 1 << 20, 8192,
-                BoundedProcessRunner.CancellationToken.NEVER, null, 0);
+                active, null, 0);
+        active.check();
         classify(streams, "probe", "SOURCE_NOT_PROBEABLE");
         JsonNode root = parseJson(streams.stdout(), "SOURCE_NOT_PROBEABLE");
         JsonNode list = root.path("streams");
@@ -775,7 +824,8 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
                 "-select_streams", "v:0", "-show_entries",
                 "frame=pts,best_effort_timestamp:stream=width,height,time_base:stream_side_data=rotation",
                 "-of", "json", video.toString()), dir, Map.of(), PROBE_TIMEOUT, 24 * 1024 * 1024, 8192,
-                BoundedProcessRunner.CancellationToken.NEVER, null, 0);
+                active, null, 0);
+        active.check();
         classify(frames, "probe", "SOURCE_NOT_PROBEABLE");
         VideoTimeline timeline;
         try {
@@ -848,7 +898,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
      * requests never share bytes.
      */
     private void renderPipeline(Path input, Path output, Path dir, Geometry geometry, long[] pts, List<FrameMask> masks,
-                                EditRequest request, String maskSha) throws IOException {
+                                EditRequest request, String maskSha, ActiveEdit active) throws IOException {
         VideoTimeline timeline = geometry.timeline();
         int width = timeline.width();
         int height = timeline.height();
@@ -894,7 +944,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
             decoder.destroyForcibly();
             throw failure;
         }
-        Watchdog watchdog = new Watchdog(List.of(decoder, encoder), output, MAX_OUTPUT_BYTES, PIPELINE_TIMEOUT);
+        Watchdog watchdog = new Watchdog(List.of(decoder, encoder), output, MAX_OUTPUT_BYTES, PIPELINE_TIMEOUT, active);
         watchdog.start();
         boolean frameCountMismatch = false;
         try (InputStream raw = decoder.getInputStream(); OutputStream sink = encoder.getOutputStream()) {
@@ -916,6 +966,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         } finally {
             watchdog.stopAfter(encoder, decoder);
         }
+        active.check();
         if (watchdog.fired()) {
             if (watchdog.outputTooLarge()) {
                 throw new RegionEditRefusedException(422, "REGION_EDIT_OUTPUT_TOO_LARGE",
@@ -962,26 +1013,29 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
     private static boolean signalled(int exitCode) { return exitCode >= 128 || exitCode < 0; }
 
     /** Kills both processes at the deadline or when the output file passes its ceiling. */
-    private static final class Watchdog extends Thread {
+    static final class Watchdog extends Thread {
         private final List<Process> processes;
         private final Path output;
         private final long maxBytes;
         private final long deadline;
+        private final ActiveEdit active;
         private volatile boolean done;
         private volatile boolean fired;
         private volatile boolean tooLarge;
 
-        Watchdog(List<Process> processes, Path output, long maxBytes, Duration timeout) {
+        Watchdog(List<Process> processes, Path output, long maxBytes, Duration timeout, ActiveEdit active) {
             super("media-dev-region-edit-watchdog");
             setDaemon(true);
             this.processes = processes;
             this.output = output;
             this.maxBytes = maxBytes;
+            this.active = active;
             this.deadline = System.nanoTime() + timeout.toNanos();
         }
 
         @Override public void run() {
             while (!done) {
+                if (active.isCancelled()) { kill(); return; }
                 try {
                     long size = Files.exists(output) ? Files.size(output) : 0;
                     if (size > maxBytes) {
@@ -1021,13 +1075,14 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
     // ------------------------------------------------------------------ verification
 
     private Verification verify(Path source, Path output, Path dir, Geometry geometry, long[] pts, List<FrameMask> masks,
-                                EditRequest request) throws IOException {
+                                EditRequest request, ActiveEdit active) throws IOException {
         VideoTimeline timeline = geometry.timeline();
         BoundedProcessRunner.Result probe = BoundedProcessRunner.run(List.of(ffprobe.toString(), "-v", "error",
                 "-select_streams", "v:0", "-show_entries",
                 "stream=codec_name,profile,pix_fmt,width,height,time_base,nb_read_frames:frame=pts", "-of", "json",
                 output.toString()), dir, Map.of(), PROBE_TIMEOUT, 4 * 1024 * 1024, 8192,
-                BoundedProcessRunner.CancellationToken.NEVER, null, 0);
+                active, null, 0);
+        active.check();
         classify(probe, "probe", "REGION_EDIT_VERIFICATION_FAILED");
         JsonNode root = parseJson(probe.stdout(), "REGION_EDIT_VERIFICATION_FAILED");
         JsonNode stream = root.path("streams").path(0);
@@ -1059,7 +1114,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
             before.destroyForcibly();
             throw failure;
         }
-        Watchdog watchdog = new Watchdog(List.of(before, after), dir.resolve("none"), Long.MAX_VALUE, PIPELINE_TIMEOUT);
+        Watchdog watchdog = new Watchdog(List.of(before, after), dir.resolve("none"), Long.MAX_VALUE, PIPELINE_TIMEOUT, active);
         watchdog.start();
         boolean truncated = false;
         try (InputStream a = before.getInputStream(); InputStream b = after.getInputStream()) {
@@ -1079,6 +1134,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         } finally {
             watchdog.stopAfter(before, after);
         }
+        active.check();
         if (watchdog.fired()) throw new RegionEditOutcomeUnknownException("verification");
         if (truncated) {
             throw new RegionEditRefusedException(500, "REGION_EDIT_VERIFICATION_FAILED",

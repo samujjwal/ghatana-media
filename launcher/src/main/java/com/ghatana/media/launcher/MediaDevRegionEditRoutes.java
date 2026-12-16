@@ -38,6 +38,7 @@ final class MediaDevRegionEditRoutes {
     static final String LINEAGES = PREFIX + "/lineages";
     private static final Pattern LINEAGE = Pattern.compile("^/dev/v1/region-edits/lineages/([^/]+)$");
     private static final Pattern EDITS = Pattern.compile("^/dev/v1/region-edits/lineages/([^/]+)/edits$");
+    private static final Pattern CANCEL = Pattern.compile("^/dev/v1/region-edits/lineages/([^/]+)/cancel$");
     private static final Pattern PROJECT = Pattern.compile("^/dev/v1/region-edits/lineages/([^/]+)/project-(apply|undo)$");
     private static final Pattern UNDO = Pattern.compile("^/dev/v1/region-edits/lineages/([^/]+)/undo$");
     private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory.builder()
@@ -180,6 +181,21 @@ final class MediaDevRegionEditRoutes {
                     string(command.get("projectId"), "$.projectId"), string(command.get("timelineId"), "$.timelineId"),
                     string(command.get("clipId"), "$.clipId"), string(command.get("previousRevisionId"), "$.previousRevisionId"),
                     restore ? string(command.get("applyRevisionId"), "$.applyRevisionId") : null));
+            return;
+        }
+        Matcher cancel = CANCEL.matcher(path);
+        if (cancel.matches()) {
+            if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
+            if (!artifactPermitted(exchange, true, out)) return;
+            var command = body(exchange, maxBody);
+            requireKeys(command, Set.of("requestId"), Set.of(), "cancel request");
+            String requestId = string(command.get("requestId"), "$.requestId");
+            if (registrationContextResolver == null) {
+                throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+            }
+            var context = registrationContextResolver.selectedWorkspace(exchange, tenantId, principalId, requestId);
+            edits.cancel(context, tenantId, principalId, pathSegment(cancel.group(1)), requestId);
+            out.json(exchange, 202, Map.of("requestId", requestId, "state", "CANCEL_REQUESTED"));
             return;
         }
         Matcher edit = EDITS.matcher(path);
