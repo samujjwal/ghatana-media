@@ -14,12 +14,15 @@ PURPOSE = "media.project.source-asset.attach"
 SHA = "fe7f01f1673d5489ebb32120f66685fff21c0725879fd4e26a8a2df2379ee4bd"
 
 
-def make_snapshot(original, source, owner, project, catalog):
-    entries = [e for e in catalog["entries"] if e["id"] == "media.verified-license.j18.video-a.v1"
-               and e["preparedArtifactSha256"] == SHA and e["licenseId"] == "CC-BY-3.0"
+def make_snapshot(original, source, owner, project, catalog, *,
+                  catalog_id="media.verified-license.j18.video-a.v1", source_sha=SHA,
+                  license_id="CC-BY-3.0", rule_prefix="media-dev-j23-", label="J-23",
+                  version_prefix="media-local-j23-"):
+    entries = [e for e in catalog["entries"] if e["id"] == catalog_id
+               and e["preparedArtifactSha256"] == source_sha and e["licenseId"] == license_id
                and PURPOSE in e["allowedProcessingPurposes"]]
     pairs = source["pairs"].removeprefix("PAIR_V1:").split(",")
-    if (len(entries) != 1 or source["tenant"] != "media-local" or source["sha256"] != SHA
+    if (len(entries) != 1 or source["tenant"] != "media-local" or source["sha256"] != source_sha
             or source["principal"] != owner["principalId"] or source["workspace"] != owner["workspaceId"]
             or source["revoked"] or source["kind"] != "LICENSED_NONHUMAN"
             or source["consent"] != "NOT_APPLICABLE_HUMAN_CONSENT" or source["licenseOrigin"] != "VERIFIED_LICENSE"
@@ -32,10 +35,10 @@ def make_snapshot(original, source, owner, project, catalog):
     for key in ("project", "head", "timeline", "timelineVersion", "track", "source", "version"):
         if not isinstance(project.get(key), str) or not project[key] or len(project[key]) > 128:
             raise stack.StackError("invalid dedicated project binding")
-    if project["source"] != source["artifact"] or project["version"] != source["version"] or project["sha256"] != SHA:
+    if project["source"] != source["artifact"] or project["version"] != source["version"] or project["sha256"] != source_sha:
         raise stack.StackError("project source binding differs from the licensed source")
     common = {"actorPrincipalId": source["principal"], "operation": OPERATION, "sourceVersion": source["version"],
-              "sourceSha256": SHA, "purpose": PURPOSE, "processingRegion": "local", "providerRetention": "NONE",
+              "sourceSha256": source_sha, "purpose": PURPOSE, "processingRegion": "local", "providerRetention": "NONE",
               "processingBoundary": "LOCAL", "provenanceRef": source["provenance"], "effectMode": "LOCAL_METADATA_REFERENCE",
               "workspaceId": source["workspace"], "sourceWorkspaceId": source["workspace"],
               "projectWorkspaceId": source["workspace"], "projectId": project["project"],
@@ -49,7 +52,7 @@ def make_snapshot(original, source, owner, project, catalog):
         # A local metadata reference requires a source read and a reversible project write.
         conditions = {**common, "policyTargetType": target_type, "policyTargetId": target_id}
         digest = hashlib.sha256(json.dumps(conditions, sort_keys=True).encode()).hexdigest()
-        rule = {"id": "media-dev-j23-" + digest, "name": "Exact licensed J-23 source reference",
+        rule = {"id": rule_prefix + digest, "name": "Exact licensed " + label + " source reference",
                 "priority": 100, "applicableActionClasses": [action], "applicableCriticalities": ["HIGH"],
                 "tenantScopes": ["media-local"], "decision": "ALLOW", "conditions": conditions, "enabled": True}
         previous = [r for r in rules if r["id"] == rule["id"]]
@@ -61,7 +64,7 @@ def make_snapshot(original, source, owner, project, catalog):
     if not added:
         return original
     return {"schemaVersion": original["schemaVersion"], "source": "media-local-deployment-policy",
-            "version": "media-local-j23-" + hashlib.sha256(json.dumps([original["version"], added]).encode()).hexdigest(),
+            "version": version_prefix + hashlib.sha256(json.dumps([original["version"], added]).encode()).hexdigest(),
             "rules": rules}
 
 
