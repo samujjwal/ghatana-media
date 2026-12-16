@@ -178,7 +178,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
     private record Geometry(VideoTimeline timeline, Tags tags, String ffprobeVersion) { }
 
     private record TrackInput(MediaArtifact artifact, String trackId, String label, List<Observation> observations,
-                              Map<String, Object> model) { }
+                              Map<String, Object> model, MediaDevDubSupport.Rights rights) { }
 
     private final MediaRuntime runtime;
     private final Path ffmpeg;
@@ -353,8 +353,11 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
                 request.track().trackId(), effectCanonical(request.effect()), request.paddingPx(), request.holdEnds(),
                 request.maxDriftPx(), request.crf());
         return requestLedger.run(tenantId, principalId, LANE_EDIT, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, lineageId, request.requestId(), request.baseVersion(),
-                        Kind.EDIT, LANE_EDIT, outputs),
+                outputs -> {
+                    requireTrackProcessing(tenantId, principalId, request.track());
+                    return replay(tenantId, principalId, lineageId, request.requestId(), request.baseVersion(),
+                            Kind.EDIT, LANE_EDIT, outputs);
+                },
                 () -> produceEdit(context, tenantId, principalId, lineageId, request, decision),
                 outcome -> outputsOf(outcome.version()),
                 RegionEditRequestReusedException::new);
@@ -367,6 +370,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         Optional<Version> done = rows.stream().filter(version -> version.requestId().equals(request.requestId())).findFirst();
         if (done.isPresent()) {
             requireMatchingCommand(done.get(), Kind.EDIT, request.baseVersion());
+            requireTrackProcessing(tenantId, principalId, request.track());
             return outcomeOf(tenantId, principalId, done.get(), true);
         }
         Version head = rows.getLast();
@@ -605,6 +609,19 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         }
     }
 
+    private void requireTrackProcessing(String tenantId, String principalId, TrackRef ref) {
+        requireProcessing(tenantId, principalId, exact(tenantId, principalId, ref.artifactId(), ref.artifactVersionId()));
+    }
+
+    private void requireCurrentProcessing(String tenantId, String principalId, MediaArtifact artifact,
+                                          MediaDevDubSupport.Rights expected) {
+        try {
+            support.requireCurrentProcessing(tenantId, principalId, artifact, "", expected);
+        } catch (MediaDevSpeechRuntime.SpeechRefusedException refused) {
+            throw new RegionEditRefusedException(refused.status(), refused.code(), refused.getMessage(), refused.details());
+        }
+    }
+
     // ------------------------------------------------------------------ track trust
 
     /**
@@ -648,6 +665,8 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
                 || !root.sha256().equals(source.get("sha256"))) {
             throw untrusted("TRACK_SOURCE_MISMATCH", "the track was not computed on this lineage's original video");
         }
+        // A trusted producer receipt establishes provenance, not current permission to process the track.
+        MediaDevDubSupport.Rights trackRights = requireProcessing(tenantId, principalId, artifact);
         JsonNode document = readTrackDocument(tenantId, principalId, artifact);
         if (!MediaDevVisionTrackingRuntime.TRACKS_SCHEMA.equals(document.path("schema").asString(""))
                 || !root.sha256().equals(document.path("source").path("sha256").asString(""))) {
@@ -693,7 +712,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         Map<String, Object> model = document.path("model").isObject()
                 ? JSON.convertValue(document.path("model"), new TypeReference<LinkedHashMap<String, Object>>() { })
                 : Map.of();
-        return new TrackInput(artifact, ref.trackId(), chosen.path("label").asString(""), observations, model);
+        return new TrackInput(artifact, ref.trackId(), chosen.path("label").asString(""), observations, model, trackRights);
     }
 
     private JsonNode readTrackDocument(String tenantId, String principalId, MediaArtifact artifact) {
@@ -1118,14 +1137,19 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         shared.put("drift", driftView);
         shared.put("encoder", encoder);
         shared.put("rightsDecision", rightsView(decision));
+        shared.put("trackRightsDecision", rightsView(track.rights()));
         shared.put("claims", claims);
 
         Map<String, Object> videoLineage = new LinkedHashMap<>(shared);
         videoLineage.put("kind", KIND_VIDEO);
         videoLineage.put("resultSha256", mp4Sha);
         videoLineage.put("verification", verification.summary());
+        Runnable reauthorize = () -> {
+            requireCurrentProcessing(tenantId, principalId, headArtifact, decision);
+            requireCurrentProcessing(tenantId, principalId, track.artifact(), track.rights());
+        };
         MediaArtifact video = registerOne(context, tenantId, principalId, "video", request.requestId(), mp4, "video/mp4", "mp4",
-                "region-edit-" + MediaDevDubSupport.safeName(request.requestId()), videoLineage);
+                "region-edit-" + MediaDevDubSupport.safeName(request.requestId()), videoLineage, reauthorize);
 
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("schema", MANIFEST_SCHEMA);
@@ -1180,7 +1204,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         manifestLineage.put("siblings", Map.of("video", MediaDevDubSupport.ref(video)));
         MediaArtifact manifestArtifact = registerOne(context, tenantId, principalId, "manifest", request.requestId(),
                 MediaDevDubSupport.json(manifest), "application/json", "json",
-                "region-edit-manifest-" + MediaDevDubSupport.safeName(request.requestId()), manifestLineage);
+                "region-edit-manifest-" + MediaDevDubSupport.safeName(request.requestId()), manifestLineage, reauthorize);
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("kind", "EDIT");
@@ -1201,13 +1225,15 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
                 json(detail));
         // The compare-and-set: of concurrent editors of this head exactly one appends; the loser's rendered artifacts stay
         // registered but unreferenced by the lineage.
+        reauthorize.run();
         Appended appended = append(tenantId, principalId, lineageId, head.versionNumber(), proposal);
         return new Outcome(appended.version(), manifest, appended.deduplicated());
     }
 
     private MediaArtifact registerOne(MediaDevProjectRenderRuntime.RegistrationContext context,
                                       String tenantId, String principalId, String role, String requestId, byte[] bytes,
-                                      String contentType, String extension, String namePrefix, Map<String, Object> lineage) {
+                                      String contentType, String extension, String namePrefix, Map<String, Object> lineage,
+                                      Runnable reauthorize) {
         requireContext(context, tenantId, principalId, requestId);
         context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
@@ -1219,7 +1245,9 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
                 tenantId + "\u0000" + principalId + "\u0000" + requestId);
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(context, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes, reauthorize);
+        } catch (RegionEditRefusedException refusal) {
+            throw refusal;
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new RegionEditRequestReusedException();

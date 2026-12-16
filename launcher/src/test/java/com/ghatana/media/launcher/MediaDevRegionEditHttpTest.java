@@ -79,11 +79,15 @@ class MediaDevRegionEditHttpTest {
     private static Path root;
 
     private final Set<String> admitted = ConcurrentHashMap.newKeySet();
+    private final Set<String> revokedArtifacts = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean revoked = new AtomicBoolean();
     private final RightsConsentResolver resolver = new RightsConsentResolver() {
         @Override public String resolverId() { return "test-resolver"; }
         @Override public boolean ready() { return true; }
         @Override public Resolution resolve(ResolutionRequest request) {
+            if (revokedArtifacts.contains(request.artifactId())) {
+                return new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), resolverId());
+            }
             if (!admitted.contains(request.artifactId())) {
                 return new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION), List.of(), resolverId());
             }
@@ -437,6 +441,16 @@ class MediaDevRegionEditHttpTest {
             HttpResponse<String> ok = send(h.base(), "POST", LINEAGES + "/line-4/edits",
                     editBody("r-2", 1, h, Map.of("type", "FILL"), 4, 0), OWNER, PERMISSIONS);
             assertThat(ok.statusCode()).as(ok.body()).isEqualTo(201);
+            revokedArtifacts.add(h.tracks().artifactId());
+            HttpResponse<String> trackReplay = send(h.base(), "POST", LINEAGES + "/line-4/edits",
+                    editBody("r-2", 1, h, Map.of("type", "FILL"), 4, 0), OWNER, PERMISSIONS);
+            assertThat(trackReplay.statusCode()).isEqualTo(403);
+            assertThat(trackReplay.body()).contains("RIGHTS_DECISION_REVOKED");
+            HttpResponse<String> newTrackEdit = send(h.base(), "POST", LINEAGES + "/line-4/edits",
+                    editBody("r-3", 2, h, Map.of("type", "FILL"), 4, 0), OWNER, PERMISSIONS);
+            assertThat(newTrackEdit.statusCode()).isEqualTo(403);
+            assertThat(newTrackEdit.body()).contains("RIGHTS_DECISION_REVOKED");
+            revokedArtifacts.clear();
             revoked.set(true);
             HttpResponse<String> replay = send(h.base(), "POST", LINEAGES + "/line-4/edits",
                     editBody("r-2", 1, h, Map.of("type", "FILL"), 4, 0), OWNER, PERMISSIONS);
