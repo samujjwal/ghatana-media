@@ -1,0 +1,34 @@
+services:
+  media:
+    environment:
+      MEDIA_CAPTURE_SOURCE_PORT: "${MEDIA_CAPTURE_SOURCE_PORT:?}"
+      MEDIA_CAPTURE_SOURCE_INDEX_SHA256: "${MEDIA_CAPTURE_SOURCE_INDEX_SHA256:?}"
+      MEDIA_CAPTURE_SOURCE_INDEX_FILE: /run/media/capture-source/index.json
+      MEDIA_CAPTURE_SOURCE_TRUST_ROOTS: /run/secrets/media-capture-source-trust-roots.pem
+      MEDIA_CAPTURE_SOURCE_SERVER_CERT: /run/secrets/media-capture-source-server-cert.pem
+      MEDIA_CAPTURE_SOURCE_SERVER_KEY: /run/secrets/media-capture-source-server-key.pem
+    volumes:
+      - type: bind
+        source: ${MEDIA_LOCAL_DEV_ROOT:?}/capture-source
+        target: /run/media/capture-source
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIA_LOCAL_DEV_ROOT:?}/secrets/media-capture-source-trust-roots.pem
+        target: /run/secrets/media-capture-source-trust-roots.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIA_LOCAL_DEV_ROOT:?}/secrets/media-capture-source-server-cert.pem
+        target: /run/secrets/media-capture-source-server-cert.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIA_LOCAL_DEV_ROOT:?}/secrets/media-capture-source-server-key.pem
+        target: /run/secrets/media-capture-source-server-key.pem
+        read_only: true
+        bind:
+          create_host_path: false

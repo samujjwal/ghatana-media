@@ -24,6 +24,27 @@ SPEC.loader.exec_module(stack)
 
 
 class LocalStackTest(unittest.TestCase):
+    def test_capture_source_requires_private_pinned_index_and_tls_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp)
+            self.assertEqual([], stack._capture_source_overrides(state, {}))
+            directory = state / "capture-source"
+            secrets = state / "secrets"
+            directory.mkdir(mode=0o700)
+            secrets.mkdir(mode=0o700)
+            stack._write_private(directory / "index.json", '{"schemaVersion":"test"}')
+            for name in ("trust-roots", "server-cert", "server-key"):
+                stack._write_private(secrets / ("media-capture-source-" + name + ".pem"), "test-only")
+            settings = {"MEDIA_LOCAL_DEV_ROOT": str(state.resolve()), "MEDIA_CAPTURE_SOURCE_PORT": "12345",
+                        "MEDIA_CAPTURE_SOURCE_INDEX_SHA256": hashlib.sha256((directory / "index.json").read_bytes()).hexdigest()}
+            self.assertIn("compose.capture-source.yml", stack._capture_source_overrides(state, settings)[1])
+            with self.assertRaisesRegex(stack.StackError, "digest"):
+                stack._capture_source_overrides(state, {**settings, "MEDIA_CAPTURE_SOURCE_INDEX_SHA256": "0" * 64})
+            (secrets / "media-capture-source-server-key.pem").unlink()
+            (secrets / "media-capture-source-server-key.pem").symlink_to(secrets / "media-capture-source-server-cert.pem")
+            with self.assertRaises(stack.StackError):
+                stack._capture_source_overrides(state, settings)
+
     def test_managed_clip_binding_rejects_conflicting_explicit_inputs(self):
         binding = {"project": "project", "head": "head", "timeline": "offline", "track": "video",
                    "source": "source", "version": "version", "sha256": "a" * 64}

@@ -504,7 +504,31 @@ After opening and connecting a canonical session, the host calls
 `MediaRuntime.captureAudioSource` or `captureVideoSource` with tenant,
 principal, session ID and connection token for one bounded batch. The peer
 must independently authorize the workload, source, workspace and consent.
-The launcher opens no listener and performs no automatic reads on connect.
+The client performs no automatic reads on connect.
+
+### Optional private capture source
+
+The deployment may enable the existing read-only capture service with
+`MEDIA_CAPTURE_SOURCE_PORT` and `MEDIA_CAPTURE_SOURCE_INDEX_SHA256` in the
+target's private `.env`. Place the pinned `index.json` in the target's
+`capture-source/` directory and the deployment-provisioned
+`media-capture-source-{trust-roots,server-cert,server-key}.pem` files in
+`secrets/`. Both directories must be private to the target owner. The stack
+mounts these files read-only and exposes no host port.
+
+The index uses `media.capture.source-index.v1` with a `sources` array. Each
+entry binds `peerSha256`, `tenant`, `principal`, `workspace`, `session`,
+`purpose`, `source`, `version`, `clockEpoch`, `kind`, `sequenceStart`,
+`firstCursor`, `file`, `fileSha256`, `sealed` and `frames`. File paths
+are absolute container paths under the mounted directory. Each frame has
+`offset`, `length`, `sha256` and `transportMillis`. Video frames also have
+a `video` object with `ticks`, `numerator`, `denominator` and `keyFrame`.
+The source file digest must match the exact registered artifact version.
+The peer pin and index provide routing and integrity only. Each read also
+requires the current canonical session, workspace, source-processing rights
+and a configured, current consent authority. Missing authority fails closed.
+Provision certificates and source rights through the existing deployment and
+rights authorities before enabling the service.
 
 ### Private signed-ACK receiver
 

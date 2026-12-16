@@ -9561,6 +9561,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         && current.leaseExpiresAt().isAfter(clock.instant())).isPresent();
     }
 
+    /** Source disclosure requires a live consent authority even for local processing. */
+    boolean captureSourceConsentAllowed(StreamSession observed) {
+        return consentAuthority != null && consentAuthority.ready() && captureDisclosureAllowed(observed);
+    }
+
     /** Reads only the immutable workspace persisted when this exact owner-scoped stream was opened. */
     Optional<String> streamWorkspaceId(String tenantId, String principalId, String sessionId) {
         if (stream(tenantId, principalId, sessionId).isEmpty()) return Optional.empty();

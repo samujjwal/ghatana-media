@@ -52,6 +52,7 @@ public final class MediaLauncher {
         MediaDevQualityOptimizationSupervisor qualitySupervisor = null;
         MediaDevRegionEditRuntime devRegionEdit = null;
         MediaDevErasureRuntime devErasure = null;
+        MediaCaptureSourceServer captureSource = null;
         try {
             privacyMaintenance = MediaPrivacyMaintenanceRuntime.compose(environment);
             consentAdministration = MediaConsentAdministrationRuntime.compose(environment);
@@ -61,6 +62,9 @@ public final class MediaLauncher {
             devRights = MediaDevRightsRuntime.compose(environment, runtime);
             runtime.configureVerifiedLicenseIngestion(environment,
                     devRights == null ? null : devRights.authority());
+            captureSource = MediaCaptureSourceServer.compose(environment, runtime,
+                    devRights == null ? null : devRights.resolver()).orElse(null);
+            MediaCaptureSourceServer finalCaptureSource = captureSource;
             devIntake = MediaDevIntakeRuntime.compose(environment, runtime,
                     devRights == null ? null : devRights.resolver());
             MediaDevIntakeRuntime finalDevIntake = devIntake;
@@ -124,6 +128,10 @@ public final class MediaLauncher {
                     : MediaDevLiveSessionRuntime.compose(runtime, environment, finalDevRights.resolver());
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 RuntimeException failure = null;
+                if (finalCaptureSource != null) {
+                    try { finalCaptureSource.close(); }
+                    catch (RuntimeException cleanupFailure) { failure = appendShutdownFailure(failure, cleanupFailure); }
+                }
                 if (finalQualitySupervisor != null) {
                     try { finalQualitySupervisor.close(); }
                     catch (RuntimeException cleanupFailure) { failure = appendShutdownFailure(failure, cleanupFailure); }
@@ -293,6 +301,10 @@ public final class MediaLauncher {
                 ServiceLauncherSupport.startHttpService("Media", config.httpPort(), serviceHandler);
             }
         } catch (RuntimeException failure) {
+            if (captureSource != null) {
+                try { captureSource.close(); }
+                catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+            }
             if (qualitySupervisor != null) {
                 try { qualitySupervisor.close(); }
                 catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }

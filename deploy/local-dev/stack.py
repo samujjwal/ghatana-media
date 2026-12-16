@@ -534,7 +534,7 @@ def _compose_process_environment() -> dict[str, str]:
     # owner-only .env. An inherited shell value must never redirect a delivery
     # or replace its protected receiver secrets.
     for name in list(env):
-        if name in DELIVERY_RECEIVER_ENV_DEFAULTS or name.startswith(("MEDIA_CAPTURE_GRPC_", "MEDIA_DOCUMENT_INTELLIGENCE_", "DOCUMENT_INTELLIGENCE_")) or name in {
+        if name in DELIVERY_RECEIVER_ENV_DEFAULTS or name.startswith(("MEDIA_CAPTURE_GRPC_", "MEDIA_CAPTURE_SOURCE_", "MEDIA_DOCUMENT_INTELLIGENCE_", "DOCUMENT_INTELLIGENCE_")) or name in {
                 "MEDIA_ROOT", "MEDIA_LOCAL_DEV_ROOT", "COMPOSE_PROJECT_NAME"}:
             env.pop(name, None)
     return env
@@ -561,7 +561,7 @@ def _env_values(state: pathlib.Path) -> dict[str, str]:
         key, sep, value = line.partition("=")
         if not sep or not re.fullmatch(r"[A-Z0-9_]+", key):
             raise StackError("private Compose environment is invalid")
-        if key.startswith("MEDIA_CAPTURE_GRPC_") and key in values:
+        if key.startswith(("MEDIA_CAPTURE_GRPC_", "MEDIA_CAPTURE_SOURCE_")) and key in values:
             raise StackError("duplicate capture setting")
         values[key] = value
     return values
@@ -3273,6 +3273,37 @@ def _capture_grpc_overrides(state: pathlib.Path, env: dict[str, str]) -> list[st
     return [arg for file in files for arg in ("-f", str(COMPOSE_FILE.with_name(file)))]
 
 
+def _capture_source_overrides(state: pathlib.Path, env: dict[str, str]) -> list[str]:
+    """Mount only deployment-owned source data and TLS files for the private listener."""
+    prefix = "MEDIA_CAPTURE_SOURCE_"
+    settings = {key.removeprefix(prefix): value for key, value in env.items() if key.startswith(prefix)}
+    if not settings:
+        return []
+    if (set(settings) != {"PORT", "INDEX_SHA256"}
+            or not re.fullmatch(r"[1-9][0-9]{0,4}", settings["PORT"]) or int(settings["PORT"]) > 65535
+            or not re.fullmatch(r"[a-f0-9]{64}", settings["INDEX_SHA256"])
+            or env.get("MEDIA_LOCAL_DEV_ROOT") != str(state.resolve())):
+        raise StackError("invalid private capture source configuration")
+    directory = state / "capture-source"
+    secrets_dir = state / "secrets"
+    for folder in (directory, secrets_dir):
+        if (folder.is_symlink() or not folder.is_dir() or folder.stat().st_uid != os.getuid()
+                or stat.S_IMODE(folder.stat().st_mode) != 0o700):
+            raise StackError("capture source requires private target directories")
+    paths = [directory / "index.json"] + [
+        secrets_dir / ("media-capture-source-" + name + ".pem")
+        for name in ("trust-roots", "server-cert", "server-key")]
+    if any(path.is_symlink() or not path.is_file() or path.stat().st_uid != os.getuid() for path in paths):
+        raise StackError("capture source files must be owned by the selected target owner")
+    index = _read_private(directory / "index.json", max_bytes=32 * 1024 * 1024)
+    if hashlib.sha256(index).hexdigest() != settings["INDEX_SHA256"]:
+        raise StackError("capture source index digest mismatch")
+    for name in ("trust-roots", "server-cert", "server-key"):
+        if not _read_private(secrets_dir / ("media-capture-source-" + name + ".pem")):
+            raise StackError("empty capture source TLS file")
+    return ["-f", str(COMPOSE_FILE.with_name("compose.capture-source.yml"))]
+
+
 def _frame_socket(state: pathlib.Path) -> pathlib.Path:
     directory = state / "frames"
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -3418,7 +3449,7 @@ def _warm_qwen(state: pathlib.Path, shared_root: pathlib.Path) -> None:
 def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     target = _load_json(state / "target.json")
     env = _env_values(state)
-    capture_overrides = _capture_grpc_overrides(state, env)
+    capture_overrides = _capture_grpc_overrides(state, env) + _capture_source_overrides(state, env)
     if _ensure_delivery_receiver_env_defaults(env):
         _save_env(state, env)
     _validate_delivery_receiver_configuration(env)
@@ -4450,7 +4481,7 @@ def recreate_media_target(state: pathlib.Path, shared: pathlib.Path) -> None:
     rights = _source_rights_allowlist_configuration(env, target)
     compose = _compose_args(state, shared, owner_policy_snapshot=owner_policy is not None,
                             source_rights_allowlist=rights is not None)
-    overrides = _capture_grpc_overrides(state, env)
+    overrides = _capture_grpc_overrides(state, env) + _capture_source_overrides(state, env)
     transcode = _transcode_override(state, env)
     if transcode is not None:
         overrides += ["-f", str(transcode)]
