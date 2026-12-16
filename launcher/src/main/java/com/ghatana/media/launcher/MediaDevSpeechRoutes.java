@@ -96,7 +96,7 @@ final class MediaDevSpeechRoutes {
                     "requestId was already used with a different speech request", Map.of());
         } catch (MediaDevSpeechRuntime.SpeechRegistrationFailedException failure) {
             out.error(exchange, 502, "SPEECH_OUTPUT_REGISTRATION_FAILED",
-                    "Output was not registered; retry with the same requestId to resume", Map.of());
+                    "Output registration could not be confirmed; reconcile the original request before any new effect", Map.of());
         }
     }
 

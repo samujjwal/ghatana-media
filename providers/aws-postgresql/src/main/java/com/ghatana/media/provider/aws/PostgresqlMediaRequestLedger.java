@@ -112,9 +112,11 @@ public final class PostgresqlMediaRequestLedger implements RequestLedger {
                     decided = null;
                 } else if (!current.fingerprint().equals(fingerprint)) {
                     decided = new Mismatch();
+                } else if (current.state() == State.UNKNOWN) {
+                    decided = new MediaRequestLedgerContracts.Unknown();
                 } else if (current.state() == State.COMPLETED) {
                     decided = new Replay(current.outputs());
-                } else if (current.leaseExpiresAt().isAfter(now)) {
+                } else if (MediaRequestLedgerContracts.requiresDispatchFence(key) || current.leaseExpiresAt().isAfter(now)) {
                     decided = new InProgress(current.leaseExpiresAt(), current.leaseOwner(), current.fence());
                 } else {
                     decided = null;
@@ -163,6 +165,7 @@ public final class PostgresqlMediaRequestLedger implements RequestLedger {
     @Override public Claim reclaim(Key key, String fingerprint, String expectedOwner, long expectedFence,
             String newOwner, Duration lease, com.ghatana.media.runtime.MediaOperationDeadline deadline) {
         ensureOpen();
+        if (MediaRequestLedgerContracts.requiresDispatchFence(key)) return claim(key, fingerprint, newOwner, lease, deadline);
         if (deadline != null) deadline.requireRemainingNanos();
         MediaRequestLedgerContracts.requireFingerprint(fingerprint);
         Objects.requireNonNull(expectedOwner, "expectedOwner");
@@ -216,7 +219,7 @@ public final class PostgresqlMediaRequestLedger implements RequestLedger {
         try (Connection connection = deadline == null ? state.connection() : state.connection(deadline);
              PreparedStatement update = connection.prepareStatement("""
                      UPDATE media_dev_request_ledger SET state='COMPLETED', outputs_json=?, updated_at=?, completed_at=?,
-                            last_failure_code=''""" + WHERE_KEY + " AND state='IN_PROGRESS' AND lease_token=?")) {
+                     last_failure_code=''""" + WHERE_KEY + " AND state IN ('IN_PROGRESS','UNKNOWN') AND lease_token=?")) {
             update.setString(1, state.mapper().writeValueAsString(encoded));
             update.setTimestamp(2, now);
             update.setTimestamp(3, now);
@@ -244,7 +247,7 @@ public final class PostgresqlMediaRequestLedger implements RequestLedger {
         try (Connection connection = deadline == null ? state.connection() : state.connection(deadline);
              PreparedStatement update = connection.prepareStatement("""
                      UPDATE media_dev_request_ledger SET state='RELEASED', last_failure_code=?, updated_at=?""" + WHERE_KEY
-                     + " AND state='IN_PROGRESS' AND lease_token=?")) {
+                     + " AND state IN ('IN_PROGRESS','UNKNOWN') AND lease_token=?")) {
             update.setString(1, code);
             update.setTimestamp(2, Timestamp.from(clock.instant()));
             update.setString(3, key.tenantId());
@@ -256,6 +259,24 @@ public final class PostgresqlMediaRequestLedger implements RequestLedger {
         } catch (SQLException failure) {
             requireLiveDeadline(deadline);
             throw persistence("release", failure);
+        }
+    }
+
+    @Override public boolean markUnknown(Key key, long fence) {
+        ensureOpen();
+        try (Connection connection = state.connection();
+             PreparedStatement update = connection.prepareStatement("""
+                     UPDATE media_dev_request_ledger SET state='UNKNOWN', last_failure_code='EFFECT_MAY_RUN',
+                         updated_at=?""" + WHERE_KEY + " AND state='IN_PROGRESS' AND lease_token=?")) {
+            update.setTimestamp(1, Timestamp.from(clock.instant()));
+            update.setString(2, key.tenantId());
+            update.setString(3, key.principalId());
+            update.setString(4, key.lane());
+            update.setString(5, key.requestId());
+            update.setLong(6, fence);
+            return update.executeUpdate() == 1;
+        } catch (SQLException failure) {
+            throw persistence("mark unknown", failure);
         }
     }
 

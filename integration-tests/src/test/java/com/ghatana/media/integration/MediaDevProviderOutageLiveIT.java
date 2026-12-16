@@ -414,7 +414,7 @@ class MediaDevProviderOutageLiveIT {
         awaitProvider(principal, "kokoro", "READY", Duration.ofSeconds(60));
 
         // 1. The worker is SIGSEGV'd mid-synthesis and its interpreter can no longer start: the run may have happened,
-        //    so UNKNOWN (never success); nothing is registered; the ledger row is RELEASED so a retry runs again.
+        //    so UNKNOWN (never success); the original identity must never dispatch again.
         pythonFault.mode("refuse");
         String unknownId = "s-unknown-" + run;
         Map<String, Object> unknownBody = Map.of("requestId", unknownId, "text", speechText(21));
@@ -427,7 +427,8 @@ class MediaDevProviderOutageLiveIT {
         HttpResponse<String> lost = inFlight.get(150, TimeUnit.SECONDS);
         outage(lost, 503, "SPEECH_OUTCOME_UNKNOWN", "UNKNOWN");
         assertThat(countAll(principal)).as("an UNKNOWN synthesis registers nothing").isEqualTo(registered);
-        assertThat(ledger(principal, "speech.synthesize", unknownId)).hasValueSatisfying(row -> assertThat(row.state()).isEqualTo("RELEASED"));
+        assertThat(ledger(principal, "speech.synthesize", unknownId)).hasValueSatisfying(row -> assertThat(row.state()).isEqualTo("UNKNOWN"));
+        assertUnknownSpeechReplay("/dev/v1/speech/syntheses", unknownBody, t);
         JsonNode down = awaitProvider(principal, "kokoro", "UNAVAILABLE", Duration.ofSeconds(30));
         assertThat(down.path("reason").asString()).isEqualTo("WORKER_NOT_RUNNING");
 
@@ -454,19 +455,21 @@ class MediaDevProviderOutageLiveIT {
         awaitProvider(principal, "kokoro", "UNAVAILABLE", Duration.ofSeconds(30));
 
         // 3. Recovery. The interpreter works again; while the worker cools down the lane keeps answering UNAVAILABLE
-        //    (typed, nothing registered) and then the same requestId runs once.
+        //    (typed, nothing registered) and then a new requestId runs once.
         pythonFault.mode("ok");
-        HttpResponse<String> recovered = retryUntilCreated("/dev/v1/speech/syntheses", unknownBody, t, "SPEECH_RUNTIME_UNAVAILABLE",
+        assertUnknownSpeechReplay("/dev/v1/speech/syntheses", unknownBody, t);
+        Map<String, Object> recoveredBody = Map.of("requestId", "s-recovered-" + run, "text", speechText(21));
+        HttpResponse<String> recovered = retryUntilCreated("/dev/v1/speech/syntheses", recoveredBody, t, "SPEECH_RUNTIME_UNAVAILABLE",
                 "UNAVAILABLE", Duration.ofSeconds(180));
         assertThat(JSON.readTree(recovered.body()).path("replayed").asBoolean()).isFalse();
         assertThat(countAll(principal)).as("exactly one registration after recovery").isEqualTo(registered + 1);
-        HttpResponse<String> replay = send(port, tenant, t, "POST", "/dev/v1/speech/syntheses", JSON.writeValueAsString(unknownBody));
+        HttpResponse<String> replay = send(port, tenant, t, "POST", "/dev/v1/speech/syntheses", JSON.writeValueAsString(recoveredBody));
         assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
         assertThat(JSON.readTree(replay.body()).path("replayed").asBoolean()).isTrue();
         assertThat(countAll(principal)).isEqualTo(registered + 1);
-        assertThat(ledger(principal, "speech.synthesize", unknownId)).hasValueSatisfying(row -> {
+        assertThat(ledger(principal, "speech.synthesize", "s-recovered-" + run)).hasValueSatisfying(row -> {
             assertThat(row.state()).isEqualTo("COMPLETED");
-            assertThat(row.attempts()).as("the failed run and the recovered run").isGreaterThanOrEqualTo(2);
+            assertThat(row.attempts()).isPositive(); // Definitive startup refusals may be retried.
         });
         awaitProvider(principal, "kokoro", "READY", Duration.ofSeconds(60));
         registered = countAll(principal);
@@ -483,8 +486,10 @@ class MediaDevProviderOutageLiveIT {
         assertThat(Duration.ofNanos(System.nanoTime() - started)).isBetween(SPEECH_BUDGET.minusSeconds(2), SPEECH_BUDGET.plusSeconds(25));
         MediaDevFaultInjector.awaitNoDescendant(launcher, "kokoro_worker.py", Duration.ofSeconds(20));
         assertThat(countAll(principal)).isEqualTo(registered);
-        assertThat(ledger(principal, "speech.synthesize", timeoutId)).hasValueSatisfying(row -> assertThat(row.state()).isEqualTo("RELEASED"));
-        HttpResponse<String> again = retryUntilCreated("/dev/v1/speech/syntheses", timeoutBody, t, "SPEECH_RUNTIME_UNAVAILABLE",
+        assertThat(ledger(principal, "speech.synthesize", timeoutId)).hasValueSatisfying(row -> assertThat(row.state()).isEqualTo("UNKNOWN"));
+        assertUnknownSpeechReplay("/dev/v1/speech/syntheses", timeoutBody, t);
+        HttpResponse<String> again = retryUntilCreated("/dev/v1/speech/syntheses",
+                Map.of("requestId", "s-timeout-recovered-" + run, "text", "This sentence will not be finished in time."), t, "SPEECH_RUNTIME_UNAVAILABLE",
                 "UNAVAILABLE", Duration.ofSeconds(180));
         assertThat(again.statusCode()).isEqualTo(201);
         assertThat(countAll(principal)).isEqualTo(registered + 1);
@@ -512,7 +517,8 @@ class MediaDevProviderOutageLiveIT {
         MediaDevFaultInjector.signal(process, "SEGV");
         outage(inFlight.get(120, TimeUnit.SECONDS), 503, "SPEECH_OUTCOME_UNKNOWN", "UNKNOWN");
         assertThat(countAll(principal)).as("a crashed recognizer registers nothing").isEqualTo(registered);
-        assertThat(ledger(principal, "speech.transcribe", id)).hasValueSatisfying(row -> assertThat(row.state()).isEqualTo("RELEASED"));
+        assertThat(ledger(principal, "speech.transcribe", id)).hasValueSatisfying(row -> assertThat(row.state()).isEqualTo("UNKNOWN"));
+        assertUnknownSpeechReplay(path, body, t);
 
         // 2. whisper-cli hangs (SIGSTOP): TIMEOUT within the speech budget and the process tree is killed.
         String hungId = "t-hung-" + run;
@@ -524,6 +530,7 @@ class MediaDevProviderOutageLiveIT {
         assertThat(Duration.ofNanos(System.nanoTime() - started)).isBetween(SPEECH_BUDGET.minusSeconds(5), SPEECH_BUDGET.plusSeconds(25));
         MediaDevFaultInjector.awaitNoDescendant(launcher, needle, Duration.ofSeconds(20));
         assertThat(countAll(principal)).isEqualTo(registered);
+        assertUnknownSpeechReplay(path, hungBody, t);
 
         // 3. The binary is missing: UNAVAILABLE (nothing ran); the catalog follows.
         whisper.removeAway();
@@ -546,17 +553,20 @@ class MediaDevProviderOutageLiveIT {
         Files.copy(whisperOriginalBytes, whisper.path());
         Files.setPosixFilePermissions(whisper.path(), java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
 
-        // 5. Recovery: READY again, and the same requestId runs and registers (transcript + WebVTT) exactly once.
+        // 5. Recovery uses a new request identity; the original remains unknown.
         awaitProvider(principal, "whisper", "READY", Duration.ofSeconds(60));
-        JsonNode done = post(port, tenant, t, path, body, 201);
+        assertUnknownSpeechReplay(path, body, t);
+        Map<String, Object> recoveredBody = Map.of("requestId", "t-recovered-" + run,
+                "artifactId", speechArtifactId, "artifactVersionId", speechVersion);
+        JsonNode done = post(port, tenant, t, path, recoveredBody, 201);
         assertThat(done.path("text").asString()).isNotBlank();
         assertThat(countAll(principal)).as("one transcript and one WebVTT").isEqualTo(registered + 2);
-        JsonNode replay = post(port, tenant, t, path, body, 200);
+        JsonNode replay = post(port, tenant, t, path, recoveredBody, 200);
         assertThat(replay.path("replayed").asBoolean()).isTrue();
         assertThat(countAll(principal)).isEqualTo(registered + 2);
-        assertThat(ledger(principal, "speech.transcribe", id)).hasValueSatisfying(row -> {
+        assertThat(ledger(principal, "speech.transcribe", "t-recovered-" + run)).hasValueSatisfying(row -> {
             assertThat(row.state()).isEqualTo("COMPLETED");
-            assertThat(row.attempts()).isGreaterThanOrEqualTo(2);
+            assertThat(row.attempts()).isEqualTo(1);
         });
 
         // 6. Captions: human correction calls no model, so it keeps working while Whisper is gone.
@@ -978,6 +988,13 @@ class MediaDevProviderOutageLiveIT {
         } finally {
             if (sdk.isAlive()) sdk.destroyForcibly();
         }
+    }
+
+    private static void assertUnknownSpeechReplay(String path, Map<String, Object> body, String token) throws Exception {
+        HttpResponse<String> response = send(port, tenant, token, "POST", path, JSON.writeValueAsString(body));
+        assertThat(response.statusCode()).isEqualTo(503);
+        assertThat(JSON.readTree(response.body()).path("error").path("code").asString())
+                .isEqualTo("REQUEST_OUTCOME_UNKNOWN");
     }
 
     private static JsonNode outage(HttpResponse<String> response, int status, String code, String outcome) throws Exception {

@@ -12,6 +12,8 @@ import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.Replay;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.RequestLedger;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.RequestLedgerFactory;
+import com.ghatana.media.runtime.MediaRequestLedgerContracts.Unknown;
+import com.ghatana.media.runtime.MediaRequestLedgerContracts;
 import com.ghatana.media.runtime.MediaOperationDeadline;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,9 +44,9 @@ import java.util.function.Supplier;
  *       not run again;</li>
  *   <li>a different fingerprint: the lane's own "request id reused" exception (HTTP 409);</li>
  *   <li>IN_PROGRESS under a live lease: bounded wait for the owner, then {@code REQUEST_IN_PROGRESS} (409);</li>
- *   <li>a stale lease (crashed owner, outcome UNKNOWN): taken over under a higher fencing token;</li>
- *   <li>a failure of {@code produce} releases the claim so a retry runs again; a crash leaves the row IN_PROGRESS
- *       until its lease expires.</li>
+ *   <li>for lanes without a dispatch fence, a stale lease can be taken over under a higher fencing token;</li>
+ *   <li>speech persists an UNKNOWN fence before producing. Only an explicit no-effect refusal releases it;
+ *       a crash or ambiguous result cannot dispatch again under the same identity.</li>
  * </ul>
  *
  * <p>The ledger maps the request to its registered output; it does not make registration exactly-once on its own.
@@ -363,6 +365,7 @@ final class MediaDevRequestLedger implements AutoCloseable {
             throw new LedgerRefusedException(410, "OUTPUT_ERASED", "The output was erased", Map.of("lane", lane));
         }
         if (!entry.fingerprint().equals(fingerprint)) throw mismatch.get();
+        if (entry.state() == MediaRequestLedgerContracts.State.UNKNOWN) throw unknown(lane);
         if (entry.state() != com.ghatana.media.runtime.MediaRequestLedgerContracts.State.COMPLETED) {
             throw new LedgerRefusedException(503, "REQUEST_REPLAY_UNAVAILABLE",
                     "The request has no completed output to replay", Map.of("lane", lane));
@@ -395,7 +398,17 @@ final class MediaDevRequestLedger implements AutoCloseable {
                 }
                 throw unavailable(failure);
             }
-            if (claim instanceof InProgress stuck && ownerProcessIsGone(stuck.leaseOwner())) {
+            if (claim instanceof InProgress stuck && MediaRequestLedgerContracts.requiresDispatchFence(key)
+                    && (!stuck.leaseExpiresAt().isAfter(Instant.now()) || ownerProcessIsGone(stuck.leaseOwner()))) {
+                try {
+                    ledger.markUnknown(key, stuck.fence());
+                } catch (RuntimeException failure) {
+                    throw unavailable(failure);
+                }
+                continue;
+            }
+            if (claim instanceof InProgress stuck && !MediaRequestLedgerContracts.requiresDispatchFence(key)
+                    && ownerProcessIsGone(stuck.leaseOwner())) {
                 // The run was owned by a launcher process on this host that no longer exists (killed or crashed): its
                 // outcome is UNKNOWN, so take the run over now under a higher fencing token instead of waiting.
                 log.warn("DEV request ledger reclaiming a run owned by a dead local process lane={}", lane);
@@ -411,6 +424,7 @@ final class MediaDevRequestLedger implements AutoCloseable {
                     throw unavailable(failure);
                 }
             }
+            if (claim instanceof Unknown) throw unknown(lane);
             if (claim instanceof Erased) {
                 // The registered output of this requestId was erased on request: never a replay, never a re-run.
                 throw new LedgerRefusedException(410, "OUTPUT_ERASED",
@@ -444,9 +458,22 @@ final class MediaDevRequestLedger implements AutoCloseable {
                 log.warn("DEV request ledger took over a stale lease lane={} attempt={}", lane, acquired.attempt());
             }
             final T result;
+            boolean fenced = MediaRequestLedgerContracts.requiresDispatchFence(key);
+            if (fenced) {
+                try {
+                    if (!ledger.markUnknown(key, acquired.fence())) throw unknown(lane);
+                } catch (LedgerRefusedException failure) {
+                    throw failure;
+                } catch (RuntimeException failure) {
+                    throw unavailable(failure);
+                }
+            }
             try {
                 result = produce.get();
             } catch (RuntimeException | Error failure) {
+                // Once dispatch is possible, only a provider's explicit no-effect refusal may release the key.
+                if (fenced && !(failure instanceof MediaDevSpeechRuntime.SpeechRefusedException speech
+                        && speech.noEffect())) throw failure;
                 if (failure instanceof OutcomeUnknownException) throw failure;
                 try {
                     if (deadlineBudget == null) {
@@ -468,6 +495,7 @@ final class MediaDevRequestLedger implements AutoCloseable {
                         ? ledger.complete(key, acquired.fence(), outputs.apply(result))
                         : ledger.complete(key, acquired.fence(), outputs.apply(result), deadlineBudget);
                 if (!completed) {
+                    if (fenced) throw unknown(lane);
                     log.warn("DEV request ledger lease was superseded before completion lane={}", lane);
                 }
             } catch (RuntimeException failure) {
@@ -480,6 +508,11 @@ final class MediaDevRequestLedger implements AutoCloseable {
             }
             return result;
         }
+    }
+
+    private static LedgerRefusedException unknown(String lane) {
+        return new LedgerRefusedException(503, "REQUEST_OUTCOME_UNKNOWN",
+                "The original effect may have run; this request cannot be dispatched again", Map.of("lane", lane));
     }
 
     /** The ledger row of a request of this principal, for provenance checks (never an authority for rights). */

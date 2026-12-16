@@ -213,8 +213,6 @@ public final class LocalKokoroWorker implements AutoCloseable {
     public Result synthesize(String text, String voice, double speed, Duration budget,
                              BoundedProcessRunner.CancellationToken cancellation) throws LocalTtsException {
         long deadline = System.nanoTime() + budget.toNanos();
-        // True once a request reached the worker and the connection was then lost: the synthesis may have run.
-        boolean mayHaveRun = false;
         for (int attempt = 0; ; attempt++) {
             if (!ready()) throw new LocalTtsException(LocalTtsException.Code.FILES_CHANGED,
                     "the Kokoro worker's verified files changed or it was closed; it is withdrawn");
@@ -226,16 +224,7 @@ public final class LocalKokoroWorker implements AutoCloseable {
             String bearer;
             Process used;
             synchronized (lifecycle) {
-                try {
-                    ensureRunning(deadline);
-                } catch (LocalTtsException notRunning) {
-                    // A restart that cannot come up after a call that was lost mid-flight: the earlier call may have run.
-                    if (mayHaveRun && notRunning.code() == LocalTtsException.Code.WORKER_UNAVAILABLE) {
-                        throw new LocalTtsException(LocalTtsException.Code.PROCESS_FAILED,
-                                "the Kokoro worker was lost mid-synthesis and could not be restarted");
-                    }
-                    throw notRunning;
-                }
+                ensureRunning(deadline);
                 uri = base;
                 bearer = token;
                 used = process;
@@ -259,12 +248,13 @@ public final class LocalKokoroWorker implements AutoCloseable {
                     throw new LocalTtsException(LocalTtsException.Code.TIMEOUT,
                             "Kokoro synthesis exceeded its time budget and the hung worker was stopped");
                 }
-                mayHaveRun |= unreachable.sent;
+                if (unreachable.sent) {
+                    throw new LocalTtsException(LocalTtsException.Code.PROCESS_FAILED,
+                            "the Kokoro worker was lost after dispatch; the outcome is unknown");
+                }
                 if (attempt >= 1) {
-                    throw new LocalTtsException(mayHaveRun ? LocalTtsException.Code.PROCESS_FAILED
-                            : LocalTtsException.Code.WORKER_UNAVAILABLE,
-                            mayHaveRun ? "the Kokoro worker was lost mid-synthesis; the outcome is unknown"
-                                    : "the Kokoro worker is unreachable after a restart");
+                    throw new LocalTtsException(LocalTtsException.Code.WORKER_UNAVAILABLE,
+                            "the Kokoro worker is unreachable after a restart");
                 }
             }
         }

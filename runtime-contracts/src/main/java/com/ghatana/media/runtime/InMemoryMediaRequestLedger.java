@@ -59,8 +59,9 @@ public final class InMemoryMediaRequestLedger implements RequestLedger {
             return new Acquired(fence, attempt, false);
         }
         if (!current.fingerprint().equals(fingerprint)) return new Mismatch();
+        if (current.state() == State.UNKNOWN) return new MediaRequestLedgerContracts.Unknown();
         if (current.state() == State.COMPLETED) return new Replay(current.outputs());
-        if (current.leaseExpiresAt().isAfter(now)) {
+        if (MediaRequestLedgerContracts.requiresDispatchFence(key) || current.leaseExpiresAt().isAfter(now)) {
             return new InProgress(current.leaseExpiresAt(), current.leaseOwner(), current.fence());
         }
         long fence = current.fence() + 1;
@@ -81,6 +82,7 @@ public final class InMemoryMediaRequestLedger implements RequestLedger {
     @Override public synchronized Claim reclaim(Key key, String fingerprint, String expectedOwner, long expectedFence,
                                                 String newOwner, Duration lease) {
         ensureOpen();
+        if (MediaRequestLedgerContracts.requiresDispatchFence(key)) return claim(key, fingerprint, newOwner, lease);
         MediaRequestLedgerContracts.requireFingerprint(fingerprint);
         if (lease == null || lease.isZero() || lease.isNegative()) throw new IllegalArgumentException("lease must be positive");
         Entry current = rows.get(key);
@@ -108,7 +110,8 @@ public final class InMemoryMediaRequestLedger implements RequestLedger {
         ensureOpen();
         MediaRequestLedgerContracts.validateCompletion(key, outputs);
         Entry current = rows.get(key);
-        if (current == null || current.state() != State.IN_PROGRESS || current.fence() != fence) return false;
+        if (current == null || (current.state() != State.IN_PROGRESS && current.state() != State.UNKNOWN)
+                || current.fence() != fence) return false;
         Instant now = clock.instant();
         rows.put(key, new Entry(key, current.fingerprint(), State.COMPLETED, current.leaseOwner(), fence,
                 current.leaseExpiresAt(), current.attempts(), outputs, "", current.createdAt(), now, now));
@@ -126,10 +129,21 @@ public final class InMemoryMediaRequestLedger implements RequestLedger {
     @Override public synchronized boolean release(Key key, long fence, String failureCode) {
         ensureOpen();
         Entry current = rows.get(key);
-        if (current == null || current.state() != State.IN_PROGRESS || current.fence() != fence) return false;
+        if (current == null || (current.state() != State.IN_PROGRESS && current.state() != State.UNKNOWN)
+                || current.fence() != fence) return false;
         rows.put(key, new Entry(key, current.fingerprint(), State.RELEASED, current.leaseOwner(), fence,
                 current.leaseExpiresAt(), current.attempts(), List.of(), failureCode == null ? "" : failureCode,
                 current.createdAt(), clock.instant(), null));
+        return true;
+    }
+
+    @Override public synchronized boolean markUnknown(Key key, long fence) {
+        ensureOpen();
+        Entry current = rows.get(key);
+        if (current == null || current.state() != State.IN_PROGRESS || current.fence() != fence) return false;
+        rows.put(key, new Entry(key, current.fingerprint(), State.UNKNOWN, current.leaseOwner(), fence,
+                current.leaseExpiresAt(), current.attempts(), List.of(), "EFFECT_MAY_RUN", current.createdAt(),
+                clock.instant(), null));
         return true;
     }
 

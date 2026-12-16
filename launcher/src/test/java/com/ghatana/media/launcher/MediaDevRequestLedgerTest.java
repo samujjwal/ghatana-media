@@ -24,6 +24,36 @@ import org.junit.jupiter.api.Test;
 class MediaDevRequestLedgerTest {
     private static final String LANE = "test.lane";
 
+    @Test
+    void speechUnknownSurvivesRestartAndOnlyProvenNoEffectCanBeRetried() {
+        var store = new InMemoryMediaRequestLedger();
+        var ledger = new MediaDevRequestLedger(store, Duration.ofMinutes(1), Duration.ZERO, false);
+        var key = new Key("t", "p", "speech.synthesize", "unknown");
+        String fp = MediaDevRequestLedger.fingerprint("speech", "input");
+        var runs = new AtomicInteger();
+        assertThatThrownBy(() -> ledger.run("t", "p", key.lane(), key.requestId(), fp, out -> "replay", () -> {
+            runs.incrementAndGet();
+            throw new MediaDevSpeechRuntime.SpeechRefusedException(503, "SPEECH_OUTCOME_UNKNOWN", "unknown");
+        }, MediaDevRequestLedgerTest::refs, Reused::new)).isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
+        var restarted = new MediaDevRequestLedger(store, Duration.ofMinutes(1), Duration.ZERO, false);
+        assertThatThrownBy(() -> restarted.run("t", "p", key.lane(), key.requestId(), fp, out -> "replay", () -> {
+            runs.incrementAndGet();
+            return "unexpected";
+        }, MediaDevRequestLedgerTest::refs, Reused::new)).isInstanceOfSatisfying(
+                MediaDevRequestLedger.LedgerRefusedException.class,
+                error -> assertThat(error.code()).isEqualTo("REQUEST_OUTCOME_UNKNOWN"));
+        assertThat(store.find(key).orElseThrow().state())
+                .isEqualTo(com.ghatana.media.runtime.MediaRequestLedgerContracts.State.UNKNOWN);
+        assertThat(runs.get()).isEqualTo(1);
+
+        assertThatThrownBy(() -> ledger.run("t", "p", key.lane(), "no-effect", fp, out -> "replay", () -> {
+            throw new MediaDevSpeechRuntime.SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE", "not started",
+                    Map.of(), true);
+        }, MediaDevRequestLedgerTest::refs, Reused::new)).isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
+        assertThat(ledger.run("t", "p", key.lane(), "no-effect", fp, out -> "replay", () -> "success",
+                MediaDevRequestLedgerTest::refs, Reused::new)).isEqualTo("success");
+    }
+
     private static final class MutableClock extends Clock {
         private volatile Instant now = Instant.parse("2026-11-14T00:00:00Z");
         @Override public java.time.ZoneId getZone() { return ZoneOffset.UTC; }

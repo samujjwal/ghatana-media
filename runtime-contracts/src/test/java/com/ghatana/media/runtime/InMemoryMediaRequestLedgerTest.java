@@ -27,7 +27,7 @@ class InMemoryMediaRequestLedgerTest {
     private static final String FP_A = "a".repeat(64);
     private static final String FP_B = "b".repeat(64);
     private static final Duration LEASE = Duration.ofSeconds(60);
-    private static final Key KEY = new Key("tenant-1", "principal-1", "speech.transcribe", "req-1");
+    private static final Key KEY = new Key("tenant-1", "principal-1", "test.lane", "req-1");
     private static final List<OutputRef> OUT = List.of(new OutputRef("transcript", "artifact-1", "sha256:" + "c".repeat(64)));
 
     @Test
@@ -103,9 +103,26 @@ class InMemoryMediaRequestLedgerTest {
     void aReleasedRunMayBeClaimedAgainWithAHigherFence() {
         InMemoryMediaRequestLedger ledger = new InMemoryMediaRequestLedger();
         ledger.claim(KEY, FP_A, "w1", LEASE);
-        assertThat(ledger.release(KEY, 1, "SPEECH_OUTCOME_UNKNOWN")).isTrue();
+        assertThat(ledger.release(KEY, 1, "PRE_EFFECT_FAILURE")).isTrue();
         assertThat(ledger.claim(KEY, FP_A, "w1", LEASE)).isEqualTo(new Acquired(2, 2, false));
         assertThat(ledger.complete(KEY, 2, OUT)).isTrue();
+    }
+
+    @Test
+    void speechDispatchCannotBeTakenOverOrRepeatedAfterExpiry() {
+        MutableClock clock = new MutableClock();
+        var ledger = new InMemoryMediaRequestLedger(clock);
+        var key = new Key("tenant-1", "principal-1", "speech.transcribe", "request");
+        ledger.claim(key, FP_A, "first", LEASE);
+        clock.advance(LEASE.plusSeconds(1));
+        assertThat(ledger.claim(key, FP_A, "second", LEASE)).isInstanceOf(InProgress.class);
+        assertThat(ledger.reclaim(key, FP_A, "first", 1, "second", LEASE)).isInstanceOf(InProgress.class);
+        assertThat(ledger.markUnknown(key, 1)).isTrue();
+        assertThat(ledger.claim(key, FP_A, "second", LEASE)).isInstanceOf(MediaRequestLedgerContracts.Unknown.class);
+        assertThat(ledger.claim(key, FP_B, "second", LEASE)).isInstanceOf(Mismatch.class);
+        assertThat(ledger.pruneTerminal(clock.instant().plusSeconds(60), 100)).isZero();
+        assertThat(ledger.complete(key, 1, OUT)).isTrue();
+        assertThat(ledger.claim(key, FP_A, "second", LEASE)).isEqualTo(new Replay(OUT));
     }
 
     @Test

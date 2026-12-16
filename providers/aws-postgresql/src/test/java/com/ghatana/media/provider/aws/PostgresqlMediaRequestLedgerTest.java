@@ -9,6 +9,7 @@ import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureInterval;
 import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureUploadReservation;
 import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureFinalizationReceipt;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaRequestLedgerContracts;
 import com.ghatana.media.runtime.MediaCaptureSourceContracts.CompletedCaptureAttempt;
 import com.ghatana.media.runtime.MediaCaptureSourceContracts.EncodedCaptureOutput;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.Acquired;
@@ -102,7 +103,37 @@ class PostgresqlMediaRequestLedgerTest {
     }
 
     private static Key key() {
-        return new Key("tenant-" + UUID.randomUUID(), "principal-1", "speech.transcribe", "req-" + UUID.randomUUID());
+        return new Key("tenant-" + UUID.randomUUID(), "principal-1", "test.lane", "req-" + UUID.randomUUID());
+    }
+
+    @Test
+    void ambiguousSpeechFenceSurvivesRuntimeRestartAndPruning() throws Exception {
+        String bucket = "media-ledger-" + UUID.randomUUID().toString().replace("-", "");
+        createBucket(bucket);
+        Key key = new Key("tenant-" + UUID.randomUUID(), "principal", "speech.synthesize", "request");
+        AutoCloseable first = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+        MediaAwsPostgresqlRuntimeState keepAlive = MediaAwsPostgresqlRuntimeState.acquire();
+        try (var ledger = new PostgresqlMediaRequestLedger()) {
+            assertThat(ledger.claim(key, FP_A, "first", LEASE)).isInstanceOf(Acquired.class);
+            assertThat(ledger.markUnknown(key, 1)).isTrue();
+        } finally {
+            keepAlive.release();
+            first.close();
+        }
+        AutoCloseable second = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+        MediaAwsPostgresqlRuntimeState keepAlive2 = MediaAwsPostgresqlRuntimeState.acquire();
+        try (var ledger = new PostgresqlMediaRequestLedger()) {
+            assertThat(ledger.pruneTerminal(Instant.now().plus(Duration.ofDays(60)), 1000)).isZero();
+            assertThat(ledger.claim(key, FP_A, "second", LEASE))
+                    .isInstanceOf(MediaRequestLedgerContracts.Unknown.class);
+            assertThat(ledger.claim(key, FP_B, "second", LEASE)).isInstanceOf(Mismatch.class);
+            assertThat(ledger.reclaim(key, FP_A, "first", 1, "second", LEASE))
+                    .isInstanceOf(MediaRequestLedgerContracts.Unknown.class);
+            assertThat(ledger.find(key).orElseThrow().state()).isEqualTo(State.UNKNOWN);
+        } finally {
+            keepAlive2.release();
+            second.close();
+        }
     }
 
     @Test

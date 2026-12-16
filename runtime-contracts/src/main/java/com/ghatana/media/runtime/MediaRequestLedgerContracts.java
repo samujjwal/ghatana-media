@@ -60,7 +60,7 @@ public final class MediaRequestLedgerContracts {
         }
     }
 
-    public enum State { IN_PROGRESS, COMPLETED, RELEASED, ERASED }
+    public enum State { IN_PROGRESS, COMPLETED, RELEASED, ERASED, UNKNOWN }
 
     /** Read-only view of one ledger row. */
     public record Entry(Key key, String fingerprint, State state, String leaseOwner, long fence,
@@ -72,7 +72,15 @@ public final class MediaRequestLedgerContracts {
     }
 
     /** Result of {@link RequestLedger#claim}. */
-    public sealed interface Claim permits Acquired, Replay, Mismatch, InProgress, Erased { }
+    public sealed interface Claim permits Acquired, Replay, Mismatch, InProgress, Erased, Unknown { }
+
+    /** A dispatched effect cannot be safely repeated under this request identity. */
+    public record Unknown() implements Claim { }
+
+    /** Speech inference requires a durable fence before entering the provider. */
+    public static boolean requiresDispatchFence(Key key) {
+        return key.lane().equals("speech.transcribe") || key.lane().equals("speech.synthesize");
+    }
 
     /** The caller owns the run. {@code fence} must be presented to complete or release; {@code takeover} marks a stale lease. */
     public record Acquired(long fence, int attempt, boolean takeover) implements Claim { }
@@ -137,6 +145,11 @@ public final class MediaRequestLedgerContracts {
          * caller's lease was superseded (the fence no longer matches) or the request is not IN_PROGRESS.
          */
         boolean complete(Key key, long fence, List<OutputRef> outputs);
+
+        /** Persist the uncertain effect boundary before invoking a provider. */
+        default boolean markUnknown(Key key, long fence) {
+            throw new UnsupportedOperationException("Durable unknown fencing is not supported");
+        }
 
         /** Optimizer-only bounded completion; unsupported ledgers must fail closed. */
         default boolean complete(Key key, long fence, List<OutputRef> outputs, MediaOperationDeadline deadline) {

@@ -171,9 +171,11 @@ class LocalKokoroWorkerTest {
     }
 
     @Test
-    void crashDuringARequestRestartsTheWorkerAndTheCallStillSucceedsOnce() throws Exception {
+    void crashDuringARequestRequiresANewCallToRestartTheWorker() throws Exception {
         mode("crash-once");
         var w = worker(3, Duration.ofSeconds(1));
+        assertThat(failure(w, Duration.ofSeconds(30)).code()).isEqualTo(LocalTtsException.Code.PROCESS_FAILED);
+        assertThat(starts()).isEqualTo(1);
         assertThat(ok(w).samples()).isEqualTo(2400);
         assertThat(w.startCount()).isEqualTo(2);
         assertThat(starts()).isEqualTo(2);
@@ -203,15 +205,26 @@ class LocalKokoroWorkerTest {
     }
 
     @Test
+    void aLostResponseIsNotDispatchedAgainEvenWhenTheWorkerCanRestart() throws Exception {
+        mode("crash-once");
+        var w = worker(3, Duration.ofSeconds(1));
+        assertThat(failure(w, Duration.ofSeconds(30)).code()).isEqualTo(LocalTtsException.Code.PROCESS_FAILED);
+        assertThat(Files.readAllLines(dir.resolve("bodies"))).hasSize(1);
+        ok(w); // A separately requested synthesis may start a new worker.
+        assertThat(Files.readAllLines(dir.resolve("bodies"))).hasSize(2);
+    }
+
+    @Test
     void aWorkerThatKeepsCrashingIsRefusedTypedThenCoolsDownWithoutSpawningMore() throws Exception {
         mode("crash-always");
         var w = worker(3, Duration.ofMinutes(10));
-        // The worker died while it held the request (twice): the synthesis may have run, so the outcome is UNKNOWN
+        // The worker died while it held the request: the synthesis may have run, so the outcome is UNKNOWN
         // (PROCESS_FAILED), not "unavailable".
         assertThat(failure(w, Duration.ofSeconds(30)).code()).isEqualTo(LocalTtsException.Code.PROCESS_FAILED);
         int afterFirst = w.startCount();
         assertThat(afterFirst).isLessThanOrEqualTo(3);
-        // The third crash reaches the cool-down before the retry: still a call lost mid-flight, so still UNKNOWN.
+        assertThat(afterFirst).isEqualTo(1);
+        assertThat(failure(w, Duration.ofSeconds(30)).code()).isEqualTo(LocalTtsException.Code.PROCESS_FAILED);
         assertThat(failure(w, Duration.ofSeconds(30)).code()).isEqualTo(LocalTtsException.Code.PROCESS_FAILED);
         for (int i = 0; i < 4; i++) {
             assertThat(failure(w, Duration.ofSeconds(30)).code()).isEqualTo(LocalTtsException.Code.WORKER_UNAVAILABLE);
