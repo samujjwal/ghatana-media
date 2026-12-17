@@ -416,6 +416,26 @@ final class MediaDevDubbingRuntime {
                 request.requestId(), wav, "audio/wav", "wav", "dub-" + translation.targetLanguage() + "-" + voice,
                 "dub-output", audioLineage, reauthorize);
 
+        Map<String, Object> wordTiming = MediaDevDubWordTiming.unavailable("UNAVAILABLE_OR_NOT_AUTHORIZED");
+        if (speech != null) {
+            reauthorize.run();
+            try {
+                var evidence = speech.alignDubWords(context, audio.artifact(), wav, translation.targetLanguage(),
+                        MediaDevDubWordTiming.expectedText(translation.segments()));
+                if (evidence != null) {
+                    wordTiming = MediaDevDubWordTiming.view(placed, translation.segments(),
+                            MediaDevDubSupport.ref(audio.artifact()), MediaDevDubSupport.ref(base),
+                            evidence.input(), evidence.result(), evidence.rightsEvidence());
+                }
+            } catch (com.ghatana.stt.local.LocalSpeechException
+                     | MediaDevSpeechRuntime.SpeechRefusedException
+                     | MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException unavailable) {
+                // Word timing is optional. Denied, revoked or unavailable STT must never expose estimates.
+                wordTiming = MediaDevDubWordTiming.unavailable("UNAVAILABLE_OR_NOT_AUTHORIZED");
+            }
+            reauthorize.run();
+        }
+
         List<WebVttWriter.Cue> cues = new ArrayList<>();
         for (MediaDevTranslationRuntime.Segment segment : translation.segments()) {
             cues.add(new WebVttWriter.Cue(segment.startMillis(), segment.endMillis(), segment.text()));
@@ -450,6 +470,7 @@ final class MediaDevDubbingRuntime {
                 "tempoAdjustedCount", adjusted, "overflowCount", overflowCount));
         timingDocument.put("lipTiming", MediaDevDubTiming.activityTiming(placed));
         timingDocument.put("phoneticTiming", phoneticTiming);
+        timingDocument.put("wordTiming", wordTiming);
         Map<String, Object> timingLineage = new LinkedHashMap<>(shared);
         timingLineage.put("kind", KIND_TIMING);
         timingLineage.put("siblings", Map.of("audio", MediaDevDubSupport.ref(audio.artifact()),

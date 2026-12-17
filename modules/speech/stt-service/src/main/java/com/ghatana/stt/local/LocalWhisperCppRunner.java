@@ -160,6 +160,31 @@ public final class LocalWhisperCppRunner {
 
     public Transcription transcribe(byte[] wav, String language, Duration budget,
                                     BoundedProcessRunner.CancellationToken cancellation) throws LocalSpeechException {
+        RunOutput result = runJson(wav, language, budget, cancellation, false);
+        return parse(result.json(), language, result.elapsedMillis());
+    }
+
+    /** Exact-word matching against timestamped ASR tokens. Mismatches produce no alignment. */
+    public java.util.Optional<WhisperWordAlignment.Result> alignWords(byte[] wav, String language, String expectedText,
+            Duration budget, BoundedProcessRunner.CancellationToken cancellation) throws LocalSpeechException {
+        if (wav == null || wav.length < 44 || wav.length > MAX_INPUT_BYTES
+                || !("en".equals(language) || "es".equals(language))
+                || expectedText == null || expectedText.isBlank() || expectedText.length() > 128 * 1024) {
+            throw new LocalSpeechException(LocalSpeechException.Code.INVALID_INPUT, "invalid alignment transcript");
+        }
+        PcmWav.Pcm pcm = PcmWav.decode(wav);
+        if (pcm.sampleRate() != 16_000) {
+            throw new LocalSpeechException(LocalSpeechException.Code.INVALID_INPUT, "alignment requires 16 kHz PCM");
+        }
+        RunOutput result = runJson(wav, language, budget, cancellation, true);
+        return WhisperWordAlignment.parse(result.json(), expectedText, pcm.samples().length, wav,
+                config.modelSha256(), executableSha256);
+    }
+
+    private record RunOutput(byte[] json, long elapsedMillis) { }
+
+    private RunOutput runJson(byte[] wav, String language, Duration budget,
+                              BoundedProcessRunner.CancellationToken cancellation, boolean full) throws LocalSpeechException {
         Objects.requireNonNull(wav, "wav");
         if (wav.length < 44 || wav.length > MAX_INPUT_BYTES || !isRiffWave(wav)) {
             throw new LocalSpeechException(LocalSpeechException.Code.INVALID_INPUT,
@@ -188,7 +213,7 @@ public final class LocalWhisperCppRunner {
             List<String> command = commandPrefix();
             command.addAll(List.of("-m", config.modelFile().toString(),
                     "-f", input.toString(), "-l", language, "-t", Integer.toString(config.threads()),
-                    "-np", "-oj", "-of", outputBase.toString()));
+                    "-np", full ? "-ojf" : "-oj", "-of", outputBase.toString()));
             if (!executableMatchesPin()) {
                 throw new LocalSpeechException(LocalSpeechException.Code.RUNTIME_UNAVAILABLE,
                         "whisper.cpp executable changed before dispatch");
@@ -216,8 +241,7 @@ public final class LocalWhisperCppRunner {
             if (!Files.isRegularFile(outputJson, LinkOption.NOFOLLOW_LINKS) || Files.size(outputJson) > MAX_JSON_BYTES) {
                 throw new LocalSpeechException(LocalSpeechException.Code.OUTPUT_INVALID, "no bounded JSON output");
             }
-            return parse(Files.readAllBytes(outputJson), language,
-                    Duration.ofNanos(System.nanoTime() - started).toMillis());
+            return new RunOutput(Files.readAllBytes(outputJson), Duration.ofNanos(System.nanoTime() - started).toMillis());
         } catch (IOException failure) {
             throw new LocalSpeechException(LocalSpeechException.Code.RUNTIME_UNAVAILABLE,
                     "whisper.cpp could not be started or staged");

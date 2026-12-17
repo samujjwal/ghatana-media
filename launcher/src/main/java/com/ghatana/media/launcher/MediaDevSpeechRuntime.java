@@ -410,6 +410,33 @@ public final class MediaDevSpeechRuntime {
 
     LocalWhisperCppSttProvider sttProvider() { return stt; }
 
+    record DubWordEvidence(byte[] input, com.ghatana.stt.local.WhisperWordAlignment.Result result,
+                           String rightsEvidence) { }
+
+    /** Runs local ASR only for the exact registered dub with current transcription authority. */
+    DubWordEvidence alignDubWords(MediaDevProjectRenderRuntime.RegistrationContext context, MediaArtifact audio,
+                                  byte[] wav, String language, String expectedText)
+            throws LocalSpeechException {
+        if (stt == null || stt.install() == null || !stt.install().usable() || stt.runner() == null
+                || !stt.install().manifest().verifiedLanguages().contains(language)
+                || !("en".equals(language) || "es".equals(language))
+                || wav.length > MAX_SOURCE_BYTES || !audio.sha256().equals(
+                        com.ghatana.stt.local.WhisperWordAlignment.sha256(wav))) return null;
+        context.authorize(MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE);
+        SpeechRightsGate.Decision before = sttGate.authorize(context.tenantId(), context.principalId(),
+                Operation.SPEECH_TO_TEXT, audio);
+        requireAllowed(before, Operation.SPEECH_TO_TEXT);
+        byte[] input = PcmWav.toMono16k(wav);
+        var result = stt.runner().alignWords(input, language, expectedText, sttBudget,
+                BoundedProcessRunner.CancellationToken.NEVER);
+        context.authorize(MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE);
+        SpeechRightsGate.Decision after = sttGate.authorize(context.tenantId(), context.principalId(),
+                Operation.SPEECH_TO_TEXT, audio);
+        requireAllowed(after, Operation.SPEECH_TO_TEXT);
+        if (!before.evidenceRef().equals(after.evidenceRef()) || after.evidenceRef().isBlank()) return null;
+        return result.map(value -> new DubWordEvidence(input, value, after.evidenceRef())).orElse(null);
+    }
+
     LocalKokoroTtsProvider ttsProvider() { return tts; }
 
     /** Language of a Kokoro stock voice from its pack id prefix (a/b English, e Spanish); empty when unknown. */
