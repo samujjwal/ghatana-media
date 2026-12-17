@@ -582,6 +582,79 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
                 1234 + offset, timing);
     }
 
+    @Test void mixedCaptureUsesOneDurableCursorAndRejectsChangedSourceAfterReconnect(@TempDir Path dir) throws Exception {
+        issueTestIdentities(dir);
+        var provider = new LocalAudioProvider();
+        var consent = new MediaRuntimeContracts.MediaConsentAuthority() {
+            public String authorityId() { return "test-consent"; }
+            public boolean ready() { return true; }
+            public boolean productionEligible() { return false; }
+            public MediaRuntimeContracts.ConsentDecision verify(String tenant, String principal,
+                    MediaGovernanceContext governance, String operation) {
+                var now = Instant.now();
+                return new MediaRuntimeContracts.ConsentDecision(true, authorityId(), governance.consentId(),
+                        now, now.plusSeconds(60), Set.of(governance.purpose()), Set.of("local"), false, false);
+            }
+        };
+        try (var runtime = runtime(dir, provider, consent)) {
+            var opened = openCanonical(runtime, provider, StreamKind.MULTIMODAL);
+            String id = opened.session().sessionId(), token = opened.connectionToken();
+            runtime.connectStream("tenant-capture", id, token);
+            var scope = scope(id, Scope.Kind.MULTIMODAL);
+            byte[] a = {1, 2}, v = {3, 4}, b = {5, 6};
+            var file = Files.write(dir.resolve("av.bin"), new byte[]{1, 2, 3, 4, 5, 6});
+            var timing = VideoTiming.newBuilder().setTicks(1236).setNumerator(1).setDenominator(1000)
+                    .setKeyFrame(true).build();
+            var source = new CaptureGrpcProvider.Source(scope, 17, file, List.of(
+                    segment(0, a, null), segment(2, v, timing), segment(4, b, null)), true);
+            var access = new AtomicReference<>(source);
+            var server = CaptureGrpcProvider.start(0, dir.resolve("client.pem"), dir.resolve("server.pem"),
+                    dir.resolve("server.key"), runtime, (peer, requested) -> requested.equals(scope)
+                            ? new CaptureGrpcProvider.Access(Decision.Status.AUTHORIZED, access.get())
+                            : new CaptureGrpcProvider.Access(Decision.Status.DENIED, null));
+            try {
+                try (var client = connect(dir, server.getPort(), "client")) {
+                    var session = runtime.stream("tenant-capture", "principal-capture", id).orElseThrow();
+                    var first = client.captureMixed(runtime, session, token, scope.getWorkspace(),
+                            scope.getSource(), "v1", scope.getClockEpoch(), 8);
+                    assertThat(first.disposition()).as(first.toString()).isEqualTo("ACCEPTED");
+                    assertThat(client.inspectCommitted(scope, 8).getStatus()).isEqualTo(Decision.Status.AUTHORIZED);
+                    assertThat(client.inspectCommitted(scope.toBuilder().setVersion("v2").build(), 8).getStatus())
+                            .isEqualTo(Decision.Status.DENIED);
+                }
+                runtime.connectStream("tenant-capture", id, token);
+                try (var resumed = connect(dir, server.getPort(), "client")) {
+                    var session = runtime.stream("tenant-capture", "principal-capture", id).orElseThrow();
+                    var second = resumed.captureMixed(runtime, session, token, scope.getWorkspace(),
+                            scope.getSource(), "v1", scope.getClockEpoch(), 9);
+                    assertThat(second.disposition()).as(second.toString()).isEqualTo("ACCEPTED");
+                    var committed = runtime.stream("tenant-capture", "principal-capture", id).orElseThrow();
+                    assertThat(committed.sourceCursor()).isEqualTo(18L);
+                    assertThat(committed.lastFrameModality()).isEqualTo(MediaRuntimeContracts.StreamFrameModality.VIDEO);
+                    assertThat(resumed.inspectCommitted(scope, 8).getStatus()).isEqualTo(Decision.Status.AUTHORIZED);
+                    var changedFirst = new CaptureGrpcProvider.Segment(0, 2,
+                            MediaDevProjectRenderRuntime.sha256Hex(new byte[]{9, 2}), 1234, null);
+                    access.set(new CaptureGrpcProvider.Source(scope, 17, file,
+                            List.of(changedFirst, source.frames().get(1), source.frames().get(2)), true));
+                    assertThat(resumed.inspectCommitted(scope, 8).getStatus()).isEqualTo(Decision.Status.UNKNOWN);
+                    var refused = resumed.captureMixed(runtime, committed, token, scope.getWorkspace(),
+                            scope.getSource(), "v1", scope.getClockEpoch(), 10);
+                    assertThat(refused.disposition()).isNotEqualTo("ACCEPTED");
+                    assertThat(provider.calls()).isEqualTo(2);
+                    access.set(source);
+                    assertThat(resumed.captureMixed(runtime, committed, token, scope.getWorkspace(),
+                            scope.getSource(), "v1", scope.getClockEpoch(), 10).disposition()).isEqualTo("ACCEPTED");
+                    var last = runtime.stream("tenant-capture", "principal-capture", id).orElseThrow();
+                    assertThat(resumed.captureMixed(runtime, last, token, scope.getWorkspace(),
+                            scope.getSource(), "v1", scope.getClockEpoch(), 11).disposition()).isEqualTo("EOS");
+                    assertThat(provider.calls()).isEqualTo(4);
+                }
+            } finally {
+                server.shutdownNow();
+            }
+        }
+    }
+
     private static Scope scope(String session, Scope.Kind kind) {
         return Scope.newBuilder().setKind(kind).setTenant("tenant-capture").setWorkspace("workspace-capture")
                 .setSession(session).setPurpose("media.stream.audio.capture").setPrincipal("principal-capture")
@@ -674,7 +747,9 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
             MediaRuntime runtime, LocalAudioProvider provider, StreamKind kind) {
         var sessionRequest = new StreamSessionRequest(
                 "tenant-capture", "principal-capture", "capture-source-test", kind,
-                provider.providerId(), 1024, Duration.ofSeconds(30), java.util.Map.of(),
+                provider.providerId(), 1024, Duration.ofSeconds(30), kind == StreamKind.MULTIMODAL
+                        ? Map.of("capture.grpc.versionDigest", MediaDevProjectRenderRuntime.sha256Hex(
+                                "v1".getBytes(java.nio.charset.StandardCharsets.UTF_8))) : Map.of(),
                 new MediaGovernanceContext("consent-capture", "media.stream.audio.capture",
                         "local", Set.of("local"), false, false), "device-clock-v2");
         return runtime.openCanonicalStreamSession(
@@ -740,7 +815,7 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
         private Runnable onAccept = () -> {};
 
         @Override public String providerId() { return "local-audio-capture-test"; }
-        @Override public Set<StreamKind> capabilities() { return Set.of(StreamKind.AUDIO, StreamKind.VIDEO); }
+        @Override public Set<StreamKind> capabilities() { return Set.of(StreamKind.AUDIO, StreamKind.VIDEO, StreamKind.MULTIMODAL); }
         @Override public boolean ready() { return true; }
         @Override public boolean productionEligible() { return false; }
         @Override public int priority() { return 1; }

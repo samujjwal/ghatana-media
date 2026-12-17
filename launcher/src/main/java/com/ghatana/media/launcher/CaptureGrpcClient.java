@@ -10,6 +10,11 @@ import com.ghatana.media.capture.v1.Scope;
 import com.ghatana.video.streaming.GrpcVideoSourceCapture;
 import com.ghatana.video.streaming.VideoFrameTimebase;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTime;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrame;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrameModality;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
+import com.ghatana.video.streaming.VideoStreamSession;
 import io.grpc.Context;
 import io.grpc.Grpc;
 import io.grpc.ManagedChannel;
@@ -125,6 +130,90 @@ public final class CaptureGrpcClient implements AutoCloseable {
             String session, String token, String sourceVersion) {
         String workspace = runtime.streamWorkspaceId(tenant, principal, session).orElseThrow();
         return runtime.captureVideoSource(tenant, principal, session, token, sourceVersion, video(workspace));
+    }
+
+    /**
+     * Offer exactly one source-selected AV packet on the shared canonical cursor. The peer owns
+     * the packet's modality and clock; neither is selected by the caller. EOS is a separate offer.
+     */
+    MediaGrpcCapture.BatchView captureMixed(MediaRuntime runtime, StreamSession session, String token,
+            String workspace, String source, String version, String clock, long sequence) {
+        if (!runtime.streamConnectionTokenMatches(session.tenantId(), session.sessionId(), token)) {
+            throw new SecurityException("Invalid stream token");
+        }
+        if (!runtime.stream(session.tenantId(), session.principalId(), session.sessionId()).filter(session::equals).isPresent()
+                || session.inFlightSequence() != null || session.lastSequence() + 1 != sequence
+                || session.leaseExpiresAt() == null || !session.leaseExpiresAt().isAfter(runtime.currentTime())
+                || session.state() != StreamState.CONNECTED && session.state() != StreamState.DEGRADED
+                || !source.equals(session.sourceRef()) || !clock.equals(session.clockDomainRef())
+                || session.sourceVersion() != null && !version.equals(session.sourceVersion())) {
+            return new MediaGrpcCapture.BatchView("UNKNOWN", 0, "-1");
+        }
+        Scope scope = Scope.newBuilder().setKind(Scope.Kind.MULTIMODAL).setWorkspace(workspace)
+                .setTenant(session.tenantId()).setPrincipal(session.principalId()).setSession(session.sessionId())
+                .setPurpose(String.valueOf(session.metadata().get("governance.purpose")))
+                .setSource(source).setVersion(version).setClockEpoch(clock)
+                .setSequenceStart(session.sequenceStart()).build();
+        long cursor = session.sourceCursor() == null ? -1 : Math.addExact(session.sourceCursor(), 1);
+        Decision admitted;
+        Position position;
+        StreamFrame frame;
+        try {
+            admitted = authorize(position(scope, cursor, sequence));
+            if (admitted.getStatus() != Decision.Status.AUTHORIZED) {
+                return new MediaGrpcCapture.BatchView(admitted.getStatus().name(), 0, "-1");
+            }
+            require(admitted.hasEndOfStream());
+            position = admitted.getAuthorizedPosition();
+            if (admitted.getEndOfStream()) {
+                require(!admitted.hasFrameFingerprint());
+                StreamFrameModality modality = session.lastFrameModality();
+                require(modality != null);
+                frame = new StreamFrame(session.tenantId(), session.sessionId(), token, sequence, new byte[0],
+                        true, runtime.currentTime(), null, null, null, modality);
+            } else {
+                require(admitted.hasFrameFingerprint());
+                var frames = new ArrayList<CapturedFrame>();
+                read(position, 1, GrpcVideoSourceCapture.MAX_BATCH_BYTES, Function.identity(), frames);
+                require(frames.size() == 1);
+                var packet = frames.getFirst();
+                var timing = packet.hasVideo() ? packet.getVideo() : null;
+                SourcePresentationTime pts = timing == null ? null : SourcePresentationTime.known(timing.getTicks(),
+                        timing.getNumerator(), timing.getDenominator(), clock);
+                require(timing == null || timing.hasTicks() && timing.hasKeyFrame()
+                        && timing.getNumerator() > 0 && timing.getDenominator() > 0);
+                byte[] payload = packet.getPayload().toByteArray();
+                require(payload.length > 0 && admitted.getFrameFingerprint().equals(CaptureGrpcProvider.fingerprint(
+                        MediaDevProjectRenderRuntime.sha256Hex(payload), packet.getTransportMillis(),
+                        timing == null ? null : timing.getKeyFrame(), pts)));
+                boolean video = timing != null;
+                if (video) payload = new VideoStreamSession().encodeFrame(Math.toIntExact(sequence),
+                        timing.getKeyFrame(), packet.getTransportMillis(), payload);
+                frame = new StreamFrame(session.tenantId(), session.sessionId(), token, sequence, payload, false,
+                        runtime.currentTime(), version, position.getCursor(), pts,
+                        video ? StreamFrameModality.VIDEO : StreamFrameModality.AUDIO);
+            }
+        } catch (RuntimeException unavailable) {
+            return new MediaGrpcCapture.BatchView("UNKNOWN", 0, "-1");
+        }
+        try {
+            var ack = runtime.acceptFrameForBinding(frame, session.reconnectCount(), session.version(),
+                    session.lastSequence(), session.leaseExpiresAt(),
+                    () -> admitted.equals(authorize(position)),
+                    frame.endOfStream() ? null : admitted.getFrameFingerprint());
+            var persisted = runtime.stream(session.tenantId(), session.principalId(), session.sessionId()).orElse(null);
+            if (persisted == null || ack.acceptedSequence() != sequence || persisted.lastSequence() != sequence
+                    || persisted.version() != session.version() + 2 || persisted.inFlightSequence() != null
+                    || persisted.lastFrameModality() != frame.modality()
+                    || !Objects.equals(persisted.sourceVersion(), frame.endOfStream() ? session.sourceVersion() : version)
+                    || !Objects.equals(persisted.sourceCursor(), frame.endOfStream() ? session.sourceCursor() : position.getCursor())) {
+                return new MediaGrpcCapture.BatchView("OUTCOME_UNKNOWN", 0, "-1");
+            }
+            return new MediaGrpcCapture.BatchView(frame.endOfStream() ? "EOS" : ack.backpressured() ? "BACKPRESSURED" : "ACCEPTED",
+                    frame.endOfStream() ? 0 : 1, frame.endOfStream() ? "-1" : Long.toString(position.getCursor()));
+        } catch (RuntimeException uncertain) {
+            return new MediaGrpcCapture.BatchView("OUTCOME_UNKNOWN", 0, "-1");
+        }
     }
 
     GrpcAudioSourceCapture.AuthenticatedGrpcSource audio(String workspace) {

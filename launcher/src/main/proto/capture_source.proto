@@ -27,7 +27,8 @@ message Scope {
   string version = 7;
   optional int64 sequence_start = 8;
   string clock_epoch = 9;
-  enum Kind { UNSPECIFIED = 0; AUDIO = 1; VIDEO = 2; }
+  // MULTIMODAL selects one source-authorized, interleaved container timeline.
+  enum Kind { UNSPECIFIED = 0; AUDIO = 1; VIDEO = 2; MULTIMODAL = 3; }
   Kind kind = 10;
 }
 message Position {

@@ -65,12 +65,15 @@ public final class CaptureGrpcProvider {
         public Source {
             frames = List.copyOf(frames);
             boolean video = scope.getKind() == Scope.Kind.VIDEO;
+            boolean mixed = scope.getKind() == Scope.Kind.MULTIMODAL;
             if (!file.isAbsolute() || !scope.hasSequenceStart() || scope.getSequenceStart() < 0
-                    || !video && scope.getKind() != Scope.Kind.AUDIO
+                    || !video && !mixed && scope.getKind() != Scope.Kind.AUDIO
                     || firstCursor < 0 || firstCursor >= Long.MAX_VALUE - frames.size()
                     || scope.getSequenceStart() > Integer.MAX_VALUE - 1L - frames.size()
-                    || frames.stream().anyMatch(f -> (f.video() != null) != video
-                            || !video && f.length() > GrpcAudioSourceCapture.MAX_BATCH_BYTES)) {
+                    || frames.stream().anyMatch(f -> !mixed && (f.video() != null) != video
+                            || f.video() == null && f.length() > GrpcAudioSourceCapture.MAX_BATCH_BYTES)
+                    || mixed && (frames.stream().noneMatch(f -> f.video() == null)
+                            || frames.stream().noneMatch(f -> f.video() != null))) {
                 throw new IllegalArgumentException("Invalid capture source index");
             }
         }
@@ -189,7 +192,7 @@ public final class CaptureGrpcProvider {
                     || session.leaseExpiresAt() == null || !session.leaseExpiresAt().isAfter(runtime.currentTime())
                     || session.reconnectCount() < 1 || batch && session.inFlightSequence() != null
                     || !s.getKind().name().equals(session.streamKind().name())
-                            && !(session.streamKind() == StreamKind.MULTIMODAL && runtime.supportsPerFrameModalityCheckpoint())
+                    || s.getKind() == Scope.Kind.MULTIMODAL && !runtime.supportsPerFrameModalityCheckpoint()
                     || !s.getSource().equals(session.sourceRef()) || !s.getClockEpoch().equals(session.clockDomainRef())
                     || !s.getPurpose().equals(session.metadata().get("governance.purpose"))
                     || s.getSequenceStart() != session.sequenceStart() || p.getSequence() != session.lastSequence() + 1
@@ -326,7 +329,8 @@ public final class CaptureGrpcProvider {
 
         @Override public void readBatch(BatchRequest request, StreamObserver<BatchItem> out) {
             var start = request.getStart();
-            boolean video = start.getScope().getKind() == Scope.Kind.VIDEO;
+            boolean video = start.getScope().getKind() == Scope.Kind.VIDEO
+                    || start.getScope().getKind() == Scope.Kind.MULTIMODAL;
             long remaining = request.getMaxBytes();
             if (!start.hasCursor() || request.getMaxFrames() < 1 || remaining < 1
                     || request.getMaxFrames() > (video ? GrpcVideoSourceCapture.MAX_BATCH_FRAMES
@@ -378,7 +382,7 @@ public final class CaptureGrpcProvider {
                                 .setSequence(start.getSequence() + count);
                         var frame = CapturedFrame.newBuilder().setPosition(position)
                                 .setTransportMillis(segment.transportMillis()).setPayload(ByteString.copyFrom(bytes.array()));
-                        if (video) frame.setVideo(segment.video());
+                        if (segment.video() != null) frame.setVideo(segment.video());
                         out.onNext(BatchItem.newBuilder().setFrame(frame).build());
                         remaining -= segment.length();
                         index++;

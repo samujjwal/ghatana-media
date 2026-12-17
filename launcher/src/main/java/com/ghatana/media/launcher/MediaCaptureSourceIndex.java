@@ -74,7 +74,9 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
         }
         JsonNode root = JSON.readTree(bytes);
         fields(root, Set.of("schemaVersion", "sources"));
-        if (!"media.capture.source-index.v1".equals(text(root, "schemaVersion"))) {
+        String schema = text(root, "schemaVersion");
+        boolean mixedIndex = "media.capture.source-index.v2".equals(schema);
+        if (!mixedIndex && !"media.capture.source-index.v1".equals(schema)) {
             throw new IllegalArgumentException("Unsupported capture index version");
         }
         JsonNode entries = root.get("sources");
@@ -88,7 +90,10 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
             String peer = text(entry, "peerSha256");
             if (!peer.matches("[a-f0-9]{64}")) throw new IllegalArgumentException("Invalid capture peer pin");
             String kind = text(entry, "kind");
-            if (!kind.equals("AUDIO") && !kind.equals("VIDEO")) throw new IllegalArgumentException("Invalid capture kind");
+            boolean mixed = kind.equals("MULTIMODAL");
+            if (!kind.equals("AUDIO") && !kind.equals("VIDEO") && !(mixedIndex && mixed)) {
+                throw new IllegalArgumentException("Invalid capture kind");
+            }
             Scope scope = Scope.newBuilder().setTenant(text(entry, "tenant")).setPrincipal(text(entry, "principal"))
                     .setWorkspace(text(entry, "workspace")).setSession(text(entry, "session"))
                     .setPurpose(text(entry, "purpose")).setSource(text(entry, "source"))
@@ -107,9 +112,14 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
             List<CaptureGrpcProvider.Segment> segments = new ArrayList<>();
             long previousEnd = 0;
             for (JsonNode frame : frames) {
-                fields(frame, kind.equals("VIDEO")
-                        ? Set.of("offset", "length", "sha256", "transportMillis", "video")
-                        : Set.of("offset", "length", "sha256", "transportMillis"));
+                String frameKind = mixed ? text(frame, "kind") : kind;
+                if (!frameKind.equals("AUDIO") && !frameKind.equals("VIDEO")) {
+                    throw new IllegalArgumentException("Invalid capture frame kind");
+                }
+                Set<String> frameFields = new java.util.HashSet<>(Set.of("offset", "length", "sha256", "transportMillis"));
+                if (mixed) frameFields.add("kind");
+                if (frameKind.equals("VIDEO")) frameFields.add("video");
+                fields(frame, frameFields);
                 long offset = number(frame, "offset");
                 int length = Math.toIntExact(number(frame, "length"));
                 if (offset < previousEnd || length <= 0 || offset > fileSize - length) {
@@ -117,7 +127,7 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                 }
                 previousEnd = offset + length;
                 VideoTiming timing = null;
-                if (kind.equals("VIDEO")) {
+                if (frameKind.equals("VIDEO")) {
                     JsonNode video = frame.get("video");
                     fields(video, Set.of("ticks", "numerator", "denominator", "keyFrame"));
                     timing = VideoTiming.newBuilder().setTicks(number(video, "ticks"))
@@ -151,10 +161,14 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
         var indexData = load(index, expectedSha256, (scope, digest) -> false);
         Map<Scope, MediaCapturePcmClock> clocks = new HashMap<>();
         Map<Scope, MediaCaptureVideoClock> videoClocks = new HashMap<>();
+        Map<Scope, MediaCaptureContainerClock> mixedClocks = new HashMap<>();
         for (var entry : indexData.sources.entrySet()) {
             if (entry.getKey().getKind() == Scope.Kind.AUDIO) {
                 clocks.put(entry.getKey(), MediaCapturePcmClock.verify(entry.getValue().source(), entry.getValue().fileSha256()));
-            } else if (ffprobe != null) {
+            } else if (entry.getKey().getKind() == Scope.Kind.MULTIMODAL && ffprobe != null) {
+                mixedClocks.put(entry.getKey(), MediaCaptureContainerClock.verify(
+                        entry.getValue().source(), entry.getValue().fileSha256(), ffprobe));
+            } else if (entry.getKey().getKind() == Scope.Kind.VIDEO && ffprobe != null) {
                 videoClocks.put(entry.getKey(), MediaCaptureVideoClock.verify(
                         entry.getValue().source(), entry.getValue().fileSha256(), ffprobe));
             }
@@ -162,7 +176,8 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
         return new MediaCaptureSourceIndex(indexData.sources, (scope, fileSha256, receiptOnly) -> {
             var clock = clocks.get(scope);
             var videoClock = videoClocks.get(scope);
-            if (clock == null && videoClock == null || !sourceRights.ready()) return false;
+            var mixedClock = mixedClocks.get(scope);
+            if (clock == null && videoClock == null && mixedClock == null || !sourceRights.ready()) return false;
             var session = runtime.stream(scope.getTenant(), scope.getPrincipal(), scope.getSession()).orElse(null);
             if (!(session != null && MediaGrpcCapture.configuredSession(session)
                     && MediaGrpcCapture.matchesVersion(session, scope.getVersion())
@@ -194,6 +209,11 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                     || !exactLong(metadata.get("sourceClockTimebaseDenominator"), videoClock.denominator())
                     || !exactLong(metadata.get("sourceDurationTicks"), videoClock.durationTicks())
                     || !videoClock.evidenceRef().equals(metadata.get("sourceClockEvidenceRef")))) return false;
+            if (mixedClock != null && (!mixedClock.clockId().equals(metadata.get("sourceClockId"))
+                    || !exactLong(metadata.get("sourceClockTimebaseNumerator"), 1)
+                    || !exactLong(metadata.get("sourceClockTimebaseDenominator"), MediaDevGroundedClock.MICROS_PER_SECOND)
+                    || !exactLong(metadata.get("sourceDurationTicks"), mixedClock.durationMicros())
+                    || !mixedClock.evidenceRef().equals(metadata.get("sourceClockEvidenceRef")))) return false;
             Object clockRef = metadata.get("sourceClockEvidenceRef");
             if (!(clockRef instanceof String ref) || !ref.matches("sha256:[a-f0-9]{64}")
                     || !ref.equals(metadata.get("sourceClockMappingEvidenceRef"))) return false;
@@ -205,6 +225,9 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                     && sourceConsentMatches(record, session) && ref.equals(record.sourceClockEvidenceRef())
                     && record.allowedOperationPurposePairs().contains(new MediaSourceRightsAdministration.OperationPurposePair(
                             "stream:" + scope.getKind().name(), scope.getPurpose()))
+                    && (mixedClock == null || List.of("AUDIO", "VIDEO").stream().allMatch(kind ->
+                            record.allowedOperationPurposePairs().contains(
+                                    new MediaSourceRightsAdministration.OperationPurposePair("stream:" + kind, scope.getPurpose()))))
                     && record.allowedRegions().contains("local")
                     && record.allowedProviderRetentions().contains(ProviderDataRetention.NONE)
                     && rights.resolve(new ResolutionRequest(scope.getTenant(), artifact.artifactId(),

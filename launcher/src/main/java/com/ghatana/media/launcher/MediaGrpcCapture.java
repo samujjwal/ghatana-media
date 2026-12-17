@@ -21,6 +21,7 @@ final class MediaGrpcCapture implements AutoCloseable {
     private final CaptureGrpcClient client;
     private final Source audio;
     private final Source video;
+    private final Source mixed;
 
     private record Source(String ref, String version, String clock) {
         static Source read(Map<String, String> env, String kind) {
@@ -30,17 +31,19 @@ final class MediaGrpcCapture implements AutoCloseable {
         }
     }
 
-    private MediaGrpcCapture(CaptureGrpcClient client, Source audio, Source video) {
+    private MediaGrpcCapture(CaptureGrpcClient client, Source audio, Source video, Source mixed) {
         this.client = client;
         this.audio = audio;
         this.video = video;
+        this.mixed = mixed;
     }
 
     static Optional<MediaGrpcCapture> compose(Map<String, String> env) {
         if (env.keySet().stream().noneMatch(key -> key.startsWith(PREFIX))) return Optional.empty();
         Source audio = Source.read(env, "AUDIO_");
         Source video = Source.read(env, "VIDEO_");
-        if (audio == null && video == null) throw new IllegalArgumentException("Missing capture source pins");
+        Source mixed = Source.read(env, "MULTIMODAL_");
+        if (audio == null && video == null && mixed == null) throw new IllegalArgumentException("Missing capture source pins");
         String host = required(env, "HOST");
         int port = Integer.parseInt(required(env, "PORT"));
         long millis = Long.parseLong(env.getOrDefault(PREFIX + "TIMEOUT_MS", "5000"));
@@ -50,7 +53,7 @@ final class MediaGrpcCapture implements AutoCloseable {
         try {
             var client = CaptureGrpcClient.connect(host, port, pem(env, "TRUST_ROOTS"), pem(env, "CLIENT_CERT"),
                     pem(env, "CLIENT_KEY"), Duration.ofMillis(millis));
-            return Optional.of(new MediaGrpcCapture(client, audio, video));
+            return Optional.of(new MediaGrpcCapture(client, audio, video, mixed));
         } catch (IOException invalid) {
             throw new IllegalStateException("Failed to initialize capture mTLS credentials", invalid);
         }
@@ -78,10 +81,11 @@ final class MediaGrpcCapture implements AutoCloseable {
     private static final String VERSION_PIN = "capture.grpc.versionDigest";
 
     private Source selected(StreamKind kind) {
-        if (kind != StreamKind.AUDIO && kind != StreamKind.VIDEO) {
-            throw new IllegalArgumentException("Capture requires audio or video");
-        }
-        var source = kind == StreamKind.AUDIO ? audio : video;
+        var source = switch (kind) {
+            case AUDIO -> audio;
+            case VIDEO -> video;
+            case MULTIMODAL -> mixed;
+        };
         if (source == null) throw new Unavailable();
         return source;
     }
@@ -123,7 +127,7 @@ final class MediaGrpcCapture implements AutoCloseable {
         String version = version(runtime, source, session.tenantId(), session.principalId(), session.sessionId());
         String workspace = runtime.streamWorkspaceId(session.tenantId(), session.principalId(), session.sessionId())
                 .orElseThrow(Unavailable::new);
-        Scope scope = Scope.newBuilder().setKind(session.streamKind() == StreamKind.AUDIO ? Scope.Kind.AUDIO : Scope.Kind.VIDEO)
+        Scope scope = Scope.newBuilder().setKind(Scope.Kind.valueOf(session.streamKind().name()))
                 .setWorkspace(workspace).setTenant(session.tenantId()).setPrincipal(session.principalId())
                 .setSession(session.sessionId()).setPurpose(String.valueOf(session.metadata().get("governance.purpose")))
                 .setSource(source.ref()).setVersion(version).setSequenceStart(session.sequenceStart())
@@ -154,7 +158,7 @@ final class MediaGrpcCapture implements AutoCloseable {
             throw new IllegalStateException("No committed capture frame at this sequence");
         }
         String workspace = runtime.streamWorkspaceId(tenant, owner, id).orElseThrow(Unavailable::new);
-        Scope scope = Scope.newBuilder().setKind(session.streamKind() == StreamKind.AUDIO ? Scope.Kind.AUDIO : Scope.Kind.VIDEO)
+        Scope scope = Scope.newBuilder().setKind(Scope.Kind.valueOf(session.streamKind().name()))
                 .setWorkspace(workspace).setTenant(tenant).setPrincipal(owner).setSession(id)
                 .setPurpose(String.valueOf(session.metadata().get("governance.purpose")))
                 .setSource(source.ref()).setVersion(version).setSequenceStart(session.sequenceStart())
@@ -188,6 +192,9 @@ final class MediaGrpcCapture implements AutoCloseable {
         String tenant = session.tenantId(), owner = session.principalId(), id = session.sessionId();
         String workspace = runtime.streamWorkspaceId(tenant, owner, id).orElseThrow(Unavailable::new);
         String version = version(runtime, source, tenant, owner, id);
+        if (session.streamKind() == StreamKind.MULTIMODAL) {
+            return client.captureMixed(runtime, session, token, workspace, source.ref(), version, source.clock(), expectedSequence);
+        }
         if (session.streamKind() == StreamKind.AUDIO) {
             var result = runtime.captureAudioSource(tenant, owner, id, token, version, client.audio(workspace, expectedSequence));
             return new BatchView(result.disposition().name(), result.acknowledgedFrames(), Long.toString(result.lastSourceCursor()));

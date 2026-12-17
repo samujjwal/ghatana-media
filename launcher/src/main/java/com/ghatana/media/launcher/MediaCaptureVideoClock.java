@@ -93,7 +93,7 @@ record MediaCaptureVideoClock(String clockId, String evidenceRef, long numerator
         }
     }
 
-    private static byte[] probe(Path executable, Path source, List<String> options, int maxBytes) throws IOException {
+    static byte[] probe(Path executable, Path source, List<String> options, int maxBytes) throws IOException {
         var command = new ArrayList<>(List.of(executable.toString(), "-v", "error", "-protocol_whitelist", "file",
                 "-f", "mov", "-threads", "1", "-of", "json"));
         command.addAll(options);
