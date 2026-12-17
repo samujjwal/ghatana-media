@@ -31,8 +31,12 @@ import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.MetadataUtils;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Instant;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -52,6 +56,8 @@ import static org.mockito.Mockito.*;
 
 /** The real generated gRPC service, authentication chain, PCM stream and request ledger. */
 class MediaCanonicalTtsGrpcBindingTest {
+    @TempDir Path temporary;
+
     @Test void bindsCurrentIdentityAndReplaysWithoutRedispatch() throws Exception {
         String previousSecret = System.getProperty("AV_JWT_SECRET");
         String secret = System.getenv("AV_JWT_SECRET");
@@ -165,6 +171,29 @@ class MediaCanonicalTtsGrpcBindingTest {
             assertThat(replay.getLast().getReplayed()).isTrue();
             assertThat(replay.getFirst().getAudioData()).isEqualTo(first.getFirst().getAudioData());
             assertThat(dispatches).hasValue(1);
+            // Exercise the same authenticated binding through the real mTLS transport as well.
+            Path cert = Path.of(getClass().getResource("/speech-grpc-tls/rotation-a-cert.pem").toURI());
+            Path keyFixture = Path.of(getClass().getResource("/speech-grpc-tls/rotation-a-key.pem").toURI());
+            Path tlsKey = Files.copy(keyFixture, temporary.resolve("server-key.pem"));
+            Files.setPosixFilePermissions(tlsKey, PosixFilePermissions.fromString("rw-------"));
+            Server network = MediaSpeechGrpcServer.start(0, cert, cert, tlsKey,
+                    List.of(binding.serviceDefinition()));
+            ManagedChannel remote = io.grpc.Grpc.newChannelBuilderForAddress("localhost", network.getPort(),
+                    io.grpc.TlsChannelCredentials.newBuilder().trustManager(cert.toFile())
+                            .keyManager(cert.toFile(), tlsKey.toFile()).build()).build();
+            try {
+                var networkReplay = call(remote, jwt, oidc, request, true, () -> {}).get(10, TimeUnit.SECONDS);
+                assertThat(networkReplay.getFirst().getAudioData()).isEqualTo(first.getFirst().getAudioData());
+                assertThat(networkReplay.getLast().getSha256()).isEqualTo(digest);
+                assertThat(networkReplay.getLast().getReplayed()).isTrue();
+                assertThat(status(call(remote, jwt, null, request, true, () -> {})))
+                        .isEqualTo(Status.Code.UNAUTHENTICATED);
+                assertThat(dispatches).hasValue(1);
+            } finally {
+                remote.shutdownNow();
+                network.shutdownNow();
+                network.awaitTermination(5, TimeUnit.SECONDS);
+            }
             assertThat(status(call(channel, jwt, oidc, request.toBuilder().setText("different").build(), true, () -> {})))
                     .isEqualTo(Status.Code.ALREADY_EXISTS);
             assertThat(status(call(channel, jwt, oidc, request.toBuilder().setRequestId("unknown").build(), true, () -> {})))
