@@ -209,7 +209,45 @@ def prior_space_failure(state, shared):
             "jobId": row["jobId"], "sourceDigest": source_digest}
 
 
-def render(state, shared, username, mode, argument=None, generation=1):
+def scoped_render(state, shared, username, env, command, verification_directory=None):
+    """Keep the original membership revision active until all requested checks finish."""
+    with j26_speech.temporary_scope(state, username, j26_speech.RENDER_SCOPE):
+        result = stack._run(command, cwd=stack.MEDIA_ROOT, env=env, timeout=180)
+        admission = json.loads(result.stdout)
+        if admission.get("outcome") != "REQUEST_ACKNOWLEDGED":
+            raise stack.StackError("J-18 submission was not acknowledged; inspect the saved exact refusal")
+        deadline = time.monotonic() + 600
+        while time.monotonic() < deadline:
+            result = stack._run(command[:2] + ["inspect"], cwd=stack.MEDIA_ROOT, env=env, timeout=180)
+            observation = json.loads(result.stdout)
+            if observation.get("effectFinality") == "PUBLISHED":
+                if verification_directory is not None:
+                    # A replacement membership revision cannot authorize this job.
+                    # Restart and read the exact bytes before restoring the original grant.
+                    stack.recreate_media_target(state, shared)
+                    result = stack._run(command[:2] + ["inspect"], cwd=stack.MEDIA_ROOT, env=env, timeout=180)
+                    observation = json.loads(result.stdout)
+                    if observation.get("effectFinality") != "PUBLISHED":
+                        raise stack.StackError("J-18 publication could not be re-established after restart")
+                    result = stack._run(command[:2] + ["download", str(verification_directory)],
+                                        cwd=stack.MEDIA_ROOT, env=env, timeout=180)
+                    verified = json.loads(result.stdout)
+                    if verified.get("outcome") != "DOWNLOADED_AND_DECODED":
+                        raise stack.StackError("J-18 exact published bytes were not independently verified")
+                    print(json.dumps(verified, sort_keys=True))
+                else:
+                    print(json.dumps(observation, sort_keys=True))
+                return
+            if observation.get("effectFinality") == "OUTCOME_UNKNOWN":
+                raise stack.StackError("J-18 render outcome is unknown; retain the exact job for reconciliation")
+            if observation.get("effectFinality") in ("FAILED", "CANCELLED", "NOT_ADMITTED",
+                    "CONTINUATION_FINALITY_UNVERIFIED", "CANCELLATION_EFFECTS_UNFENCED"):
+                raise stack.StackError("J-18 render reached a nonpublished terminal outcome")
+            time.sleep(5)
+        raise stack.StackError("J-18 publication remains unconfirmed; reconcile the saved request before retrying")
+
+
+def render(state, shared, username, mode, argument=None, generation=1, verification_directory=None):
     stack._check_execution_target(state, shared, pin=True)
     env = os.environ.copy()
     env["MEDIA_J18_OWNER_USERNAME"] = username
@@ -222,36 +260,33 @@ def render(state, shared, username, mode, argument=None, generation=1):
     binding = "j18-generated-creative-binding.json" if generation in (3, 4) else "j18-creative-binding.json"
     if not (state / binding).is_file():
         raise stack.StackError("prepare and attach the dedicated J-18 creative project first")
-    if mode in ("submit", "retry") and not re.fullmatch(r"sha256:[0-9a-f]{64}", argument or ""):
+    if mode in ("submit", "retry", "submit-verify") and not re.fullmatch(r"sha256:[0-9a-f]{64}", argument or ""):
         raise stack.StackError("an explicit exact prepared effect digest is required")
-    command = ["node", "apps/media-experience-explorer/test/run-j18-creative-render.mjs", mode]
+    if mode == "submit-verify":
+        if generation not in (2, 3, 4) or verification_directory is None:
+            raise stack.StackError("a supported generation and new verification directory are required")
+        verification_directory = Path(verification_directory)
+        if (verification_directory.parent.resolve() != state.resolve() or verification_directory.exists()
+                or verification_directory.is_symlink()):
+            raise stack.StackError("verification requires a new directory directly inside the private target")
+        filename = {2: "j18-creative-render-r2.json", 3: "j18-generated-creative-render.json",
+                    4: "j18-generated-creative-render-r2.json"}[generation]
+        saved = stack._load_json(state / filename)
+        if (saved.get("preparation", {}).get("effectDigest") != argument
+                or saved.get("submissionIntent") or saved.get("admission")):
+            raise stack.StackError("verification requires an exact prepared request that has never been submitted")
+        env["MEDIA_J18_REQUIRE_FRESH_SUBMISSION"] = "1"
+    elif verification_directory is not None:
+        raise stack.StackError("verification directory requires submit-verify")
+    command = ["node", "apps/media-experience-explorer/test/run-j18-creative-render.mjs",
+               "submit" if mode == "submit-verify" else mode]
     if argument is not None:
         command.append(argument)
-    if mode != "retry" and not (mode == "submit" and generation in (2, 3, 4)):
+    if mode not in ("retry", "submit-verify") and not (mode == "submit" and generation in (2, 3, 4)):
         result = stack._run(command, cwd=stack.MEDIA_ROOT, env=env, timeout=180)
         print(result.stdout.decode().strip())
         return
-    # Keep the separately provisioned render scope until the accepted job reaches
-    # publication. The Shared administrator restores the exact baseline on exit.
-    with j26_speech.temporary_scope(state, username, j26_speech.RENDER_SCOPE):
-        result = stack._run(command, cwd=stack.MEDIA_ROOT, env=env, timeout=180)
-        admission = json.loads(result.stdout)
-        if admission.get("outcome") != "REQUEST_ACKNOWLEDGED":
-            raise stack.StackError("J-18 retry was not acknowledged; inspect the saved exact refusal")
-        deadline = time.monotonic() + 600
-        while time.monotonic() < deadline:
-            result = stack._run(command[:2] + ["inspect"], cwd=stack.MEDIA_ROOT, env=env, timeout=180)
-            observation = json.loads(result.stdout)
-            if observation.get("effectFinality") == "PUBLISHED":
-                print(json.dumps(observation, sort_keys=True))
-                return
-            if observation.get("effectFinality") == "OUTCOME_UNKNOWN":
-                raise stack.StackError("J-18 render outcome is unknown; retain the exact job for reconciliation")
-            if observation.get("effectFinality") in ("FAILED", "CANCELLED", "NOT_ADMITTED",
-                                                    "CONTINUATION_FINALITY_UNVERIFIED", "CANCELLATION_EFFECTS_UNFENCED"):
-                raise stack.StackError("J-18 render reached a nonpublished terminal outcome")
-            time.sleep(5)
-        raise stack.StackError("J-18 publication remains unconfirmed; reconcile the saved request before retrying")
+    scoped_render(state, shared, username, env, command, verification_directory)
 
 
 def main():
@@ -265,23 +300,29 @@ def main():
     modes.add_argument("--refresh", action="store_true", help="inspect the current exact project head")
     modes.add_argument("--render-prepare", action="store_true", help="prepare the exact canonical render")
     modes.add_argument("--render-submit", metavar="EFFECT_DIGEST", help="submit only the explicitly confirmed effect")
+    modes.add_argument("--render-submit-verify", metavar="EFFECT_DIGEST",
+                       help="submit a fresh exact effect, restart, and verify its bytes under the original grant")
     modes.add_argument("--render-retry-denied", metavar="EFFECT_DIGEST", help="retry one definite workspace-scope refusal")
     modes.add_argument("--render-inspect", action="store_true", help="read canonical render finality")
     modes.add_argument("--render-download", metavar="NEW_DIRECTORY", type=Path, help="download published MP4 and VTT")
+    parser.add_argument("--verify-directory", type=Path, help="new private target child directory for submit verification")
     parser.add_argument("--restart", action="store_true", help="activate the prepared policy on the isolated Media target")
     args = parser.parse_args()
     try:
         state, shared = args.state_dir.resolve(), args.shared_root.resolve()
-        render_mode = ("prepare" if args.render_prepare else "submit" if args.render_submit is not None
+        render_mode = ("prepare" if args.render_prepare else "submit-verify" if args.render_submit_verify is not None
+                       else "submit" if args.render_submit is not None
                        else "retry" if args.render_retry_denied is not None
                        else "inspect" if args.render_inspect else "download" if args.render_download else None)
         if render_mode:
             if args.restart:
                 raise stack.StackError("activate policy separately before rendering")
-            argument = (args.render_submit if render_mode == "submit" else args.render_retry_denied if render_mode == "retry" else str(args.render_download.resolve())
+            argument = (args.render_submit_verify if render_mode == "submit-verify" else args.render_submit if render_mode == "submit" else args.render_retry_denied if render_mode == "retry" else str(args.render_download.resolve())
                         if render_mode == "download" else None)
-            render(state, shared, args.owner_username, render_mode, argument, args.render_generation)
+            render(state, shared, args.owner_username, render_mode, argument, args.render_generation, args.verify_directory)
         else:
+            if args.verify_directory is not None:
+                raise stack.StackError("verification directory requires submit-verify")
             prepare(state, shared, args.owner_username,
                     attach=args.attach, refresh=args.refresh, restart=args.restart)
     except (stack.StackError, OSError, ValueError, KeyError) as error:

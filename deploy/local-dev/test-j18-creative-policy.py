@@ -1,4 +1,11 @@
 import unittest
+from contextlib import contextmanager, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+import json
 
 import prepare_j18_creative as policy
 
@@ -61,6 +68,78 @@ class CreativePolicyTest(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(policy.stack.StackError):
                 policy.make_snapshot(self.original, self.sources, self.owner,
                                      {**self.project, field: value}, self.catalog)
+
+
+class ScopedRenderTest(unittest.TestCase):
+    def test_original_scope_covers_restart_and_exact_download(self):
+        events = []
+        active = False
+
+        @contextmanager
+        def scope(*args):
+            nonlocal active
+            active = True
+            events.append("grant")
+            try:
+                yield
+            finally:
+                active = False
+                events.append("restore")
+
+        def run(command, **kwargs):
+            self.assertTrue(active)
+            action = command[2]
+            events.append(action)
+            result = {"submit": {"outcome": "REQUEST_ACKNOWLEDGED"},
+                      "inspect": {"effectFinality": "PUBLISHED"},
+                      "download": {"outcome": "DOWNLOADED_AND_DECODED"}}[action]
+            return SimpleNamespace(stdout=json.dumps(result).encode())
+
+        def restart(*args):
+            self.assertTrue(active)
+            events.append("restart")
+
+        with patch.object(policy.j26_speech, "temporary_scope", scope), patch.object(policy.stack, "_run", run), \
+                patch.object(policy.stack, "recreate_media_target", restart), redirect_stdout(StringIO()):
+            policy.scoped_render(Path("state"), Path("shared"), "owner", {}, ["node", "script", "submit", "digest"],
+                                 Path("state/output"))
+        self.assertEqual(events, ["grant", "submit", "inspect", "restart", "inspect", "download", "restore"])
+
+    def test_failed_restart_readback_restores_scope_without_download(self):
+        events = []
+
+        @contextmanager
+        def scope(*args):
+            try:
+                yield
+            finally:
+                events.append("restore")
+
+        results = iter([{"outcome": "REQUEST_ACKNOWLEDGED"}, {"effectFinality": "PUBLISHED"},
+                        {"effectFinality": "UNKNOWN"}])
+        def run(command, **kwargs):
+            events.append(command[2])
+            return SimpleNamespace(stdout=json.dumps(next(results)).encode())
+
+        with patch.object(policy.j26_speech, "temporary_scope", scope), patch.object(policy.stack, "_run", run), \
+                patch.object(policy.stack, "recreate_media_target"):
+            with self.assertRaises(policy.stack.StackError):
+                policy.scoped_render(Path("state"), Path("shared"), "owner", {}, ["node", "script", "submit"],
+                                     Path("state/output"))
+        self.assertEqual(events, ["submit", "inspect", "inspect", "restore"])
+
+    def test_submitted_job_cannot_be_regranted_as_a_fresh_verification(self):
+        with TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / "j18-generated-creative-binding.json").write_text("{}")
+            digest = "sha256:" + "a" * 64
+            (state / "j18-generated-creative-render.json").write_text(json.dumps({
+                "preparation": {"effectDigest": digest}, "admission": {"outcome": "REQUEST_ACKNOWLEDGED"}}))
+            with patch.object(policy.stack, "_check_execution_target"), \
+                    patch.object(policy.stack, "_installed_owner_environment"), patch.object(policy, "scoped_render") as submit:
+                with self.assertRaises(policy.stack.StackError):
+                    policy.render(state, Path("shared"), "owner", "submit-verify", digest, 3, state / "verified")
+                submit.assert_not_called()
 
 
 if __name__ == "__main__":

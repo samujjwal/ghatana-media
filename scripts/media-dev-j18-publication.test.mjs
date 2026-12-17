@@ -47,6 +47,20 @@ test('only one explicit workspace refusal may be retried with the same prepared 
   await assert.rejects(submitJ18Once(path, {}, async () => ack, true));
 });
 
+test('scoped verification cannot reuse an acknowledged or interrupted submission', async t => {
+  const path = join(await directory(t), 'state.json');
+  const base = { requestId: 'request', preparation: { effectDigest: 'digest' } };
+  let calls = 0;
+  for (const previous of [{ admission: { outcome: 'REQUEST_ACKNOWLEDGED' } },
+    { submissionIntent: { requestId: 'request' } }]) {
+    await saveJ18State(path, { ...base, ...previous });
+    await assert.rejects(submitJ18Once(path, {}, async () => { calls++; }, false, true), /fresh submission/);
+  }
+  await saveJ18State(path, base);
+  await submitJ18Once(path, {}, async () => { calls++; return { outcome: 'REQUEST_ACKNOWLEDGED' }; }, false, true);
+  assert.equal(calls, 1);
+});
+
 test('published output joins the exact project, timeline, and ordered source versions', () => {
   const binding = { tenantId: 'tenant', projectId: 'project', revisionId: 'revision', timelineId: 'timeline', timelineVersion: 'v1' };
   const sources = [{ tenantId: 'tenant', artifactId: 'a', versionId: 'v' }];

@@ -115,7 +115,7 @@ try {
       revisionId: binding.head, timelineVersion: binding.timelineVersion }, preparation => {
       assert.equal(preparation.effectDigest, argument);
       return runJ18ClientAction({ ...request, action: 'submit', preparation, confirmedEffectDigest: argument }, ports);
-      }, mode === 'retry');
+      }, mode === 'retry', env.MEDIA_J18_REQUIRE_FRESH_SUBMISSION === '1');
     console.log(JSON.stringify({ outcome: state.admission.outcome, logicalJobId: state.admission.logicalJobId,
       satisfiesPxd299OwnerOverlay: false }));
   } else {

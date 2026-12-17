@@ -23,12 +23,15 @@ export async function saveJ18State(path, state) {
   } finally { await unlink(temporary).catch(() => {}); }
 }
 
-export async function submitJ18Once(path, expected, submit, retryDenied = false) {
+export async function submitJ18Once(path, expected, submit, retryDenied = false, requireFresh = false) {
   const lockPath = path + ".submit-lock";
   const lock = await open(lockPath, "wx", 0o600);
   try {
     const state = JSON.parse(await readFile(path, "utf8"));
     for (const [key, value] of Object.entries(expected)) assert.equal(state[key], value);
+    if (requireFresh) {
+      assert.ok(!state.submissionIntent && !state.admission, "A fresh submission is required for scoped verification");
+    }
     if (state.admission?.outcome === "REQUEST_ACKNOWLEDGED") return state.admission;
     if (retryDenied) {
       assert.equal(state.admission?.outcome, "NOT_ADMITTED", "Only a definite refusal can be retried");
