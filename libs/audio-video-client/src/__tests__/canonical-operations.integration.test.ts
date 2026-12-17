@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { afterEach, describe, expect, it } from 'vitest';
 import { createMediaCanonicalClient } from '../canonical-operations.js';
 import { createMediaOperationClient } from '../operations.js';
+import { MediaDevOnlyStreamInspectionClient } from '../dev-stream-inspection.js';
 import {
   MediaClientError,
   MediaOperationAmbiguousError,
@@ -218,6 +219,69 @@ describe('MediaCanonicalClient over real HTTP', () => {
         .toBe('CLOSED');
       // The one-time token was carried on every session mutation.
       expect(tokensSeen).toEqual([streamToken, streamToken, streamToken]);
+    });
+  });
+
+  it('reads the same scoped stream after a lost frame acknowledgement without replaying it', async () => {
+    const requests: { method?: string; path?: string; streamToken?: string; tenant?: string; principal?: string }[] = [];
+    let acceptedFrames = 0;
+    let current = session({ streamKind: 'AUDIO' });
+    const readVersion = 'postgresql-stream-session-row-v1:3';
+    await withServer((request, response, body) => {
+      requests.push({ method: request.method, path: request.url,
+        streamToken: request.headers['x-stream-token'] as string | undefined,
+        tenant: request.headers['x-tenant-id'] as string | undefined,
+        principal: request.headers['x-principal-id'] as string | undefined });
+      const json = (value: unknown, status = 200) => response.writeHead(status, {
+        'content-type': 'application/json',
+      }).end(JSON.stringify(value));
+      if (request.method === 'POST' && request.url === '/api/v1/streams') {
+        json({ session: current, connectionToken: streamToken }, 201);
+      } else if (request.method === 'POST' && request.url === '/api/v1/streams/sess-1/connect') {
+        current = session({ streamKind: 'AUDIO', state: 'CONNECTED', version: 2 });
+        json(current);
+      } else if (request.method === 'POST' && request.url === '/api/v1/streams/sess-1/frames/0') {
+        expect(body).toEqual(Buffer.from([1, 2, 3, 4]));
+        acceptedFrames++;
+        current = session({ streamKind: 'AUDIO', state: 'CONNECTED', lastSequence: 0, bufferedBytes: 4, version: 3 });
+        // The peer committed its state but cannot return a definitive acknowledgement.
+        json({ error: { code: 'UNAVAILABLE', message: 'acknowledgement unavailable', retryable: true },
+          meta: { correlationId: 'fixture-correlation' } }, 503);
+      } else if (request.method === 'GET' && request.url === '/api/v1/streams/sess-1') {
+        json(current);
+      } else if (request.method === 'GET' && request.url === '/api/v2/streams/sess-1') {
+        json({ sessionId: 'sess-1', observedAt: timestamp, readVersion, observation: {
+          disposition: 'OBSERVED',
+          canonicalStateRef: '.product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-stream-session/stateDefinitions/CONNECTED',
+          stateAuthorityRef: 'media.authority.stream-session-store.postgresql.v1',
+          stateEvidenceRef: `media.evidence.stream-session-row.v1:${readVersion}`,
+        } });
+      } else {
+        json({ error: { code: 'NOT_FOUND', message: 'unexpected request', retryable: false },
+          meta: { correlationId: 'fixture-correlation' } }, 404);
+      }
+    }, async (endpoint) => {
+      const client = makeClient(endpoint);
+      const inspection = new MediaDevOnlyStreamInspectionClient({ baseUrl: endpoint, tenantId: 'tenant-1',
+        defaultHeaders: { 'X-Principal-Id': 'principal-1' }, getAccessToken: () => 'integration-secret' });
+      const registration = await client.openStream({ correlationId: 'corr-recovery', streamKind: 'AUDIO',
+        maximumBufferedBytes: 1_048_576, leaseDuration: 'PT30S' });
+      await client.connectStream(registration.session.sessionId, registration.connectionToken);
+      await expect(client.submitStreamFrame('sess-1', registration.connectionToken, 0,
+        new Blob([new Uint8Array([1, 2, 3, 4])]))).rejects.toBeInstanceOf(MediaOperationAmbiguousError);
+      const observed = await client.getStream('sess-1');
+      expect(observed).toMatchObject({ sessionId: 'sess-1', state: 'CONNECTED', lastSequence: 0, version: 3 });
+      const receipt = await inspection.inspectStream('sess-1');
+      expect(receipt).toMatchObject({ sessionId: 'sess-1', readVersion,
+        observation: { disposition: 'OBSERVED', canonicalStateRef: expect.stringMatching(/\/CONNECTED$/u) } });
+      expect(acceptedFrames).toBe(1);
+      expect(requests.map(({ method, path }) => [method, path])).toEqual([
+        ['POST', '/api/v1/streams'], ['POST', '/api/v1/streams/sess-1/connect'],
+        ['POST', '/api/v1/streams/sess-1/frames/0'], ['GET', '/api/v1/streams/sess-1'],
+        ['GET', '/api/v2/streams/sess-1'],
+      ]);
+      expect(requests.map(({ streamToken: token }) => token)).toEqual([undefined, streamToken, streamToken, undefined, undefined]);
+      expect(requests.every(({ tenant, principal }) => tenant === 'tenant-1' && principal === 'principal-1')).toBe(true);
     });
   });
 
