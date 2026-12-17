@@ -225,6 +225,8 @@ services:
       MEDIA_SOURCE_AUTHORIZATION_AUTHORITY_ID: ${MEDIA_SOURCE_AUTHORIZATION_AUTHORITY_ID:-postgresql-media-source-authorization}
       MEDIA_DEV_JWT_HMAC_SECRET: ${MEDIA_DEV_JWT_HMAC_SECRET:-}
       MEDIA_ISOLATED_DEVELOPMENT_EXECUTION: "true"
+      # Bound reconnects for newly created sessions on this isolated development target.
+      MEDIA_STREAM_RECONNECT_BUDGET: "3"
       MEDIA_LOCAL_PROVIDER_ENABLED: "true"
       MEDIA_DEV_RENDER_FFMPEG: /usr/bin/ffmpeg
       MEDIA_DEV_RENDER_FFPROBE: /usr/bin/ffprobe
