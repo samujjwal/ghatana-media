@@ -292,7 +292,7 @@ class MediaDevExplorerRegionEditLiveIT {
         }
     }
 
-    private static JsonNode readEvent(Process browser, BufferedReader output, String expectedEvent, Path log, int seconds) throws Exception {
+    static JsonNode readEvent(Process browser, BufferedReader output, String expectedEvent, Path log, int seconds) throws Exception {
         FutureTask<String> lineTask = new FutureTask<>(output::readLine);
         Thread reader = new Thread(lineTask, "media-dev-region-live-browser-output");
         reader.setDaemon(true);
@@ -333,14 +333,14 @@ class MediaDevExplorerRegionEditLiveIT {
         }
     }
 
-    private static boolean irregular(long[] pts) {
+    static boolean irregular(long[] pts) {
         long first = pts[1] - pts[0];
         for (int i = 2; i < pts.length; i++) if (pts[i] - pts[i - 1] != first) return true;
         return false;
     }
 
     /** The Florence track (car or truck) whose observations best follow the analytic car trajectory. */
-    private static String carTrackId(JsonNode document, TrackingVideoFixture.Probe probe) {
+    static String carTrackId(JsonNode document, TrackingVideoFixture.Probe probe) {
         String best = null;
         double bestScore = 0;
         for (JsonNode track : document.path("tracks")) {
@@ -369,7 +369,7 @@ class MediaDevExplorerRegionEditLiveIT {
     }
 
     /** The real detector is shared with other work: contention (503/INFERENCE_FAILED) is retried with the same request id. */
-    private static JsonNode postRetrying(int port, String tenant, String token, String path, Object body, int status)
+    static JsonNode postRetrying(int port, String tenant, String token, String path, Object body, int status)
             throws Exception {
         HttpResponse<String> response = null;
         for (int attempt = 1; attempt <= 5; attempt++) {
@@ -381,10 +381,10 @@ class MediaDevExplorerRegionEditLiveIT {
         throw new AssertionError(path + " -> " + response.statusCode() + " " + response.body());
     }
 
-    private record ProjectSource(String id, String version, String sha, String provenance) { }
+    record ProjectSource(String id, String version, String sha, String provenance) { }
 
     // Restrict each disposable policy snapshot to the actual expected head and immutable source revision.
-    private static void projectPolicy(Path file, Map<String, String> environment, String tenant, String principal,
+    static void projectPolicy(Path file, Map<String, String> environment, String tenant, String principal,
             String workspace, JsonNode head, JsonNode revision, List<ProjectSource> sources) throws Exception {
         var rules = new java.util.ArrayList<Map<String, Object>>();
         String project = revision.path("projectId").asString();
@@ -410,7 +410,7 @@ class MediaDevExplorerRegionEditLiveIT {
         environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(snapshot));
     }
 
-    private static JsonNode emptyTimeline(int port, String tenant, String token)
+    static JsonNode emptyTimeline(int port, String tenant, String token)
             throws Exception {
         String workspace = get(port, tenant, token, "/dev/v1/context", 200).path("selectedAuthorizedWorkspaceId").asString();
         JsonNode created = post(port, tenant, token, "/dev/v1/projects", Map.of("selectedAuthorizedWorkspaceId", workspace,
@@ -421,7 +421,7 @@ class MediaDevExplorerRegionEditLiveIT {
                 "requestId", "region-timeline"), 201).path("revision");
     }
 
-    private static JsonNode projectClip(int port, String tenant, String token, String videoId, String version,
+    static JsonNode projectClip(int port, String tenant, String token, String videoId, String version,
             JsonNode empty) throws Exception {
         String path = "/dev/v1/projects/" + empty.path("projectId").asString() + "/timelines";
         var clip = Map.of("clipId", "motion", "sceneId", "scene", "trackId", "video",
@@ -439,7 +439,7 @@ class MediaDevExplorerRegionEditLiveIT {
         return Map.of("ticks", Integer.toString(ticks), "rateNumerator", "24", "rateDenominator", "1", "clock", clock);
     }
 
-    private static String attest(int port, String tenant, String token, String artifactId, String version, String which)
+    static String attest(int port, String tenant, String token, String artifactId, String version, String which)
             throws Exception {
         HttpResponse<String> attested = send(port, tenant, token, "POST", "/dev/v1/rights/attestations",
                 JSON.writeValueAsString(Map.of("artifactId", artifactId, "artifactVersionId", version,
@@ -463,7 +463,7 @@ class MediaDevExplorerRegionEditLiveIT {
         }
     }
 
-    private static Process startSidecar(Path python, Path script, Path models, Path home, int port, String token,
+    static Process startSidecar(Path python, Path script, Path models, Path home, int port, String token,
                                         Path digestCache) throws Exception {
         ProcessBuilder sidecarBuilder = new ProcessBuilder(python.toString(), "-I", script.toString(), "--port",
                 Integer.toString(port), "--models-root", models.toString());
@@ -476,7 +476,7 @@ class MediaDevExplorerRegionEditLiveIT {
     }
 
     /** Launcher composition digest-verifies the model files (first run on a loaded host can take minutes). */
-    private static void awaitReadyPatiently(Process process, int port) throws Exception {
+    static void awaitReadyPatiently(Process process, int port) throws Exception {
         long deadline = System.nanoTime() + Duration.ofMinutes(20).toNanos();
         while (System.nanoTime() < deadline) {
             if (!process.isAlive()) throw new AssertionError("MediaLauncher exited: " + process.exitValue());
@@ -491,7 +491,7 @@ class MediaDevExplorerRegionEditLiveIT {
         throw new AssertionError("MediaLauncher did not become ready within 20 minutes");
     }
 
-    private static void awaitSidecar(Process process, int port, String token) throws Exception {
+    static void awaitSidecar(Process process, int port, String token) throws Exception {
         long deadline = System.nanoTime() + Duration.ofSeconds(120).toNanos();
         while (System.nanoTime() < deadline) {
             if (!process.isAlive()) throw new AssertionError("vision sidecar exited: " + process.exitValue());
@@ -507,7 +507,7 @@ class MediaDevExplorerRegionEditLiveIT {
         throw new AssertionError("vision sidecar did not become healthy");
     }
 
-    private static Path locate(String relative) {
+    static Path locate(String relative) {
         for (Path dir = Path.of("").toAbsolutePath(); dir != null; dir = dir.getParent()) {
             Path candidate = dir.resolve(relative);
             if (Files.isRegularFile(candidate)) return candidate;
@@ -515,7 +515,7 @@ class MediaDevExplorerRegionEditLiveIT {
         return null;
     }
 
-    private static void stopProcessTree(Process process) throws InterruptedException {
+    static void stopProcessTree(Process process) throws InterruptedException {
         var descendants = process.toHandle().descendants().toList();
         for (int index = descendants.size() - 1; index >= 0; index--) descendants.get(index).destroy();
         process.destroy();
@@ -523,7 +523,7 @@ class MediaDevExplorerRegionEditLiveIT {
         for (ProcessHandle descendant : descendants) if (descendant.isAlive()) descendant.destroyForcibly();
     }
 
-    private static Path findMediaRepoRoot() {
+    static Path findMediaRepoRoot() {
         Path repoRoot = Path.of(System.getProperty("user.dir")).toAbsolutePath();
         while (!Files.isRegularFile(repoRoot.resolve("scripts/media-dev-identity-token.mjs"))) {
             repoRoot = repoRoot.getParent();
@@ -542,7 +542,7 @@ class MediaDevExplorerRegionEditLiveIT {
         return global;
     }
 
-    private static Path findPlaywrightModule(Path repoRoot) throws Exception {
+    static Path findPlaywrightModule(Path repoRoot) throws Exception {
         for (String candidate : List.of("node_modules/playwright/index.mjs",
                 "apps/media-experience-explorer/node_modules/playwright/index.mjs")) {
             Path path = repoRoot.resolve(candidate);
