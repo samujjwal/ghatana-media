@@ -771,7 +771,7 @@ async function tabToVisibleButton(page, start, target, label) {
     await target.elementHandle());
 
   const tabbableControls = page.locator(
-    'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), '
+    'a[href], summary, button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), '
       + 'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
   );
   const maximumTabs = await tabbableControls.count();
@@ -1135,12 +1135,7 @@ try {
   const inspectPreparation = j18Region.getByRole("button", { name: "Inspect exact revision preparation", exact: true });
   await inspectPreparation.waitFor({ state: "visible" });
   const refreshProjectHead = contextPage.getByRole("button", { name: `Refresh project head for ${title}`, exact: true });
-  await refreshProjectHead.focus();
-  await contextPage.keyboard.press("Tab");
-  assert.equal(await inspectPreparation.evaluate((element) => element === document.activeElement), true,
-    "the J18 preparation action follows the named project-head refresh in keyboard order");
-  assert.equal(await inspectPreparation.evaluate((element) => element.matches(":focus-visible")), true,
-    "the J18 preparation action is keyboard reachable with a visible focus indicator");
+  await tabToVisibleButton(contextPage, refreshProjectHead, inspectPreparation, "J18 preparation action");
   const preparationResponsePromise = contextPage.waitForResponse((response) => response.request().method() === "GET"
     && new URL(response.url()).pathname === `/dev/v1/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(revisionId)}`
     && new URL(response.url()).searchParams.get("prepareRender") === "j18");
@@ -1433,8 +1428,11 @@ try {
       rejectResumedChunkHeld = reject;
     });
     const resumedChunkTimeoutController = new AbortController();
-    const resumedChunkTimeout = delay(30_000, undefined, { signal: resumedChunkTimeoutController.signal }).then(() => {
-      throw new Error("The resumed upload chunk was not held within 30 seconds.");
+    const resumedChunkTimeout = delay(30_000, undefined, { signal: resumedChunkTimeoutController.signal }).then(async () => {
+      const statuses = (await recoveryRegion.getByRole("status").allTextContents()).join(" | ");
+      const uploadResponses = observed.responses.filter(({ path }) => path.includes(`/uploads/${uploadId}`));
+      throw new Error(`The resumed upload chunk was not held within 30 seconds. Status: ${statuses}; `
+        + `responses: ${JSON.stringify(uploadResponses)}`);
     });
     const holdResumedChunk = async (route) => {
       try {

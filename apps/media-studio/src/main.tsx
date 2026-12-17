@@ -431,9 +431,6 @@ function App(): React.ReactElement {
           aria-busy={projectLookupPending}>{projectLookupPending ? "Reading project…" : "Open project by ID"}</button>
       </section>}
       {selectedWorkspaceId && selectedWorkspaceId !== context?.selectedAuthorizedWorkspaceId && <p role="status">Project readback is unavailable because the confirmed workspace differs from the DEV context.</p>}
-      {contextMatchesCurrentClient && token && context && selectedWorkspaceId === context.selectedAuthorizedWorkspaceId &&
-        <StudioKnownReview key={JSON.stringify([context.tenantId, context.principalId, selectedWorkspaceId])}
-          getAccessToken={getAccessToken} tenantId={context.tenantId} principalId={context.principalId} />}
       {projectMessage && <p role="status">{projectMessage}</p>}
       {selected && revision && projectReadbackBinding && client && contextMatchesCurrentClient && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && selected.project.workspaceId === selectedWorkspaceId
         && <React.Suspense fallback={<p role="status" aria-live="polite">Loading the selected project timeline…</p>}>
@@ -456,10 +453,6 @@ function App(): React.ReactElement {
         readClient={canonicalClient} tenantId={context?.tenantId ?? null}
         principalId={context?.principalId ?? null} data={jobStatusWorkflowData} context={contextPort} actionPort={actionPort} />
       <JobListLookup readClient={canonicalClient} onInspectJob={inspectJob} />
-      {contextMatchesCurrentClient && selectedWorkspaceId
-        && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && artifactMetadataClient && readDelivery &&
-        <ExistingArtifactDelivery key={JSON.stringify([context.tenantId, context.principalId, selectedWorkspaceId])}
-          metadata={artifactMetadataClient} readDelivery={readDelivery} />}
       {completedArtifact && <p>Artifact {completedArtifact.artifactId} · SHA-256 {completedArtifact.sha256}</p>}
       {completedUpload && access === "resolved" && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && <section id="studio-exact-artifact-version" tabIndex={-1} aria-label="Exact artifact version inspection">
           <h2>Inspect exact artifact version</h2>
@@ -486,6 +479,13 @@ function App(): React.ReactElement {
             </dl>
           </>}
         </section>}
+      {contextMatchesCurrentClient && token && context && selectedWorkspaceId === context.selectedAuthorizedWorkspaceId && <>
+        <StudioKnownReview key={JSON.stringify([context.tenantId, context.principalId, selectedWorkspaceId])}
+          getAccessToken={getAccessToken} tenantId={context.tenantId} principalId={context.principalId} />
+        {artifactMetadataClient && readDelivery &&
+          <ExistingArtifactDelivery key={JSON.stringify([context.tenantId, context.principalId, selectedWorkspaceId])}
+            metadata={artifactMetadataClient} readDelivery={readDelivery} />}
+      </>}
       </CurrentHostContextGate>
     </>}
   </main>;
