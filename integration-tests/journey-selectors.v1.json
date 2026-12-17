@@ -555,6 +555,16 @@
       "needsChromium": true,
       "needsNode": true,
       "needsFfmpeg": false
+    },
+    "com.ghatana.media.integration.MediaStudioJ11TrackedRegionLiveIT": {
+      "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaStudioJ11TrackedRegionLiveIT.java",
+      "tagIntegration": true,
+      "disabled": false,
+      "hasTestMethod": true,
+      "needsLocalModel": true,
+      "needsChromium": true,
+      "needsNode": true,
+      "needsFfmpeg": true
     }
   },
   "journeys": [
@@ -880,13 +890,14 @@
       "taskId": "media.dev.outcome-reversible-tracked-edit",
       "taskState": "VERIFIED",
       "runnable": true,
-      "selectorCount": 2,
+      "selectorCount": 3,
       "classes": [
         "com.ghatana.media.integration.MediaDevAnimationIT",
         "com.ghatana.media.integration.MediaDevExplorerRegionEditLiveIT",
         "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
         "com.ghatana.media.integration.MediaDevRegionEditIT",
-        "com.ghatana.media.integration.MediaDevSimulationIT"
+        "com.ghatana.media.integration.MediaDevSimulationIT",
+        "com.ghatana.media.integration.MediaStudioJ11TrackedRegionLiveIT"
       ],
       "testMethods": [
         {
@@ -896,6 +907,10 @@
         {
           "class": "com.ghatana.media.integration.MediaDevRegionEditIT",
           "method": "realLauncherEditsATrackedRegionAsNewVersionsWithMeasuredPixelsCasUndoAndFaults"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaStudioJ11TrackedRegionLiveIT",
+          "method": "studioEditsAppliesRejectsWrongSourceAndRestoresAfterRestart"
         }
       ],
       "cpuOnly": false,
