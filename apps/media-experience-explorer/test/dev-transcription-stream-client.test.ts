@@ -82,6 +82,12 @@ describe("source-bound transcription stream", () => {
     await expect(client.run(source, stream, events)).rejects.toThrow();
     expect(events.mock.calls.some(([event]) => event.event === "final")).toBe(false);
   });
+  it("rejects invalid language tags before opening a server session", async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    const client = createDevTranscriptionStreamClient({ origin: "http://localhost", bearerToken: () => "token", fetch: fetcher });
+    await expect(client.open({ ...source, language: "ne-NP" })).rejects.toThrow();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
   it("rejects an open response bound to a different source", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(json({
       scope: "DEV_ONLY", ...stream, sourceRef: "artifact:other@av1_audio_1", clockDomainRef: "pcm-16000",

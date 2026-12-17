@@ -110,7 +110,7 @@ export function createDevTranscriptionStreamClient(options: {
   }
   return {
     async open(source: TranscriptionSource, signal?: AbortSignal): Promise<TranscriptionStream> {
-      if (!validId(source.artifactId) || !validVersion(source.artifactVersionId) || !source.language) throw new Error("Enter an exact source version and language.");
+      if (!validId(source.artifactId) || !validVersion(source.artifactVersionId) || !/^[a-z]{2,3}$/u.test(source.language)) throw new Error("Enter an exact source version and a two- or three-letter language code.");
       const response = await post(`${PATH}/open`, source, signal);
       const body = object(await response.json());
       if (body.scope !== "DEV_ONLY" || !validId(body.streamId) || typeof body.connectionToken !== "string"

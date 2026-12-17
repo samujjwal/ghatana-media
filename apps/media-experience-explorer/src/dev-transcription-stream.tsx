@@ -25,7 +25,7 @@ export function DevTranscriptionStream({ client, onCaptionReady }: {
     mounted.current = true;
     return () => { mounted.current = false; active.current?.abort(); };
   }, []);
-  const valid = isOpaqueId(artifactId.trim()) && isOpaqueArtifactVersionId(versionId.trim()) && language.trim() !== "";
+  const valid = isOpaqueId(artifactId.trim()) && isOpaqueArtifactVersionId(versionId.trim()) && /^[a-z]{2,3}$/u.test(language.trim());
   const locked = busy || session !== null || openUnconfirmed;
 
   async function run(existing: Session | null): Promise<void> {
@@ -84,7 +84,7 @@ export function DevTranscriptionStream({ client, onCaptionReady }: {
       <label htmlFor="stream-audio-version">Exact audio version id</label>
       <input id="stream-audio-version" value={versionId} disabled={locked} autoComplete="off" onChange={(event) => setVersionId(event.target.value)} />
       <label htmlFor="stream-language">Language code</label>
-      <input id="stream-language" value={language} disabled={locked} maxLength={16} onChange={(event) => setLanguage(event.target.value)} />
+      <input id="stream-language" value={language} disabled={locked} maxLength={3} pattern="[a-z]{2,3}" onChange={(event) => setLanguage(event.target.value)} />
       {!session && !openUnconfirmed && <button type="submit" disabled={!valid || busy}>Open and transcribe</button>}
       {session && !finished && <button type="button" disabled={busy} onClick={() => void run(session)}>Resume same stream</button>}
       {busy && <button type="button" onClick={() => active.current?.abort()}>Stop reading</button>}
