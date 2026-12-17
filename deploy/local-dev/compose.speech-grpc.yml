@@ -1,0 +1,26 @@
+services:
+  media:
+    environment:
+      MEDIA_DEV_SPEECH_GRPC_PORT: "${MEDIA_DEV_SPEECH_GRPC_PORT:?}"
+      MEDIA_DEV_SPEECH_GRPC_TRUST_ROOTS: /run/secrets/media-speech-grpc-trust-roots.pem
+      MEDIA_DEV_SPEECH_GRPC_SERVER_CERT: /run/secrets/media-speech-grpc-server-cert.pem
+      MEDIA_DEV_SPEECH_GRPC_SERVER_KEY: /run/secrets/media-speech-grpc-server-key.pem
+    volumes:
+      - type: bind
+        source: ${MEDIA_LOCAL_DEV_ROOT:?}/secrets/media-speech-grpc-trust-roots.pem
+        target: /run/secrets/media-speech-grpc-trust-roots.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIA_LOCAL_DEV_ROOT:?}/secrets/media-speech-grpc-server-cert.pem
+        target: /run/secrets/media-speech-grpc-server-cert.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIA_LOCAL_DEV_ROOT:?}/secrets/media-speech-grpc-server-key.pem
+        target: /run/secrets/media-speech-grpc-server-key.pem
+        read_only: true
+        bind:
+          create_host_path: false

@@ -25,6 +25,33 @@ SPEC.loader.exec_module(stack)
 
 
 class LocalStackTest(unittest.TestCase):
+    def test_speech_grpc_uses_only_private_target_tls_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp)
+            env = {"MEDIA_LOCAL_DEV_ROOT": str(state), "MEDIA_DEV_SPEECH_GRPC_PORT": "19092"}
+            stack._save_env(state, env)
+            self.assertEqual(stack._speech_grpc_override(state, {}), [])
+            for name in ("trust-roots", "server-cert", "server-key"):
+                stack._write_private(state / "secrets" / ("media-speech-grpc-" + name + ".pem"), "test-only")
+            selected = stack._speech_grpc_override(state, env)
+            self.assertEqual(selected, ["-f", str(stack.COMPOSE_FILE.with_name("compose.speech-grpc.yml"))])
+            compose = pathlib.Path(selected[1]).read_text()
+            self.assertEqual(compose.count("read_only: true"), 3)
+            self.assertEqual(compose.count("create_host_path: false"), 3)
+            with mock.patch.dict(os.environ, {"MEDIA_DEV_SPEECH_GRPC_PORT": "9999"}):
+                self.assertNotIn("MEDIA_DEV_SPEECH_GRPC_PORT", stack._compose_process_environment())
+            for bad in ({"MEDIA_DEV_SPEECH_GRPC_PORT": "0"}, {"MEDIA_DEV_SPEECH_GRPC_SERVER_KEY": "/wrong"}):
+                with self.assertRaises(stack.StackError):
+                    stack._speech_grpc_override(state, {**env, **bad})
+            key = state / "secrets/media-speech-grpc-server-key.pem"
+            key.chmod(0o644)
+            with self.assertRaisesRegex(stack.StackError, "unsafe"):
+                stack._speech_grpc_override(state, env)
+            key.unlink()
+            key.symlink_to("media-speech-grpc-server-cert.pem")
+            with self.assertRaisesRegex(stack.StackError, "unsafe"):
+                stack._speech_grpc_override(state, env)
+
     def test_j06_excerpt_scenario_requires_explicit_opt_in(self):
         args = ["verify-j06-installed", "--owner-username", "owner", "--source-id", "source",
                 "--source-version", "version"]

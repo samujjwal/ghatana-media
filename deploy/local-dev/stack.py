@@ -522,6 +522,9 @@ def _compose_args(state: pathlib.Path, shared_root: pathlib.Path, *,
             raise StackError("source-rights target allowlist Compose override is unavailable")
         project_index = args.index("-p")
         args[project_index:project_index] = ["-f", str(SOURCE_RIGHTS_ALLOWLIST_COMPOSE_FILE)]
+    speech = _speech_grpc_override(state, _env_values(state))
+    project_index = args.index("-p")
+    args[project_index:project_index] = speech
     tiny = _whisper_tiny_overrides(state)
     if tiny:
         # Managed callers insert their dynamic overlays before -p. Keep Tiny
@@ -616,7 +619,7 @@ def _compose_process_environment() -> dict[str, str]:
     # owner-only .env. An inherited shell value must never redirect a delivery
     # or replace its protected receiver secrets.
     for name in list(env):
-        if name in DELIVERY_RECEIVER_ENV_DEFAULTS or name in LOCAL_PORT_ENV or name.startswith(("MEDIA_CAPTURE_GRPC_", "MEDIA_CAPTURE_SOURCE_", "MEDIA_DOCUMENT_INTELLIGENCE_", "DOCUMENT_INTELLIGENCE_")) or name in {
+        if name in DELIVERY_RECEIVER_ENV_DEFAULTS or name in LOCAL_PORT_ENV or name.startswith(("MEDIA_CAPTURE_GRPC_", "MEDIA_CAPTURE_SOURCE_", "MEDIA_DEV_SPEECH_GRPC_", "MEDIA_DOCUMENT_INTELLIGENCE_", "DOCUMENT_INTELLIGENCE_")) or name in {
                 "MEDIA_ROOT", "MEDIA_LOCAL_DEV_ROOT", "COMPOSE_PROJECT_NAME"}:
             env.pop(name, None)
     return env
@@ -643,7 +646,7 @@ def _env_values(state: pathlib.Path) -> dict[str, str]:
         key, sep, value = line.partition("=")
         if not sep or not re.fullmatch(r"[A-Z0-9_]+", key):
             raise StackError("private Compose environment is invalid")
-        if key.startswith(("MEDIA_CAPTURE_GRPC_", "MEDIA_CAPTURE_SOURCE_")) and key in values:
+        if key.startswith(("MEDIA_CAPTURE_GRPC_", "MEDIA_CAPTURE_SOURCE_", "MEDIA_DEV_SPEECH_GRPC_")) and key in values:
             raise StackError("duplicate capture setting")
         values[key] = value
     return values
@@ -3588,6 +3591,31 @@ def _transcode_override(state: pathlib.Path, env: dict[str, str]) -> pathlib.Pat
             or info.st_mode & 0o777 != 0o700):
         raise StackError("transcode spool must be a private owner-only directory")
     return COMPOSE_FILE.with_name("compose.transcode.yml")
+
+
+def _speech_grpc_override(state: pathlib.Path, env: dict[str, str]) -> list[str]:
+    """Select the private speech listener using only target-owned TLS material."""
+    prefix = "MEDIA_DEV_SPEECH_GRPC_"
+    settings = {key.removeprefix(prefix): value for key, value in env.items() if key.startswith(prefix)}
+    if not settings:
+        return []
+    if (set(settings) != {"PORT"} or not re.fullmatch(r"[1-9][0-9]{0,4}", settings["PORT"])
+            or int(settings["PORT"]) > 65535 or env.get("MEDIA_LOCAL_DEV_ROOT") != str(state.resolve())
+            or (state / ".env").stat().st_uid != os.getuid()):
+        raise StackError("speech gRPC requires a valid port and the current owner's private target")
+    directory = state / "secrets"
+    if (directory.is_symlink() or not directory.is_dir() or directory.stat().st_uid != os.getuid()
+            or directory.stat().st_mode & 0o077):
+        raise StackError("speech gRPC requires a private target secrets directory")
+    for name in ("trust-roots", "server-cert", "server-key"):
+        path = directory / ("media-speech-grpc-" + name + ".pem")
+        if path.is_symlink() or not path.is_file() or not os.access(path, os.R_OK):
+            raise StackError("missing or unsafe speech gRPC PEM " + name)
+        info = path.stat(follow_symlinks=False)
+        if (not info.st_size or info.st_uid != os.getuid() or info.st_mode & 0o022
+                or (name == "server-key" and stat.S_IMODE(info.st_mode) not in (0o400, 0o600))):
+            raise StackError("unsafe speech gRPC PEM permissions or size " + name)
+    return ["-f", str(COMPOSE_FILE.with_name("compose.speech-grpc.yml"))]
 
 
 def _capture_grpc_overrides(state: pathlib.Path, env: dict[str, str]) -> list[str]:

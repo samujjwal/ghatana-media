@@ -134,16 +134,19 @@ test fixtures. The transcode and reconciliation roles are described separately b
 ### Optional private speech gRPC listener
 
 The isolated DEV launcher can host the canonical STT and TTS bindings on a
-separate mTLS listener. Set `MEDIA_DEV_SPEECH_GRPC_PORT`,
-`MEDIA_DEV_SPEECH_GRPC_TRUST_ROOTS`, `MEDIA_DEV_SPEECH_GRPC_SERVER_CERT` and
-`MEDIA_DEV_SPEECH_GRPC_SERVER_KEY` to deployment-selected values. Certificate
-paths must be absolute, regular, non-symlink files. The server key must be
-private to its owner. Keep this listener on the private development network.
+separate mTLS listener. Set `MEDIA_DEV_SPEECH_GRPC_PORT` in the target's private
+`.env` and provision `media-speech-grpc-trust-roots.pem`,
+`media-speech-grpc-server-cert.pem` and `media-speech-grpc-server-key.pem`
+in its private `secrets/` directory. The stack mounts these files read-only and
+does not publish the port. The server key must be private to its owner.
 
 The listener also requires the existing OIDC configuration, durable speech
 ledger and workspace selection store. Each call still requires the Shared gRPC
-identity and matching Media OIDC bearer. The listener is disabled when none of
-the four variables is present and fails startup on partial configuration.
+identity and matching Media OIDC bearer. The listener is disabled when the
+port is absent and fails startup on partial configuration. Direct launcher
+deployments can supply the port and the three absolute certificate paths as
+`MEDIA_DEV_SPEECH_GRPC_TRUST_ROOTS`, `MEDIA_DEV_SPEECH_GRPC_SERVER_CERT` and
+`MEDIA_DEV_SPEECH_GRPC_SERVER_KEY`.
 Transport availability does not establish model qualification or voice rights.
 
 ### Optional J-06 grounded models
