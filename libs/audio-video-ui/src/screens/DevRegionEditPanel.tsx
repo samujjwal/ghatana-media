@@ -9,6 +9,12 @@ import { describeContentFailure, readVerifiedContent } from "./devArtifactConten
 export interface DevRegionEditPanelProps {
   readonly regionEdit: DevRegionEditPort;
   readonly locked?: boolean;
+  /** When supplied, the host binds this editor to one observed project clip and source. */
+  readonly projectTarget?: {
+    readonly projectId: string; readonly timelineId: string; readonly clipId: string; readonly previousRevisionId: string;
+    readonly artifactId: string; readonly artifactVersionId: string;
+    readonly appliedRevisionId?: string;
+  };
   /** Injectable for deterministic tests; must return a fresh opaque id per call. */
   readonly newRequestId?: () => string;
 }
@@ -122,16 +128,16 @@ const hex = (value: string): string => `${value.slice(0, 12)}…`;
  * names the head version this page last saw, so a concurrent change is a typed conflict and never a silent overwrite.
  * The result is shown only after the host verified and registered it; the video plays only after its SHA-256 matches.
  */
-export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = defaultRequestId }: DevRegionEditPanelProps): React.ReactElement {
+export function DevRegionEditPanel({ regionEdit, locked = false, projectTarget, newRequestId = defaultRequestId }: DevRegionEditPanelProps): React.ReactElement {
   const [state, setState] = React.useState<StatusState>({ phase: "loading" });
   const [lineageId, setLineageId] = React.useState("");
-  const [videoId, setVideoId] = React.useState("");
-  const [videoVersion, setVideoVersion] = React.useState("");
-  const [projectId, setProjectId] = React.useState("");
-  const [timelineId, setTimelineId] = React.useState("");
-  const [clipId, setClipId] = React.useState("");
-  const [prior, setPrior] = React.useState("");
-  const [applied, setApplied] = React.useState("");
+  const [videoId, setVideoId] = React.useState(projectTarget?.artifactId ?? "");
+  const [videoVersion, setVideoVersion] = React.useState(projectTarget?.artifactVersionId ?? "");
+  const [projectId, setProjectId] = React.useState(projectTarget?.projectId ?? "");
+  const [timelineId, setTimelineId] = React.useState(projectTarget?.timelineId ?? "");
+  const [clipId, setClipId] = React.useState(projectTarget?.clipId ?? "");
+  const [prior, setPrior] = React.useState(projectTarget?.previousRevisionId ?? "");
+  const [applied, setApplied] = React.useState(projectTarget?.appliedRevisionId ?? "");
   const [selection, setSelection] = React.useState("");
   const [tracksId, setTracksId] = React.useState("");
   const [tracksVersion, setTracksVersion] = React.useState("");
@@ -195,6 +201,10 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
     setLineage(null);
     setResult(null);
     const view = parseRegionLineage(await regionEdit.getLineage(requested), requested);
+    if (projectTarget && (view.versions[0]?.artifactId !== projectTarget.artifactId
+      || view.versions[0]?.artifactVersionId !== projectTarget.artifactVersionId)) {
+      throw new DevRegionEditHostError("INVALID_RESPONSE", 200, "The lineage belongs to a different source version.");
+    }
     if (alive.current) {
       setLineage(view); setResult(null); setProblems([]);
       setMessage(`${reload ? "Reloaded" : "Loaded"} lineage ${view.lineageId}: head is version ${view.headVersion}.`);
@@ -327,8 +337,9 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
       <h3 id="region-lineage-title">1. Lineage</h3>
       <p>A lineage is the history of one video. Naming a video makes it version 1.</p>
       {field("region-lineage-id", "Lineage id", lineageId, setLineageId, "$.lineageId")}
-      {field("region-video-id", "Video artifact id", videoId, setVideoId, "$.artifactId")}
-      {field("region-video-version", "Opaque video artifact version ID", videoVersion, setVideoVersion, "$.artifactVersionId")}
+      {projectTarget ? <p>Project source <code>{videoId}@{videoVersion}</code></p> : <>
+        {field("region-video-id", "Video artifact id", videoId, setVideoId, "$.artifactId")}
+        {field("region-video-version", "Opaque video artifact version ID", videoVersion, setVideoVersion, "$.artifactVersionId")}</>}
       <p><button type="submit" disabled={busy || !ready}>Create lineage</button>{" "}
         <button type="button" disabled={busy || !ready} onClick={() => void openLineage(false)}>Load lineage</button></p>
     </form>
@@ -361,10 +372,11 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
         {lineage.versions.filter(v => v.kind === "EDIT").map(v =>
           <option key={v.versionNumber} value={v.versionNumber}>{v.versionNumber}</option>)}
       </select>
-      {field("region-project", "Project ID", projectId, setProjectId, "$.projectId")}
-      {field("region-timeline", "Timeline ID", timelineId, setTimelineId, "$.timelineId")}
-      {field("region-clip", "Clip ID", clipId, setClipId, "$.clipId")}
-      {field("region-previous", "Previous revision ID", prior, setPrior, "$.previousRevisionId")}
+      {projectTarget ? <p>Project <code>{projectId}</code>, timeline <code>{timelineId}</code>, clip <code>{clipId}</code>, base revision <code>{prior}</code>.</p> : <>
+        {field("region-project", "Project ID", projectId, setProjectId, "$.projectId")}
+        {field("region-timeline", "Timeline ID", timelineId, setTimelineId, "$.timelineId")}
+        {field("region-clip", "Clip ID", clipId, setClipId, "$.clipId")}
+        {field("region-previous", "Previous revision ID", prior, setPrior, "$.previousRevisionId")}</>}
       <button type="button" disabled={!projectReady} onClick={() => void commitProject(false)}>Apply to project</button>
       {field("region-applied", "Applied revision ID", applied, setApplied, "$.applyRevisionId")}
       <button type="button" disabled={!projectReady || !applied.trim()} onClick={() => void commitProject(true)}>Restore project</button>
