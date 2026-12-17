@@ -565,6 +565,16 @@
       "needsChromium": true,
       "needsNode": true,
       "needsFfmpeg": true
+    },
+    "com.ghatana.media.integration.MediaStudioJ21ReviewLiveIT": {
+      "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaStudioJ21ReviewLiveIT.java",
+      "tagIntegration": true,
+      "disabled": false,
+      "hasTestMethod": true,
+      "needsLocalModel": false,
+      "needsChromium": true,
+      "needsNode": true,
+      "needsFfmpeg": false
     }
   },
   "journeys": [
@@ -1273,10 +1283,11 @@
       "taskId": "media.dev.outcome-version-specific-review",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 2,
+      "selectorCount": 3,
       "classes": [
         "com.ghatana.media.integration.MediaDevExplorerVersionedReviewLiveIT",
-        "com.ghatana.media.integration.MediaDevVersionedReviewIT"
+        "com.ghatana.media.integration.MediaDevVersionedReviewIT",
+        "com.ghatana.media.integration.MediaStudioJ21ReviewLiveIT"
       ],
       "cpuOnly": true,
       "needsLocalModel": false,

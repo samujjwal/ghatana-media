@@ -2,6 +2,17 @@ import { describe, expect, it } from "vitest";
 import { isAllowedMediaStudioRequest } from "../src/route-policy";
 
 describe("Media Studio development proxy route policy", () => {
+  it("admits only exact creative output creation and canonical output reads", () => {
+    for (const operation of ["audio-repairs", "simulations", "spatial-glb"]) {
+      expect(isAllowedMediaStudioRequest("POST", `/dev/v1/creative-outputs/${operation}`)).toBe(true);
+      expect(isAllowedMediaStudioRequest("POST", `/dev/v1/creative-outputs/${operation}?extra=1`)).toBe(false);
+    }
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/creative-outputs/output%3A1")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/creative-outputs/output%3a1")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/creative-outputs/output%2Fother")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/creative-outputs/output-1")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/creative-outputs/output-1?extra=1")).toBe(false);
+  });
   it("retains the existing authenticated workspace and upload operations", () => {
     expect(isAllowedMediaStudioRequest("PUT", "/api/v1/workspace-context")).toBe(true);
     expect(isAllowedMediaStudioRequest("GET", "/api/v1/projects?workspaceId=w1&pageToken=p1")).toBe(true);
