@@ -15,6 +15,7 @@ import io.grpc.Grpc;
 import io.grpc.ManagedChannel;
 import io.grpc.TlsChannelCredentials;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -40,16 +41,8 @@ public final class CaptureGrpcClient implements AutoCloseable {
     public static CaptureGrpcClient connect(String host, int port, Path trustRoots,
             Path certificateChain, Path privateKey, Duration timeout) throws IOException {
         long millis = checkedTimeout(timeout);
-        if (!Files.isRegularFile(privateKey, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IllegalArgumentException("Capture client key must be a regular non-symlink file");
-        }
-        var posix = Files.getFileAttributeView(privateKey, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
-        if (posix != null && !Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)
-                .containsAll(posix.readAttributes().permissions())) {
-            throw new IllegalArgumentException("Capture client key must be private to its owner");
-        }
         io.grpc.ChannelCredentials credentials;
-        try (var key = Files.newInputStream(privateKey, LinkOption.NOFOLLOW_LINKS);
+        try (var key = openPrivateKey(privateKey);
              var chain = Files.newInputStream(certificateChain)) {
             credentials = TlsChannelCredentials.newBuilder().trustManager(trustRoots.toFile())
                     .keyManager(chain, key).build();
@@ -57,6 +50,22 @@ public final class CaptureGrpcClient implements AutoCloseable {
         return new CaptureGrpcClient(Grpc.newChannelBuilderForAddress(host, port, credentials)
                 .disableRetry().maxInboundMessageSize(Math.toIntExact(GrpcVideoSourceCapture.MAX_BATCH_BYTES + 16384))
                 .build(), millis);
+    }
+
+    /** Apply the same private-key boundary to both ends of the capture connection. */
+    static InputStream openPrivateKey(Path privateKey) throws IOException {
+        if (!Files.isRegularFile(privateKey, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("Capture key must be a regular non-symlink file");
+        }
+        var posix = Files.getFileAttributeView(privateKey, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+        if (posix != null) {
+            var permissions = posix.readAttributes().permissions();
+            if (!permissions.contains(PosixFilePermission.OWNER_READ)
+                    || !Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE).containsAll(permissions)) {
+                throw new IllegalArgumentException("Capture key must be private to its owner");
+            }
+        }
+        return Files.newInputStream(privateKey, LinkOption.NOFOLLOW_LINKS);
     }
 
     private static long checkedTimeout(Duration timeout) {

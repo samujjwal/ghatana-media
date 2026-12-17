@@ -19,6 +19,12 @@ import io.grpc.Server;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.StreamObserver;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,6 +45,23 @@ class CaptureGrpcClientTest {
     @AfterEach void stop() {
         client.close();
         server.shutdownNow();
+    }
+
+    @Test void captureServerAndClientRejectExposedOrLinkedPrivateKeys(@TempDir Path directory) throws Exception {
+        Assumptions.assumeTrue(Files.getFileAttributeView(directory, PosixFileAttributeView.class) != null);
+        Path key = Files.writeString(directory.resolve("capture.key"), "test key");
+        Files.setPosixFilePermissions(key, PosixFilePermissions.fromString("rw-r-----"));
+        assertThatThrownBy(() -> CaptureGrpcClient.openPrivateKey(key))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("private to its owner");
+        assertThatThrownBy(() -> CaptureGrpcProvider.start(0, key, key, key, null, (peer, scope) -> null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("private to its owner");
+        Files.setPosixFilePermissions(key, PosixFilePermissions.fromString("rw-------"));
+        try (var input = CaptureGrpcClient.openPrivateKey(key)) {
+            assertThat(input.readAllBytes()).isEqualTo(Files.readAllBytes(key));
+        }
+        Path link = Files.createSymbolicLink(directory.resolve("linked.key"), key);
+        assertThatThrownBy(() -> CaptureGrpcClient.openPrivateKey(link))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("non-symlink");
     }
 
     @Test void initialAndResumedLookupPreserveExactScopeAndBudget() {

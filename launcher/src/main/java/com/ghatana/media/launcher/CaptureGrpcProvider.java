@@ -115,9 +115,13 @@ public final class CaptureGrpcProvider {
 
     public static Server start(int port, Path trustRoots, Path certificateChain, Path privateKey,
                                MediaRuntime runtime, Authority authority) throws IOException {
-        var credentials = TlsServerCredentials.newBuilder()
-                .trustManager(trustRoots.toFile()).keyManager(certificateChain.toFile(), privateKey.toFile())
-                .clientAuth(TlsServerCredentials.ClientAuth.REQUIRE).build();
+        io.grpc.ServerCredentials credentials;
+        try (var key = CaptureGrpcClient.openPrivateKey(privateKey);
+             var chain = java.nio.file.Files.newInputStream(certificateChain, LinkOption.NOFOLLOW_LINKS)) {
+            credentials = TlsServerCredentials.newBuilder()
+                    .trustManager(trustRoots.toFile()).keyManager(chain, key)
+                    .clientAuth(TlsServerCredentials.ClientAuth.REQUIRE).build();
+        }
         return Grpc.newServerBuilderForPort(port, credentials).maxInboundMessageSize(16384)
                 .intercept(new PeerIdentity()).addService(new Service(runtime, authority)).build().start();
     }
