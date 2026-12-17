@@ -5,6 +5,7 @@ request bounds, deadline and bounded queue. Run with the Kokoro venv interpreter
   ~/.local/share/ghatana-media/runtimes/kokoro-venv/bin/python tools/model-runtimes/test_kokoro_worker.py
 """
 import hashlib
+import base64
 import http.client
 import importlib.util
 import json
@@ -46,6 +47,9 @@ class StubEngine:
                 raise kw.DeadlineExceeded()
             time.sleep(0.01)
         return np.zeros(2400, dtype=np.float32)
+
+    def synthesize_with_timing(self, text, voice_path, speed, lang, deadline):
+        return self.synthesize(text, voice_path, speed, lang, deadline), [["h", 600, 1200]]
 
 
 class WorkerTest(unittest.TestCase):
@@ -187,6 +191,28 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(body[:4], b"RIFF")
         self.assertEqual(response.getheader("X-Kokoro-Device"), "cpu")
         self.assertEqual(len(body), 44 + 2400 * 2)
+
+    def test_timing_is_opt_in_and_bound_to_exact_text_voice_and_wav(self):
+        port, _ = self.serve()
+        status, wav, response = self.call(port, "POST", "/v1/synthesize", self.request())
+        self.assertEqual(status, 200)
+        self.assertIsNone(response.getheader("X-Kokoro-Phoneme-Timing"))
+        status, wav, response = self.call(port, "POST", "/v1/synthesize",
+                                          self.request(text="hola", voice="ef_dora", lang="e", includePhonemeTiming=True))
+        self.assertEqual(status, 200)
+        timing = json.loads(base64.b64decode(response.getheader("X-Kokoro-Phoneme-Timing")))
+        self.assertEqual(timing["textSha256"], sha(b"hola"))
+        self.assertEqual(timing["wavSha256"], sha(wav))
+        self.assertEqual(timing["voice"], "ef_dora")
+        self.assertEqual(timing["spans"], [["h", 600, 1200]])
+        self.assertEqual(self.call(port, "POST", "/v1/synthesize", self.request(includePhonemeTiming=1))[0], 400)
+
+    def test_token_spans_require_full_vocabulary_and_exact_sample_count(self):
+        self.assertEqual(kw.token_spans("hi", [2, 3, 4, 1], {"h": 1, "i": 2}, 6000),
+                         [["h", 1200, 3000], ["i", 3000, 5400]])
+        self.assertIsNone(kw.token_spans("hi", [2, 3, 4, 1], {"h": 1}, 6000))
+        self.assertIsNone(kw.token_spans("hi", [2, 3, 4, 1], {"h": 1, "i": 2}, 5999))
+        self.assertIsNone(kw.token_spans("hi", [2, 0, 4, 1], {"h": 1, "i": 2}, 4200))
 
     # ---- deadline and queue ----
     def test_deadline_exceeded_during_synthesis_is_504(self):

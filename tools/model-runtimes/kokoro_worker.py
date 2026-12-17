@@ -27,6 +27,7 @@ Device: CUDA when torch reports it is available (the pip torch wheel ships its o
 The device actually used is reported by GET /v1/health and the X-Kokoro-Device response header.
 """
 import argparse
+import base64
 import hashlib
 import hmac
 import json
@@ -190,6 +191,43 @@ class KokoroEngine:
             raise ValueError("synthesis produced no audio")
         return np.concatenate(chunks)
 
+    def synthesize_with_timing(self, text, voice_path, speed, lang, deadline):
+        """Return model token durations only when the full output has an exact sample mapping."""
+        import numpy as np
+        chunks, timing = [], None
+        pipeline = self._pipeline(lang)
+        for result in pipeline(text, voice=voice_path, speed=speed):
+            if time.monotonic() > deadline:
+                raise DeadlineExceeded()
+            if result.audio is None:
+                raise ValueError("synthesis produced no audio")
+            samples = np.asarray(result.audio.cpu() if hasattr(result.audio, "cpu") else result.audio, dtype=np.float32)
+            chunks.append(samples)
+            # Non-English pipelines do not provide word tokens. Do not infer them from text.
+            if len(chunks) == 1 and result.graphemes == text and result.pred_dur is not None:
+                timing = token_spans(result.phonemes, result.pred_dur.tolist(), self.model.vocab, len(samples))
+            else:
+                timing = None
+        if not chunks:
+            raise ValueError("synthesis produced no audio")
+        return np.concatenate(chunks), timing
+
+
+def token_spans(phonemes, durations, vocab, sample_count):
+    """Kokoro's duration frames are 600 samples. Unknown symbols or cropped audio invalidate timing."""
+    if not phonemes or len(phonemes) > 256 or len(durations) != len(phonemes) + 2 \
+            or any(c not in vocab for c in phonemes) \
+            or any(type(d) is not int or d < 1 for d in durations) \
+            or sum(durations) * 600 != sample_count:
+        return None
+    at = durations[0] * 600  # model BOS, excluded from phonetic spans
+    spans = []
+    for symbol, duration in zip(phonemes, durations[1:-1]):
+        end = at + duration * 600
+        spans.append([symbol, at, end])
+        at = end
+    return spans
+
 
 def pcm16_wav(samples):
     """Mono 24 kHz signed 16-bit PCM WAV bytes from a float32 sample array."""
@@ -272,6 +310,9 @@ def make_handler(worker):
                 lang = request.get("lang", "a")
                 speed = request.get("speed", 1.0)
                 deadline_ms = request.get("deadlineMillis", 60_000)
+                include_timing = request.get("includePhonemeTiming", False)
+                if not isinstance(include_timing, bool):
+                    raise ValueError("includePhonemeTiming must be boolean")
                 if not isinstance(text, str) or not text.strip() or len(text.strip()) > MAX_CHARS \
                         or CONTROL.search(text):
                     raise ValueError("text must be 1-%d characters without control characters" % MAX_CHARS)
@@ -302,7 +343,12 @@ def make_handler(worker):
                         return self._json(503, {"error": "FILES_CHANGED"})
                     started = time.monotonic()
                     voice_path = os.path.realpath(os.path.join(worker.model_dir, "voices", voice + ".pt"))
-                    samples = worker.engine.synthesize(text.strip(), voice_path, float(speed), lang, deadline)
+                    timing = None
+                    if include_timing:
+                        samples, timing = worker.engine.synthesize_with_timing(
+                            text.strip(), voice_path, float(speed), lang, deadline)
+                    else:
+                        samples = worker.engine.synthesize(text.strip(), voice_path, float(speed), lang, deadline)
                     wav = pcm16_wav(samples)
                     if len(wav) > MAX_WAV_BYTES:
                         return self._json(422, {"error": "OUTPUT_TOO_LARGE"})
@@ -317,6 +363,13 @@ def make_handler(worker):
                 self.send_header("X-Kokoro-Device", worker.engine.device)
                 self.send_header("X-Kokoro-Samples", str(len(samples)))
                 self.send_header("X-Kokoro-Elapsed-Millis", str(int((time.monotonic() - started) * 1000)))
+                if timing is not None:
+                    document = {"schema": "kokoro-token-duration-v1", "sampleRate": SAMPLE_RATE,
+                                "textSha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                                "wavSha256": hashlib.sha256(wav).hexdigest(), "voice": voice, "spans": timing}
+                    encoded = base64.b64encode(json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+                    if len(encoded) <= 12_000:
+                        self.send_header("X-Kokoro-Phoneme-Timing", encoded.decode("ascii"))
                 self.end_headers()
                 self.wfile.write(wav)
             except DeadlineExceeded:

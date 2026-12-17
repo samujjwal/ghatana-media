@@ -45,7 +45,10 @@ public final class LocalKokoroSynthesizer {
     }
 
     public record Synthesis(byte[] wav, int sampleRate, long samples, String voice, String modelSha256,
-                            long elapsedMillis) {
+                            long elapsedMillis, KokoroPhonemeTiming timing) {
+        public Synthesis(byte[] wav, int sampleRate, long samples, String voice, String modelSha256, long elapsedMillis) {
+            this(wav, sampleRate, samples, voice, modelSha256, elapsedMillis, null);
+        }
         @Override public byte[] wav() { return wav.clone(); }
         public long durationMillis() { return samples * 1000 / sampleRate; }
     }
@@ -118,6 +121,17 @@ public final class LocalKokoroSynthesizer {
 
     public Synthesis synthesize(String text, String voice, double speed, Duration budget,
                                 BoundedProcessRunner.CancellationToken cancellation) throws LocalTtsException {
+        return synthesize(text, voice, speed, budget, cancellation, false);
+    }
+
+    /** Requests model-predicted token timing when the persistent worker supports an exact mapping. */
+    public Synthesis synthesizeWithTiming(String text, String voice, double speed, Duration budget,
+                                          BoundedProcessRunner.CancellationToken cancellation) throws LocalTtsException {
+        return synthesize(text, voice, speed, budget, cancellation, true);
+    }
+
+    private Synthesis synthesize(String text, String voice, double speed, Duration budget,
+                                 BoundedProcessRunner.CancellationToken cancellation, boolean includeTiming) throws LocalTtsException {
         if (text == null || text.isBlank() || text.length() > MAX_TEXT_CHARS) {
             throw new LocalTtsException(LocalTtsException.Code.INVALID_INPUT,
                     "text must be 1-" + MAX_TEXT_CHARS + " characters");
@@ -141,9 +155,9 @@ public final class LocalKokoroSynthesizer {
         Duration timeout = budget.compareTo(config.maxTimeout()) < 0 ? budget : config.maxTimeout();
         if (worker != null) {
             long workerStarted = System.nanoTime();
-            LocalKokoroWorker.Result served = worker.synthesize(text, voice, speed, timeout, cancellation);
+            LocalKokoroWorker.Result served = worker.synthesize(text, voice, speed, timeout, cancellation, includeTiming);
             return new Synthesis(served.wav(), 24_000, served.samples(), voice, config.modelSha256(),
-                    Duration.ofNanos(System.nanoTime() - workerStarted).toMillis());
+                    Duration.ofNanos(System.nanoTime() - workerStarted).toMillis(), served.timing());
         }
         if (voice.charAt(0) != 'a' && voice.charAt(0) != 'b') {
             // The pinned one-shot script only serves the English language codes; other languages need the worker.

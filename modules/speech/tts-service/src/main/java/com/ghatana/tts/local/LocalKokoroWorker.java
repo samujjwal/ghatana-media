@@ -95,7 +95,7 @@ public final class LocalKokoroWorker implements AutoCloseable {
         }
     }
 
-    public record Result(byte[] wav, String device, long samples, long elapsedMillis) { }
+    public record Result(byte[] wav, String device, long samples, long elapsedMillis, KokoroPhonemeTiming timing) { }
 
     private final Config config;
     private final String pinnedScriptSha256;
@@ -212,6 +212,11 @@ public final class LocalKokoroWorker implements AutoCloseable {
 
     public Result synthesize(String text, String voice, double speed, Duration budget,
                              BoundedProcessRunner.CancellationToken cancellation) throws LocalTtsException {
+        return synthesize(text, voice, speed, budget, cancellation, false);
+    }
+
+    public Result synthesize(String text, String voice, double speed, Duration budget,
+                             BoundedProcessRunner.CancellationToken cancellation, boolean includeTiming) throws LocalTtsException {
         long deadline = System.nanoTime() + budget.toNanos();
         for (int attempt = 0; ; attempt++) {
             if (!ready()) throw new LocalTtsException(LocalTtsException.Code.FILES_CHANGED,
@@ -234,7 +239,7 @@ public final class LocalKokoroWorker implements AutoCloseable {
                 throw new LocalTtsException(LocalTtsException.Code.TIMEOUT, "worker start-up used the time budget");
             }
             try {
-                Result result = post(uri, bearer, text, voice, speed, remaining, cancellation);
+                Result result = post(uri, bearer, text, voice, speed, remaining, cancellation, includeTiming);
                 synchronized (lifecycle) { consecutiveFailures = 0; }
                 return result;
             } catch (WorkerUnreachable unreachable) {
@@ -263,11 +268,12 @@ public final class LocalKokoroWorker implements AutoCloseable {
     // ---- request ----
 
     private Result post(URI uri, String bearer, String text, String voice, double speed, Duration remaining,
-                        BoundedProcessRunner.CancellationToken cancellation)
+                        BoundedProcessRunner.CancellationToken cancellation, boolean includeTiming)
             throws LocalTtsException, WorkerUnreachable {
         long deadlineMillis = Math.max(1, Math.min(remaining.toMillis(), 180_000));
         byte[] body = ("{\"text\":" + quote(text) + ",\"voice\":" + quote(voice) + ",\"lang\":\"" + voice.charAt(0) + "\",\"speed\":"
-                + String.format(Locale.ROOT, "%.4f", speed) + ",\"deadlineMillis\":" + deadlineMillis + "}")
+                + String.format(Locale.ROOT, "%.4f", speed) + ",\"deadlineMillis\":" + deadlineMillis
+                + ",\"includePhonemeTiming\":" + includeTiming + "}")
                 .getBytes(StandardCharsets.UTF_8);
         if (body.length > MAX_BODY_BYTES) {
             throw new LocalTtsException(LocalTtsException.Code.INVALID_INPUT, "request exceeds the worker's body bound");
@@ -288,7 +294,10 @@ public final class LocalKokoroWorker implements AutoCloseable {
                 if (response.statusCode() == 200) {
                     String device = response.headers().firstValue("X-Kokoro-Device").orElse("unknown");
                     long[] shape = LocalKokoroSynthesizer.validate(data);
-                    return new Result(data, device, shape[1], 0);
+                    String header = response.headers().firstValue("X-Kokoro-Phoneme-Timing").orElse(null);
+                    if (!includeTiming && header != null) throw new LocalTtsException(
+                            LocalTtsException.Code.OUTPUT_INVALID, "unexpected Kokoro timing");
+                    return new Result(data, device, shape[1], 0, KokoroPhonemeTiming.decode(header, text, voice, data, shape[1]));
                 }
                 throw refusal(response.statusCode(), new String(data, StandardCharsets.UTF_8));
             }

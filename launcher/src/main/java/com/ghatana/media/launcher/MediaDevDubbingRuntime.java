@@ -5,6 +5,7 @@ import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.stt.local.WebVttWriter;
 import com.ghatana.tts.local.LocalKokoroSynthesizer;
+import com.ghatana.tts.local.KokoroPhonemeTiming;
 import com.ghatana.tts.local.LocalKokoroTtsProvider;
 import com.ghatana.tts.local.LocalTtsException;
 import tools.jackson.databind.JsonNode;
@@ -57,7 +58,9 @@ final class MediaDevDubbingRuntime {
     private static final Duration TEMPO_BUDGET = Duration.ofSeconds(60);
 
     /** One synthesized segment: mono 24 kHz samples and the weights digest that produced them. */
-    record Synthesized(short[] samples, String weightsSha256) { }
+    record Synthesized(short[] samples, String weightsSha256, KokoroPhonemeTiming timing) {
+        Synthesized(short[] samples, String weightsSha256) { this(samples, weightsSha256, null); }
+    }
 
     /** The synthesis port: the local Kokoro worker in production, a deterministic fake in unit tests. */
     interface Synthesizer {
@@ -102,13 +105,13 @@ final class MediaDevDubbingRuntime {
 
             @Override public Synthesized synthesize(String text, String voice) {
                 try {
-                    LocalKokoroSynthesizer.Synthesis result = tts.synthesizer().synthesize(text, voice, 1.0,
+                    LocalKokoroSynthesizer.Synthesis result = tts.synthesizer().synthesizeWithTiming(text, voice, 1.0,
                             SEGMENT_BUDGET, BoundedProcessRunner.CancellationToken.NEVER);
                     if (!tts.install().stillCurrent()) {
                         throw new MediaDevSpeechRuntime.SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE",
                                 "the local model changed during synthesis; the output was discarded");
                     }
-                    return new Synthesized(decodeSynthesizedWav(result.wav()), result.modelSha256());
+                    return new Synthesized(decodeSynthesizedWav(result.wav()), result.modelSha256(), result.timing());
                 } catch (LocalTtsException failure) {
                     throw switch (failure.code()) {
                         case INVALID_INPUT -> new MediaDevSpeechRuntime.SpeechRefusedException(422, "SPEECH_INPUT_INVALID",
@@ -332,6 +335,7 @@ final class MediaDevDubbingRuntime {
             support.requireCurrentProcessing(tenantId, principalId, base, DUB_PURPOSE, rights);
         };
         List<MediaDevDubTiming.Placed> placed = new ArrayList<>();
+        List<Synthesized> synthesizedSegments = new ArrayList<>();
         // Bind every segment to the same installed model and runtime. A worker
         // change mid-dub must never be hidden by the final segment's lineage.
         Map<String, Object> model = Map.copyOf(synthesizer.model());
@@ -350,6 +354,7 @@ final class MediaDevDubbingRuntime {
             try {
                 placed.add(MediaDevDubTiming.fit(new MediaDevDubTiming.Segment(segment.segmentId(), segment.startMillis(),
                         segment.endMillis(), synthesized.samples()), tempo));
+                synthesizedSegments.add(synthesized);
             } catch (IOException failure) {
                 throw new MediaDevSpeechRuntime.SpeechRefusedException(503, "DUB_TEMPO_UNAVAILABLE",
                         "the tempo adjustment step failed; nothing was registered");
@@ -371,6 +376,8 @@ final class MediaDevDubbingRuntime {
         // provenance comment (requestId and translation digest) after the data chunk; the PCM samples are untouched.
         byte[] wav = MediaDevDubTiming.encodeWav(track, "media.dev.dub request=" + request.requestId()
                 + " translation=" + base.sha256());
+        Map<String, Object> phoneticTiming = MediaDevDubPhoneticTiming.view(placed, synthesizedSegments,
+                translation.segments(), MediaDevDubSupport.ref(base), MediaDevProjectRenderRuntime.sha256Hex(wav));
         long trackMillis = MediaDevDubTiming.millis(track.length);
         int overflowCount = (int) placed.stream().filter(MediaDevDubTiming.Placed::overflow).count();
         int adjusted = (int) placed.stream().filter(p -> p.tempoFactor() > 1.0).count();
@@ -442,6 +449,7 @@ final class MediaDevDubbingRuntime {
         timingDocument.put("totals", Map.of("trackDurationMillis", trackMillis, "segmentCount", placed.size(),
                 "tempoAdjustedCount", adjusted, "overflowCount", overflowCount));
         timingDocument.put("lipTiming", MediaDevDubTiming.activityTiming(placed));
+        timingDocument.put("phoneticTiming", phoneticTiming);
         Map<String, Object> timingLineage = new LinkedHashMap<>(shared);
         timingLineage.put("kind", KIND_TIMING);
         timingLineage.put("siblings", Map.of("audio", MediaDevDubSupport.ref(audio.artifact()),
