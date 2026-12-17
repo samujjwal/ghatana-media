@@ -1277,7 +1277,7 @@ class LocalStackTest(unittest.TestCase):
                     return 200, roles
                 raise AssertionError(f"unexpected Keycloak request: {method} {path}")
 
-            env = {}
+            env = {"MEDIA_DOCUMENT_INTELLIGENCE_ENABLED": "false"}
             with mock.patch.object(stack, "_keycloak_admin_token", return_value="opaque-admin-token"), \
                  mock.patch.object(stack, "_api_json", side_effect=api_json), \
                  mock.patch.object(stack, "_assert_document_intelligence_token") as assert_token:
@@ -1298,6 +1298,8 @@ class LocalStackTest(unittest.TestCase):
             self.assertEqual(stack.DOCUMENT_INTELLIGENCE_CLIENT,
                              env["MEDIA_DOCUMENT_INTELLIGENCE_CLIENT_ID"])
             self.assertEqual("media-local", env["MEDIA_DOCUMENT_INTELLIGENCE_TENANT_ID"])
+            self.assertEqual("false", env["MEDIA_DOCUMENT_INTELLIGENCE_ENABLED"])
+            self.assertEqual("", env["MEDIA_DOCUMENT_INTELLIGENCE_ENDPOINT"])
             self.assertEqual(first_subject, env["MEDIA_DOCUMENT_INTELLIGENCE_SERVICE_SUBJECT"])
             self.assertFalse(any(method in {"POST", "PUT"} for method, _, _ in api_calls))
 
@@ -3636,10 +3638,10 @@ sys.exit(7)
 
     def test_compose_sources_keep_endpoints_loopback_only_and_no_latest_images(self):
         source = (STACK_PATH.parent / "compose.yml").read_text()
-        self.assertIn('127.0.0.1:18180:8080', source)
-        self.assertIn('127.0.0.1:18443:8443', source)
-        self.assertIn('127.0.0.1:18090:8090', source)
-        self.assertIn('127.0.0.1:19000:9000', source)
+        self.assertIn('127.0.0.1:${MEDIA_LOCAL_KEYCLOAK_PORT:-18180}:8080', source)
+        self.assertIn('127.0.0.1:${MEDIA_LOCAL_SHARED_PORT:-18443}:8443', source)
+        self.assertIn('127.0.0.1:${MEDIA_LOCAL_MEDIA_PORT:-18090}:8090', source)
+        self.assertIn('127.0.0.1:${MEDIA_LOCAL_S3_PORT:-19000}:9000', source)
         self.assertNotIn('5432:5432', source)
         self.assertNotIn(":latest", source)
         self.assertIn("MEDIA_JOB_WORKLOAD_CLIENT_SECRET_FILE", source)

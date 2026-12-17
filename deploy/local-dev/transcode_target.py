@@ -255,7 +255,7 @@ def destination_identity(state, shared, *, source=False, cancel=False):
         stack._write_private(membership_path, json.dumps(membership, sort_keys=True) + "\n", 0o400, exclusive=True)
     stack._apply_membership_grant(state, shared, membership, target)
     fields = {"grant_type": "client_credentials", "client_id": client_name, "client_secret": secret}
-    response = request_json("http://127.0.0.1:18180/realms/ghatana-media/protocol/openid-connect/token", fields,
+    response = request_json(f"{stack.KEYCLOAK_ORIGIN}/realms/ghatana-media/protocol/openid-connect/token", fields,
                             {"Content-Type": "application/x-www-form-urlencoded"})
     access = response.get("access_token", "")
     claims = stack._decode_jwt_claims(access)
@@ -284,7 +284,7 @@ def media_call(token, path, method="GET", body=None, expected=200, headers=None,
         hdr["Content-Type"] = "application/json"
     elif isinstance(body, bytes):
         hdr["Content-Type"] = "application/octet-stream"
-    request = urllib.request.Request("http://127.0.0.1:18090" + path, data=body, headers=hdr, method=method)
+    request = urllib.request.Request(f"{stack.MEDIA_ORIGIN}" + path, data=body, headers=hdr, method=method)
     try:
         with urllib.request.build_opener(NoRedirect).open(request, timeout=60) as response:
             if response.status not in ((expected,) if isinstance(expected, int) else expected):
@@ -349,7 +349,7 @@ def verify_destination(state, shared, report, *, existing_filename=None):
     # An unauthenticated request must not disclose the registered bytes.
     try:
         urllib.request.build_opener(NoRedirect).open(
-            "http://127.0.0.1:18090/dev/v1/artifacts/" + artifact_id + "/content?" + query, timeout=15)
+            f"{stack.MEDIA_ORIGIN}/dev/v1/artifacts/" + artifact_id + "/content?" + query, timeout=15)
     except urllib.error.HTTPError as exc:
         if exc.code not in (401, 403):
             raise stack.StackError("destination privacy check returned an unexpected status") from None
@@ -811,7 +811,7 @@ def run_j24(state, shared):
            "GHATANA_MEDIA_DEV_TRANSCODE_BINDING_SHA256": pin}
     stack._write_private(attempt_path, json.dumps({"planFingerprint": plan_pin, "bindingDigest": pin,
         "packageDigest": package_pin}, sort_keys=True) + "\n", exclusive=True)
-    completed = stack._run([str(binary), "batch", "run", "--endpoint", "http://127.0.0.1:18090",
+    completed = stack._run([str(binary), "batch", "run", "--endpoint", f"{stack.MEDIA_ORIGIN}",
         "--tenant", facts["tenantId"], "--principal", facts["principalId"], "--file", str(plan_path),
         "--confirm-sha256", plan_pin], env=env, timeout=240, check=False)
     try:
@@ -1165,7 +1165,7 @@ def restart_media(state, shared, *, promotion=None):
                    cwd=stack.MEDIA_ROOT, env=runtime_env, timeout=120)
     if root is not None:
         stack._start_grounded_sidecar(compose, runtime_env)
-    ready = stack._wait_media_readiness("http://127.0.0.1:18090/health/ready", timeout=180)
+    ready = stack._wait_media_readiness(f"{stack.MEDIA_ORIGIN}/health/ready", timeout=180)
     if promotion is not None:
         stack._verify_installed_dispatch(state, shared)
         reread_destination(state, shared, stack._load_json(state / "transcode-qualification.json"),

@@ -88,7 +88,7 @@ services:
   shared-https:
     image: nginx:1.29.3-alpine3.22
     ports:
-      - "127.0.0.1:18443:8443"
+      - "127.0.0.1:${MEDIA_LOCAL_SHARED_PORT:-18443}:8443"
     volumes:
       - ${MEDIA_ROOT}/deploy/local-dev/nginx.conf:/etc/nginx/nginx.conf:ro
       - ${MEDIA_LOCAL_DEV_ROOT}/certs/shared-https.crt:/run/tls/tls.crt:ro
@@ -176,11 +176,11 @@ services:
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:?KEYCLOAK_ADMIN_USERNAME is required}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?KEYCLOAK_ADMIN_PASSWORD is required}
-      KC_HOSTNAME: http://127.0.0.1:18180
+      KC_HOSTNAME: http://127.0.0.1:${MEDIA_LOCAL_KEYCLOAK_PORT:-18180}
       KC_HTTP_ENABLED: "true"
       KC_HTTP_PORT: "8080"
     ports: !override
-      - "127.0.0.1:18180:8080"
+      - "127.0.0.1:${MEDIA_LOCAL_KEYCLOAK_PORT:-18180}:8080"
     volumes: !override
       - keycloak-import:/opt/keycloak/data/import:ro
       - keycloak-data:/opt/keycloak/data
@@ -196,7 +196,7 @@ services:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
     ports:
-      - "127.0.0.1:19000:9000"
+      - "127.0.0.1:${MEDIA_LOCAL_S3_PORT:-19000}:9000"
     volumes:
       - minio-data:/data
       - type: bind
@@ -214,7 +214,7 @@ services:
     user: "${LOCAL_UID}:${LOCAL_GID}"
     entrypoint: ["/usr/local/bin/media-dev-entrypoint"]
     ports:
-      - "127.0.0.1:18090:8090"
+      - "127.0.0.1:${MEDIA_LOCAL_MEDIA_PORT:-18090}:8090"
     environment:
       MEDIA_RUNTIME_ENABLED: "true"
       MEDIA_RUNTIME_ENVIRONMENT: dev

@@ -71,6 +71,12 @@ The local realm adds the claims asserted by Media's existing first-use path: `au
 
 The ordinary product upload-completion path also has a distinct `media-license-registrar` client. `stack.py up` provisions its private per-target secret, only the exact `media:source-rights:license-register` and `media:source-rights:license-revoke` roles, `media-local` tenant binding and fixed service-account subject, then verifies the client-credentials token before starting Media. The runtime receives the existing read-only verified-license catalog/evidence and durable PostgreSQL rights authorities. It registers only exact catalog byte matches and their listed PROCESSING purposes; revocation is limited to the matching exact catalog entry and artifact version, and read back from the rights authority. This client is separate from the broader DEV source-holder registrar and cannot grant project/upload access. The secret is mounted read-only at `/run/secrets/media-product-license-registrar-client-secret`.
 
+### Separate local capacity target
+
+For a second target, set `MEDIA_LOCAL_DEV_PORT_OFFSET` to an unused offset before `init` and retain it for every command against that state directory. For example, offset `10000` publishes Media, Keycloak, Shared HTTPS and S3 on `28090`, `28180`, `28443` and `29000`. The database leaf binds the issuer and offset through the signed target binding. Existing targets retain their default ports.
+
+For a new isolated target that needs only core execution, set `MEDIA_DOCUMENT_INTELLIGENCE_ENABLED=false` and clear `MEDIA_DOCUMENT_INTELLIGENCE_ENDPOINT` in its private `.env` before startup. `up --reuse-images MEDIA_IMAGE_ID AUTH_IMAGE_ID` pins two existing local image IDs and skips builds for this target. It requires a nonzero offset and must be selected before the target database is initialized. Subsequent starts retain the pins. The normal startup path remains available without this option.
+
 ### Local owner sign-in with PKCE
 
 After `up` and `owner` complete, run the Explorer against this target with the stack-specific Keycloak issuer and Media proxy port:

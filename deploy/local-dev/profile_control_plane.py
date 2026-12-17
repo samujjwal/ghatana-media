@@ -41,6 +41,14 @@ RECEIPT_UNKNOWN_REASONS = {
 }
 
 
+CANONICAL_REJECTION_CODES = frozenset({
+    "NOT_ADMITTED", "WORKLOAD_USER_BEARER_REQUIRED", "WORKSPACE_CONTEXT_REQUIRED", "DURABLE_STORE_UNAVAILABLE",
+    "PROFILE_NOT_ADMITTED", "SOURCE_RIGHTS_UNAVAILABLE", "SOURCE_NOT_FOUND_OR_STALE", "PROVIDER_UNAVAILABLE",
+    "RESOURCE_BUDGET_NOT_ADMITTED", "SOURCE_NOT_ADMITTED", "SOURCE_RIGHTS_NOT_ADMITTED", "CONSENT_NOT_ADMITTED",
+    "IDEMPOTENCY_CONFLICT", "WORKLOAD_DELEGATION_DENIED", "WORKLOAD_DELEGATION_CONFLICT",
+})
+
+
 class Rejected(RuntimeError):
     """A definitive canonical rejection with no admission receipt."""
 
@@ -57,7 +65,7 @@ def summary(values):
 class LocalHttpClient:
     """Reuse a connection per worker against the fixed DEV origin. Never replay requests."""
     def __init__(self, connection_factory=None):
-        self.factory = connection_factory or (lambda: http.client.HTTPConnection("127.0.0.1", 18090, timeout=60))
+        self.factory = connection_factory or (lambda: http.client.HTTPConnection("127.0.0.1", stack.MEDIA_PORT, timeout=60))
         self.local = threading.local()
         self.lock = threading.Lock()
         self.connections = set()
@@ -187,10 +195,14 @@ class Backend:
             elapsed = (time.monotonic() - started) * 1000
             receipt = response.get("durableAdmissionReceipt", {})
             if response.get("outcome") == "REJECTED" and response.get("requestId") == request_id:
+                raw_code = (response.get("error") or {}).get("code")
+                code = raw_code if isinstance(raw_code, str) and raw_code in CANONICAL_REJECTION_CODES else "UNRECOGNIZED"
                 with self.lock:
                     self.unknown.discard(request_id)
-                    self.journal.write({"state": "REJECTED", "requestId": request_id})
-                raise Rejected("canonical admission rejected")
+                    self.journal.write({"state": "REJECTED", "requestId": request_id, "code": code})
+                    if self.failure is None:
+                        self.failure = {"stage": "SUBMISSION", "type": "CANONICAL_REJECTION", "code": code}
+                raise Rejected("canonical admission rejected: " + code)
             if (response.get("outcome") != "REQUEST_ACKNOWLEDGED" or response.get("requestId") != request_id
                     or not ID.fullmatch(receipt.get("jobId", ""))
                     or not re.fullmatch(r"sha256:[0-9a-f]{64}", receipt.get("requestFingerprint", ""))):
@@ -695,7 +707,7 @@ def provision(state, shared, tier, source):
                cwd=stack.MEDIA_ROOT, env=runtime_env, timeout=180)
     if root is not None:
         stack._start_grounded_sidecar(compose, runtime_env)
-    stack._wait_media_readiness("http://127.0.0.1:18090/health/ready", timeout=180)
+    stack._wait_media_readiness(f"{stack.MEDIA_ORIGIN}/health/ready", timeout=180)
     container = stack._verify_installed_dispatch(state, shared)["media"]
     return verify_limits(container, tier)
 
@@ -731,7 +743,20 @@ def archive_recovered_journal(state, target, facts, shared=None):
     prior = inspect_journal(state)
     unknown = prior["unknownSubmissions"]
     jobs = prior["unresolvedJobs"]
-    if not unknown and not jobs and prior["notSentSubmissions"]:
+    rejected = prior["rejectedSubmissions"]
+    if not unknown and not jobs and len(rejected) == 1 and not prior["notSentSubmissions"] and shared is not None:
+        request, digest = next(iter(rejected.items()))
+        report = stack._load_json(state / "capacity-profile-result.json")
+        if (report.get("targetRestored") is not True or facts.get("targetBindingRef") != target.get("targetBindingRef")
+                or not re.fullmatch(r"pxd296-[0-9a-f]{32}-[1-9][0-9]*", request)
+                or digest != transcode.digest(transcode.canonical(transcode.transcode_request(facts, request)))):
+            raise stack.StackError("previous rejected capacity request does not bind the restored target")
+        query = ("SELECT count(*) FROM media_processing_jobs WHERE tenant_id=" + transcode.sql_text(facts["tenantId"])
+                 + " AND principal_id=" + transcode.sql_text(facts["principalId"])
+                 + " AND request_id=" + transcode.sql_text(request) + ";")
+        if stack._psql(state, shared, target["mediaDatabase"], query).decode().strip() != "0":
+            raise stack.StackError("previous rejected capacity request has a durable job")
+    elif not unknown and not jobs and prior["notSentSubmissions"]:
         not_sent = prior["notSentSubmissions"]
         report = stack._load_json(state / "capacity-profile-result.json")
         if (report.get("targetRestored") is not True or facts.get("targetBindingRef") != target.get("targetBindingRef")
@@ -866,7 +891,7 @@ class Token:
         with self.lock:
             if time.monotonic() >= self.until:
                 secret = stack._read_private(self.state / "secrets/transcode-submitter-client-secret", max_bytes=4096).decode().strip()
-                response = transcode.request_json("http://127.0.0.1:18180/realms/ghatana-media/protocol/openid-connect/token",
+                response = transcode.request_json(f"{stack.KEYCLOAK_ORIGIN}/realms/ghatana-media/protocol/openid-connect/token",
                     {"grant_type": "client_credentials", "client_id": self.binding["clientId"], "client_secret": secret},
                     {"Content-Type": "application/x-www-form-urlencoded"})
                 token = response.get("access_token", "")
@@ -1116,7 +1141,7 @@ def inspect_journal(state):
     """Read original identities only. Never redispatch an uncertain mutation."""
     path = state / "capacity-profile-journal.jsonl"
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    unknown, jobs, not_sent = {}, {}, {}
+    unknown, jobs, not_sent, rejected = {}, {}, {}, {}
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > MAX_JOURNAL_BYTES:
@@ -1129,7 +1154,11 @@ def inspect_journal(state):
                 state_name, request = event.get("state"), event.get("requestId")
                 if state_name == "SUBMITTING":
                     unknown[request] = event.get("requestDigest")
-                elif state_name in ("REJECTED", "ACKNOWLEDGED", "NOT_SENT"):
+                elif state_name == "REJECTED":
+                    digest = unknown.pop(request, None)
+                    if digest is not None:
+                        rejected[request] = digest
+                elif state_name in ("ACKNOWLEDGED", "NOT_SENT"):
                     unknown.pop(request, None)
                 if state_name == "NOT_SENT":
                     not_sent[request] = event.get("requestDigest")
@@ -1141,8 +1170,8 @@ def inspect_journal(state):
                     jobs.pop(event["jobId"], None)
     finally:
         os.close(fd)
-    return {"unknownSubmissions": unknown, "unresolvedJobs": jobs,
-            "notSentSubmissions": not_sent, "mutationAttempted": False}
+    return {"unknownSubmissions": unknown, "unresolvedJobs": jobs, "notSentSubmissions": not_sent,
+            "rejectedSubmissions": rejected, "mutationAttempted": False}
 
 
 def inspect_submission(state, shared, request_id):
@@ -1242,6 +1271,28 @@ def recovery_job_readback(state, shared, target, facts, job_id):
         raise stack.StackError("capacity recovery job is unavailable") from error
     if not isinstance(value, dict):
         raise stack.StackError("capacity recovery job is unavailable")
+    if value.get("delegations") == 1:
+        # A durable delegation is not a provider effect. Verify its exact
+        # cross-service binding before allowing cancellation of this job.
+        ref_query = f"""SELECT json_build_object('ref',delegation_ref,'attempt',attempt_number)
+          FROM media_job_workload_delegation_refs WHERE tenant_id={transcode.sql_text(facts['tenantId'])}
+          AND job_id={transcode.sql_text(job_id)};"""
+        ref = json.loads(stack._psql(state, shared, target["mediaDatabase"], ref_query))
+        if not isinstance(ref, dict) or ref.get("attempt") != 1 or not isinstance(ref.get("ref"), str):
+            raise stack.StackError("capacity recovery delegation reference differs")
+        env = stack._env_values(state)
+        expected = {"tenant_id": facts["tenantId"], "actor_principal_id": facts["principalId"],
+                    "workspace_id": facts["workspaceId"],
+                    "operation_ref": "media.operation.capability.media-deliver-transcode", "operation_version": 1,
+                    "operation_scope": "media.operation.job.submit.v1", "job_id": job_id, "attempt_id": 1,
+                    "workload_issuer": env["WORKLOAD_OIDC_ISSUER"], "workload_client_id": env["WORKLOAD_OIDC_CLIENT_ID"],
+                    "workload_subject": env["WORKLOAD_OIDC_SUBJECT"]}
+        checks = " AND ".join(f"{key}={transcode.sql_text(str(val))}" for key, val in expected.items())
+        query = f"""SELECT count(*) FROM auth_media_workload_delegation
+          WHERE delegation_ref={transcode.sql_text(ref['ref'])} AND {checks}
+          AND expires_at>created_at AND expires_at<=membership_expires_at
+          AND request_fingerprint ~ '^[0-9a-f]{{64}}$';"""
+        value["delegationVerified"] = stack._psql(state, shared, "auth", query).strip() == b"1"
     return value
 
 
@@ -1254,7 +1305,9 @@ def require_recovery_binding(observation, job, facts, job_id, request_id):
             or job.get("workspaceId") != facts["workspaceId"]
             or job.get("fingerprint") != observation.get("requestFingerprint")
             or type(job.get("version")) is not int or not 0 < job["version"] <= 9007199254740991
-            or job.get("delegations") != 0 or job.get("outputs") != 0 or job.get("otherActive") != 0
+            or not (job.get("delegations") == 0 or
+                    (job.get("delegations") == 1 and job.get("delegationVerified") is True))
+            or job.get("outputs") != 0 or job.get("otherActive") != 0
             or len(job.get("attempts", [])) != 1 or job["attempts"][0].get("number") != 1
             or job["attempts"][0].get("effect") is not False):
         raise stack.StackError("capacity recovery is not bound to one effect-free original job")
@@ -1263,7 +1316,7 @@ def require_recovery_binding(observation, job, facts, job_id, request_id):
 def recovery_token(state, binding, roles):
     """Obtain a token for the existing bound client without provisioning anything."""
     secret = stack._read_private(state / "secrets/transcode-submitter-client-secret", max_bytes=4096).decode().strip()
-    response = transcode.request_json("http://127.0.0.1:18180/realms/ghatana-media/protocol/openid-connect/token",
+    response = transcode.request_json(f"{stack.KEYCLOAK_ORIGIN}/realms/ghatana-media/protocol/openid-connect/token",
         {"grant_type": "client_credentials", "client_id": binding["clientId"], "client_secret": secret},
         {"Content-Type": "application/x-www-form-urlencoded"})
     token = response.get("access_token", "")

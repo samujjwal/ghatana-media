@@ -61,7 +61,7 @@ def cli(state, binding, token, arguments, *, check=False):
     binary = state / "transcode-j24-fault-package/consumer/node_modules/.bin/ghatanamedia-api-dev"
     env = {**os.environ, "GHATANA_MEDIA_BEARER_TOKEN": token, "MEDIA_OIDC_ISSUER": stack.ISSUER,
            "MEDIA_OIDC_AUDIENCE": stack.AUDIENCE}
-    common = ["--endpoint", "http://127.0.0.1:18090", "--tenant", "media-local", "--principal", binding["principal"]]
+    common = ["--endpoint", f"{stack.MEDIA_ORIGIN}", "--tenant", "media-local", "--principal", binding["principal"]]
     return stack._run([str(binary), *arguments, *common], env=env, timeout=120, check=check)
 
 

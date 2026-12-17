@@ -72,7 +72,7 @@ def start(state, shared):
     compose[compose.index("-p"):compose.index("-p")] = overrides
     stack._run(compose + ["up", "-d", "--no-deps", "media"], cwd=stack.MEDIA_ROOT,
                timeout=180, env=runtime_env)
-    stack._wait_media_readiness("http://127.0.0.1:18090/health/ready", timeout=180)
+    stack._wait_media_readiness(f"{stack.MEDIA_ORIGIN}/health/ready", timeout=180)
     if grounded is not None:
         stack._start_grounded_sidecar(compose, runtime_env)
     stack._run(compose + ["up", "-d", "--no-deps", "--wait", "--wait-timeout", "90",

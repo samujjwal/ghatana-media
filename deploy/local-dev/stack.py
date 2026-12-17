@@ -71,7 +71,25 @@ LOCAL_MEDIA_S3_ENDPOINT = "http://minio:9000"
 LOCAL_MEDIA_S3_PREFIX = "media-runtime"
 PROJECT_PREFIX = "media-local-"
 REALM = "ghatana-media"
-ISSUER = "http://127.0.0.1:18180/realms/ghatana-media"
+_port_offset = os.environ.get("MEDIA_LOCAL_DEV_PORT_OFFSET", "0")
+if not re.fullmatch(r"0|[1-9][0-9]{0,4}", _port_offset) or int(_port_offset) > 40000:
+    raise ValueError("MEDIA_LOCAL_DEV_PORT_OFFSET must be an integer from 0 to 40000")
+PORT_OFFSET = int(_port_offset)
+MEDIA_PORT = 18090 + PORT_OFFSET
+KEYCLOAK_PORT = 18180 + PORT_OFFSET
+SHARED_PORT = 18443 + PORT_OFFSET
+S3_PORT = 19000 + PORT_OFFSET
+MEDIA_ORIGIN = f"http://127.0.0.1:{MEDIA_PORT}"
+KEYCLOAK_ORIGIN = f"http://127.0.0.1:{KEYCLOAK_PORT}"
+SHARED_ORIGIN = f"https://127.0.0.1:{SHARED_PORT}"
+S3_ORIGIN = f"http://127.0.0.1:{S3_PORT}"
+LOCAL_PORT_ENV = {
+    "MEDIA_LOCAL_MEDIA_PORT": MEDIA_PORT,
+    "MEDIA_LOCAL_KEYCLOAK_PORT": KEYCLOAK_PORT,
+    "MEDIA_LOCAL_SHARED_PORT": SHARED_PORT,
+    "MEDIA_LOCAL_S3_PORT": S3_PORT,
+}
+ISSUER = KEYCLOAK_ORIGIN + "/realms/ghatana-media"
 AUDIENCE = "ghatana-media"
 WORKLOAD_AUDIENCE = "ghatana-media-workloads"
 WORKLOAD_CLIENT = "media-job-worker"
@@ -388,10 +406,59 @@ def _docker_context_endpoint() -> str:
     return endpoint
 
 
+def _check_port_binding(target: dict, env: dict[str, str]) -> None:
+    # Existing targets predate port offsets and are bound to the default ports.
+    offset = target.get("localPortOffset", 0)
+    if type(offset) is not int or offset != PORT_OFFSET:
+        raise StackError("local port offset differs from the initialized target")
+    for name, port in LOCAL_PORT_ENV.items():
+        if env.get(name, str(port) if offset == 0 else "") != str(port):
+            raise StackError("local port configuration differs from the initialized target")
+    if env.get("WORKSPACE_OIDC_ISSUER", ISSUER if offset == 0 else "") != ISSUER:
+        raise StackError("local OIDC issuer differs from the initialized target")
+
+
+def _endpoint_certificate_uri() -> str:
+    # The Shared v1 binding signs the database leaf fingerprint. Embed the
+    # isolated endpoint identity in that leaf so it is covered by the same signature.
+    digest = hashlib.sha256(ISSUER.encode()).hexdigest()
+    return f"urn:ghatana:media-local:oidc-sha256:{digest}:port-offset:{PORT_OFFSET}"
+
+
+def _check_certificate_port_binding(state: pathlib.Path, target: dict) -> None:
+    cert = state / "certs/db.crt"
+    names = _openssl(["x509", "-in", str(cert), "-noout", "-ext", "subjectAltName"]).decode()
+    bindings = re.findall(r"URI:(urn:ghatana:media-local:oidc-sha256:[^,\s]+)", names)
+    if bindings != ([_endpoint_certificate_uri()] if PORT_OFFSET else []):
+        raise StackError("database certificate does not bind the local OIDC endpoint")
+    if not target.get("targetBindingRef"):
+        return
+    payload = _read_private(state / "shared-bootstrap/target-binding.json")
+    public = state / "shared-bootstrap/deployer-public-key.pem"
+    public_der = _openssl(["pkey", "-pubin", "-in", str(public), "-outform", "DER"])
+    public_hash = hashlib.sha256(public_der).hexdigest()
+    der = _openssl(["x509", "-in", str(cert), "-outform", "DER"])
+    try:
+        binding = json.loads(payload)
+    except ValueError as exc:
+        raise StackError("signed target binding is invalid") from exc
+    if (target.get("targetBindingRef") != "sha256:" + hashlib.sha256(payload).hexdigest()
+            or target.get("deployerPublicKeySha256") not in (public_hash, "sha256:" + public_hash)
+            or binding.get("leafCertificateSha256") != hashlib.sha256(der).hexdigest()
+            or binding.get("serverSystemIdentifier") != target.get("databaseSystemIdentifier")):
+        raise StackError("signed target endpoint binding changed")
+    _run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", str(public),
+          "-sigfile", str(state / "shared-bootstrap/target-binding.sig"),
+          "-in", str(state / "shared-bootstrap/target-binding.json")], timeout=15)
+
+
 def _check_execution_target(state: pathlib.Path, shared_root: pathlib.Path, *, pin: bool = False) -> None:
     """Bind existing target state to the local daemon that owns its database."""
     target = _load_json(state / "target.json")
     env = _env_values(state)
+    _check_port_binding(target, env)
+    if target.get("targetBindingRef"):
+        _check_certificate_port_binding(state, target)
     if (state.resolve() != pathlib.Path(env.get("MEDIA_LOCAL_DEV_ROOT", "")).resolve()
             or target.get("mediaRoot") != str(MEDIA_ROOT)
             or target.get("sharedRoot") != str(shared_root.resolve())
@@ -423,6 +490,7 @@ def _check_execution_target(state: pathlib.Path, shared_root: pathlib.Path, *, p
 def _compose_args(state: pathlib.Path, shared_root: pathlib.Path, *,
                   owner_policy_snapshot: bool = False,
                   source_rights_allowlist: bool = False) -> list[str]:
+    _check_port_binding(_load_json(state / "target.json"), _env_values(state))
     shared_compose = shared_root / "shared-services/auth-gateway/docker-compose.yml"
     if not shared_compose.is_file():
         raise StackError("Shared Auth Gateway Compose file is missing")
@@ -541,7 +609,7 @@ def _compose_process_environment() -> dict[str, str]:
     # owner-only .env. An inherited shell value must never redirect a delivery
     # or replace its protected receiver secrets.
     for name in list(env):
-        if name in DELIVERY_RECEIVER_ENV_DEFAULTS or name.startswith(("MEDIA_CAPTURE_GRPC_", "MEDIA_CAPTURE_SOURCE_", "MEDIA_DOCUMENT_INTELLIGENCE_", "DOCUMENT_INTELLIGENCE_")) or name in {
+        if name in DELIVERY_RECEIVER_ENV_DEFAULTS or name in LOCAL_PORT_ENV or name.startswith(("MEDIA_CAPTURE_GRPC_", "MEDIA_CAPTURE_SOURCE_", "MEDIA_DOCUMENT_INTELLIGENCE_", "DOCUMENT_INTELLIGENCE_")) or name in {
                 "MEDIA_ROOT", "MEDIA_LOCAL_DEV_ROOT", "COMPOSE_PROJECT_NAME"}:
             env.pop(name, None)
     return env
@@ -1076,7 +1144,8 @@ def _generate_certificates(state: pathlib.Path) -> None:
                   "-keyout", str(cert_dir / "ca.key"), "-out", str(cert_dir / "ca.crt")])
     os.chmod(cert_dir / "ca.key", 0o600)
     os.chmod(cert_dir / "ca.crt", 0o444)
-    for name, sans in (("db", "DNS:db"),
+    db_sans = "DNS:db" + (",URI:" + _endpoint_certificate_uri() if PORT_OFFSET else "")
+    for name, sans in (("db", db_sans),
                        ("shared-https", "DNS:shared-https,DNS:localhost,IP:127.0.0.1")):
         key = cert_dir / f"{name}.key"
         csr = cert_dir / f"{name}.csr"
@@ -1217,6 +1286,7 @@ def _new_env(state: pathlib.Path, target: dict, shared_root: pathlib.Path, secre
         "MEDIA_HTTP_PORT": "8090",
         "S3_COMPATIBLE_IMAGE": "docker.io/pgsty/silo@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329",
     }
+    env.update({name: str(port) for name, port in LOCAL_PORT_ENV.items()})
     env.update(DELIVERY_RECEIVER_ENV_DEFAULTS)
     return env
 
@@ -1249,6 +1319,7 @@ def init_target(state: pathlib.Path, shared_root: pathlib.Path, *, new_local_tar
             "format": "media.private-local-dev-target.v1",
             "id": target_id,
             "composeProject": PROJECT_PREFIX + target_id,
+            "localPortOffset": PORT_OFFSET,
             "tenant": "media-local",
             "mediaDatabase": "media_" + target_id,
             "mediaDatabaseUser": "media_" + target_id,
@@ -1313,7 +1384,7 @@ def init_target(state: pathlib.Path, shared_root: pathlib.Path, *, new_local_tar
 
 def _container_api(method: str, path: str, *, token: str | None = None,
                    body: dict | None = None) -> tuple[int, bytes]:
-    url = "http://127.0.0.1:18180" + path
+    url = f"{KEYCLOAK_ORIGIN}" + path
     headers = {}
     data = None
     if token:
@@ -1337,7 +1408,7 @@ def _keycloak_admin_token(env: dict[str, str]) -> str:
         "username": env["KEYCLOAK_ADMIN_USERNAME"],
         "password": env["KEYCLOAK_ADMIN_PASSWORD"],
     }).encode()
-    req = urllib.request.Request("http://127.0.0.1:18180/realms/master/protocol/openid-connect/token",
+    req = urllib.request.Request(f"{KEYCLOAK_ORIGIN}/realms/master/protocol/openid-connect/token",
                                  data=fields, headers={"Content-Type": "application/x-www-form-urlencoded"})
     try:
         with urllib.request.urlopen(req, timeout=8) as response:
@@ -1352,7 +1423,7 @@ def _keycloak_admin_token(env: dict[str, str]) -> str:
 
 def _api_json(method: str, path: str, token: str, body: dict | list | None = None) -> tuple[int, object]:
     if isinstance(body, list):
-        request = urllib.request.Request("http://127.0.0.1:18180" + path,
+        request = urllib.request.Request(f"{KEYCLOAK_ORIGIN}" + path,
             data=json.dumps(body, separators=(",", ":")).encode(),
             headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"}, method=method)
         try:
@@ -1666,7 +1737,7 @@ def _assert_workload_token(env: dict[str, str]) -> None:
         "client_secret": env["MEDIA_JOB_WORKER_CLIENT_SECRET"],
     }).encode()
     request = urllib.request.Request(
-        "http://127.0.0.1:18180/realms/ghatana-media/protocol/openid-connect/token",
+        f"{KEYCLOAK_ORIGIN}/realms/ghatana-media/protocol/openid-connect/token",
         data=fields, headers={"Content-Type": "application/x-www-form-urlencoded"})
     try:
         with urllib.request.urlopen(request, timeout=8) as response:
@@ -1715,7 +1786,7 @@ def _lifecycle_subscriber_claims_valid(claims: dict, subject: str, now: int) -> 
 def _assert_lifecycle_subscriber_token(state: pathlib.Path, subject: str) -> None:
     secret = _read_private(state / "secrets/media-lifecycle-subscriber-client-secret", max_bytes=4_096).decode().strip()
     # The local provisioner talks to loopback Keycloak; the Media container uses the internal HTTPS proxy.
-    token_url = "http://127.0.0.1:18180/realms/ghatana-media/protocol/openid-connect/token"
+    token_url = f"{KEYCLOAK_ORIGIN}/realms/ghatana-media/protocol/openid-connect/token"
     fields = urllib.parse.urlencode({
         "grant_type": "client_credentials", "client_id": LIFECYCLE_SUBSCRIBER_CLIENT,
         "client_secret": secret,
@@ -1830,7 +1901,7 @@ def _assert_license_registrar_token(state: pathlib.Path, subject: str) -> None:
         "client_secret": secret,
     }).encode()
     request = urllib.request.Request(
-        "http://127.0.0.1:18180/realms/ghatana-media/protocol/openid-connect/token",
+        f"{KEYCLOAK_ORIGIN}/realms/ghatana-media/protocol/openid-connect/token",
         data=fields, headers={"Content-Type": "application/x-www-form-urlencoded"})
     try:
         with urllib.request.urlopen(request, timeout=8) as response:
@@ -1852,7 +1923,7 @@ def _assert_product_license_registrar_token(state: pathlib.Path, subject: str) -
         "client_secret": secret,
     }).encode()
     request = urllib.request.Request(
-        f"http://127.0.0.1:18180/realms/{REALM}/protocol/openid-connect/token",
+        f"{KEYCLOAK_ORIGIN}/realms/{REALM}/protocol/openid-connect/token",
         data=fields, headers={"Content-Type": "application/x-www-form-urlencoded"})
     try:
         with urllib.request.urlopen(request, timeout=8) as response:
@@ -1874,7 +1945,7 @@ def _assert_license_ingester_token(state: pathlib.Path, subject: str) -> None:
         "client_secret": secret,
     }).encode()
     request = urllib.request.Request(
-        "http://127.0.0.1:18180/realms/ghatana-media/protocol/openid-connect/token",
+        f"{KEYCLOAK_ORIGIN}/realms/ghatana-media/protocol/openid-connect/token",
         data=fields, headers={"Content-Type": "application/x-www-form-urlencoded"})
     try:
         with urllib.request.urlopen(request, timeout=8) as response:
@@ -1896,7 +1967,7 @@ def _assert_document_intelligence_token(state: pathlib.Path, subject: str) -> No
         "client_secret": secret,
     }).encode()
     request = urllib.request.Request(
-        "http://127.0.0.1:18180/realms/ghatana-media/protocol/openid-connect/token",
+        f"{KEYCLOAK_ORIGIN}/realms/ghatana-media/protocol/openid-connect/token",
         data=fields, headers={"Content-Type": "application/x-www-form-urlencoded"})
     try:
         with urllib.request.urlopen(request, timeout=8) as response:
@@ -2047,7 +2118,10 @@ def _ensure_document_intelligence_identity(state: pathlib.Path, env: dict[str, s
     env["MEDIA_DOCUMENT_INTELLIGENCE_TOKEN_URL"] = (
         "https://shared-https:9443/realms/ghatana-media/protocol/openid-connect/token")
     model_cache_root = DOCUMENT_INTELLIGENCE_MODEL_CACHE
-    di_enabled = model_cache_root.is_dir()
+    requested = env.get("MEDIA_DOCUMENT_INTELLIGENCE_ENABLED", str(model_cache_root.is_dir()).lower())
+    if requested not in {"true", "false"} or (requested == "true" and not model_cache_root.is_dir()):
+        raise StackError("Document Intelligence requires an explicit valid setting and available model cache")
+    di_enabled = requested == "true"
     env["MEDIA_DOCUMENT_INTELLIGENCE_MODEL_CACHE_ROOT"] = str(model_cache_root)
     env["MEDIA_DOCUMENT_INTELLIGENCE_ENABLED"] = str(di_enabled).lower()
     env["MEDIA_DOCUMENT_INTELLIGENCE_ENDPOINT"] = (
@@ -3170,6 +3244,7 @@ def _database_identity(state: pathlib.Path, shared_root: pathlib.Path) -> str:
 
 def _target_binding(state: pathlib.Path, shared_root: pathlib.Path, system_id: str) -> None:
     target = _load_json(state / "target.json")
+    _check_certificate_port_binding(state, target)
     cert = state / "certs/db.crt"
     der = _openssl(["x509", "-in", str(cert), "-outform", "DER"])
     leaf_sha = hashlib.sha256(der).hexdigest()
@@ -3333,10 +3408,12 @@ def _install_tls_target(state: pathlib.Path, shared_root: pathlib.Path, env: dic
     _ensure_minio_key(state)
     compose = _compose_args(state, shared_root)
     # The compose call starts only the new target's infrastructure, never another project.
-    _run(compose + ["up", "-d", "db-tls-init", "keycloak-realm-init", "db", "keycloak", "minio"],
+    reuse = bool(_load_json(state / "target.json").get("reusedImages"))
+    _run(compose + ["up", "-d", *(["--no-build", "--pull", "never"] if reuse else []),
+                    "db-tls-init", "keycloak-realm-init", "db", "keycloak", "minio"],
          cwd=MEDIA_ROOT, timeout=900, env=_compose_process_environment())
     _wait_http(ISSUER + "/.well-known/openid-configuration", timeout=120)
-    _wait_http("http://127.0.0.1:19000/minio/health/ready", timeout=120)
+    _wait_http(f"{S3_ORIGIN}/minio/health/ready", timeout=120)
     _database_identity(state, shared_root)
 
 
@@ -3347,9 +3424,10 @@ def _exec_migrations_and_bind(state: pathlib.Path, shared_root: pathlib.Path, en
     target = _load_json(state / "target.json")
     if target.get("databaseSystemIdentifier") != identity:
         raise StackError("target database identity changed")
-    _run(compose + ["run", "--rm", "auth-migrate"], cwd=MEDIA_ROOT, timeout=900,
+    pull = ["--pull", "never"] if target.get("reusedImages") else []
+    _run(compose + ["run", "--rm", *pull, "auth-migrate"], cwd=MEDIA_ROOT, timeout=900,
          env=_compose_process_environment())
-    _run(compose + ["run", "--rm", "audit-migrate"], cwd=MEDIA_ROOT, timeout=900,
+    _run(compose + ["run", "--rm", *pull, "audit-migrate"], cwd=MEDIA_ROOT, timeout=900,
          env=_compose_process_environment())
     _prepare_db_roles(state, shared_root, env)
     _ensure_worker_identity(state, env)
@@ -3819,9 +3897,50 @@ def _warm_florence(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     _warm_vision(state, shared_root, "florence")
 
 
-def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
+def _pin_reused_images(state: pathlib.Path, requested: list[str] | None) -> bool:
+    """Reuse exact local images only for an explicitly isolated target."""
+    target = _load_json(state / "target.json")
+    saved = target.get("reusedImages")
+    if requested is None and saved is None:
+        return False
+    project = target.get("composeProject", "")
+    if (not PORT_OFFSET or target.get("localPortOffset") != PORT_OFFSET
+            or not re.fullmatch(r"media-local-[0-9a-f]{16}", project)
+            or project != PROJECT_PREFIX + str(target.get("id", ""))):
+        raise StackError("image reuse requires a distinct initialized local target")
+    if requested is not None and saved is not None and requested != saved:
+        raise StackError("reused image identities differ from the initialized target")
+    if requested is not None and saved is None and target.get("databaseSystemIdentifier") is not None:
+        raise StackError("image reuse must be selected before initializing the target database")
+    images = saved if saved is not None else requested
+    if (not isinstance(images, list) or len(images) != 2
+            or any(not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image)
+                   for image in images)):
+        raise StackError("image reuse requires exact local Media and Auth Gateway image IDs")
+    tags = [project + "-media-runtime:local", project + "-auth-gateway:latest"]
+    missing = []
+    for image, tag in zip(images, tags):
+        resolved = _run(["docker", "image", "inspect", "--format", "{{.Id}}", image], timeout=20).stdout.decode().strip()
+        if resolved != image:
+            raise StackError("reused local image identity changed")
+        existing = _run(["docker", "image", "inspect", "--format", "{{.Id}}", tag], timeout=20, check=False)
+        if existing.returncode == 0 and existing.stdout.decode().strip() != image:
+            raise StackError("isolated target image tag already belongs to another image")
+        if existing.returncode != 0:
+            missing.append((image, tag))
+    if saved is None:
+        target["reusedImages"] = images
+        _write_private(state / "target.json", json.dumps(target, indent=2, sort_keys=True) + "\n")
+    for image, tag in missing:
+        _run(["docker", "image", "tag", image, tag], timeout=20)
+    return True
+
+
+def up_target(state: pathlib.Path, shared_root: pathlib.Path, *, reuse_images: list[str] | None = None) -> None:
     target = _load_json(state / "target.json")
     env = _env_values(state)
+    if (reuse_images is not None or target.get("reusedImages") is not None) and env.get("MEDIA_DOCUMENT_INTELLIGENCE_ENABLED") == "true":
+        raise StackError("image reuse requires Document Intelligence to be disabled on this isolated target")
     capture_overrides = _capture_grpc_overrides(state, env) + _capture_source_overrides(state, env)
     if _ensure_delivery_receiver_env_defaults(env):
         _save_env(state, env)
@@ -3843,7 +3962,9 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     # `compose up` reuses an existing image even when the Shared source has changed.
     # Build only the source-backed Auth Gateway; Docker's layer cache keeps unchanged
     # starts cheap and refreshes the continuation routes when their source changes.
-    _compose(state, shared_root, ["build", "auth-gateway"], timeout=1800)
+    reused = _pin_reused_images(state, reuse_images)
+    if not reused:
+        _compose(state, shared_root, ["build", "auth-gateway"], timeout=1800)
     _install_tls_target(state, shared_root, env)
     _ensure_license_registrar_identity(state, env)
     _ensure_product_license_registrar_identity(state, env)
@@ -3872,7 +3993,7 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
         index = compose.index("-p")
         compose[index:index] = ["-f", str(COMPOSE_FILE.with_name("compose.grounded-models.yml"))]
         runtime_env.update(GROUNDED_ROOT=str(grounded_root), GROUNDED_IMAGE=di_image)
-    _run(compose + ["up", "-d", *services],
+    _run(compose + ["up", "-d", *(["--no-build", "--pull", "never"] if reused else []), *services],
          cwd=MEDIA_ROOT, timeout=1200, env=runtime_env)
     if di_image is not None:
         _verify_di_container(state, shared_root, di_image, startup_timeout=480)
@@ -3880,7 +4001,7 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
         # Reload only after nginx validates the private DI listener configuration.
         _compose(state, shared_root, ["exec", "-T", "shared-https", "nginx", "-t"], timeout=30)
         _compose(state, shared_root, ["exec", "-T", "shared-https", "nginx", "-s", "reload"], timeout=30)
-    _wait_http("https://127.0.0.1:18443/health", timeout=180,
+    _wait_http(f"{SHARED_ORIGIN}/health", timeout=180,
                ca_path=state / "certs/shared-https.crt")
     target = _load_json(state / "target.json")
     ingester_membership = _license_ingester_membership_request(state, target, ingester_subject)
@@ -3898,12 +4019,12 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     # Pin the generated loopback server certificate for the host-side probe.
     # This keeps name and validity checks while avoiding dependence on platform
     # CA handling of the private, locally generated root certificate.
-    _wait_http("https://127.0.0.1:18443/health", timeout=180,
+    _wait_http(f"{SHARED_ORIGIN}/health", timeout=180,
                ca_path=state / "certs/shared-https.crt")
-    readiness = _wait_media_readiness("http://127.0.0.1:18090/health/ready", timeout=180)
+    readiness = _wait_media_readiness(f"{MEDIA_ORIGIN}/health/ready", timeout=180)
     print("Private local stack is ready "
           f"({readiness['readinessScope']}; fullProductReady={str(readiness['fullProductReady']).lower()}): "
-          "Keycloak 18180, Shared HTTPS 18443, Media 18090.")
+          f"Keycloak {KEYCLOAK_PORT}, Shared HTTPS {SHARED_PORT}, Media {MEDIA_PORT}.")
     print("Generated credentials and tokens were not displayed.")
 
 
@@ -4538,7 +4659,7 @@ def _licensed_source_test_environment(
     # to request short-lived client_credentials tokens from the local OIDC issuer.
     _read_private(registrar_secret_file, max_bytes=4_096)
     _read_private(ingester_secret_file, max_bytes=4_096)
-    token_url = f"http://127.0.0.1:18180/realms/{REALM}/protocol/openid-connect/token"
+    token_url = f"{KEYCLOAK_ORIGIN}/realms/{REALM}/protocol/openid-connect/token"
     env.update({
         "MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT": registrar_subject,
         "MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_ID": LICENSE_REGISTRAR_CLIENT,
@@ -4555,7 +4676,7 @@ def _licensed_source_test_environment(
         "MEDIA_DEV_IDENTITY_ENABLED": "false",
         "MEDIA_OIDC_REQUIRED": "true",
         "MEDIA_OIDC_ISSUER": ISSUER,
-        "MEDIA_OIDC_JWKS_URI": f"http://127.0.0.1:18180/realms/{REALM}/protocol/openid-connect/certs",
+        "MEDIA_OIDC_JWKS_URI": f"{KEYCLOAK_ORIGIN}/realms/{REALM}/protocol/openid-connect/certs",
         "MEDIA_OIDC_AUDIENCE": AUDIENCE,
         "MEDIA_OIDC_TENANT_CLAIM": "tenant_id",
         "MEDIA_OIDC_PERMISSION_CLAIMS": "realm_access.roles",
@@ -4801,7 +4922,7 @@ def _installed_owner_environment(state: pathlib.Path, env: dict[str, str], journ
         _verify_di_container(state, shared, _di_image_id(target["composeProject"]))
     containers = _verify_installed_dispatch(state, shared)
     # Require positive ownership of both listeners before sending any credentials.
-    for service, port in (("keycloak", "18180"), ("media", "18090")):
+    for service, port in (("keycloak", str(KEYCLOAK_PORT)), ("media", str(MEDIA_PORT))):
         container = containers[service]
         bindings = _run(["docker", "port", container], timeout=20).stdout.decode().splitlines()
         if not any(line.endswith(" -> 127.0.0.1:" + port) for line in bindings):
@@ -4892,7 +5013,7 @@ def recreate_media_target(state: pathlib.Path, shared: pathlib.Path) -> None:
              cwd=MEDIA_ROOT, env=runtime_env, timeout=120)
     if root is not None:
         _start_grounded_sidecar(compose, runtime_env)
-    _wait_media_readiness("http://127.0.0.1:18090/health/ready", timeout=180)
+    _wait_media_readiness(f"{MEDIA_ORIGIN}/health/ready", timeout=180)
 
 
 def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None = None) -> None:
@@ -5221,6 +5342,8 @@ def parser() -> argparse.ArgumentParser:
     up = sub.add_parser("up", help="start only the named local target")
     up.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     up.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
+    up.add_argument("--reuse-images", nargs=2, metavar=("MEDIA_IMAGE_ID", "AUTH_IMAGE_ID"),
+                    help="pin existing local images for a new isolated target with a nonzero port offset")
     owner = sub.add_parser("owner", help="create a least-privilege local owner and workspace membership")
     owner.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
     owner.add_argument("--shared-root", type=pathlib.Path, default=argparse.SUPPRESS)
@@ -5334,7 +5457,7 @@ def main(argv: list[str] | None = None) -> int:
                 identity = args.digest
             print(f"Selected verified runtime candidate {identity}; recreate Media to activate it.")
         elif args.command == "up":
-            up_target(state, shared_root)
+            up_target(state, shared_root, reuse_images=args.reuse_images)
         elif args.command == "owner":
             owner_target(state, shared_root, args.username, args.tenant,
                          update_shared_scopes=args.update_shared_scopes, update_vision_scope=args.update_vision_scope)

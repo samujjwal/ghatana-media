@@ -21,6 +21,20 @@ class Journal:
 
 
 class CapacityProfileTest(unittest.TestCase):
+    def test_rejection_records_only_known_codes_without_response_text(self):
+        for raw, expected in (("PROFILE_NOT_ADMITTED", "PROFILE_NOT_ADMITTED"),
+                              ("secret-bearing text", "UNRECOGNIZED"), ({}, "UNRECOGNIZED")):
+            with self.subTest(raw=raw):
+                def reject(token, path, method, body, expected_status):
+                    return {"outcome": "REJECTED", "requestId": body["requestId"],
+                            "error": {"code": raw, "message": "private details"}}
+                backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, reject)
+                with self.assertRaises(profile.Rejected):
+                    backend.submit()
+                self.assertEqual(self.journal.events[-1]["code"], expected)
+                self.assertEqual(backend.failure["code"], expected)
+                self.assertNotIn("private details", json.dumps(self.journal.events))
+
     def test_status_window_counts_only_dispatched_successes_and_failures(self):
         class Reader:
             def read(self, job, index, on_dispatch):
@@ -239,6 +253,23 @@ class CapacityProfileTest(unittest.TestCase):
         profile.stack._write_private(report, json.dumps({"targetRestored": True}))
         profile.archive_recovered_journal(self.gate, {"targetBindingRef": "target"}, self.facts)
         self.assertTrue((self.gate / ("capacity-profile-journal.jsonl.recovered-" + request_id)).exists())
+
+    def test_rejected_archive_requires_exact_request_and_no_durable_job(self):
+        self.facts.update(artifactVersionId="version", targetBindingRef="target")
+        target = {"targetBindingRef": "target", "mediaDatabase": "media_test"}
+        request = "pxd296-" + "a" * 32 + "-1"
+        digest = profile.transcode.digest(profile.transcode.canonical(profile.transcode.transcode_request(self.facts, request)))
+        journal = profile.Journal(self.gate / "capacity-profile-journal.jsonl")
+        journal.write({"state": "SUBMITTING", "requestId": request, "requestDigest": digest})
+        journal.write({"state": "REJECTED", "requestId": request})
+        journal.close()
+        profile.stack._write_private(self.gate / "capacity-profile-result.json", '{"targetRestored":true}\n')
+        with patch.object(profile.stack, "_psql", return_value=b"1\n"):
+            with self.assertRaisesRegex(profile.stack.StackError, "durable job"):
+                profile.archive_recovered_journal(self.gate, target, self.facts, "shared")
+        with patch.object(profile.stack, "_psql", return_value=b"0\n"):
+            profile.archive_recovered_journal(self.gate, target, self.facts, "shared")
+        self.assertTrue((self.gate / ("capacity-profile-journal.jsonl.recovered-" + request)).exists())
 
     def test_stopped_before_dispatch_never_sends(self):
         calls = []
