@@ -416,8 +416,9 @@ final class MediaDevDubbingRuntime {
                 request.requestId(), wav, "audio/wav", "wav", "dub-" + translation.targetLanguage() + "-" + voice,
                 "dub-output", audioLineage, reauthorize);
 
-        Map<String, Object> wordTiming = MediaDevDubWordTiming.unavailable("UNAVAILABLE_OR_NOT_AUTHORIZED");
-        if (speech != null) {
+        Map<String, Object> wordTiming = MediaDevDubWordTiming.kokoro(placed, synthesizedSegments, translation.segments(),
+                MediaDevDubSupport.ref(audio.artifact()), MediaDevDubSupport.ref(base));
+        if (speech != null && !"KOKORO_PREDICTED_TOKEN_WORD_BOUNDARIES".equals(wordTiming.get("status"))) {
             reauthorize.run();
             try {
                 var evidence = speech.alignDubWords(context, audio.artifact(), wav, translation.targetLanguage(),

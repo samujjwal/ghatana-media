@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("kokoro_worker", os.path.join(HERE, "kokoro_worker.py"))
@@ -49,7 +50,7 @@ class StubEngine:
         return np.zeros(2400, dtype=np.float32)
 
     def synthesize_with_timing(self, text, voice_path, speed, lang, deadline):
-        return self.synthesize(text, voice_path, speed, lang, deadline), [["h", 600, 1200]]
+        return self.synthesize(text, voice_path, speed, lang, deadline), {"spans": [["h", 600, 1200]], "words": None}
 
 
 class WorkerTest(unittest.TestCase):
@@ -213,6 +214,19 @@ class WorkerTest(unittest.TestCase):
         self.assertIsNone(kw.token_spans("hi", [2, 3, 4, 1], {"h": 1}, 6000))
         self.assertIsNone(kw.token_spans("hi", [2, 3, 4, 1], {"h": 1, "i": 2}, 5999))
         self.assertIsNone(kw.token_spans("hi", [2, 0, 4, 1], {"h": 1, "i": 2}, 4200))
+
+    def test_word_ranges_require_exact_g2p_text_and_phonemes(self):
+        tokens = [SimpleNamespace(text="Hello", whitespace=" ", phonemes="hə"),
+                  SimpleNamespace(text="world", whitespace="", phonemes="wɜ"),
+                  SimpleNamespace(text="!", whitespace="", phonemes="!")]
+        self.assertEqual(kw.word_token_ranges("Hello world!", "hə wɜ!", tokens),
+                         [["Hello", 0, 2], ["world", 3, 5]])
+        self.assertIsNone(kw.word_token_ranges("Hello worlds!", "hə wɜ!", tokens))
+        self.assertIsNone(kw.word_token_ranges("Hello world!", "hə wɜ?", tokens))
+        tokens[1].phonemes = "w ɜ"
+        self.assertIsNone(kw.word_token_ranges("Hello world!", "hə w ɜ!", tokens))
+        tokens[1].text = "12"
+        self.assertIsNone(kw.word_token_ranges("Hello 12!", "hə w ɜ!", tokens))
 
     # ---- deadline and queue ----
     def test_deadline_exceeded_during_synthesis_is_504(self):

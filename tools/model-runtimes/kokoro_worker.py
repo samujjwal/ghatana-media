@@ -205,7 +205,9 @@ class KokoroEngine:
             chunks.append(samples)
             # Non-English pipelines do not provide word tokens. Do not infer them from text.
             if len(chunks) == 1 and result.graphemes == text and result.pred_dur is not None:
-                timing = token_spans(result.phonemes, result.pred_dur.tolist(), self.model.vocab, len(samples))
+                spans = token_spans(result.phonemes, result.pred_dur.tolist(), self.model.vocab, len(samples))
+                if spans is not None:
+                    timing = {"spans": spans, "words": word_token_ranges(text, result.phonemes, result.tokens)}
             else:
                 timing = None
         if not chunks:
@@ -227,6 +229,31 @@ def token_spans(phonemes, durations, vocab, sample_count):
         spans.append([symbol, at, end])
         at = end
     return spans
+
+
+def word_token_ranges(text, phonemes, tokens):
+    """Map English G2P tokens to exact model phoneme indices, or decline the entire mapping."""
+    if not tokens or len(tokens) > 256:
+        return None
+    try:
+        if "".join(t.text + t.whitespace for t in tokens).strip() != text:
+            return None
+        parts = "".join(t.phonemes + (" " if t.whitespace else "") for t in tokens).strip()
+        if parts != phonemes:
+            return None
+        words, index = [], 0
+        for token in tokens:
+            ps = token.phonemes
+            if re.fullmatch(r"[A-Za-z]+(?:['’][A-Za-z]+)*", token.text):
+                if not ps or any(c.isspace() for c in ps) or phonemes[index:index + len(ps)] != ps:
+                    return None
+                words.append([token.text, index, index + len(ps)])
+            elif any(c.isalnum() for c in token.text):
+                return None
+            index += len(ps) + (1 if token.whitespace else 0)
+        return words if 0 < len(words) <= 64 else None
+    except (AttributeError, TypeError):
+        return None
 
 
 def pcm16_wav(samples):
@@ -366,7 +393,7 @@ def make_handler(worker):
                 if timing is not None:
                     document = {"schema": "kokoro-token-duration-v1", "sampleRate": SAMPLE_RATE,
                                 "textSha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-                                "wavSha256": hashlib.sha256(wav).hexdigest(), "voice": voice, "spans": timing}
+                                "wavSha256": hashlib.sha256(wav).hexdigest(), "voice": voice, **timing}
                     encoded = base64.b64encode(json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
                     if len(encoded) <= 12_000:
                         self.send_header("X-Kokoro-Phoneme-Timing", encoded.decode("ascii"))

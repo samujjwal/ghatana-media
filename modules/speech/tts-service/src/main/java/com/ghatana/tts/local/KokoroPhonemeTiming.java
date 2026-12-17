@@ -13,10 +13,15 @@ import java.util.HexFormat;
 import java.util.List;
 
 /** Kokoro model-token durations on the exact synthesized PCM clock. These are model predictions. */
-public record KokoroPhonemeTiming(String textSha256, String wavSha256, List<Span> spans) {
+public record KokoroPhonemeTiming(String textSha256, String wavSha256, List<Span> spans, List<Word> words) {
     public record Span(String symbol, long startSample, long endSampleExclusive) { }
+    public record Word(String text, int firstSpan, int endSpanExclusive) { }
 
-    public KokoroPhonemeTiming { spans = List.copyOf(spans); }
+    public KokoroPhonemeTiming(String textSha256, String wavSha256, List<Span> spans) {
+        this(textSha256, wavSha256, spans, List.of());
+    }
+
+    public KokoroPhonemeTiming { spans = List.copyOf(spans); words = List.copyOf(words); }
 
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
@@ -51,7 +56,28 @@ public record KokoroPhonemeTiming(String textSha256, String wavSha256, List<Span
                 spans.add(new Span(symbol, start, end));
                 previous = end;
             }
-            return new KokoroPhonemeTiming(textHash, wavHash, spans);
+            List<Word> words = new ArrayList<>();
+            JsonNode wordNodes = doc.path("words");
+            if (!wordNodes.isMissingNode() && !wordNodes.isNull()) {
+                if (!wordNodes.isArray() || wordNodes.isEmpty() || wordNodes.size() > 64) {
+                    throw new IllegalArgumentException();
+                }
+                int lastEnd = 0;
+                for (JsonNode word : wordNodes) {
+                    if (!word.isArray() || word.size() != 3 || !word.get(0).isString()
+                            || !word.get(1).isIntegralNumber() || !word.get(1).canConvertToInt()
+                            || !word.get(2).isIntegralNumber() || !word.get(2).canConvertToInt()) {
+                        throw new IllegalArgumentException();
+                    }
+                    String value = word.get(0).asString();
+                    int first = word.get(1).asInt(), end = word.get(2).asInt();
+                    if (!value.matches("[A-Za-z]+(?:['’][A-Za-z]+)*") || first < lastEnd
+                            || end <= first || end > spans.size()) throw new IllegalArgumentException();
+                    words.add(new Word(value, first, end));
+                    lastEnd = end;
+                }
+            }
+            return new KokoroPhonemeTiming(textHash, wavHash, spans, words);
         } catch (Exception invalid) {
             throw new LocalTtsException(LocalTtsException.Code.OUTPUT_INVALID, "invalid source-bound Kokoro timing");
         }
