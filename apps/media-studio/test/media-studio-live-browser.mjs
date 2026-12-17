@@ -659,6 +659,35 @@ async function runStudioStoryboardComposition(page, baseUrl, verifiedContext, ob
   assert.equal(readbackResponseBody.renderId, renderId);
   assert.deepEqual(readbackResponseBody.lineage, renderResponseBody.lineage);
 
+  const artifactId = renderResponseBody.artifact.artifactId;
+  const artifactVersionId = renderResponseBody.artifact.artifactVersionId;
+  assert.ok(artifactId && artifactVersionId, "the rendered artifact has an exact registered version");
+  const outputs = page.locator('[data-outputs="DEV_ONLY"]');
+  await outputs.getByRole("radio", { name: /Render artifact version/u }).check();
+  const openReviewResponse = page.waitForResponse((response) => response.request().method() === "POST"
+    && new URL(response.url()).pathname === "/dev/v1/reviews");
+  await outputs.getByRole("button", { name: "Open review case", exact: true }).click();
+  const opened = await openReviewResponse;
+  assert.equal(opened.status(), 201, await opened.text());
+  const openedBody = await opened.json();
+  const reviewCaseId = openedBody.reviewCaseId;
+  const subjectReference = `artifact_version:${artifactId}@${artifactVersionId}`;
+  assert.ok(reviewCaseId);
+  assert.equal(openedBody.subject.reference, subjectReference);
+  assert.equal(openedBody.reviewState.establishesApproval, false);
+  await outputs.locator(`[data-review-case="${reviewCaseId}"]`).waitFor();
+  const reviewRead = page.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === `/dev/v1/reviews/${encodeURIComponent(reviewCaseId)}`);
+  await outputs.getByRole("button", { name: "Re-read review case", exact: true }).click();
+  const reviewResponse = await reviewRead;
+  assert.equal(reviewResponse.status(), 200);
+  const reviewBody = await reviewResponse.json();
+  assert.equal(reviewBody.subject.reference, subjectReference);
+  assert.equal(reviewBody.reviewState.establishesApproval, false);
+  assert.equal(reviewBody.reviewState.humanReviewApproval, false);
+  assert.equal(observed.requests.filter(({ method, path }) => method === "POST" && path.endsWith("/decisions")).length, 0,
+    "opening the DEV_ONLY review does not record a human decision");
+
   const renderRequest = observed.requests.find(({ method, path }) => method === "POST" && path === `${projectPath}/renders`);
   assert.ok(saveRequest.body && renderRequest?.body);
   assert.equal(renderRequest.body, interceptedRenderBody);
@@ -698,7 +727,7 @@ async function runStudioStoryboardComposition(page, baseUrl, verifiedContext, ob
   return { event: "studio-storyboard-rendered", projectId, revisionId: expectedRevisionId,
     workspaceId, scenePlanId, semanticVersion, saveRequestBody: saveRequest.body, saveResponseBody,
     renderRequestBody: renderRequest.body, renderResponseStatus: renderResponse.status(),
-    renderResponseBody, readbackResponseBody };
+    renderResponseBody, readbackResponseBody, reviewCaseId, reviewBody };
 }
 
 async function assertStudioLandmarks(page) {

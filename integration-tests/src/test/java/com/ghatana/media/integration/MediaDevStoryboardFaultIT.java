@@ -609,6 +609,17 @@ class MediaDevStoryboardFaultIT {
             assertThat(saveReplay.path("boundRefs")).isEqualTo(saved.path("boundRefs"));
             JsonNode durableRenderReadback = host.ownerGet(renderPath + "/" + renderId, 200);
             assertThat(durableRenderReadback.path("lineage")).isEqualTo(rendered.path("lineage"));
+            String reviewCaseId = browserJourney.path("reviewCaseId").asString();
+            assertThat(reviewCaseId).isNotBlank();
+            JsonNode durableReview = host.ownerGet("/dev/v1/reviews/" + reviewCaseId, 200);
+            assertThat(durableReview.path("subject").path("reference").asString()).isEqualTo(
+                    "artifact_version:" + rendered.path("artifact").path("artifactId").asString()
+                            + "@" + rendered.path("artifact").path("artifactVersionId").asString());
+            assertThat(durableReview.path("subject")).isEqualTo(browserJourney.path("reviewBody").path("subject"));
+            assertThat(durableReview.path("reviewState").path("establishesApproval").asBoolean()).isFalse();
+            assertThat(durableReview.path("reviewState").path("humanReviewApproval").asBoolean()).isFalse();
+            assertThat(durableReview.path("records")).isEmpty();
+            assertThat(host.other("GET", "/dev/v1/reviews/" + reviewCaseId, null).statusCode()).isEqualTo(404);
             assertProjectSourceDecision(host, sourceArtifactId, sourceVersionId,
                     com.ghatana.media.runtime.MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
                     com.ghatana.media.runtime.MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE,
