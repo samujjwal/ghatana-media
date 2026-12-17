@@ -201,7 +201,8 @@ public final class MediaAgentToolHost {
         return handler.handleWithSubmissionContext(
                 context.envelope, context.contract, context.authenticated, context.submission)
                 .then(result -> Promise.of(result), failure -> {
-                    if (failure instanceof MediaToolExecutionBinder.InvocationReplayDeniedException) {
+                    if (failure instanceof MediaToolExecutionBinder.InvocationReplayDeniedException
+                            || failure instanceof MediaToolExecutionBinder.InvocationIdentityConflictException) {
                         return Promise.of(ToolExecutionResult.denied(envelope.invocationId(),
                                 "MEDIA_TOOL_INVOCATION_REPLAY_DENIED", Instant.now()));
                     }

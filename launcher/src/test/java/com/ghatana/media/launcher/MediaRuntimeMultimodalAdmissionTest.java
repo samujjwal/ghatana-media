@@ -90,6 +90,35 @@ class MediaRuntimeMultimodalAdmissionTest {
                     catch (InvocationTargetException e) { throw e.getCause(); }
                 });
         var authority = new com.ghatana.multimodal.engine.SourceGroundedCrossModalResultPublisher.Authority() {
+            @Override public java.util.Optional<com.ghatana.multimodal.engine.SourceGroundedCrossModalResultMapper.Grounding>
+                    resolveGrounding(ProcessingContext context,
+                            com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext attempt,
+                            List<ProcessingJob> children,
+                            MediaSourceAuthorizationContracts.AuthenticatedPrincipal actor) {
+                // Test-only abstention: bind both actual durable child results and the exact
+                // admitted source clock. No semantic claim or production qualification is asserted.
+                if (!"tenant-a".equals(actor.tenantId()) || !"principal-a".equals(actor.principalId())) {
+                    return java.util.Optional.empty();
+                }
+                var spec = MultimodalOperationSpec.from(context.request());
+                var entries = (List<?>) MultimodalOperationSpec.fusedResult(spec, children).get("observations");
+                var dims = new java.util.LinkedHashMap<String,
+                        com.ghatana.multimodal.engine.SourceGroundedCrossModalResultMapper.Dimension>();
+                for (int i = 0; i < spec.children().size(); i++) {
+                    var child = spec.children().get(i);
+                    String dimension = child.jobType() == JobType.SPEECH_TO_TEXT ? "speech" : "vision";
+                    dims.put(dimension, new com.ghatana.multimodal.engine.SourceGroundedCrossModalResultMapper.Dimension(
+                            child.childKey(), child.jobType(), new com.ghatana.media.runtime.MediaArtifactVersionReference(
+                                    child.artifactId(), context.artifact().versionId()).canonicalRef(), child.artifactSha256(),
+                            spec.sourceClock().evidenceRef(), (String) ((Map<?, ?>) entries.get(i)).get("childResultDigest")));
+                }
+                return java.util.Optional.of(new com.ghatana.multimodal.engine.SourceGroundedCrossModalResultMapper.Grounding(
+                        spec.specDigest(), "fixture-profile", "fixture-method", "sha256:" + "a".repeat(64),
+                        com.ghatana.media.runtime.MediaArtifactVersionReference.from(context.artifact()).canonicalRef(),
+                        spec.sourceClock(), dims,
+                        com.ghatana.multimodal.engine.SourceGroundedCrossModalResultValidator.ResultDisposition.ABSTAINED,
+                        List.of(), List.of("fixture.no-semantic-claims")));
+            }
             @Override public java.util.Optional<com.ghatana.multimodal.engine.SourceGroundedCrossModalResultPublisher.Resolved>
                     resolve(com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext context,
                     com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext attempt,
@@ -190,7 +219,9 @@ class MediaRuntimeMultimodalAdmissionTest {
                     "media.multimodal.analyze.cross-modal", "media.operation.capability.media-multimodal-analyze-cross-modal", 1,
                     source.artifactId(), source.version().value(), source.sha256(), children,
                     new MultimodalOperationSpec.SourceClockBinding("fixture-clock-evidence", 1, 0, "fixture-clock", 1),
-                    Map.of("analysisRequest", Map.of("dimensions", List.of("speech", "vision"),
+                    Map.of("sourceVersionId", source.versionId(),
+                            "childVersionIds", Map.of("speech", source.versionId(), "vision", source.versionId()),
+                            "analysisRequest", Map.of("dimensions", List.of("speech", "vision"),
                             "criteria", Map.of("subjectRefs", List.of("fixture-subject"),
                                     "analysisMethodRef", "fixture-method", "profileRef", "fixture-profile",
                                     "configurationDigest", "sha256:" + "a".repeat(64), "purposeRef", "mm-observe"))));
@@ -213,7 +244,7 @@ class MediaRuntimeMultimodalAdmissionTest {
             assertThat(store.list("tenant-a", 100)).hasSize(3);
             // Exercise the actual Tools host against this same isolated typed-result runtime.
             new MediaJ25QualifiedHostProbe().verify(runtime, actor, source, root, sttParameters(),
-                    publicationResolutions, publicationChecks);
+                    publicationResolutions, publicationChecks, rights);
         }
     }
 

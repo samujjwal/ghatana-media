@@ -17,6 +17,7 @@ import com.ghatana.audio.video.tools.MediaToolJobBridge;
 import com.ghatana.audio.video.tools.RuntimeMediaJobSubmissionPort;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.tools.testing.EventloopTestBase;
 import com.ghatana.toolruntime.DefaultToolExecutor;
@@ -46,7 +47,7 @@ import static org.mockito.Mockito.when;
 final class MediaJ25QualifiedHostProbe extends EventloopTestBase {
     void verify(MediaRuntime runtime, AuthenticatedPrincipal actor, MediaArtifact source, Path root,
                 Map<String, Object> sttParameters, java.util.concurrent.atomic.AtomicInteger resolutions,
-                java.util.concurrent.atomic.AtomicInteger checks) throws Exception {
+                java.util.concurrent.atomic.AtomicInteger checks, MediaSourceRightsAdministration rights) throws Exception {
         String digest = "sha256:" + "a".repeat(64);
         var criteria = CanonicalAnalysisCriteria.newBuilder().addSubjectRefs("fixture-subject")
                 .setAnalysisMethodRef("fixture-method").setProfileRef("fixture-profile")
@@ -82,11 +83,13 @@ final class MediaJ25QualifiedHostProbe extends EventloopTestBase {
         when(monitor.record(any(), any(), any(), any(), anyLong(), anyBoolean())).thenReturn(Promise.complete());
         when(policy.evaluateTyped(any(), any())).thenReturn(Promise.of(new ToolPolicyDecision.Allowed("tool.execution")));
         var key = KeyGenerator.getInstance("AES").generateKey();
-        var ledger = new FileInvocationLedger(root.resolve("j25-host-ledger"), key, Duration.ofMinutes(5), Clock.systemUTC());
         var context = new MediaJobSubmissionContext("workspace-a", "fixture-user-bearer");
         int before = runtime.jobs(actor.tenantId(), actor.principalId(), 100).size();
         int previousResolutions = resolutions.get(), previousChecks = checks.get();
+        Object firstOutput = null;
+        // Reopen the encrypted ledger and recreate the Tools host for the replay.
         for (int i = 0; i < 2; i++) {
+            var ledger = new FileInvocationLedger(root.resolve("j25-host-ledger"), key, Duration.ofMinutes(5), Clock.systemUTC());
             try (var tools = new DefaultToolExecutor(approval, monitor, policy, null, new SimpleMeterRegistry())) {
                 var binder = new MediaToolExecutionBinder(ledger, jobs.readback(), (principal, identity) ->
                         actor.equals(principal) && "fixture-agent".equals(identity.callerAgentId()),
@@ -101,7 +104,25 @@ final class MediaJ25QualifiedHostProbe extends EventloopTestBase {
                         .isEqualTo(ToolExecutionStatus.SUCCESS);
                 assertThat(result.output()).isInstanceOf(Map.class);
                 assertThat(((Map<?, ?>) result.output()).containsKey("canonicalResult")).isTrue();
-                if (i == 1) assertThat(result.sideEffectSummary()).containsKey("mediaReplayObservation");
+                if (i == 0) firstOutput = result.output();
+                if (i == 1) {
+                    assertThat(result.output()).isEqualTo(firstOutput);
+                    assertThat(result.sideEffectSummary()).containsKey("mediaReplayObservation");
+                    var otherWorkspace = new MediaJobSubmissionContext("workspace-b", "fixture-user-bearer");
+                    var workspaceDenied = runPromise(() -> host.execute(envelope, actor, otherWorkspace), Duration.ofSeconds(45));
+                    assertThat(workspaceDenied.status()).isEqualTo(ToolExecutionStatus.DENIED);
+                    assertThat(workspaceDenied.output()).isNull();
+                    var otherActor = new AuthenticatedPrincipal(actor.tenantId(), "other-principal", Instant.now());
+                    var denied = runPromise(() -> host.execute(envelope, otherActor, context), Duration.ofSeconds(45));
+                    assertThat(denied.status()).isEqualTo(ToolExecutionStatus.DENIED);
+                    assertThat(denied.output()).isNull();
+                    // Revocation is issued by the persisted source-rights administration authority.
+                    assertThat(rights.revoke(actor.tenantId(), source.artifactId(), source.versionId(), actor,
+                            "fixture-revoke-j25-host")).isPresent();
+                    var revoked = runPromise(() -> host.execute(envelope, actor, context), Duration.ofSeconds(45));
+                    assertThat(revoked.status()).isEqualTo(ToolExecutionStatus.DENIED);
+                    assertThat(revoked.output()).isNull();
+                }
             }
         }
         assertThat(runtime.jobs(actor.tenantId(), actor.principalId(), 100)).as("one parent and two children, no replay effects")
