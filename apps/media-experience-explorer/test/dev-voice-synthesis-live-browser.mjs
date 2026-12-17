@@ -249,6 +249,18 @@ try {
     element.addEventListener("error", () => rejectLoad(new Error(`audio error ${element.error?.code}`)), { once: true });
     setTimeout(() => rejectLoad(new Error("audio metadata did not load")), 15_000);
   }));
+  // Exercise the host's keyboard controls against the same verified element.
+  const play = result.getByRole("button", { name: "Play voice clip", exact: true });
+  await play.press("Enter");
+  await result.getByRole("button", { name: "Pause voice clip", exact: true }).waitFor();
+  await page.waitForFunction(() => document.querySelector("audio[data-verified-preview='wav']")?.currentTime > 0.15);
+  await result.getByRole("button", { name: "Pause voice clip", exact: true }).press("Enter");
+  await play.waitFor();
+  const position = result.getByRole("slider", { name: "Playback position (seconds)" });
+  await position.press("Home");
+  await position.press("ArrowRight");
+  assert.ok(Number(await position.inputValue()) > 0, "keyboard seeking changes the verified clip position");
+  assert.ok(await audio.evaluate((element) => element.currentTime > 0), "the slider seeks the same audio element");
   const playback = await audio.evaluate(async (element) => {
     const duration = element.duration;
     element.muted = true;
@@ -306,9 +318,11 @@ try {
   assert.equal(second.lineage.voice, "af_heart");
   assert.notEqual(second.artifact.artifactId, first.artifact.artifactId);
   await page.locator("[data-result-voice]", { hasText: "af_heart" }).waitFor({ timeout: 120_000 });
-  // Reach "Add to timeline" with the keyboard: Tab through Preview, Download, then Add.
+  // Reach the timeline action without opening the mixer or submitting a mix.
   await page.getByRole("button", { name: /^Preview WAV/u }).focus();
   await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), "Open verified clip in mixer");
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), "Add to timeline");
   const secondEditResponsePromise = page.waitForResponse((response) => response.request().method() === "POST"
