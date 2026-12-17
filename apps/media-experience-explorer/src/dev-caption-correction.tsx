@@ -3,6 +3,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { CaptionCorrectionEditor, DevReviewSection, DevVerifiedContent, type DevCaptionVersion, type DevReviewSubjectChoice } from "@audio-video/ui/screens";
 import { createDevArtifactContentClient } from "./dev-artifact-content-client";
 import { createDevCaptionClient } from "./dev-caption-client";
+import { createDevTranscriptionStreamClient } from "./dev-transcription-stream-client";
+import { DevTranscriptionStream } from "./dev-transcription-stream";
 import { createDevProjectOutputsClient } from "./dev-project-outputs-client";
 import { configureDevOidcConnection } from "./dev-oidc-connection";
 import type { OidcSession } from "./oidc-login";
@@ -27,6 +29,8 @@ function CaptionWorkspace(props: { readonly principalId: string; readonly sessio
   const captions = React.useMemo(() => createDevCaptionClient({ origin, bearerToken, fetch: props.fetcher }), [bearerToken, props.fetcher]);
   const outputs = React.useMemo(() => createDevProjectOutputsClient({ origin, bearerToken, principalId: props.principalId, fetch: props.fetcher }), [bearerToken, props.fetcher, props.principalId]);
   const contentReader = React.useMemo(() => ({ readArtifactContent: createDevArtifactContentClient({ origin, bearerToken, fetch: props.fetcher }) }), [bearerToken, props.fetcher]);
+  const streamClient = React.useMemo(() => createDevTranscriptionStreamClient({ origin, bearerToken, fetch: props.fetcher }), [bearerToken, props.fetcher]);
+  const [initialCaptionId, setInitialCaptionId] = React.useState<string | undefined>();
   const [caption, setCaption] = React.useState<DevCaptionVersion | null>(null);
   const choices: readonly DevReviewSubjectChoice[] = caption ? [{
     id: "render",
@@ -36,7 +40,8 @@ function CaptionWorkspace(props: { readonly principalId: string; readonly sessio
   }] : [];
   const newRequestId = React.useCallback(() => `ui-${crypto.randomUUID()}`, []);
   return <>
-    <CaptionCorrectionEditor captions={captions} onCaptionChange={setCaption} />
+    <DevTranscriptionStream client={streamClient} onCaptionReady={(id) => { setCaption(null); setInitialCaptionId(id); }} />
+    <CaptionCorrectionEditor key={initialCaptionId ?? "manual"} initialCaptionId={initialCaptionId} captions={captions} onCaptionChange={setCaption} />
     {caption?.sourceAudio && <DevVerifiedContent
       key={`source:${caption.captionId}@${caption.artifactVersionId}:${caption.sourceAudio.sha256}`}
       reader={contentReader} artifact={caption.sourceAudio} kind="wav" displayName="Source audio" />}
@@ -71,7 +76,7 @@ async function connectWithSession(session: OidcSession): Promise<void> {
   oidcSession = session;
   loginButton.disabled = true;
   disconnectButton.disabled = false;
-  const scopedFetch: typeof fetch = (input, options) => fetch(input, { ...options, signal: attempt.signal });
+  const scopedFetch: typeof fetch = (input, options) => fetch(input, { ...options, signal: options?.signal ? AbortSignal.any([attempt.signal, options.signal]) : attempt.signal });
   status.textContent = "Validating signed-in DEV_ONLY identity…";
   try {
     const response = await scopedFetch(`${origin}/dev/v1/context`, {

@@ -44,7 +44,7 @@ export type { DevReviewSectionProps, DevReviewSubjectChoice } from "./DevReviewS
 export type { DevReviewPort } from "./devProjectOutputs";
 export { CaptionCorrectionEditor } from "./CaptionCorrectionEditor";
 export type { CaptionCorrectionEditorProps } from "./CaptionCorrectionEditor";
-export { buildCorrectionRequest, describeCaptionFailure, draftFrom, draftToCues, formatTimecode, parseCaptionVersion, parseTimecode, sameCues, validateDraft } from "./devCaptions";
+export { buildCorrectionRequest, describeCaptionFailure, draftFrom, draftToCues, formatTimecode, isOpaqueId, isOpaqueArtifactVersionId, parseCaptionVersion, parseTimecode, sameCues, validateDraft } from "./devCaptions";
 export type { DevCaptionCorrectionRequest, DevCaptionCue, DevCaptionPort, DevCaptionReview, DevCaptionVersion, DraftCue, DraftCueErrors } from "./devCaptions";
 export { DevOutputsHostError, parseExportView, parseRenderView, parseReviewView } from "./devProjectOutputs";
 export type { DevProjectOutputsPort, DevHostResponse, DevExportRequest, ExportView, DevRenderRequest, DevStoryboardRenderBinding, DevStoryboardShotClipBinding, DevStoryboardRenderPlan, DevReviewSubject, DevReviewScope, DevReviewAssignRequest, DevReviewRevokeRequest } from "./devProjectOutputs";
