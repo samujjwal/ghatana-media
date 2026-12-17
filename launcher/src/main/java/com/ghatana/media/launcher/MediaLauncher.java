@@ -125,10 +125,17 @@ public final class MediaLauncher {
                             finalDevRights == null ? null : finalDevRights.resolver(), finalDevLedger)
                             .withDerivedRights(finalDevRights);
             MediaDevSpeechRuntime finalDevSpeech = devSpeech;
+            MediaSpeechGrpcServer speechGrpc = MediaSpeechGrpcServer.compose(environment, runtime, devSpeech,
+                    finalDevProjectTimeline == null ? java.util.Optional.empty()
+                            : finalDevProjectTimeline.workspaceSelectionStore()).orElse(null);
             MediaDevLiveSessionRuntime finalDevLive = finalDevRights == null ? null
                     : MediaDevLiveSessionRuntime.compose(runtime, environment, finalDevRights.resolver());
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 RuntimeException failure = null;
+                if (speechGrpc != null) {
+                    try { speechGrpc.close(); }
+                    catch (RuntimeException cleanupFailure) { failure = appendShutdownFailure(failure, cleanupFailure); }
+                }
                 if (finalCaptureSource != null) {
                     try { finalCaptureSource.close(); }
                     catch (RuntimeException cleanupFailure) { failure = appendShutdownFailure(failure, cleanupFailure); }

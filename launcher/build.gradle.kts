@@ -211,6 +211,14 @@ dependencies {
     testImplementation(libs.testcontainers.junit.jupiter)
 }
 
+// Reuse the repository's public test-only TLS fixtures for transport tests.
+tasks.processTestResources {
+    from(projectDir.parentFile.resolve("libs/common/src/test/resources/tls")) {
+        include("rotation-a-cert.pem", "rotation-a-key.pem")
+        into("speech-grpc-tls")
+    }
+}
+
 tasks.test {
     useJUnitPlatform()
     inputs.property("mediaDevRenderFfmpeg", providers.environmentVariable("MEDIA_DEV_RENDER_FFMPEG").orElse(""))

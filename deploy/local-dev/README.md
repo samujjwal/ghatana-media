@@ -131,6 +131,21 @@ purpose, provider, retention and expiry consumed by that operation.
 Keep credentials, reviewer decisions and signing keys out of source control and
 test fixtures. The transcode and reconciliation roles are described separately below.
 
+### Optional private speech gRPC listener
+
+The isolated DEV launcher can host the canonical STT and TTS bindings on a
+separate mTLS listener. Set `MEDIA_DEV_SPEECH_GRPC_PORT`,
+`MEDIA_DEV_SPEECH_GRPC_TRUST_ROOTS`, `MEDIA_DEV_SPEECH_GRPC_SERVER_CERT` and
+`MEDIA_DEV_SPEECH_GRPC_SERVER_KEY` to deployment-selected values. Certificate
+paths must be absolute, regular, non-symlink files. The server key must be
+private to its owner. Keep this listener on the private development network.
+
+The listener also requires the existing OIDC configuration, durable speech
+ledger and workspace selection store. Each call still requires the Shared gRPC
+identity and matching Media OIDC bearer. The listener is disabled when none of
+the four variables is present and fails startup on partial configuration.
+Transport availability does not establish model qualification or voice rights.
+
 ### Optional J-06 grounded models
 
 On the recovered Linux x86_64 target, set `MEDIA_DEV_GROUNDED_MODELS_ENABLED=true`
