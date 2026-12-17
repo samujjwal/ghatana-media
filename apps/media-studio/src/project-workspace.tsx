@@ -222,6 +222,7 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
           project={project} revision={revision} onInspectJob={onInspectJob} deliveryRead={deliveryRead} reviewPort={outputs}
           exportClient={exportClient} />}
         <DevProjectTimelineWorkspaceScreen key={timelineHeadRefreshVersion} client={client} outputs={outputs} project={project} revision={revision}
+          principalId={tenantId && principalId && accessToken ? principalId : undefined}
           onRevisionObserved={onRevisionObserved} scopeNotice={STUDIO_TIMELINE_SCOPE_NOTICE} />
         </>}
       </>}

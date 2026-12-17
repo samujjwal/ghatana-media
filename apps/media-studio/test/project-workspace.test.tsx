@@ -25,7 +25,10 @@ const revision: DevProjectRevision = {
   timelines: [],
 };
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  window.sessionStorage.clear();
+});
 
 function bindProjectReadback(
   client: DevProjectTimelineWorkspacePort,
@@ -54,6 +57,31 @@ function deferred<T>() {
 }
 
 describe("Media Studio selected project workspace", () => {
+  it("binds timeline creation and recovery to the authenticated Studio principal", async () => {
+    const client: DevProjectTimelineWorkspacePort = {
+      getProjectSourceArtifact: vi.fn(), getProject: vi.fn(), getRevision: vi.fn(),
+      createTimeline: vi.fn(async () => { throw new Error("Response lost"); }),
+      editTimeline: vi.fn(), restoreRevision: vi.fn(),
+    };
+    const caller = { accessToken: "test-token", tenantId: project.tenantId, principalId: "principal-a" };
+    const { rerender } = render(<MediaStudioProjectWorkspace client={client} accessToken={null}
+      tenantId={null} principalId={null} projectReadbackBinding={bindProjectReadback(client)}
+      project={project} revision={revision} onRevisionObserved={vi.fn()} onAccessDenied={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Timeline ID"), { target: { value: "main" } });
+    expect((screen.getByRole("button", { name: "Create timeline" }) as HTMLButtonElement).disabled).toBe(true);
+    rerender(<MediaStudioProjectWorkspace client={client} {...caller}
+      projectReadbackBinding={bindProjectReadback(client, project, caller)}
+      project={project} revision={revision} onRevisionObserved={vi.fn()} onAccessDenied={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Timeline ID"), { target: { value: "main" } });
+    const create = screen.getByRole("button", { name: "Create timeline" });
+    expect((create as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(create);
+    await waitFor(() => expect(client.createTimeline).toHaveBeenCalledWith(project.projectId,
+      expect.objectContaining({ expectedHeadRevisionId: revision.revisionId, timelineId: "main", requestId: expect.any(String) })));
+    await waitFor(() => expect(screen.getByText(/OUTCOME_UNKNOWN: the owner head could not confirm timeline main/u)).toBeTruthy());
+    expect(client.createTimeline).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects divergent immutable revision content even when the revision ID matches", async () => {
     const observed: DevProjectRevision = {
       ...revision,
