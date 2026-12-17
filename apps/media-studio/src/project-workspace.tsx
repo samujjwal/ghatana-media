@@ -15,15 +15,16 @@ import { MediaDevOnlyRenderExportClient } from "@audio-video/client/dev-render-e
 import type { DeliveryRead } from "./j22-delivery-readback";
 import { ProjectTimelinePreview } from "./project-timeline-preview";
 import { createStudioAnimationPort } from "./dev-animation-port";
+import { StudioTrackedRegionEditor } from "./studio-tracked-region-editor";
 
 const STUDIO_TIMELINE_SCOPE_NOTICE = "Media verifies the OIDC bearer and resolves current Shared workspace membership for each timeline operation. This editor remains DEV_ONLY and does not establish production authority.";
 
 function StudioAnimationWorkspace({ animation }: { readonly animation: DevAnimationPort }): React.ReactElement {
-  const [open, setOpen] = React.useState(false);
-  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+  const [opened, setOpened] = React.useState(false);
+  return <details onToggle={(event) => { if (event.currentTarget.open) setOpened(true); }}>
     <summary>2D animation workspace</summary>
     <p>Animation creates a separate registered artifact. Attach it to a timeline explicitly.</p>
-    {open && <DevAnimationPanel animation={animation} />}
+    {opened && <DevAnimationPanel animation={animation} />}
   </details>;
 }
 
@@ -227,8 +228,11 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
         <p>Read back exact revision: <span className="media-studio-project-revision-id" data-testid="readback-revision-id">{revision.revisionId}</span></p>
         {tenantId && principalId && <ProjectTimelinePreview key={JSON.stringify([tenantId, principalId, project.projectId, revision.revisionId])}
           project={project} revision={revision} client={client} outputs={outputs} tenantId={tenantId} principalId={principalId} />}
-        {animation && <StudioAnimationWorkspace key={JSON.stringify(["animation", tenantId, principalId, project.projectId, revision.revisionId])}
+        {animation && <StudioAnimationWorkspace key={JSON.stringify(["animation", tenantId, principalId])}
           animation={animation} />}
+        {tenantId && principalId && accessToken && <StudioTrackedRegionEditor project={project} revision={revision}
+          client={client} getAccessToken={accessTokenProvider} tenantId={tenantId} principalId={principalId}
+          onRevisionObserved={onRevisionObserved} />}
         {canonicalClient && <J18PreparationInspector client={canonicalClient} accessToken={accessToken}
           getAccessToken={getAccessToken} tenantId={tenantId} principalId={principalId}
           project={project} revision={revision} />}
