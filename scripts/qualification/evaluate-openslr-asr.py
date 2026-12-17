@@ -221,23 +221,53 @@ process.stdout.write(JSON.stringify(scoreLocale(clips,predictions)));"""
             'pcm': 'MONO_16K_S16_NON_SILENT', 'decoderEot': 'NOT_OBSERVED_BY_CLI'}
 
 
+def resolve_sources(args):
+    """Verify and select only the requested locales before any inference.
+
+    A single-locale diagnostic must not require the other locale's archive or
+    transcript index. The default two-locale run still verifies both.
+    """
+    locales = ('en', 'ne') if args.locale == 'both' else (args.locale,)
+    require(all(locale in ('en', 'ne') for locale in locales), 'unsupported locale')
+    paths = {}
+    if 'en' in locales:
+        require(args.english is not None, 'English archive is required for en')
+        paths['en'] = args.english
+    if 'ne' in locales:
+        require(args.nepali is not None and args.index is not None,
+                'Nepali archive and transcript index are required for ne')
+        paths['ne'] = args.nepali
+        paths['neIndex'] = args.index
+    hashes = {key: verify_source(path, PINS[key]) for key, path in paths.items()}
+    selections = {}
+    if 'en' in locales:
+        selections['en'] = english(paths['en'])
+    if 'ne' in locales:
+        selections['ne'] = nepali(paths['ne'], paths['neIndex'])
+    return hashes, selections
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('english', 'nepali', 'index', 'model', 'whisper-cli'):
+    for name in ('english', 'nepali', 'index'):
+        parser.add_argument('--' + name, type=Path)
+    for name in ('model', 'whisper-cli'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--whisper-cli-sha256', required=True)
     parser.add_argument('--ffmpeg', type=Path, default=Path('/usr/bin/ffmpeg'))
     parser.add_argument('--ffmpeg-sha256', required=True)
     parser.add_argument('--locale', choices=('en', 'ne', 'both'), default='both')
     args = parser.parse_args()
+    if args.locale in ('en', 'both') and args.english is None:
+        parser.error('--english is required for the selected locale')
+    if args.locale in ('ne', 'both') and (args.nepali is None or args.index is None):
+        parser.error('--nepali and --index are required for the selected locale')
     require(digest(args.model) == MODEL_SHA256, 'model export pin mismatch')
     require(digest(args.whisper_cli) == args.whisper_cli_sha256
             and os.access(args.whisper_cli, os.X_OK), 'whisper executable pin mismatch')
     require(digest(args.ffmpeg) == args.ffmpeg_sha256 and os.access(args.ffmpeg, os.X_OK),
             'ffmpeg executable pin mismatch')
-    hashes = {locale: verify_source(path, PINS[locale]) for locale, path in
-              [('en', args.english), ('ne', args.nepali), ('neIndex', args.index)]}
-    selections = {'en': english(args.english), 'ne': nepali(args.nepali, args.index)}
+    hashes, selections = resolve_sources(args)
     results = {}
     with tempfile.TemporaryDirectory(prefix='media-asr-openslr-run-') as directory:
         for locale, source in [('en', args.english), ('ne', args.nepali)]:
@@ -245,12 +275,15 @@ def main():
                 continue
             results[locale] = infer(source, selections[locale], locale, args, Path(directory))
     print(json.dumps({'scope': 'DIAGNOSTIC_ONLY_NOT_QUALIFIED', 'samplePolicy': '100_HASH_RANKED_MAX_3_PER_SPEAKER',
-                      'sourceTrainingOverlap': 'UNKNOWN', 'nepaliSplit': 'PUBLISHER_TRAINING_SHARD_0',
-                      'sources': {k: {**v, 'sha256': hashes[k]} for k, v in PINS.items()},
+                      'sourceTrainingOverlap': 'UNKNOWN',
+                      **({'nepaliSplit': 'PUBLISHER_TRAINING_SHARD_0'} if 'ne' in selections else {}),
+                      'sources': {k: {**PINS[k], 'sha256': value} for k, value in hashes.items()},
                       'modelExportSha256': MODEL_SHA256, 'whisperCliSha256': args.whisper_cli_sha256,
                       'ffmpegSha256': args.ffmpeg_sha256,
-                      'attribution': ['LibriSpeech: Panayotov, Chen, Povey and Khudanpur (2015)',
-                                      'SLR54: Kjartansson, Sarin, Pipatsrisawat, Jansche and Ha (2018)'],
+                      'attribution': (['LibriSpeech: Panayotov, Chen, Povey and Khudanpur (2015)']
+                                      if 'en' in selections else []) +
+                                     (['SLR54: Kjartansson, Sarin, Pipatsrisawat, Jansche and Ha (2018)']
+                                      if 'ne' in selections else []),
                       'host': {'os': platform.system(), 'architecture': platform.machine()},
                       'maxChildRssKiB': resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
                       'results': results}, ensure_ascii=True, sort_keys=True))
