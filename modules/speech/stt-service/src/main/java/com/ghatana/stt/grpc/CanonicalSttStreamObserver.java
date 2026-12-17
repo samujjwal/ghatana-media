@@ -32,14 +32,17 @@ public final class CanonicalSttStreamObserver implements StreamObserver<AudioChu
             CanonicalSttStreamGateway gateway, Predicate<CanonicalSttStreamGateway.Source> currentRights) {
         java.util.Objects.requireNonNull(gateway, "gateway");
         java.util.Objects.requireNonNull(currentRights, "currentRights");
-        if (!SttGrpcService.requireAuthenticatedTenantPrincipal(response)) {
+        // The host uses its verified OIDC principal format. The standalone STT service
+        // retains its UUID-specific contract independently.
+        var identity = JwtServerInterceptor.verifiedIdentity();
+        if (identity == null || !validHostIdentity(identity.tenantId()) || !validHostIdentity(identity.subject())) {
+            response.onError(Status.UNAUTHENTICATED.withDescription("STT_IDENTITY_REQUIRED").asRuntimeException());
             return new StreamObserver<>() {
                 public void onNext(AudioChunk ignored) { }
                 public void onError(Throwable ignored) { }
                 public void onCompleted() { }
             };
         }
-        var identity = JwtServerInterceptor.verifiedIdentity();
         return new CanonicalSttStreamObserver(response, identity, gateway, source -> {
             boolean allowed;
             try { allowed = currentRights.test(source); }
@@ -50,6 +53,11 @@ public final class CanonicalSttStreamObserver implements StreamObserver<AudioChu
             if (!allowed) response.onError(Status.PERMISSION_DENIED.withDescription("STT_RIGHTS_DENIED").asRuntimeException());
             return allowed;
         });
+    }
+
+    private static boolean validHostIdentity(String value) {
+        return value != null && value.length() <= 512
+                && value.matches("[A-Za-z0-9][A-Za-z0-9._:-]*");
     }
 
     CanonicalSttStreamObserver(StreamObserver<Transcription> response,

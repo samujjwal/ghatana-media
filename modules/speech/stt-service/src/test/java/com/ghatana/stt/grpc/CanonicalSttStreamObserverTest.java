@@ -34,11 +34,12 @@ class CanonicalSttStreamObserverTest {
 
     private static class Gateway implements CanonicalSttStreamGateway {
         int opens, accepts, finishes, closes;
+        String expectedSubject = SUBJECT;
         Runnable afterAccept = () -> { };
         boolean unknown;
         public Session open(com.ghatana.audio.video.common.security.JwtServerInterceptor.VerifiedIdentity identity,
                 String id, byte[] token) {
-            assertThat(identity.subject()).isEqualTo(SUBJECT);
+            assertThat(identity.subject()).isEqualTo(expectedSubject);
             assertThat(identity.tenantId()).isEqualTo("tenant-a");
             assertThat(id).isEqualTo("stream-1");
             assertThat(token).containsExactly(1, 2, 3);
@@ -182,5 +183,20 @@ class CanonicalSttStreamObserverTest {
         assertThat(Status.fromThrowable(denied.error).getCode()).isEqualTo(Status.Code.PERMISSION_DENIED);
         assertThat(gateway.accepts).isZero();
         assertThat(gateway.closes).isEqualTo(1);
+    }
+
+    @Test void hostBindingAcceptsVerifiedOidcSubjectWithoutChangingStandaloneContract() {
+        String oidc = "oidc:0123456789abcdef01234567:11111111-2222-3333-4444-555555555555";
+        Gateway gateway = new Gateway();
+        gateway.expectedSubject = oidc;
+        Response response = new Response();
+        var bound = new java.util.concurrent.atomic.AtomicReference<StreamObserver<AudioChunk>>();
+        VerifiedJwtContext.create("tenant-a", oidc).run(() -> bound.set(
+                CanonicalSttStreamObserver.bind(response, gateway, source -> true)));
+        bound.get().onNext(chunk(1));
+        bound.get().onCompleted();
+        assertThat(response.error).isNull();
+        assertThat(response.completed).isTrue();
+        assertThat(gateway.opens).isEqualTo(1);
     }
 }
