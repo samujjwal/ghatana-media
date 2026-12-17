@@ -64,7 +64,6 @@ class MediaStudioJ21ReviewLiveIT {
             env.put("MEDIA_J21_REVIEWER_TOKEN", host.otherToken);
             env.put("MEDIA_DEV_VITE_BINARY", vite.toString());
             env.put("MEDIA_DEV_PLAYWRIGHT_MODULE", playwright.toString());
-            env.put("MEDIA_J21_CHROME", "/usr/bin/google-chrome");
             Process browser = builder.start();
             try (BufferedReader output = new BufferedReader(new InputStreamReader(browser.getInputStream(), StandardCharsets.UTF_8));
                  BufferedWriter input = new BufferedWriter(new OutputStreamWriter(browser.getOutputStream(), StandardCharsets.UTF_8))) {

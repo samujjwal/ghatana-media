@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { installTestOidc, testOidcEnvironment } from "../../media-experience-explorer/test/oidc-browser-fixture.mjs";
 
 const env = (name) => {
@@ -50,7 +51,12 @@ try {
     await delay(250);
   }
   assert.ok(ready, `Studio did not start: ${viteLog}`);
-  const executablePath = process.env.MEDIA_J21_CHROME || chromium.executablePath();
+  const override = process.env.MEDIA_J21_CHROME?.trim();
+  const executablePath = override || chromium.executablePath();
+  if (!override) {
+    assert.ok(executablePath.includes("chromium-1243/"), "Use the pinned Playwright Chromium revision.");
+    assert.match((await promisify(execFile)(executablePath, ["--version"])).stdout, /153\.0\.8010\.12/u);
+  }
   browser = await chromium.launch({ headless: true, executablePath });
   async function login(token) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
