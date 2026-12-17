@@ -181,6 +181,34 @@ def prior_no_effect(state, shared):
             "jobId": row["jobId"], "sourceDigest": old["preparation"]["sourceSnapshot"]["snapshotDigest"]}
 
 
+def prior_space_failure(state, shared):
+    """Reconcile the exact failed generated job before creating a distinct request."""
+    old = stack._load_json(state / "j18-generated-creative-render.json")
+    admission = old.get("admission", {})
+    if (admission.get("outcome") != "REQUEST_ACKNOWLEDGED"
+            or old.get("submissionIntent", {}).get("effectDigest") != old["preparation"]["effectDigest"]):
+        raise stack.StackError("the prior generated J-18 request is not an acknowledged exact submission")
+    target = stack._load_json(state / "target.json")
+    query = ("SELECT json_build_object('jobId',job_id,'status',status,'failure',failure_code,"
+             "'workspace',workspace_id,'result',result_json::jsonb,'snapshot',render_submission_snapshot::jsonb) "
+             "FROM media_processing_jobs WHERE tenant_id='media-local' AND principal_id="
+             + snapshots.literal(old["principalId"]) + " AND request_id=" + snapshots.literal(old["requestId"])
+             + " AND job_id=" + snapshots.literal(admission["logicalJobId"]))
+    raw = stack._psql(state, shared, target["mediaDatabase"], query).decode().strip()
+    if not raw:
+        raise stack.StackError("the prior generated J-18 job cannot be reconciled")
+    row = json.loads(raw)
+    snapshot = row.get("snapshot") or {}
+    source_digest = old["preparation"]["sourceSnapshot"]["snapshotDigest"]
+    if (row.get("status") != "FAILED" or row.get("failure") != "RENDER_SPACE_BUDGET"
+            or row.get("workspace") != old["workspaceId"] or row.get("result") not in (None, {})
+            or snapshot.get("requestId") != old["requestId"]
+            or snapshot.get("sourceSnapshot", {}).get("snapshotDigest") != source_digest):
+        raise stack.StackError("the prior generated J-18 job lacks the exact pre-staging space failure")
+    return {"requestId": old["requestId"], "effectDigest": old["preparation"]["effectDigest"],
+            "jobId": row["jobId"], "sourceDigest": source_digest}
+
+
 def render(state, shared, username, mode, argument=None, generation=1):
     stack._check_execution_target(state, shared, pin=True)
     env = os.environ.copy()
@@ -189,7 +217,9 @@ def render(state, shared, username, mode, argument=None, generation=1):
     env["MEDIA_J18_RENDER_GENERATION"] = str(generation)
     if generation == 2:
         env["MEDIA_J18_PRIOR_NO_EFFECT"] = json.dumps(prior_no_effect(state, shared), sort_keys=True)
-    binding = "j18-generated-creative-binding.json" if generation == 3 else "j18-creative-binding.json"
+    if generation == 4:
+        env["MEDIA_J18_PRIOR_SPACE_FAILURE"] = json.dumps(prior_space_failure(state, shared), sort_keys=True)
+    binding = "j18-generated-creative-binding.json" if generation in (3, 4) else "j18-creative-binding.json"
     if not (state / binding).is_file():
         raise stack.StackError("prepare and attach the dedicated J-18 creative project first")
     if mode in ("submit", "retry") and not re.fullmatch(r"sha256:[0-9a-f]{64}", argument or ""):
@@ -197,7 +227,7 @@ def render(state, shared, username, mode, argument=None, generation=1):
     command = ["node", "apps/media-experience-explorer/test/run-j18-creative-render.mjs", mode]
     if argument is not None:
         command.append(argument)
-    if mode != "retry" and not (mode == "submit" and generation in (2, 3)):
+    if mode != "retry" and not (mode == "submit" and generation in (2, 3, 4)):
         result = stack._run(command, cwd=stack.MEDIA_ROOT, env=env, timeout=180)
         print(result.stdout.decode().strip())
         return
@@ -217,7 +247,8 @@ def render(state, shared, username, mode, argument=None, generation=1):
                 return
             if observation.get("effectFinality") == "OUTCOME_UNKNOWN":
                 raise stack.StackError("J-18 render outcome is unknown; retain the exact job for reconciliation")
-            if observation.get("effectFinality") in ("FAILED", "CANCELLED", "NOT_ADMITTED"):
+            if observation.get("effectFinality") in ("FAILED", "CANCELLED", "NOT_ADMITTED",
+                                                    "CONTINUATION_FINALITY_UNVERIFIED", "CANCELLATION_EFFECTS_UNFENCED"):
                 raise stack.StackError("J-18 render reached a nonpublished terminal outcome")
             time.sleep(5)
         raise stack.StackError("J-18 publication remains unconfirmed; reconcile the saved request before retrying")
@@ -228,7 +259,7 @@ def main():
     parser.add_argument("--state-dir", required=True, type=Path)
     parser.add_argument("--shared-root", type=Path, default=stack.MEDIA_ROOT.parent / "ghatana-shared")
     parser.add_argument("--owner-username", required=True)
-    parser.add_argument("--render-generation", type=int, choices=(1, 2, 3), default=3)
+    parser.add_argument("--render-generation", type=int, choices=(1, 2, 3, 4), default=3)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--attach", action="store_true", help="attach using the active exact policy")
     modes.add_argument("--refresh", action="store_true", help="inspect the current exact project head")

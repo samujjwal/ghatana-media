@@ -21,7 +21,8 @@ try {
   assert.equal(owner.issuer, issuer);
   assert.equal(owner.clientId, client);
   assert.equal(owner.tenant, 'media-local');
-  const generated = env.MEDIA_J18_RENDER_GENERATION === '3';
+  const generated = ['3', '4'].includes(env.MEDIA_J18_RENDER_GENERATION);
+  const spaceReplacement = env.MEDIA_J18_RENDER_GENERATION === '4';
   const binding = await readJson(join(env.MEDIA_LOCAL_DEV_HOME,
     generated ? 'j18-generated-creative-binding.json' : 'j18-creative-binding.json'));
   if (generated) {
@@ -63,9 +64,20 @@ try {
     assert.equal(proof.sourceDigest, prior.preparation.sourceSnapshot.snapshotDigest);
     assert.ok(proof.jobId);
   }
-  const statePath = join(env.MEDIA_LOCAL_DEV_HOME, generated ? 'j18-generated-creative-render.json'
+  const spaceProof = spaceReplacement ? JSON.parse(env.MEDIA_J18_PRIOR_SPACE_FAILURE) : null;
+  if (spaceReplacement) {
+    const prior = await readJson(join(env.MEDIA_LOCAL_DEV_HOME, 'j18-generated-creative-render.json'));
+    assert.equal(prior.admission?.outcome, 'REQUEST_ACKNOWLEDGED');
+    assert.equal(spaceProof.requestId, prior.requestId);
+    assert.equal(spaceProof.jobId, prior.admission.logicalJobId);
+    assert.equal(spaceProof.effectDigest, prior.preparation.effectDigest);
+    assert.equal(spaceProof.sourceDigest, prior.preparation.sourceSnapshot.snapshotDigest);
+  }
+  const statePath = join(env.MEDIA_LOCAL_DEV_HOME, spaceReplacement ? 'j18-generated-creative-render-r2.json'
+    : generated ? 'j18-generated-creative-render.json'
     : replacement ? 'j18-creative-render-r2.json' : 'j18-creative-render.json');
-  const requestId = 'j18-render-' + digest(binding.project + ':' + binding.head + (generated ? ':generated-v1' : replacement ? ':r2' : ''));
+  const requestId = 'j18-render-' + digest(binding.project + ':' + binding.head
+    + (spaceReplacement ? ':generated-v2' : generated ? ':generated-v1' : replacement ? ':r2' : ''));
   const request = { ...identity, projectId: binding.project, expectedHeadRevisionId: binding.head,
     timelineId: binding.timeline, requestId, purposeRef: 'purpose-render',
     ...(generated ? { expectedProfile: J18_GENERATED_PROFILE } : {}) };
@@ -76,8 +88,10 @@ try {
       workspaceId: identity.expectedWorkspaceId, projectId: binding.project, revisionId: binding.head,
       timelineVersion: binding.timelineVersion, requestId, ownerAuthored: false, satisfiesPxd299OwnerOverlay: false };
     if (replacement) state.priorNoEffect = proof;
+    if (spaceReplacement) state.priorSpaceFailure = spaceProof;
   }
   if (replacement) assert.deepEqual(state.priorNoEffect, proof);
+  if (spaceReplacement) assert.deepEqual(state.priorSpaceFailure, spaceProof);
   for (const [key, value] of Object.entries({ tenantId: identity.tenantId, principalId: identity.principalId,
     workspaceId: identity.expectedWorkspaceId, projectId: binding.project, revisionId: binding.head,
     timelineVersion: binding.timelineVersion, requestId })) assert.equal(state[key], value);

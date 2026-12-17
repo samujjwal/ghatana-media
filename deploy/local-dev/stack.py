@@ -491,6 +491,13 @@ def _compose_args(state: pathlib.Path, shared_root: pathlib.Path, *,
                   owner_policy_snapshot: bool = False,
                   source_rights_allowlist: bool = False) -> list[str]:
     _check_port_binding(_load_json(state / "target.json"), _env_values(state))
+    # Render profiles reserve disk space beyond the small /tmp tmpfs. Keep each
+    # target's scratch on its private host filesystem and owned by the Media UID.
+    render_work = state / "render-work"
+    render_work.mkdir(mode=0o700, exist_ok=True)
+    info = render_work.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise StackError("private Media render scratch must be an owner-only directory")
     shared_compose = shared_root / "shared-services/auth-gateway/docker-compose.yml"
     if not shared_compose.is_file():
         raise StackError("Shared Auth Gateway Compose file is missing")

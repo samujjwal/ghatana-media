@@ -228,6 +228,7 @@ services:
       MEDIA_LOCAL_PROVIDER_ENABLED: "true"
       MEDIA_DEV_RENDER_FFMPEG: /usr/bin/ffmpeg
       MEDIA_DEV_RENDER_FFPROBE: /usr/bin/ffprobe
+      MEDIA_DEV_COMPOSITE_TEMP_ROOT: /var/lib/media-render-work
       MEDIA_HTTP_PORT: ${MEDIA_HTTP_PORT:-8090}
       MEDIA_OIDC_REQUIRED: ${MEDIA_OIDC_REQUIRED:-true}
       MEDIA_OIDC_ISSUER: ${WORKSPACE_OIDC_ISSUER}
@@ -320,6 +321,11 @@ services:
       MEDIA_LICENSE_REGISTRAR_CLIENT_SECRET_FILE: /run/secrets/media-product-license-registrar-client-secret
       JAVA_OPTS: -Djavax.net.ssl.trustStore=/run/media/trust.p12 -Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=${TRUSTSTORE_PASSWORD:?truststore password is required}
     volumes:
+      - type: bind
+        source: ${MEDIA_LOCAL_DEV_ROOT}/render-work
+        target: /var/lib/media-render-work
+        bind:
+          create_host_path: false
       - type: bind
         source: ${MEDIA_RUNTIME_CANDIDATE:-${MEDIA_LOCAL_DEV_ROOT}/runtime-unselected}/launcher
         target: /opt/media
