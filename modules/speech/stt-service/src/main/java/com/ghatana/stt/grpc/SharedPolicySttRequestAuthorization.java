@@ -71,7 +71,7 @@ final class SharedPolicySttRequestAuthorization implements SttRequestAuthorizati
             return mapSourceStatus(source.status());
         }
 
-        if (request.operation() == Operation.SUBMIT_CORRECTION
+        if ((request.operation() == Operation.SUBMIT_CORRECTION || request.operation() == Operation.STREAM_TRANSCRIBE)
                 && (!source.facts().immutableVersion().equals(request.expectedSourceVersionId())
                     || !source.facts().canonicalArtifactId().equals(request.resourceId())
                     || !"transcription".equals(source.facts().purpose())

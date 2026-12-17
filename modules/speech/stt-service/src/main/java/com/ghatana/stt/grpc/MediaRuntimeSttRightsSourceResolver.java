@@ -148,6 +148,7 @@ final class MediaRuntimeSttRightsSourceResolver
 
     private static boolean requiresContentBinding(SttRequestAuthorization.Operation operation) {
         return operation == SttRequestAuthorization.Operation.TRANSCRIBE
+                || operation == SttRequestAuthorization.Operation.STREAM_TRANSCRIBE
                 || operation == SttRequestAuthorization.Operation.SUBMIT_CORRECTION;
     }
 

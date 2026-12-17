@@ -102,6 +102,7 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
     private final AudioVideoTracingService tracingService;
     private final int maxAudioLengthSeconds;
     private final SttRequestAuthorization requestAuthorization;
+    private final CanonicalSttStreamGateway streamGateway;
     private final ContextAwareBoundedExecutor dispatchExecutor;
     private final ExecutorService ownedDispatchExecutor;
     private final Object dispatchLifecycleLock = new Object();
@@ -158,9 +159,26 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
             AudioVideoLibrary library, MeterRegistry metrics, int maxAudioLengthSeconds, Tracer tracer,
             SttRequestAuthorization requestAuthorization, Executor dispatchExecutor,
             ExecutorService ownedDispatchExecutor) {
+        this(library, metrics, maxAudioLengthSeconds, tracer, requestAuthorization, dispatchExecutor,
+                ownedDispatchExecutor, null);
+    }
+
+    SttGrpcService(AudioVideoLibrary library, MeterRegistry metrics, Tracer tracer,
+            SttRequestAuthorization requestAuthorization, Executor dispatchExecutor,
+            CanonicalSttStreamGateway streamGateway) {
+        this(library, metrics, SttAudioInputDecoder.DEFAULT_MAX_AUDIO_LENGTH_SECONDS, tracer,
+                requestAuthorization, dispatchExecutor,
+                dispatchExecutor instanceof ExecutorService service ? service : null, streamGateway);
+    }
+
+    private SttGrpcService(
+            AudioVideoLibrary library, MeterRegistry metrics, int maxAudioLengthSeconds, Tracer tracer,
+            SttRequestAuthorization requestAuthorization, Executor dispatchExecutor,
+            ExecutorService ownedDispatchExecutor, CanonicalSttStreamGateway streamGateway) {
         this.library = library;
         this.maxAudioLengthSeconds = maxAudioLengthSeconds;
         this.requestAuthorization = Objects.requireNonNull(requestAuthorization, "requestAuthorization");
+        this.streamGateway = streamGateway;
         this.dispatchExecutor = new ContextAwareBoundedExecutor(
                 Objects.requireNonNull(dispatchExecutor, "dispatchExecutor"));
         this.ownedDispatchExecutor = ownedDispatchExecutor;
@@ -641,6 +659,14 @@ public class SttGrpcService extends STTServiceGrpc.STTServiceImplBase
     public StreamObserver<AudioChunk> streamTranscribe(StreamObserver<Transcription> responseObserver) {
         if (!requireAuthenticatedTenantPrincipalWithMetrics(responseObserver)) return noOpAudioObserver();
         String tenantId = JwtServerInterceptor.verifiedIdentity().tenantId();
+
+        if (streamGateway != null) {
+            var identity = JwtServerInterceptor.verifiedIdentity();
+            return new CanonicalSttStreamObserver(responseObserver, identity, streamGateway,
+                    source -> authorizeCapturedRequest(responseObserver, identity,
+                            SttRequestAuthorization.Operation.STREAM_TRANSCRIBE, source.artifactId(),
+                            source.sha256(), source.versionId()));
+        }
 
         Span span = tracingService.startGrpcStreamingSpan("StreamTranscribe", tenantId);
         long startedNanos = System.nanoTime();

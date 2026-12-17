@@ -1,0 +1,168 @@
+package com.ghatana.stt.grpc;
+
+import com.ghatana.media.AudioVideoLibrary;
+import com.ghatana.stt.core.grpc.proto.AudioChunk;
+import com.ghatana.stt.core.grpc.proto.Transcription;
+import com.ghatana.stt.testutil.VerifiedJwtContext;
+import com.google.protobuf.ByteString;
+import io.grpc.Status;
+import io.grpc.stub.StreamObserver;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+
+class CanonicalSttStreamObserverTest {
+    private static final String SUBJECT = "11111111-2222-3333-4444-555555555555";
+    private static final CanonicalSttStreamGateway.Source SOURCE =
+            new CanonicalSttStreamGateway.Source("artifact", "v1", "a".repeat(64));
+
+    private static class Response implements StreamObserver<Transcription> {
+        final List<Transcription> values = new ArrayList<>();
+        Throwable error;
+        boolean completed;
+        public void onNext(Transcription value) { values.add(value); }
+        public void onError(Throwable failure) { error = failure; }
+        public void onCompleted() { completed = true; }
+    }
+
+    private static class Gateway implements CanonicalSttStreamGateway {
+        int opens, accepts, finishes, closes;
+        Runnable afterAccept = () -> { };
+        boolean unknown;
+        public Session open(com.ghatana.audio.video.common.security.JwtServerInterceptor.VerifiedIdentity identity,
+                String id, byte[] token) {
+            assertThat(identity.subject()).isEqualTo(SUBJECT);
+            assertThat(identity.tenantId()).isEqualTo("tenant-a");
+            assertThat(id).isEqualTo("stream-1");
+            assertThat(token).containsExactly(1, 2, 3);
+            opens++;
+            return new Session() {
+                public Source source() { return SOURCE; }
+                public Transcription accept(AudioChunk chunk) {
+                    accepts++;
+                    afterAccept.run();
+                    return Transcription.newBuilder().setSessionId(id).setText("partial")
+                            .setAcceptedSequenceSnapshot(chunk.getSequence()).build();
+                }
+                public Transcription finish() {
+                    finishes++;
+                    return Transcription.newBuilder().setSessionId(id).setText("final")
+                            .setIsFinal(true).setOutcomeUnknown(unknown).build();
+                }
+                public void close() { closes++; }
+            };
+        }
+    }
+
+    private static AudioChunk chunk(long sequence) {
+        return AudioChunk.newBuilder().setSessionId("stream-1").setSequence(sequence)
+                .setSequenceToken(ByteString.copyFrom(new byte[] {1, 2, 3})).setSampleRate(16_000)
+                .setTimestampMs((sequence - 1) * 10).setAudioData(ByteString.copyFrom(new byte[] {1, 2, 3, 4})).build();
+    }
+
+    private static SttGrpcService service(Gateway gateway, SttRequestAuthorization authorization) {
+        return new SttGrpcService(mock(AudioVideoLibrary.class), new SimpleMeterRegistry(),
+                GlobalOpenTelemetry.getTracer("test"), authorization, Runnable::run, gateway);
+    }
+
+    private static StreamObserver<AudioChunk> start(SttGrpcService service, Response response) {
+        var result = new java.util.concurrent.atomic.AtomicReference<StreamObserver<AudioChunk>>();
+        VerifiedJwtContext.create("tenant-a", SUBJECT).run(() -> result.set(service.streamTranscribe(response)));
+        return result.get();
+    }
+
+    @Test void authorizedFramesAndFinalAreBoundToTheSource() {
+        Gateway gateway = new Gateway();
+        List<SttRequestAuthorization.Request> requests = new ArrayList<>();
+        try (var service = service(gateway, request -> {
+            requests.add(request);
+            return SttRequestAuthorization.Decision.ADMITTED;
+        })) {
+            Response response = new Response();
+            var stream = start(service, response);
+            stream.onNext(chunk(1));
+            stream.onNext(chunk(2));
+            stream.onCompleted();
+            assertThat(response.error).isNull();
+            assertThat(response.completed).isTrue();
+            assertThat(response.values).extracting(Transcription::getText).containsExactly("partial", "partial", "final");
+            assertThat(gateway.opens).isEqualTo(1);
+            assertThat(gateway.accepts).isEqualTo(2);
+            assertThat(gateway.finishes).isEqualTo(1);
+            assertThat(gateway.closes).isEqualTo(1);
+            assertThat(requests).hasSize(6).allSatisfy(request -> {
+                assertThat(request.operation()).isEqualTo(SttRequestAuthorization.Operation.STREAM_TRANSCRIBE);
+                assertThat(request.resourceId()).isEqualTo(SOURCE.artifactId());
+                assertThat(request.sourceSha256()).isEqualTo(SOURCE.sha256());
+                assertThat(request.expectedSourceVersionId()).isEqualTo(SOURCE.versionId());
+            });
+        }
+    }
+
+    @Test void revocationAfterDispatchPreventsDisclosureAndFurtherEffects() {
+        Gateway gateway = new Gateway();
+        AtomicBoolean revoked = new AtomicBoolean();
+        gateway.afterAccept = () -> revoked.set(true);
+        try (var service = service(gateway, request -> revoked.get()
+                ? SttRequestAuthorization.Decision.REVOKED : SttRequestAuthorization.Decision.ADMITTED)) {
+            Response response = new Response();
+            var stream = start(service, response);
+            stream.onNext(chunk(1));
+            stream.onNext(chunk(2));
+            stream.onCompleted();
+            assertThat(Status.fromThrowable(response.error).getCode()).isEqualTo(Status.Code.PERMISSION_DENIED);
+            assertThat(response.values).isEmpty();
+            assertThat(gateway.accepts).isEqualTo(1);
+            assertThat(gateway.finishes).isZero();
+            assertThat(gateway.closes).isEqualTo(1);
+        }
+    }
+
+    @Test void changedTokenAndDuplicateSequenceCannotDispatchAgain() {
+        for (AudioChunk invalid : List.of(chunk(2).toBuilder().setSequenceToken(ByteString.copyFromUtf8("other")).build(), chunk(1))) {
+            Gateway gateway = new Gateway();
+            try (var service = service(gateway, request -> SttRequestAuthorization.Decision.ADMITTED)) {
+                Response response = new Response();
+                var stream = start(service, response);
+                stream.onNext(chunk(1));
+                stream.onNext(invalid);
+                stream.onCompleted();
+                assertThat(response.error).isNotNull();
+                assertThat(gateway.accepts).isEqualTo(1);
+                assertThat(gateway.finishes).isZero();
+                assertThat(gateway.closes).isEqualTo(1);
+            }
+        }
+    }
+
+    @Test void unknownFinalityAndClientCancellationNeverProduceAClaimedFinal() {
+        Gateway gateway = new Gateway();
+        gateway.unknown = true;
+        try (var service = service(gateway, request -> SttRequestAuthorization.Decision.ADMITTED)) {
+            Response response = new Response();
+            var stream = start(service, response);
+            stream.onNext(chunk(1));
+            stream.onCompleted();
+            assertThat(Status.fromThrowable(response.error).getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+            assertThat(response.values).hasSize(1);
+            assertThat(response.completed).isFalse();
+        }
+        Gateway cancelled = new Gateway();
+        try (var service = service(cancelled, request -> SttRequestAuthorization.Decision.ADMITTED)) {
+            Response response = new Response();
+            var stream = start(service, response);
+            stream.onNext(chunk(1));
+            stream.onError(Status.CANCELLED.asRuntimeException());
+            stream.onCompleted();
+            assertThat(cancelled.finishes).isZero();
+            assertThat(cancelled.closes).isEqualTo(1);
+        }
+    }
+}

@@ -1,0 +1,153 @@
+package com.ghatana.stt.grpc;
+
+import com.ghatana.audio.video.common.security.JwtServerInterceptor;
+import com.ghatana.stt.core.grpc.proto.AudioChunk;
+import com.ghatana.stt.core.grpc.proto.Transcription;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
+import io.grpc.stub.ServerCallStreamObserver;
+import io.grpc.stub.StreamObserver;
+
+import java.security.MessageDigest;
+import java.util.function.Predicate;
+
+/** Binds one live RPC to one host-owned canonical session and rechecks rights on every effect. */
+final class CanonicalSttStreamObserver implements StreamObserver<AudioChunk> {
+    private final StreamObserver<Transcription> response;
+    private final JwtServerInterceptor.VerifiedIdentity identity;
+    private final CanonicalSttStreamGateway gateway;
+    private final Predicate<CanonicalSttStreamGateway.Source> authorize;
+    private CanonicalSttStreamGateway.Session session;
+    private CanonicalSttStreamGateway.Source source;
+    private SttStreamSequenceValidator sequence;
+    private byte[] token;
+    private boolean terminal;
+
+    CanonicalSttStreamObserver(StreamObserver<Transcription> response,
+            JwtServerInterceptor.VerifiedIdentity identity, CanonicalSttStreamGateway gateway,
+            Predicate<CanonicalSttStreamGateway.Source> authorize) {
+        this.response = response;
+        this.identity = identity;
+        this.gateway = gateway;
+        this.authorize = authorize;
+        if (response instanceof ServerCallStreamObserver<?> server) {
+            server.setOnCancelHandler(this::cancel);
+        }
+    }
+
+    @Override public synchronized void onNext(AudioChunk chunk) {
+        if (terminal) return;
+        try {
+            if (chunk == null || !chunk.getSessionId().matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+                    || chunk.getSequenceToken().isEmpty() || chunk.getSequenceToken().size() > 512
+                    || chunk.getSequence() < 1 || chunk.getSampleRate() != 16_000) {
+                fail(Status.INVALID_ARGUMENT.withDescription("STT_STREAM_BINDING_REQUIRED"));
+                return;
+            }
+            byte[] supplied = chunk.getSequenceToken().toByteArray();
+            if (session == null) {
+                sequence = new SttStreamSequenceValidator(chunk.getSessionId());
+                sequence.accept(chunk.getSessionId(), chunk.getSequence(), chunk.getSampleRate(),
+                        chunk.getTimestampMs(), chunk.getAudioData().size());
+                token = supplied.clone();
+                session = gateway.open(identity, chunk.getSessionId(), token.clone());
+                if (session == null || (source = session.source()) == null) {
+                    fail(Status.FAILED_PRECONDITION.withDescription("STT_STREAM_SOURCE_UNAVAILABLE"));
+                    return;
+                }
+            } else {
+                if (!MessageDigest.isEqual(token, supplied)) {
+                    fail(Status.PERMISSION_DENIED.withDescription("STT_STREAM_TOKEN_CHANGED"));
+                    return;
+                }
+                sequence.accept(chunk.getSessionId(), chunk.getSequence(), chunk.getSampleRate(),
+                        chunk.getTimestampMs(), chunk.getAudioData().size());
+            }
+            if (!current()) return;
+            Transcription result = session.accept(chunk);
+            if (result != null) {
+                if (result.getIsFinal() || result.getOutcomeUnknown()) {
+                    fail(Status.UNAVAILABLE.withDescription("STT_STREAM_OUTCOME_UNKNOWN"));
+                    return;
+                }
+                if (!current()) return;
+                response.onNext(result);
+            }
+        } catch (SttStreamSequenceValidator.StreamInputException invalid) {
+            fail((invalid.failure() == SttStreamSequenceValidator.Failure.NOT_ADMITTED
+                    ? Status.FAILED_PRECONDITION : Status.INVALID_ARGUMENT).withDescription("STT_STREAM_INPUT_INVALID"));
+        } catch (RuntimeException failure) {
+            fail(safeStatus(failure));
+        }
+    }
+
+    private boolean current() {
+        if (!source.equals(session.source())) {
+            fail(Status.FAILED_PRECONDITION.withDescription("STT_STREAM_SOURCE_CHANGED"));
+            return false;
+        }
+        if (!authorize.test(source)) {
+            terminal = true; // Authorization already reported the refusal to the response.
+            release();
+            return false;
+        }
+        return true;
+    }
+
+    @Override public synchronized void onCompleted() {
+        if (terminal) return;
+        if (session == null) {
+            fail(Status.INVALID_ARGUMENT.withDescription("STT_STREAM_EMPTY"));
+            return;
+        }
+        try {
+            if (!current()) return;
+            Transcription result = session.finish();
+            if (result == null || !result.getIsFinal() || result.getOutcomeUnknown()) {
+                fail(Status.UNAVAILABLE.withDescription("STT_STREAM_OUTCOME_UNKNOWN"));
+                return;
+            }
+            if (!current()) return;
+            response.onNext(result);
+            terminal = true;
+            release();
+            response.onCompleted();
+        } catch (RuntimeException failure) {
+            fail(safeStatus(failure));
+        }
+    }
+
+    @Override public void onError(Throwable error) { cancel(); }
+
+    private synchronized void cancel() {
+        if (terminal) return;
+        terminal = true;
+        release();
+    }
+
+    private void fail(Status status) {
+        if (terminal) return;
+        terminal = true;
+        release();
+        response.onError(status.asRuntimeException());
+    }
+
+    private void release() {
+        if (session != null) {
+            try { session.close(); } catch (RuntimeException ignored) { }
+            session = null;
+        }
+        if (token != null) java.util.Arrays.fill(token, (byte) 0);
+    }
+
+    private static Status safeStatus(RuntimeException failure) {
+        Status status = failure instanceof StatusRuntimeException
+                ? Status.fromThrowable(failure) : Status.UNAVAILABLE;
+        return switch (status.getCode()) {
+            case PERMISSION_DENIED, UNAUTHENTICATED, FAILED_PRECONDITION, RESOURCE_EXHAUSTED,
+                    INVALID_ARGUMENT, ALREADY_EXISTS, ABORTED, CANCELLED, DEADLINE_EXCEEDED ->
+                    Status.fromCode(status.getCode()).withDescription("STT_STREAM_NOT_CONFIRMED");
+            default -> Status.UNAVAILABLE.withDescription("STT_STREAM_OUTCOME_UNKNOWN");
+        };
+    }
+}

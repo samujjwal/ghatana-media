@@ -79,12 +79,18 @@ public final class ProductionSttGrpcService extends SttGrpcService implements Au
 
     /** Runtime integration seam; current STT RPCs remain not admitted without versioned rights inputs. */
     public ProductionSttGrpcService(MeterRegistry metrics, MediaProcessingRuntimePort mediaRuntimePort) {
-        this(composition(System.getenv(), metrics, mediaRuntimePort));
+        this(composition(System.getenv(), metrics, mediaRuntimePort), null);
     }
 
-    private ProductionSttGrpcService(Composition composition) {
+    /** Compose only with a host-owned gateway backed by the canonical Media stream authority. */
+    public ProductionSttGrpcService(MeterRegistry metrics, MediaProcessingRuntimePort mediaRuntimePort,
+            CanonicalSttStreamGateway streamGateway) {
+        this(composition(System.getenv(), metrics, mediaRuntimePort), Objects.requireNonNull(streamGateway, "streamGateway"));
+    }
+
+    private ProductionSttGrpcService(Composition composition, CanonicalSttStreamGateway streamGateway) {
         super(composition.library(), composition.metrics(), composition.tracer(),
-                composition.authorization(), SttGrpcService.configuredDispatchExecutor(System.getenv()));
+                composition.authorization(), SttGrpcService.configuredDispatchExecutor(System.getenv()), streamGateway);
         this.ownedLibrary = composition.library();
         this.mediaRuntimePort = composition.mediaRuntimePort();
         this.authorizationResource = composition.authorizationResource();

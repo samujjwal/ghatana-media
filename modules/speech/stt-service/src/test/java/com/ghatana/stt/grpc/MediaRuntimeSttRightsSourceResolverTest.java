@@ -81,6 +81,18 @@ class MediaRuntimeSttRightsSourceResolverTest {
     }
 
     @Test
+    void streamingRequiresTheSameExactCanonicalSourceDigest() throws Exception {
+        administration.add(record(NOW.instant().plusSeconds(600), null));
+        var operation = SttRequestAuthorization.Operation.STREAM_TRANSCRIBE;
+        assertThat(await(resolver.resolve(new Request(IDENTITY, operation, ARTIFACT))).status())
+                .isEqualTo(Status.UNAVAILABLE);
+        assertThat(await(resolver.resolve(new Request(IDENTITY, operation, ARTIFACT, "b".repeat(64)))).status())
+                .isEqualTo(Status.DENIED);
+        assertThat(await(resolver.resolve(new Request(IDENTITY, operation, ARTIFACT, "a".repeat(64)))).status())
+                .isEqualTo(Status.ADMITTED);
+    }
+
+    @Test
     void historicalDigestOnlyRowsNeverStandInForAnOwnerVersion() throws Exception {
         administration.add(recordWithVersion("sha256:" + "a".repeat(64), "a".repeat(64),
                 NOW.instant().plusSeconds(60), null));

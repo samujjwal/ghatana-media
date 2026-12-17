@@ -52,6 +52,13 @@ public final class SttGrpcServer extends AudioVideoGrpcServerBase {
                 new ProductionSttGrpcService(new PrometheusMeterRegistry(PrometheusConfig.DEFAULT), mediaRuntimePort));
     }
 
+    /** Host composition with an explicitly installed canonical stream gateway. */
+    public SttGrpcServer(int port, TransportSecurity transportSecurity,
+                         MediaProcessingRuntimePort mediaRuntimePort, CanonicalSttStreamGateway streamGateway) {
+        this(port, transportSecurity, new ProductionSttGrpcService(
+                new PrometheusMeterRegistry(PrometheusConfig.DEFAULT), mediaRuntimePort, streamGateway));
+    }
+
     SttGrpcServer(int port, TransportSecurity transportSecurity, ProductionSttGrpcService service) {
         super(
                 "stt-service",
