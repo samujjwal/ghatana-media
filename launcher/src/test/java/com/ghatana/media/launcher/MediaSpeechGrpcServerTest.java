@@ -79,14 +79,30 @@ class MediaSpeechGrpcServerTest {
                         .keyManager(cert.toFile(), key.toFile()).build()).build();
         var anonymous = Grpc.newChannelBuilderForAddress("localhost", server.getPort(),
                 TlsChannelCredentials.newBuilder().trustManager(cert.toFile()).build()).build();
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        java.time.Duration.ofSeconds(2), 2, "", "", true, false, temporary),
+                new LocalMediaRuntimeSupport.FileArtifactStore(temporary),
+                new LocalMediaRuntimeSupport.JobStore(), new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(), List.of());
+        var listener = new MediaSpeechGrpcServer(server);
         try {
+            runtime.observeDevSpeechGrpc(listener);
+            assertThat(runtime.healthSnapshot().get("devSpeechGrpc"))
+                    .isEqualTo(Map.of("scope", "LISTENER_STATE_ONLY", "running", true));
+            assertThat(runtime.prometheusMetrics()).contains("media_dev_speech_grpc_transport_running 1.0");
             assertThat(ClientCalls.blockingUnaryCall(authenticated, method,
                     CallOptions.DEFAULT.withDeadlineAfter(5, TimeUnit.SECONDS), "ping")).isEqualTo("ping");
             assertThatThrownBy(() -> ClientCalls.blockingUnaryCall(anonymous, method,
                     CallOptions.DEFAULT.withDeadlineAfter(5, TimeUnit.SECONDS), "ping"))
                     .isInstanceOfSatisfying(StatusRuntimeException.class,
                             failure -> assertThat(failure.getStatus().getCode()).isEqualTo(Status.Code.UNAVAILABLE));
+            listener.close();
+            assertThat(runtime.healthSnapshot().get("devSpeechGrpc"))
+                    .isEqualTo(Map.of("scope", "LISTENER_STATE_ONLY", "running", false));
+            assertThat(runtime.prometheusMetrics()).contains("media_dev_speech_grpc_transport_running 0.0");
         } finally {
+            runtime.close();
             authenticated.shutdownNow();
             anonymous.shutdownNow();
             server.shutdownNow();

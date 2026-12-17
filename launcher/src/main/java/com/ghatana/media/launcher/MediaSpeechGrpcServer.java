@@ -20,8 +20,13 @@ final class MediaSpeechGrpcServer implements AutoCloseable {
     static final String PREFIX = "MEDIA_DEV_SPEECH_GRPC_";
     private final Server server;
 
-    private MediaSpeechGrpcServer(Server server) {
+    MediaSpeechGrpcServer(Server server) {
         this.server = server;
+    }
+
+    /** Listener state only. Provider qualification and per-call authority are checked separately. */
+    boolean running() {
+        return !server.isShutdown() && !server.isTerminated();
     }
 
     static Optional<MediaSpeechGrpcServer> compose(Map<String, String> env, MediaRuntime runtime,

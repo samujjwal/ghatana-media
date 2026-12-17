@@ -307,6 +307,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     /** One Shared policy engine shared by both Postgres policy adapters; closed after those adapters. */
     private final MediaSharedPolicyRuntime sharedPolicyRuntime;
     private final PrometheusMeterRegistry metricsRegistry;
+    private volatile MediaSpeechGrpcServer devSpeechGrpc;
     private final MediaDevRenderAdmission devAdmission;
     private final MediaWorkflowMetrics workflowMetrics;
     /** Optional Shared user-issued delegation; configured only for an explicitly required workload lane. */
@@ -10648,6 +10649,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         snapshot.put("fullProductStatus", readiness.fullProductReady() ? "READY" : "NOT_READY");
         snapshot.put("readiness", readiness.snapshot());
         snapshot.put("profile", config.profile());
+        MediaSpeechGrpcServer speechGrpc = devSpeechGrpc;
+        if (speechGrpc != null) {
+            snapshot.put("devSpeechGrpc", Map.of("scope", "LISTENER_STATE_ONLY", "running", speechGrpc.running()));
+        }
         snapshot.put("artifactStoreId", artifactStore.storeId());
         snapshot.put("artifactStoreDurable", artifactStore.durable());
         snapshot.put("jobStoreId", jobStore.storeId());
@@ -10675,6 +10680,16 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     /** Prometheus scrape used by the established HTTP /metrics route. */
     public String prometheusMetrics() {
         return prometheusMetrics("text/plain; version=0.0.4; charset=utf-8");
+    }
+
+    /** Register the optional listener's bounded transport-state metric without probing providers. */
+    void observeDevSpeechGrpc(MediaSpeechGrpcServer server) {
+        if (server == null) return;
+        devSpeechGrpc = server;
+        io.micrometer.core.instrument.Gauge.builder("media.dev.speech.grpc.transport.running", server,
+                listener -> listener.running() ? 1.0 : 0.0)
+                .description("Whether the optional DEV speech gRPC listener is running")
+                .register(metricsRegistry);
     }
 
     /** Prometheus or OpenMetrics exposition from this runtime's registry. */

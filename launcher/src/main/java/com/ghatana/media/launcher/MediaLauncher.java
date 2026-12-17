@@ -128,6 +128,7 @@ public final class MediaLauncher {
             MediaSpeechGrpcServer speechGrpc = MediaSpeechGrpcServer.compose(environment, runtime, devSpeech,
                     finalDevProjectTimeline == null ? java.util.Optional.empty()
                             : finalDevProjectTimeline.workspaceSelectionStore()).orElse(null);
+            runtime.observeDevSpeechGrpc(speechGrpc);
             MediaDevLiveSessionRuntime finalDevLive = finalDevRights == null ? null
                     : MediaDevLiveSessionRuntime.compose(runtime, environment, finalDevRights.resolver());
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
