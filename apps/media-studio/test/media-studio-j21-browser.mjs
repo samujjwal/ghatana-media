@@ -129,7 +129,44 @@ try {
   await known.getByRole("alert").waitFor();
   emit("review-revoked", { caseId });
   await expectLine("TEST-REVOKED-DENIED");
-  emit("done", { caseId });
+
+  // The new head receives its own case and assignment. This is a synthetic TEST decision.
+  const refreshed = response(owner.page, "GET", `/dev/v1/projects/${projectId}`);
+  await owner.page.getByRole("button", { name: /Refresh project head for/u }).click();
+  const refreshedResponse = await refreshed;
+  assert.equal(refreshedResponse.status(), 200);
+  const currentRevision = (await refreshedResponse.json()).currentRevision.revisionId;
+  await owner.page.getByText(`Read back exact revision: ${currentRevision}`).waitFor();
+  const reopened = response(owner.page, "POST", "/dev/v1/reviews");
+  await outputs.getByRole("button", { name: "Open review case" }).click();
+  const currentCaseResponse = await reopened;
+  assert.equal(currentCaseResponse.status(), 201);
+  const currentCase = await currentCaseResponse.json();
+  const currentCaseId = currentCase.reviewCaseId;
+  assert.notEqual(currentCaseId, caseId);
+  assert.equal(currentCase.subject.reference, `project_revision:${projectId}@${currentRevision}`);
+  await outputs.getByLabel("Reviewer principal ID").fill(reviewerId);
+  await outputs.getByRole("group", { name: "Reviewer scopes" }).getByLabel("APPROVAL").check();
+  const assignedCurrent = response(owner.page, "POST", `/dev/v1/reviews/${currentCaseId}/assignments`);
+  await outputs.getByRole("button", { name: "Assign reviewer", exact: true }).click();
+  assert.equal((await assignedCurrent).status(), 201);
+  await outputs.getByRole("button", { name: `Revoke ${reviewerId} assignment` }).waitFor();
+  await known.getByLabel("Known review case ID").fill(currentCaseId);
+  const currentRead = response(reviewer.page, "GET", `/dev/v1/reviews/${currentCaseId}`);
+  await known.getByRole("button", { name: "Reopen known review case" }).click();
+  assert.equal((await currentRead).status(), 200);
+  await known.locator(`[data-review-case="${currentCaseId}"]`).waitFor();
+  await known.locator('[data-currentness="CURRENT"]').waitFor();
+  await known.getByLabel("Decision", { exact: true }).selectOption("ACCEPT");
+  await known.getByLabel("Scope", { exact: true }).selectOption("APPROVAL");
+  await known.getByLabel("Reason", { exact: true }).fill("TEST: synthetic assigned reviewer workflow only");
+  await known.getByLabel(/I confirm this records a DEV_ONLY/u).check();
+  const decision = response(reviewer.page, "POST", `/dev/v1/reviews/${currentCaseId}/decisions`);
+  await known.getByRole("button", { name: "Record DEV_ONLY decision" }).click();
+  assert.equal((await decision).status(), 201);
+  await known.getByText(/Recorded DEV_ONLY decision/u).waitFor();
+  await known.locator('[data-recorded-as]').waitFor();
+  emit("done", { caseId, currentCaseId, currentRevision });
 } finally {
   input.close();
   await browser?.close();

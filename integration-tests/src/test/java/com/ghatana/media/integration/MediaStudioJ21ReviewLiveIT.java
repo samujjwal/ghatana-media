@@ -73,8 +73,9 @@ class MediaStudioJ21ReviewLiveIT {
                 JsonNode assigned = host.ownerGet(reviewPath, 200);
                 assertThat(assigned.path("subject").path("reference").asString()).isEqualTo("project_revision:" + project + "@" + revision);
                 assertThat(assigned.path("assignments").get(0).path("reviewerPrincipalId").asString()).isEqualTo(host.other);
-                host.ownerPost("/dev/v1/projects/" + project + "/timelines", Map.of("expectedHeadRevisionId", revision,
-                        "timelineId", "review-timeline", "requestId", "studio-review-head-" + host.run), 201);
+                String currentRevision = host.ownerPost("/dev/v1/projects/" + project + "/timelines", Map.of("expectedHeadRevisionId", revision,
+                        "timelineId", "review-timeline", "requestId", "studio-review-head-" + host.run), 201)
+                        .path("revision").path("revisionId").asString();
                 send(input, "HEAD-ADVANCED");
                 event(output, "review-stale", host.log);
                 var stale = host.other("POST", reviewPath + "/decisions", Map.of("requestId", "studio-stale-" + host.run,
@@ -90,7 +91,10 @@ class MediaStudioJ21ReviewLiveIT {
                 assertThat(revoked.statusCode()).as(revoked.body()).isEqualTo(403);
                 assertThat(revoked.body()).contains("REVIEWER_NOT_ASSIGNED");
                 send(input, "TEST-REVOKED-DENIED");
-                event(output, "done", host.log);
+                JsonNode completed = event(output, "done", host.log);
+                String currentCaseId = completed.path("currentCaseId").asString();
+                assertThat(currentCaseId).isNotBlank().isNotEqualTo(caseId);
+                assertThat(completed.path("currentRevision").asString()).isEqualTo(currentRevision);
                 assertThat(browser.waitFor(30, TimeUnit.SECONDS)).isTrue();
                 assertThat(browser.exitValue()).as("Studio browser; see %s", host.log).isZero();
                 host.restart();
@@ -100,6 +104,18 @@ class MediaStudioJ21ReviewLiveIT {
                 assertThat(durable.path("reviewState").path("establishesApproval").asBoolean()).isFalse();
                 assertThat(durable.path("records")).isEmpty();
                 assertThat(host.other("GET", reviewPath, null).statusCode()).isEqualTo(403);
+                JsonNode current = host.ownerGet("/dev/v1/reviews/" + currentCaseId, 200);
+                assertThat(current.path("subject").path("reference").asString())
+                        .isEqualTo("project_revision:" + project + "@" + currentRevision);
+                assertThat(current.path("currentness").asString()).isEqualTo("CURRENT");
+                assertThat(current.path("reviewState").path("establishesApproval").asBoolean()).isFalse();
+                assertThat(current.path("reviewState").path("humanReviewApproval").asBoolean()).isFalse();
+                assertThat(current.path("records").size()).isEqualTo(1);
+                JsonNode decision = current.path("records").get(0);
+                assertThat(decision.path("kind").asString()).isEqualTo("DECISION");
+                assertThat(decision.path("principalId").asString()).isEqualTo(host.other);
+                assertThat(decision.path("decision").asString()).isEqualTo("ACCEPT");
+                assertThat(decision.path("scope").asString()).isEqualTo("APPROVAL");
                 host.markPassed();
             } finally {
                 if (browser.isAlive()) {
