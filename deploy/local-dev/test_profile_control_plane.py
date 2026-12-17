@@ -21,6 +21,32 @@ class Journal:
 
 
 class CapacityProfileTest(unittest.TestCase):
+    def test_status_window_counts_only_dispatched_successes_and_failures(self):
+        class Reader:
+            def read(self, job, index, on_dispatch):
+                if job != "original":
+                    raise ValueError("wrong job")
+                on_dispatch()
+                if index == 1:
+                    raise RuntimeError("read failed")
+                return 12.0
+
+        result = profile.run_status_window(Reader(), "original", 3, 10)
+        self.assertEqual((result["initiated"], result["succeeded"], result["failed"]), (3, 2, 1))
+        self.assertEqual(result["p95Ms"], 12.0)
+        self.assertEqual(result["clientShed"], 0)
+
+    def test_status_window_does_not_dispatch_a_late_arrival(self):
+        class Reader:
+            def read(self, job, index, on_dispatch):
+                time.sleep(.05)
+                on_dispatch()
+                raise AssertionError("late arrival dispatched")
+
+        result = profile.run_status_window(Reader(), "original", 1, 50)
+        self.assertEqual((result["initiated"], result["lateBeforeDispatch"], result["failed"]), (0, 1, 0))
+        self.assertIsNone(result["p95Ms"])
+
     def test_installed_hold_requires_the_selected_runtime_mounts_and_provider(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

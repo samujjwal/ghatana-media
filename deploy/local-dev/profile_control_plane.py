@@ -337,6 +337,59 @@ class Backend:
         return (time.monotonic() - started) * 1000
 
 
+def run_status_window(backend, job, count, rate):
+    """Measure bounded status and metadata reads without changing any job."""
+    if count < 1 or rate < 1 or rate > RATE:
+        raise ValueError("invalid status measurement schedule")
+    slots = threading.BoundedSemaphore(64)
+    lock = threading.Lock()
+    result = {"scheduled": count, "initiated": 0, "succeeded": 0, "failed": 0,
+              "clientShed": 0, "lateBeforeDispatch": 0}
+    latencies = []
+    start = time.monotonic() + 1 / rate
+
+    def read(index, arrival):
+        late = False
+
+        def dispatch():
+            nonlocal late
+            with lock:
+                if time.monotonic() - arrival >= 1 / rate:
+                    result["lateBeforeDispatch"] += 1
+                    late = True
+                    raise RuntimeError("status arrival missed its interval")
+                result["initiated"] += 1
+
+        try:
+            elapsed = backend.read(job, index, on_dispatch=dispatch)
+            with lock:
+                result["succeeded"] += 1
+                latencies.append(elapsed)
+        except Exception:
+            with lock:
+                if not late:
+                    result["failed"] += 1
+        finally:
+            slots.release()
+
+    with futures.ThreadPoolExecutor(max_workers=64) as pool:
+        pending = []
+        for index in range(count):
+            arrival = start + index / rate
+            delay = arrival - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            if not slots.acquire(blocking=False):
+                result["clientShed"] += 1
+                continue
+            pending.append(pool.submit(read, index, arrival))
+        for task in pending:
+            task.result()
+    result.update(summary(latencies))
+    result["latencyScope"] = "ENDPOINT_RESPONSE"
+    return result
+
+
 def run_window(backend, lanes, count, rate):
     """Schedule endpoint arrivals independently of bounded, pre-scheduled lane cleanup.
 
@@ -831,6 +884,62 @@ class Token:
             return self.value
 
 
+def measure_status(state, shared):
+    """Measure only the read side of a recovered target. Never creates or cancels jobs."""
+    stack._check_execution_target(state, shared)
+    target = stack._load_json(state / "target.json")
+    facts = stack._load_json(state / "transcode-source.json")
+    if facts.get("targetBindingRef") != target.get("targetBindingRef") or facts.get("tenantId") != "media-local":
+        raise stack.StackError("exact bound transcode source required")
+    pending = inspect_journal(state)
+    if len(pending["unknownSubmissions"]) != 1 or pending["unresolvedJobs"]:
+        raise stack.StackError("one recovered original capacity request is required")
+    request_id, digest = next(iter(pending["unknownSubmissions"].items()))
+    if not re.fullmatch(r"pxd296-[0-9a-f]{32}-[1-9][0-9]*", request_id):
+        raise stack.StackError("invalid original capacity request")
+    proof = stack._load_json(state / ("capacity-profile-recovery-" + request_id + ".json"))
+    if (proof.get("targetBindingRef") != target["targetBindingRef"] or proof.get("requestId") != request_id
+            or proof.get("requestDigest") != digest or proof.get("targetRestored") is not True
+            or proof.get("redispatched") is not False
+            or not ID.fullmatch(proof.get("jobId", ""))
+            or proof.get("outcome") != "DURABLE_ADMISSION_CANCELLED_AFTER_MEDIA_FENCE"
+            or proof.get("readback") != {"status": "CANCELLED", "attemptState": "NO_EFFECT_PROVEN",
+                                        "attempts": 1, "outputs": 0}):
+        raise stack.StackError("original capacity recovery proof differs")
+    observation = inspect_submission(state, shared, request_id)
+    job = recovery_job_readback(state, shared, target, facts, proof.get("jobId", ""))
+    require_recovery_binding(observation, job, facts, proof["jobId"], request_id)
+    cancellation = job.get("cancel") or {}
+    if (job.get("status") != "CANCELLED" or job["attempts"][0].get("state") != "NO_EFFECT_PROVEN"
+            or observation.get("requestFingerprint") != proof.get("requestFingerprint")
+            or cancellation.get("requestId") != proof.get("cancellationRequestId")
+            or cancellation.get("providerOutcome") != "NO_DISPATCH_PROVEN"):
+        raise stack.StackError("recovered original job is not durably fenced")
+    require_idle(state, shared, target)
+    binding = stack._load_json(state / "secrets/transcode-submitter-binding.json")
+    roles = set(transcode.DESTINATION_ROLES) | {"media:job:create", "media:job:read", "media:job:reconcile"}
+    if (binding.get("targetBindingRef") != target["targetBindingRef"] or binding.get("principal") != facts["principalId"]
+            or binding.get("workspaceId") != facts["workspaceId"] or faults.source_media_roles(state, binding) != roles):
+        raise stack.StackError("capacity read identity differs")
+    token = recovery_token(state, binding, roles)
+    transcode.media_call(token, "/api/v1/workspace-context", "PUT", {"workspaceId": binding["workspaceId"]}, 204)
+    require_admitted_source(facts, token)
+    client = LocalHttpClient()
+    backend = Backend(facts, Token(state, binding, token), None, None, client)
+    original = {"jobId": proof["jobId"], "requestId": request_id,
+                "requestFingerprint": proof["requestFingerprint"]}
+    try:
+        rows = []
+        for _ in range(REPETITIONS):
+            warmup = run_status_window(backend, original, WARMUP, RATE)
+            measured = run_status_window(backend, original, MEASURED, RATE)
+            rows.append({"warmup": warmup, "measured": measured})
+        return {"scope": "DEV_ONLY_STATUS_READS", "qualified": False, "rate": RATE, "repetitions": rows,
+                "reason": "admission, offered job concurrency and resource limits were not measured"}
+    finally:
+        client.close()
+
+
 def execute(state, shared):
     stack._check_execution_target(state, shared)
     installed = stack._verify_installed_dispatch(state, shared)
@@ -1281,6 +1390,7 @@ def main():
     parser.add_argument("--shared-root", type=Path, default=stack.MEDIA_ROOT.parent / "ghatana-shared")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
+    mode.add_argument("--measure-status", action="store_true", help="measure status reads on a recovered target")
     mode.add_argument("--inspect-journal", action="store_true", help="read unresolved original identities without mutation")
     mode.add_argument("--inspect-submission", metavar="REQUEST_ID", help="read one original request without mutation")
     mode.add_argument("--recover-submission", metavar="REQUEST_ID", help="cancel and fence one proved undispatched request")
@@ -1292,6 +1402,9 @@ def main():
     if args.check:
         print(json.dumps({"profiles": PROFILES, "rate": RATE, "warmups": WARMUP, "measured": MEASURED,
                           "repetitions": REPETITIONS, "maximumSubmissions": MAX_SUBMISSIONS, "qualified": False}))
+        return
+    if args.measure_status:
+        print(json.dumps(measure_status(args.state_dir.resolve(), args.shared_root.resolve()), sort_keys=True))
         return
     if args.inspect_journal:
         print(json.dumps(inspect_journal(args.state_dir.resolve()), sort_keys=True))
