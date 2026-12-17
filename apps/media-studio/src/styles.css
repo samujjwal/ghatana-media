@@ -37,6 +37,16 @@
 .media-studio [aria-label="Exact artifact version"] dd { min-width: 0; overflow-wrap: anywhere; }
 .media-studio-project-workspace-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .media-studio-project-revision-id { display: block; }
+.media-studio-timeline-preview { border: 1px solid currentColor; border-radius: .4rem; padding: 1rem; margin-block: 1rem; }
+.media-studio-timeline-tracks { display: grid; gap: .75rem; }
+.media-studio-timeline-tracks h4 { margin-block: .4rem; }
+.media-studio-timeline-tracks ul { list-style: none; padding: 0; margin: 0; }
+.media-studio-timeline-tracks button { display: block; width: 100%; text-align: start; margin-inline: 0; }
+.media-studio-timeline-tracks button[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: 1px; }
+.media-studio-timeline-bar { display: block; height: .65rem; background: color-mix(in srgb, currentColor 12%, transparent); border-radius: .2rem; overflow: hidden; }
+.media-studio-timeline-bar > span { display: block; height: 100%; min-width: 1px; background: currentColor; }
+.media-studio-timeline-preview video, .media-studio-timeline-preview img { display: block; max-width: 100%; max-height: 24rem; }
+.media-studio-timeline-preview audio { max-width: 100%; }
 .media-studio-table-scroll { max-width: 100%; min-width: 0; overflow-x: auto; overscroll-behavior-inline: contain; }
 .media-studio-table-scroll table { border-collapse: collapse; }
 .media-studio-table-scroll th, .media-studio-table-scroll td { padding: .4rem .55rem; text-align: left; vertical-align: top; }

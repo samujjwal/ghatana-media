@@ -13,6 +13,7 @@ import { J18FinalRenderPanel } from "./j18-final-render-panel";
 import type { StudioExportClient } from "./j18-published-export";
 import { MediaDevOnlyRenderExportClient } from "@audio-video/client/dev-render-export";
 import type { DeliveryRead } from "./j22-delivery-readback";
+import { ProjectTimelinePreview } from "./project-timeline-preview";
 
 const STUDIO_TIMELINE_SCOPE_NOTICE = "Media verifies the OIDC bearer and resolves current Shared workspace membership for each timeline operation. This editor remains DEV_ONLY and does not establish production authority.";
 
@@ -211,6 +212,8 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
         {!unknownHead && <>
         <p>Current head: {project.headRevisionId}</p>
         <p>Read back exact revision: <span className="media-studio-project-revision-id" data-testid="readback-revision-id">{revision.revisionId}</span></p>
+        {tenantId && principalId && <ProjectTimelinePreview key={JSON.stringify([tenantId, principalId, project.projectId, revision.revisionId])}
+          project={project} revision={revision} client={client} outputs={outputs} tenantId={tenantId} principalId={principalId} />}
         {canonicalClient && <J18PreparationInspector client={canonicalClient} accessToken={accessToken}
           getAccessToken={getAccessToken} tenantId={tenantId} principalId={principalId}
           project={project} revision={revision} />}
