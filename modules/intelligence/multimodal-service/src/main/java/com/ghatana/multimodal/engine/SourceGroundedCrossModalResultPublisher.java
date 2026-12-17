@@ -44,6 +44,17 @@ public final class SourceGroundedCrossModalResultPublisher {
                         AuthenticatedPrincipal actor, ResultContent content);
 
         /**
+         * Resolve the exact admitted profile's claim vocabulary, dimension modalities, child
+         * source/clock lineage and evidence selectors. An unavailable decision cannot publish.
+         * The host must revalidate these bindings against its current protected authorities.
+         */
+        default Optional<SourceGroundedCrossModalResultMapper.Grounding> resolveGrounding(
+                ProcessingContext context, ProviderAttemptContext attempt, List<ProcessingJob> children,
+                AuthenticatedPrincipal actor) {
+            return Optional.empty();
+        }
+
+        /**
          * Resolve current independently established qualification for this exact operation.
          * Implementations must verify the selected method, profile, configuration, source,
          * provider and child configuration against their protected authority. The default
@@ -208,8 +219,16 @@ public final class SourceGroundedCrossModalResultPublisher {
                     || !actor.tenantId().equals(source.tenantId()) || !actor.principalId().equals(source.principalId())) {
                 return Optional.empty();
             }
+            var childSources = currentChildSources(spec, source);
+            var grounding = authority.resolveGrounding(context, attempt, children, actor).orElseThrow();
+            var mapped = SourceGroundedCrossModalResultValidator.validateContent(
+                    SourceGroundedCrossModalResultMapper.map(spec, source, childSources, children, grounding), dimensions);
+            if (!content.equals(mapped)) return Optional.empty();
+            var boundChildren = children;
             Runnable check = () -> {
                 if (deadline.expired() || context.cancellation().cancelled()
+                        || !childSources.equals(currentChildSources(spec, source))
+                        || authority.resolveGrounding(context, attempt, boundChildren, actor).filter(grounding::equals).isEmpty()
                         || !authority.current(context, attempt, actor, content)
                         || owner.job(actor.tenantId(), actor.principalId(), attempt.jobId())
                         .filter(job -> currentParent(job, attempt, source))
@@ -267,6 +286,26 @@ public final class SourceGroundedCrossModalResultPublisher {
         } catch (RuntimeException unavailable) {
             return Optional.empty();
         }
+    }
+
+    /** Resolve opaque versions independently from the legacy digest-based job selectors. */
+    private Map<String, MediaArtifact> currentChildSources(MultimodalOperationSpec spec, MediaArtifact source) {
+        if (!(spec.plan().get("childVersionIds") instanceof Map<?, ?> versions)
+                || !source.versionId().equals(spec.plan().get("sourceVersionId"))) {
+            throw new IllegalArgumentException("opaque multimodal source versions are unavailable");
+        }
+        Map<String, MediaArtifact> resolved = new java.util.LinkedHashMap<>();
+        for (var child : spec.children()) {
+            var artifact = owner.artifact(source.tenantId(), source.principalId(), child.artifactId()).orElseThrow();
+            if (!source.tenantId().equals(artifact.tenantId()) || !source.principalId().equals(artifact.principalId())
+                    || !child.artifactId().equals(artifact.artifactId())
+                    || !artifact.versionId().equals(versions.get(child.childKey()))
+                    || !child.artifactSha256().equals(artifact.sha256()) || !artifact.expiresAt().isAfter(Instant.now())) {
+                throw new IllegalArgumentException("opaque multimodal child source is stale");
+            }
+            resolved.put(child.childKey(), artifact);
+        }
+        return Map.copyOf(resolved);
     }
 
     private static boolean currentParent(ProcessingJob job, ProviderAttemptContext attempt, MediaArtifact source) {

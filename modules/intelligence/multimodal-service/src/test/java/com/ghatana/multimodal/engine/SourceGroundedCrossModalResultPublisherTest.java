@@ -28,7 +28,9 @@ class SourceGroundedCrossModalResultPublisherTest {
     private static final Instant NOW = Instant.now();
     private static final AuthenticatedPrincipal ACTOR = new AuthenticatedPrincipal("tenant", "owner", NOW);
     private static final MediaArtifact SOURCE = new MediaArtifact("tenant", "owner", "src", "src-v1",
-            "test.mp4", "video/mp4", 4, SHA, "store", "CONFIDENTIAL", NOW, NOW.plusSeconds(3600), Map.of());
+            "test.mp4", "video/mp4", 4, SHA, "store", "CONFIDENTIAL", NOW, NOW.plusSeconds(3600),
+            Map.of("sourceClockId", "clock", "sourceClockMappingEvidenceRef", "clock.v1",
+                    "sourceClockTicksPerSecond", 1000, "sourceDurationTicks", 1000));
     private static final MediaArtifactVersionReference REF = MediaArtifactVersionReference.from(SOURCE);
     private static final ProviderAttemptContext ATTEMPT = new ProviderAttemptContext("tenant", "job", "req", 1, 1, SHA);
     private static final Set<String> DIMENSIONS = Set.of("speech", "vision");
@@ -123,6 +125,26 @@ class SourceGroundedCrossModalResultPublisherTest {
     }
 
     @Test
+    void refusesMissingChangedOrUnmatchedGroundingBeforePublication() throws Exception {
+        configure(JSON);
+        when(authority.resolveGrounding(any(), eq(ATTEMPT), eq(children), eq(ACTOR)))
+                .thenReturn(Optional.empty());
+        assertThat(publish()).isEmpty();
+        verify(dispatcher, never()).beginCrossModalResult(any(), anyString(), any(), any(), any());
+
+        configure(JSON.replace("unresolved.v1", "unmatched.v1"));
+        assertThat(publish()).isEmpty();
+        verify(dispatcher, never()).beginCrossModalResult(any(), anyString(), any(), any(), any());
+
+        configure(JSON);
+        var grounding = grounding(MultimodalOperationSpec.from(context.request()));
+        when(authority.resolveGrounding(any(), eq(ATTEMPT), eq(children), eq(ACTOR)))
+                .thenReturn(Optional.of(grounding), Optional.of(grounding), Optional.empty());
+        assertThat(publish()).isEmpty();
+        verify(registration, never()).complete();
+    }
+
+    @Test
     void refusesResolvedActorWithDifferentAuthenticationEvenForSamePrincipal() throws Exception {
         configure(JSON);
         var differentTime = new AuthenticatedPrincipal("tenant", "owner", NOW.minusSeconds(1));
@@ -197,11 +219,15 @@ class SourceGroundedCrossModalResultPublisherTest {
         when(dispatcher.authenticatedPrincipal()).thenReturn(Optional.of(ACTOR));
         when(authority.resolveAdmission(eq(context.request()), eq(SOURCE), anyString(), anyString(), eq(ACTOR)))
                 .thenReturn(Optional.of(admission));
+        when(authority.resolveGrounding(any(), eq(ATTEMPT), eq(children), eq(ACTOR)))
+                .thenReturn(Optional.of(grounding(spec)));
         when(authority.resolve(any(), any(), any(), anyInt())).thenReturn(Optional.of(
                 new SourceGroundedCrossModalResultPublisher.Resolved(ACTOR, json.getBytes(StandardCharsets.UTF_8))));
         when(authority.current(any(), any(), any(), any())).thenReturn(true);
         when(port.job("tenant", "owner", "job")).thenAnswer(call -> Optional.of(parent));
         when(port.artifact("tenant", "owner", "src")).thenReturn(Optional.of(SOURCE));
+        when(port.artifact("tenant", "owner", "speech")).thenReturn(Optional.of(childArtifact("speech")));
+        when(port.artifact("tenant", "owner", "vision")).thenReturn(Optional.of(childArtifact("vision")));
         when(port.artifact("tenant", "owner", "result")).thenAnswer(call -> Optional.ofNullable(stored));
         doAnswer(call -> {
             upload = call.getArgument(0);
@@ -223,6 +249,28 @@ class SourceGroundedCrossModalResultPublisherTest {
             bytes.writeTo(call.getArgument(4, OutputStream.class));
             return Optional.of(new ArtifactContentReadReceipt(stored.version(), stored.sha256(), bytes.size()));
         }).when(port).copyArtifactContent(anyString(), anyString(), anyString(), any(), any(), anyLong());
+    }
+
+    private SourceGroundedCrossModalResultMapper.Grounding grounding(MultimodalOperationSpec spec) {
+        var fused = MultimodalOperationSpec.fusedResult(spec, children);
+        var entries = (List<?>) fused.get("observations");
+        var dimensions = new java.util.LinkedHashMap<String, SourceGroundedCrossModalResultMapper.Dimension>();
+        for (int i = 0; i < spec.children().size(); i++) {
+            var child = spec.children().get(i);
+            var entry = (Map<?, ?>) entries.get(i);
+            String ref = MediaArtifactVersionReference.from(childArtifact(child.childKey())).canonicalRef();
+            dimensions.put(child.childKey(), new SourceGroundedCrossModalResultMapper.Dimension(child.childKey(),
+                    child.jobType(), ref, child.artifactSha256(), spec.sourceClock().evidenceRef(),
+                    (String) entry.get("childResultDigest")));
+        }
+        return new SourceGroundedCrossModalResultMapper.Grounding(spec.specDigest(), "test-profile", "test-method",
+                "sha256:" + SHA, REF.canonicalRef(), spec.sourceClock(), dimensions,
+                SourceGroundedCrossModalResultValidator.ResultDisposition.ABSTAINED, List.of(), List.of("unresolved.v1"));
+    }
+
+    private static MediaArtifact childArtifact(String key) {
+        return new MediaArtifact("tenant", "owner", key, key + "-v1", key, "application/octet-stream", 4, SHA,
+                "store-" + key, "CONFIDENTIAL", NOW, NOW.plusSeconds(3600), Map.of());
     }
 
     private UploadSession session(UploadStatus status) {
@@ -250,7 +298,8 @@ class SourceGroundedCrossModalResultPublisherTest {
                         new MultimodalOperationSpec.ChildOperationSpec("vision", JobType.VISION,
                                 "vision", "sha256:" + SHA, SHA, "", Map.of())),
                 new MultimodalOperationSpec.SourceClockBinding("clock.v1", 1000, 0, "clock", 1000),
-                Map.of("analysisRequest", Map.of("dimensions", List.copyOf(DIMENSIONS),
+                Map.of("sourceVersionId", SOURCE.versionId(), "childVersionIds", Map.of("speech", "speech-v1", "vision", "vision-v1"),
+                        "analysisRequest", Map.of("dimensions", List.copyOf(DIMENSIONS),
                         "criteria", Map.of("profileRef", "test-profile", "analysisMethodRef", "test-method",
                                 "subjectRefs", List.of("subject.v1"), "configurationDigest", "sha256:" + SHA,
                                 "purposeRef", "purpose.v1"))));
