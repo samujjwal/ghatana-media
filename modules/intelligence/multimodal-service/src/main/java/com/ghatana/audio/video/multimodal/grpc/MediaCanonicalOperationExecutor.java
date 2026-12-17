@@ -17,6 +17,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -115,6 +116,7 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
             throw new IllegalArgumentException("source clock is unavailable");
         }
         children = List.copyOf(children);
+        Map<String, String> childVersionIds = new LinkedHashMap<>();
         for (var child : children) {
             MediaArtifact artifact = port.artifact(authenticated.tenantId(), authenticated.principalId(), child.artifactId())
                     .orElseThrow(() -> new IllegalArgumentException("child source unavailable"));
@@ -124,11 +126,12 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
                     || !artifact.expiresAt().isAfter(java.time.Instant.now())) {
                 throw new IllegalArgumentException("child source version is stale");
             }
+            childVersionIds.put(child.childKey(), artifact.versionId());
         }
         var spec = new MultimodalOperationSpec(MultimodalOperationSpec.SPEC_VERSION,
                 binding.getCapabilityRef(), binding.getOperationRef(), binding.getOperationVersion(),
                 source.artifactId(), source.version().value(), source.sha256(), children, clock,
-                operationPlan(binding, true, analysis));
+                bindArtifactVersions(operationPlan(binding, true, analysis), source, childVersionIds));
         return new ProcessingJobRequest(binding.getRequestId(), authenticated.tenantId(), authenticated.principalId(),
                 binding.getCorrelationId().isBlank() ? binding.getRequestId() : binding.getCorrelationId(),
                 source.artifactId(), source.version().value(), JobType.MULTIMODAL, "",
@@ -231,8 +234,9 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
         InlineUploadAttempt uploadAttempt = new InlineUploadAttempt();
         final ProcessingJobRequest jobRequest;
         try {
+            Map<String, String> childVersionIds = new LinkedHashMap<>();
             List<MultimodalOperationSpec.ChildOperationSpec> children =
-                    resolveChildren(plan, authenticated, referencedChildren, uploadAttempt, budget);
+                    resolveChildren(plan, authenticated, referencedChildren, childVersionIds, uploadAttempt, budget);
             MultimodalOperationSpec spec = new MultimodalOperationSpec(
                     MultimodalOperationSpec.SPEC_VERSION,
                     plan.capabilityRef(),
@@ -243,7 +247,9 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
                     source.sha256(),
                     children,
                     sourceClock,
-                    operationPlan(binding, crossModalOperation, crossModalRequest));
+                    crossModalOperation
+                            ? bindArtifactVersions(operationPlan(binding, true, crossModalRequest), source, childVersionIds)
+                            : operationPlan(binding, false, null));
             Map<String, Object> parameters = new LinkedHashMap<>();
             parameters.put(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue());
             jobRequest = new ProcessingJobRequest(
@@ -285,10 +291,25 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
         } catch (RuntimeException ambiguous) {
             throw new CanonicalOperationUnknownException(null, ambiguous);
         }
+        // A submit acknowledgement is a durable effect boundary. Never use a
+        // same-ID response for a different principal, source or operation as the
+        // identity against which subsequent readback is validated.
+        if (!matchesSubmittedRequest(jobRequest, submitted)) {
+            throw new CanonicalOperationUnknownException(null);
+        }
         LOG.debug("Multimodal operation submitted jobId={} requestId={}",
                 submitted.jobId(), submitted.requestId());
         final CanonicalOperationOutcome outcome;
         try {
+            if (crossModalOperation) {
+                var snapshot = portCall(budget, PortCallKind.READBACK, submitted.jobId(), true, null,
+                        () -> port.multimodalSnapshot(authenticated.tenantId(), authenticated.principalId(),
+                                submitted.jobId()));
+                if (snapshot.isEmpty() || !MultimodalOperationSpec.from(jobRequest).specDigest()
+                        .equals(snapshot.orElseThrow().operationSpec().specDigest())) {
+                    throw new CanonicalOperationUnknownException(submitted.jobId());
+                }
+            }
             outcome = awaitTerminal(authenticated, submitted, budget);
         } catch (CanonicalOperationUnknownException unknown) {
             throw unknown;
@@ -305,13 +326,64 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
         if (!budget.isActive()) {
             throw new CanonicalOperationUnknownException(submitted.jobId());
         }
+        requireCurrentParentSource(jobRequest, source, submitted, authenticated, budget);
         CanonicalOperationOutcome completed = CanonicalOperationOutcome.completed(
                 submitted.jobId(), outcome.result());
         T fused = operation.fuse(completed);
         if (!budget.isActive()) {
             throw new CanonicalOperationUnknownException(submitted.jobId());
         }
+        requireCurrentParentSource(jobRequest, source, submitted, authenticated, budget);
         return fused;
+    }
+
+    /** A completed job does not authorize disclosure after source rights have changed. */
+    private void requireCurrentParentSource(ProcessingJobRequest request, MediaArtifact source,
+            ProcessingJob job, AuthenticatedPrincipal actor, OperationBudget budget)
+            throws CanonicalOperationUnknownException {
+        try {
+            var decision = portCall(budget, PortCallKind.READBACK, job.jobId(), true, null,
+                    () -> port.resolveSourceAuthorization(actor.tenantId(), actor.principalId(),
+                            source.artifactId(), source.version(), JobType.MULTIMODAL,
+                            request.governanceContext().purpose(), actor));
+            var evidence = decision == null ? null : decision.evidence();
+            boolean allowed = decision != null && decision.status() == MediaSourceAuthorizationContracts.Status.ALLOWED
+                    && evidence != null && evidence.currentAt(java.time.Clock.systemUTC())
+                    && actor.tenantId().equals(evidence.tenantId())
+                    && actor.principalId().equals(evidence.principalId())
+                    && source.artifactId().equals(evidence.artifactId())
+                    && source.versionId().equals(evidence.sourceVersionId())
+                    && source.version().equals(evidence.sourceVersion())
+                    && source.sha256().equals(evidence.sourceSha256())
+                    && JobType.MULTIMODAL.name().equals(evidence.operation())
+                    && request.governanceContext().purpose().equalsIgnoreCase(evidence.purpose())
+                    && job.providerId().equals(evidence.providerId())
+                    && (!CROSS_MODAL_OPERATION_REF.equals(request.canonicalTargetOperationRef())
+                        || com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider.PROVIDER_VERSION
+                                .equals(evidence.providerVersion()))
+                    && evidence.useMode() == MediaSourceAuthorizationContracts.UseMode.PROCESSING
+                    && evidence.processingBoundary() == com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary.LOCAL
+                    && "local".equals(evidence.processingRegion())
+                    && evidence.providerRetention() == com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention.NONE;
+            if (!allowed || !source.expiresAt().isAfter(Instant.now())) {
+                throw new CanonicalOperationUnknownException(job.jobId());
+            }
+        } catch (CanonicalOperationUnknownException unknown) {
+            throw unknown;
+        } catch (RuntimeException unavailable) {
+            throw new CanonicalOperationUnknownException(job.jobId(), unavailable);
+        }
+    }
+
+    private static boolean matchesSubmittedRequest(ProcessingJobRequest request, ProcessingJob job) {
+        return job != null && request.requestId().equals(job.requestId())
+                && request.tenantId().equals(job.tenantId()) && request.principalId().equals(job.principalId())
+                && request.artifactId().equals(job.artifactId()) && request.jobType() == job.jobType()
+                && request.expectedArtifactVersion().equals(job.expectedArtifactVersion())
+                && (request.providerHint().isBlank() || request.providerHint().equals(job.providerId()))
+                && job.requestFingerprint().matches("sha256:[0-9a-f]{64}")
+                && Objects.equals(request.canonicalTargetOperationRef(), job.canonicalTargetOperationRef())
+                && Objects.equals(request.canonicalTargetOperationVersion(), job.canonicalTargetOperationVersion());
     }
 
     private List<MediaArtifact> resolveReferencedChildren(
@@ -455,7 +527,8 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
 
     private List<MultimodalOperationSpec.ChildOperationSpec> resolveChildren(
             CanonicalOperationPlan plan, AuthenticatedPrincipal authenticated,
-            List<MediaArtifact> referencedChildren, InlineUploadAttempt uploadAttempt, OperationBudget budget)
+            List<MediaArtifact> referencedChildren, Map<String, String> childVersionIds,
+            InlineUploadAttempt uploadAttempt, OperationBudget budget)
             throws CanonicalOperationUnknownException {
         List<MultimodalOperationSpec.ChildOperationSpec> children =
                 new ArrayList<>(plan.children().size());
@@ -464,12 +537,22 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
             MediaArtifact artifact = selection.inlineSource().length > 0
                     ? ingest(selection, authenticated, uploadAttempt, budget)
                     : referencedChildren.get(index);
+            childVersionIds.put(selection.childKey(), artifact.versionId());
             children.add(new MultimodalOperationSpec.ChildOperationSpec(
                     selection.childKey(), selection.jobType(), artifact.artifactId(),
                     artifact.version().value(), artifact.sha256(),
                     selection.providerHint(), selection.parameters()));
         }
         return children;
+    }
+
+    /** Bind owner-issued version identities as well as the legacy content selectors. */
+    private static Map<String, Object> bindArtifactVersions(Map<String, Object> plan,
+            MediaArtifact source, Map<String, String> childVersionIds) {
+        Map<String, Object> bound = new LinkedHashMap<>(plan);
+        bound.put("sourceVersionId", source.versionId());
+        bound.put("childVersionIds", Map.copyOf(childVersionIds));
+        return Map.copyOf(bound);
     }
 
     /**

@@ -66,6 +66,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @doc.pattern Provider, Composition
  */
 public final class DelegatingMultimodalProvider implements MediaProcessingProvider {
+    public static final String PROVIDER_VERSION = "multimodal-delegating-v1";
     private static final Logger LOG = LoggerFactory.getLogger(DelegatingMultimodalProvider.class);
     private static final Duration DEFAULT_OPERATION_DEADLINE = Duration.ofMinutes(4);
     private static final Duration DEFAULT_POLL_INTERVAL = Duration.ofMillis(250);
@@ -135,7 +136,7 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
     }
 
     @Override public String providerId() { return MultimodalOperationSpec.LOCAL_DELEGATING_PROVIDER_ID; }
-    @Override public String providerVersion() { return "multimodal-delegating-v1"; }
+    @Override public String providerVersion() { return PROVIDER_VERSION; }
     @Override public String modelVersion(JobType modality) { return providerVersion(); }
     @Override public Set<JobType> capabilities() { return Set.of(JobType.MULTIMODAL); }
     @Override public boolean ready() { return !closed.get(); }
@@ -477,13 +478,12 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
                                       ProcessingContext context, ProviderAttemptContext attempt,
                                       MonotonicDeadline deadline) {
         int completed = 0;
-        int failed = 0;
         boolean anyUnknown = false;
         boolean anyCancelled = false;
         for (ProcessingJob child : children) {
             switch (child.status()) {
                 case COMPLETED -> completed++;
-                case FAILED -> failed++;
+                case FAILED -> { }
                 case CANCELLED -> anyCancelled = true;
                 case OUTCOME_UNKNOWN -> anyUnknown = true;
                 default -> { return null; }
@@ -502,10 +502,9 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
             }
             return OperationOutcome.succeeded(MultimodalOperationSpec.fusedResult(spec, children));
         }
-        if (failed == children.size()) return OperationOutcome.failed("CHILD_FAILED");
-        // A mixed terminal set proves that at least one child completed an effect.
-        // Without a partial-result contract, it cannot be represented as parent
-        // FAILED/NO_EFFECT_PROVEN; restart reconciliation applies the same rule.
+        // A failed child status alone does not establish that its provider produced
+        // no effect. This also applies when every child failed. Without a typed
+        // no-effect proof or partial-result contract the parent remains UNKNOWN.
         return OperationOutcome.unknown();
     }
 
@@ -572,6 +571,7 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
                 && job.principalId().equals(request.principalId())
                 && job.artifactId().equals(request.artifactId())
                 && job.jobType() == request.jobType()
+                && (request.providerHint().isBlank() || request.providerHint().equals(job.providerId()))
                 && job.expectedArtifactVersion().equals(request.expectedArtifactVersion())
                 && hasCanonicalRequestFingerprint(job);
     }

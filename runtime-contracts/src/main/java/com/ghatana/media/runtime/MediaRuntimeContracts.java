@@ -1114,7 +1114,30 @@ public final class MediaRuntimeContracts {
                     && request.artifactId().equals(sourceArtifactId)
                     && artifact.artifactId().equals(sourceArtifactId)
                     && artifact.version().value().equals(sourceVersion)
-                    && artifact.sha256().equals(sourceSha256);
+                    && artifact.sha256().equals(sourceSha256)
+                    && (!CROSS_MODAL_OPERATION_REF.equals(operationRef)
+                        || boundSourceVersionId().filter(artifact.versionId()::equals).isPresent()
+                            && children.stream().allMatch(child -> boundChildVersionId(child.childKey()).isPresent())
+                            && plan.get("childVersionIds") instanceof Map<?, ?> ids && ids.size() == children.size());
+        }
+
+        /** Opaque owner version identities supplement the legacy digest selectors. */
+        public Optional<String> boundSourceVersionId() {
+            return opaqueVersionId(plan.get("sourceVersionId"));
+        }
+
+        public Optional<String> boundChildVersionId(String childKey) {
+            return plan.get("childVersionIds") instanceof Map<?, ?> ids
+                    ? opaqueVersionId(ids.get(childKey)) : Optional.empty();
+        }
+
+        private static Optional<String> opaqueVersionId(Object value) {
+            if (!(value instanceof String id)) return Optional.empty();
+            try {
+                return Optional.of(requireOpaqueArtifactVersionId(id));
+            } catch (IllegalArgumentException invalid) {
+                return Optional.empty();
+            }
         }
 
         /** Deterministic per-child idempotency key derived from the parent request identity. */

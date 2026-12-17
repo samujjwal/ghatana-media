@@ -6126,6 +6126,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
             String workspaceId,
             String userBearerToken) {
+        return submit(request, authenticated, workspaceId, userBearerToken, null);
+    }
+
+    private ProcessingJob submit(ProcessingJobRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            String workspaceId, String userBearerToken, MediaArtifactVersionReference exactChildSource) {
         ensureOpen();
         if (workloadDelegation != null && (workspaceId == null || workspaceId.isBlank()
                 || userBearerToken == null || userBearerToken.isBlank())) {
@@ -6165,7 +6171,23 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     "voice or likeness artifact references are not admitted by canonical job processing");
         }
         ArtifactVersion requestedVersion = request.requestedArtifactVersion().orElse(null);
-        MediaArtifact artifact = requestedVersion == null
+        MediaArtifactVersionReference exactSource = exactChildSource;
+        if ("media.operation.capability.media-multimodal-analyze-cross-modal".equals(
+                request.canonicalTargetOperationRef())) {
+            var spec = com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec.from(request);
+            String versionId = spec.boundSourceVersionId().orElseThrow(() -> new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.SOURCE_VERSION_STALE, "SOURCE_ARTIFACT"));
+            exactSource = new MediaArtifactVersionReference(request.artifactId(), versionId);
+        }
+        if (exactSource != null && !request.artifactId().equals(exactSource.artifactId())) {
+            throw new SecurityException("Exact source does not match the requested artifact");
+        }
+        MediaArtifact artifact = exactSource != null
+                ? artifactStore.artifact(request.tenantId(), exactSource).filter(this::recorderOutputPublished)
+                        .filter(value -> requestedVersion != null && requestedVersion.equals(value.version()))
+                        .orElseThrow(() -> new MediaCapabilityNotAdmittedException(
+                                MediaCapabilityNotAdmittedException.Reason.SOURCE_VERSION_STALE, "SOURCE_ARTIFACT"))
+                : requestedVersion == null
                 ? artifactStore.artifact(request.tenantId(), request.artifactId())
                         .filter(this::recorderOutputPublished)
                         .orElseThrow(() -> new IllegalArgumentException(
@@ -6892,9 +6914,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, operation,
                         "source rights authority is not currently eligible");
             }
-            MediaArtifact current = artifactStore.artifact(
-                            request.tenantId(), request.artifactId(), artifact.version())
+            MediaArtifact current = artifactStore.artifact(request.tenantId(), MediaArtifactVersionReference.from(artifact))
                     .filter(value -> value.principalId().equals(request.principalId()))
+                    .filter(value -> value.versionId().equals(artifact.versionId()))
                     .filter(value -> value.sha256().equals(artifact.sha256()))
                     .filter(value -> value.expiresAt().isAfter(clock.instant()))
                     .orElseThrow(() -> new MediaCapabilityNotAdmittedException(
@@ -11521,7 +11543,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
         final MediaArtifact currentArtifact;
         try {
-            currentArtifact = artifactStore.artifact(accepted.tenantId(), accepted.artifactId(), expectedVersion)
+            currentArtifact = sourceAuthorization != null && !sourceAuthorization.sourceVersionId().isBlank()
+                    ? artifactStore.artifact(accepted.tenantId(), new MediaArtifactVersionReference(
+                            accepted.artifactId(), sourceAuthorization.sourceVersionId()))
+                            .filter(value -> value.principalId().equals(accepted.principalId()))
+                            .filter(value -> value.version().equals(expectedVersion)).orElse(null)
+                    : artifactStore.artifact(accepted.tenantId(), accepted.artifactId(), expectedVersion)
                     .filter(value -> value.principalId().equals(accepted.principalId()))
                     .orElse(null);
         } catch (RuntimeException failure) {
@@ -13016,17 +13043,32 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "MULTIMODAL",
                         "child job does not match a declared multimodal operation child");
             }
+            var spec = com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec.from(parent);
+            MediaArtifactVersionReference exactChild = null;
+            if ("media.operation.capability.media-multimodal-analyze-cross-modal".equals(spec.operationRef())) {
+                String versionId = spec.children().stream()
+                        .filter(child -> com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec
+                                .childRequestId(parent.requestId(), child.childKey()).equals(childRequest.requestId()))
+                        .findFirst().flatMap(child -> spec.boundChildVersionId(child.childKey()))
+                        .orElseThrow(() -> new MediaCapabilityNotAdmittedException(
+                                MediaCapabilityNotAdmittedException.Reason.SOURCE_VERSION_STALE, "MULTIMODAL_CHILD_SOURCE"));
+                exactChild = new MediaArtifactVersionReference(childRequest.artifactId(), versionId);
+            }
+            MediaArtifact childSource = exactChild != null
+                    ? artifact(childRequest.tenantId(), childRequest.principalId(), exactChild)
+                            .filter(value -> childRequest.requestedArtifactVersion().filter(value.version()::equals).isPresent())
+                            .orElseThrow(() -> new MediaCapabilityNotAdmittedException(
+                                    MediaCapabilityNotAdmittedException.Reason.SOURCE_VERSION_STALE, "MULTIMODAL_CHILD_SOURCE"))
+                    : childRequest.requestedArtifactVersion()
+                            .flatMap(version -> artifact(childRequest.tenantId(), childRequest.principalId(),
+                                    childRequest.artifactId(), version))
+                            .orElseThrow(() -> new MediaCapabilityNotAdmittedException(
+                                    MediaCapabilityNotAdmittedException.Reason.SOURCE_VERSION_STALE, "MULTIMODAL_CHILD_SOURCE"));
             String parentWorkspaceId = parentWorkspaceId();
             if (parentWorkspaceId == null) {
                 // Preserve existing local development compositions whose parent has no workspace attribution.
-                return submit(childRequest, authenticated);
+                return submit(childRequest, authenticated, null, null, exactChild);
             }
-            MediaArtifact childSource = childRequest.requestedArtifactVersion()
-                    .flatMap(version -> artifact(childRequest.tenantId(), childRequest.principalId(),
-                            childRequest.artifactId(), version))
-                    .orElseThrow(() -> new MediaCapabilityNotAdmittedException(
-                            MediaCapabilityNotAdmittedException.Reason.SOURCE_VERSION_STALE,
-                            "MULTIMODAL_CHILD_SOURCE"));
             String childWorkspaceId = artifactWorkspaceId(childSource.tenantId(), childSource.principalId(),
                             childSource.artifactId(), childSource.versionId())
                     .filter(value -> !value.isBlank())
@@ -13036,7 +13078,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 throw childWorkspaceNotAdmitted(
                         "declared child source workspace does not match the persisted parent workspace");
             }
-            return submit(childRequest, authenticated, parentWorkspaceId);
+            return submit(childRequest, authenticated, parentWorkspaceId, null, exactChild);
         }
 
         private String parentWorkspaceId() {
@@ -13670,10 +13712,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 return jobStore.reconcileExpiredSingleChildNoDispatch(
                         job, failed, child, lifecycleEvent(job, failed, "INTERNAL"));
             }
-            // One completed child proves that the operation had an effect. Without a
-            // declared partial-result contract, a failed sibling cannot turn that mixed
-            // outcome into parent FAILED/NO_EFFECT_PROVEN; preserve UNKNOWN instead.
-            boolean allFailed = children.stream().allMatch(child -> child.status() == JobStatus.FAILED);
+            // A FAILED child row does not itself prove that its provider produced no
+            // effect. This applies even when every child failed. Preserve UNKNOWN
+            // unless a separate exact no-dispatch proof applies above.
             if (allCompleted) {
                 // Startup has persisted identity strings and decision references, but no
                 // fresh authenticated principal or full authorization Evidence. Rebuilding
@@ -13684,14 +13725,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         job.tenantId(), job.jobId());
                 return false;
             }
-            if (!allFailed) return false;
-            ProcessingJob terminal = transition(job, JobStatus.FAILED, Map.of(
-                    "childOutcome", "FAILED", "providerOutcome", "NO_EFFECT_PROVEN"),
-                    "MULTIMODAL_CHILD_FAILED");
-            jobStore.reconcileExpired(job, terminal, lifecycleEvent(job, terminal, "INTERNAL"));
-            audit.warn("MEDIA_MULTIMODAL_PARENT_RECONCILED tenantId={} jobId={} status={}",
-                    job.tenantId(), job.jobId(), terminal.status());
-            return true;
+            return false;
         } catch (RuntimeException failure) {
             audit.error("MEDIA_MULTIMODAL_RECONCILE_FAILED tenantId={} jobId={} failureType={}",
                     job.tenantId(), job.jobId(), failure.getClass().getSimpleName());

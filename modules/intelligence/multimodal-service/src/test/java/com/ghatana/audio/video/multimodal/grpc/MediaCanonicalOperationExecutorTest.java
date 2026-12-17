@@ -304,6 +304,15 @@ class MediaCanonicalOperationExecutorTest {
 
         ProcessingJobRequest submitted = port.submitted.peek();
         MultimodalOperationSpec spec = MultimodalOperationSpec.from(submitted);
+        assertThat(spec.boundSourceVersionId()).contains(port.source.versionId());
+        assertThat(spec.boundChildVersionId("stt")).isPresent();
+        assertThat(spec.boundChildVersionId("vision")).isPresent();
+        assertThat(spec.matchesRequest(submitted, port.source)).isTrue();
+        var anotherVersion = new MediaArtifact(port.source.tenantId(), port.source.principalId(),
+                port.source.artifactId(), "another-owner-version", port.source.fileName(), port.source.contentType(),
+                port.source.sizeBytes(), port.source.sha256(), port.source.objectReference(), port.source.classification(),
+                port.source.createdAt(), port.source.expiresAt(), port.source.metadata());
+        assertThat(spec.matchesRequest(submitted, anotherVersion)).isFalse();
         assertThat(spec.plan().get("analysisRequest")).isEqualTo(Map.of(
                 "dimensions", dimensions,
                 "timeRange", "source-time-window-v1",
@@ -746,6 +755,99 @@ class MediaCanonicalOperationExecutorTest {
         assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation(), AUTH))
                 .isInstanceOfSatisfying(CanonicalOperationUnknownException.class,
                         error -> assertThat(error.jobId()).isEqualTo("job-1"));
+    }
+
+    @Test
+    void mismatchedSubmitAcknowledgementCannotBecomeTheReadbackIdentity() {
+        var port = new FixturePort() {
+            @Override public ProcessingJob submit(ProcessingJobRequest request, AuthenticatedPrincipal actor) {
+                ProcessingJob job = super.submit(request, actor);
+                return new ProcessingJob(job.jobId(), "another-request", job.tenantId(), job.principalId(),
+                        job.artifactId(), job.jobType(), job.providerId(), job.status(), job.createdAt(),
+                        job.startedAt(), job.completedAt(), job.result(), job.failureCode(), job.version(),
+                        job.expectedArtifactVersion(), job.requestFingerprint(), job.canonicalTargetOperationRef(),
+                        job.canonicalTargetOperationVersion());
+            }
+            @Override public Optional<ProcessingJob> job(String tenant, String principal, String id) {
+                throw new AssertionError("mismatched acknowledgement must not be read");
+            }
+        }.withSource(Map.of());
+        var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation(), AUTH))
+                .isInstanceOfSatisfying(CanonicalOperationUnknownException.class,
+                        error -> assertThat(error.jobId()).isNull());
+        assertThat(port.submitted).hasSize(1);
+    }
+
+    @Test
+    void crossModalReplayRequiresTheExactPersistedOperationSpec() {
+        var port = new FixturePort() {
+            @Override public Optional<MediaArtifact> artifact(String tenant, String principal, String id) {
+                return super.artifact(tenant, principal, id).or(() -> "vision-art".equals(id)
+                        ? Optional.of(FixturePort.artifact(id, SHA, Map.of())) : Optional.empty());
+            }
+            @Override public Optional<com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSnapshot>
+                    multimodalSnapshot(String tenant, String principal, String id) {
+                var snapshot = super.multimodalSnapshot(tenant, principal, id).orElseThrow();
+                var changed = new java.util.LinkedHashMap<>(snapshot.spec());
+                changed.put("plan", Map.of("changed", true));
+                return Optional.of(new com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSnapshot(
+                        snapshot.version(), changed, snapshot.rightsDecisionId(), snapshot.policyDecisionId(),
+                        snapshot.policyVersion(), snapshot.consentDecisionId(), snapshot.sourceClockEvidenceRef(),
+                        snapshot.revocationEpoch()));
+            }
+            @Override public Optional<ProcessingJob> job(String tenant, String principal, String id) {
+                throw new AssertionError("mismatched operation must not be read");
+            }
+        }.withSource(Map.of());
+        var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
+        assertThatThrownBy(() -> executor.execute(crossModalBinding(List.of("media.dimension.audio")),
+                CROSS_MODAL_OPERATION_REF, crossModalOperation(), AUTH))
+                .isInstanceOfSatisfying(CanonicalOperationUnknownException.class,
+                        error -> assertThat(error.jobId()).isEqualTo("job-1"));
+        assertThat(port.submitted).hasSize(1);
+    }
+
+    @Test
+    void revokedSourceRightsPreventTerminalFusion() {
+        var port = new FixturePort() {
+            @Override public com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Decision resolveSourceAuthorization(
+                    String tenant, String principal, String artifact, ArtifactVersion version, JobType type,
+                    String purpose, AuthenticatedPrincipal actor) {
+                return new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Decision(
+                        com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Status.REVOKED, null);
+            }
+        }.withSource(Map.of()).thenStatuses(JobStatus.COMPLETED);
+        var fused = new AtomicBoolean();
+        var operation = CanonicalOperations.of(CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
+                CanonicalOperations.childArtifact("stt", JobType.SPEECH_TO_TEXT, "child-art"))),
+                () -> null, outcome -> { fused.set(true); return outcome; });
+        var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH))
+                .isInstanceOfSatisfying(CanonicalOperationUnknownException.class,
+                        error -> assertThat(error.jobId()).isEqualTo("job-1"));
+        assertThat(fused).isFalse();
+        assertThat(port.submitted).hasSize(1);
+    }
+
+    @Test
+    void revocationDuringFusionPreventsDisclosure() {
+        var checks = new AtomicInteger();
+        var port = new FixturePort() {
+            @Override public com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Decision resolveSourceAuthorization(
+                    String tenant, String principal, String artifact, ArtifactVersion version, JobType type,
+                    String purpose, AuthenticatedPrincipal actor) {
+                if (checks.incrementAndGet() > 1) return new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Decision(
+                        com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Status.REVOKED, null);
+                return super.resolveSourceAuthorization(tenant, principal, artifact, version, type, purpose, actor);
+            }
+        }.withSource(Map.of()).thenStatuses(JobStatus.COMPLETED);
+        var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation(), AUTH))
+                .isInstanceOfSatisfying(CanonicalOperationUnknownException.class,
+                        error -> assertThat(error.jobId()).isEqualTo("job-1"));
+        assertThat(checks).hasValue(2);
+        assertThat(port.submitted).hasSize(1);
     }
 
     @Test
@@ -1373,7 +1475,7 @@ class MediaCanonicalOperationExecutorTest {
                 ProcessingJobRequest request, AuthenticatedPrincipal authenticated) {
             if (submitFailure != null) throw submitFailure;
             submitted.add(request);
-            return job("job-1", request.requestId(), JobStatus.ACCEPTED, Map.of());
+            return job("job-1", request, JobStatus.ACCEPTED, Map.of(), "");
         }
 
         @Override public Optional<ProcessingJob> job(
@@ -1388,21 +1490,42 @@ class MediaCanonicalOperationExecutorTest {
                     : Map.of();
             String failureCode = status == JobStatus.FAILED ? "CHILD_FAILED" : "";
             ProcessingJobRequest request = submitted.peekLast();
-            return Optional.of(job(jobId, request.requestId(), status, result, failureCode));
+            return Optional.of(job(jobId, request, status, result, failureCode));
         }
 
-        private static ProcessingJob job(String jobId, String requestId, JobStatus status,
-                                         Map<String, Object> result) {
-            return job(jobId, requestId, status, result, "");
+        @Override public Optional<com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSnapshot>
+                multimodalSnapshot(String tenantId, String principalId, String jobId) {
+            var spec = MultimodalOperationSpec.from(submitted.peekLast());
+            return Optional.of(new com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSnapshot(
+                    com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSnapshot.AUTHORIZED_VERSION,
+                    spec.toParametersValue(), "rights", "policy", "v1", "consent", "clock", 0L));
         }
 
-        private static ProcessingJob job(String jobId, String requestId, JobStatus status,
+        @Override public com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Decision resolveSourceAuthorization(
+                String tenant, String principal, String artifact, ArtifactVersion version, JobType type,
+                String purpose, AuthenticatedPrincipal actor) {
+            var now = Instant.now();
+            var evidence = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Evidence(
+                    "fixture-authority", "decision", tenant, principal, principal, artifact, version,
+                    source.sha256(), type.name(), purpose, "mm", "multimodal-delegating-v1",
+                    com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary.LOCAL, "local",
+                    com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention.NONE, java.util.Set.of(type.name()),
+                    java.util.Set.of("local"), java.util.Set.of(com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention.NONE),
+                    "rights", "policy", "v1", com.ghatana.media.runtime.MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                    com.ghatana.media.runtime.MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                    "", "clock", 0, now.minusSeconds(1), now.plusSeconds(60), source.versionId());
+            return new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Decision(
+                    com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Status.ALLOWED, evidence);
+        }
+
+        private static ProcessingJob job(String jobId, ProcessingJobRequest request, JobStatus status,
                                          Map<String, Object> result, String failureCode) {
-            return new ProcessingJob(jobId, requestId, "tenant-a", "principal-a", "src",
-                    JobType.MULTIMODAL, "mm", status, Instant.now(), Instant.now(),
+            return new ProcessingJob(jobId, request.requestId(), request.tenantId(), request.principalId(),
+                    request.artifactId(), request.jobType(), "mm", status, Instant.now(), Instant.now(),
                     status == JobStatus.ACCEPTED || status == JobStatus.RUNNING
                             ? null : Instant.now(),
-                    result, failureCode, 1, "sha256:" + SHA, "sha256:" + SHA);
+                    result, failureCode, 1, request.expectedArtifactVersion(), "sha256:" + SHA,
+                    request.canonicalTargetOperationRef(), request.canonicalTargetOperationVersion());
         }
 
         @Override public Optional<MediaArtifact> artifact(

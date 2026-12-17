@@ -353,7 +353,7 @@ class DelegatingMultimodalProviderTest {
     }
 
     @Test
-    void failedChildProducesFailedNotPartialSuccess() throws Exception {
+    void failedChildDoesNotProveNoEffect() throws Exception {
         var scheduler = Executors.newSingleThreadScheduledExecutor();
         try {
             var provider = DelegatingMultimodalProvider.forTesting(
@@ -362,7 +362,8 @@ class DelegatingMultimodalProviderTest {
                     .with(JobStatus.FAILED, Map.of());
             var submission = provider.processAttempt(context(dispatcher), attempt())
                     .get(10, TimeUnit.SECONDS);
-            assertThat(submission.finality()).isEqualTo(AttemptFinality.FAILED);
+            assertThat(submission.finality()).isEqualTo(AttemptFinality.UNKNOWN);
+            assertThat(submission.result()).isEmpty();
         } finally {
             scheduler.shutdownNow();
         }
