@@ -235,6 +235,7 @@ export interface DubbingTiming {
   readonly tempoAdjustedCount: number | null;
   readonly overflowCount: number | null;
   readonly lipTimingNote: string | null;
+  readonly activityRegions: readonly { readonly segmentId: string; readonly startTick: number; readonly endTickExclusive: number }[] | null;
 }
 export interface DubView {
   readonly dubId: string;
@@ -303,13 +304,29 @@ export function parseDubView(response: DevDubbingHostResponse, request?: DevDubb
   }
   const totals = isRecord(body.timing.totals) ? body.timing.totals : {};
   const lip = isRecord(body.timing.lipTiming) ? body.timing.lipTiming : {};
+  let activityRegions: { segmentId: string; startTick: number; endTickExclusive: number }[] | null = null;
+  if (lip.status === "PCM_ACTIVITY_ONLY") {
+    if (lip.ticksPerSecond !== 24_000 || !Array.isArray(lip.regions) || lip.regions.length === 0 || lip.regions.length > 4096) return bad();
+    activityRegions = [];
+    let previousEnd = 0;
+    for (const region of lip.regions) {
+      if (!isRecord(region) || typeof region.segmentId !== "string" || !Number.isSafeInteger(region.startTick)
+        || !Number.isSafeInteger(region.endTickExclusive)) return bad();
+      const start = region.startTick as number, end = region.endTickExclusive as number;
+      const segment = segments.find((entry) => entry.segmentId === region.segmentId);
+      if (!segment || start < previousEnd || end <= start || start < segment.sourceStartMillis * 24
+        || end > (segment.sourceStartMillis + segment.dubDurationMillis) * 24) return bad();
+      activityRegions.push({ segmentId: region.segmentId, startTick: start, endTickExclusive: end });
+      previousEnd = end;
+    }
+  }
   return {
     dubId, audio, captions, timingArtifact, replayed: body.replayed === true, note: str(body.note),
     timingDocument: body.timing,
     timing: {
       voice: str(body.timing.voice), overflowPolicy: str(body.timing.overflowPolicy), segments,
       trackDurationMillis: finite(totals.trackDurationMillis), tempoAdjustedCount: finite(totals.tempoAdjustedCount),
-      overflowCount: finite(totals.overflowCount), lipTimingNote: str(lip.note),
+      overflowCount: finite(totals.overflowCount), lipTimingNote: str(lip.note), activityRegions,
     },
   };
 }

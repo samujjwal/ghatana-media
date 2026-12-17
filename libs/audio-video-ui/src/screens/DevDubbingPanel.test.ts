@@ -226,6 +226,22 @@ describe("DevDubbingPanel", () => {
     expect(document.body.textContent).toContain("Disclose it as synthetic");
   });
 
+  it("validates measured PCM activity against the exact segment clock", () => {
+    const body = dubBody();
+    const lipTiming = { status: "PCM_ACTIVITY_ONLY", ticksPerSecond: 24_000, note: "PCM energy only.",
+      regions: [{ segmentId: "seg-0001", startTick: 240, endTickExclusive: 480 }] };
+    const response = { status: 201, body: { ...body, timing: { ...body.timing, lipTiming } } };
+    expect(parseDubView(response).timing.activityRegions).toEqual(lipTiming.regions);
+    for (const region of [
+      { segmentId: "missing", startTick: 240, endTickExclusive: 480 },
+      { segmentId: "seg-0001", startTick: -1, endTickExclusive: 480 },
+      { segmentId: "seg-0001", startTick: 240, endTickExclusive: 48_001 },
+    ]) {
+      expect(() => parseDubView({ ...response, body: { ...response.body,
+        timing: { ...response.body.timing, lipTiming: { ...lipTiming, regions: [region] } } } })).toThrow(DevDubbingHostError);
+    }
+  });
+
   it("shows a typed overflow refusal with the host's per-segment fit and registers nothing", async () => {
     const overflow = new DevDubbingHostError("DUB_TIMING_OVERFLOW", 422, "overflow", {
       overflowSegments: [{ segmentId: "seg-0001", windowMillis: 2000, naturalDurationMillis: 4000, dubDurationMillis: 3200, overflowMillis: 1200, requiredTempoFactor: 2, reason: "EXCEEDS_WINDOW_AT_MAX_TEMPO" }],

@@ -34,8 +34,8 @@ import java.util.TreeSet;
  * {@code atempo} factor (at most 1.25); a segment that still does not fit is a typed {@code DUB_TIMING_OVERFLOW} refusal
  * (default policy {@code REFUSE}) or, under {@code ALLOW_SPILL}, kept whole when it does not run into the next segment's
  * window. Audio is never silently truncated. Stock voices only: a voice or likeness reference is refused exactly as in
- * plain synthesis ({@code VOICE_CLONING_NOT_SUPPORTED}), after its own confirmed-consent check. Visual lip timing is not
- * produced; the per-segment source windows are the only lip-timing reference recorded, and the metadata says so.</p>
+ * plain synthesis ({@code VOICE_CLONING_NOT_SUPPORTED}), after its own confirmed-consent check. PCM activity regions
+ * support timing review without claiming phoneme or visual lip synchronization.</p>
  *
  * <p>Rights: every artifact in the derivation chain needs a current PROCESSING admission, re-checked on every call. The
  * durable request ledger gives idempotency; a worker that ends abnormally is {@code DUB_OUTCOME_UNKNOWN} with nothing
@@ -235,8 +235,8 @@ final class MediaDevDubbingRuntime {
                 "maxFactor", MediaDevDubTiming.MAX_TEMPO, "usedFor", "speed-up of a segment longer than its window"));
         view.put("overflowPolicies", List.of(OverflowPolicy.REFUSE.name(), OverflowPolicy.ALLOW_SPILL.name()));
         view.put("sampleRate", MediaDevDubTiming.SAMPLE_RATE);
-        view.put("lipTiming", Map.of("status", "SOURCE_WINDOWS_ONLY", "note", "Only each segment's source speech window is "
-                + "recorded as the lip-timing reference; no viseme or lip-sync alignment is produced."));
+        view.put("lipTiming", Map.of("status", "PCM_ACTIVITY_ONLY", "note", "The dub reports measured PCM activity "
+                + "regions on its sample clock for timing review. It does not identify words, visemes or visual lip sync."));
         return view;
     }
 
@@ -441,9 +441,7 @@ final class MediaDevDubbingRuntime {
         timingDocument.put("segments", segmentViews);
         timingDocument.put("totals", Map.of("trackDurationMillis", trackMillis, "segmentCount", placed.size(),
                 "tempoAdjustedCount", adjusted, "overflowCount", overflowCount));
-        timingDocument.put("lipTiming", Map.of("status", "SOURCE_WINDOWS_ONLY", "note", "Only each segment's source "
-                + "speech window (sourceStartMillis/sourceEndMillis) is recorded as the lip-timing reference; no viseme "
-                + "or lip-sync alignment is produced."));
+        timingDocument.put("lipTiming", MediaDevDubTiming.activityTiming(placed));
         Map<String, Object> timingLineage = new LinkedHashMap<>(shared);
         timingLineage.put("kind", KIND_TIMING);
         timingLineage.put("siblings", Map.of("audio", MediaDevDubSupport.ref(audio.artifact()),

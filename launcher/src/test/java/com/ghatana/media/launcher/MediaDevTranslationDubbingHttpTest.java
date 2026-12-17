@@ -373,7 +373,9 @@ class MediaDevTranslationDubbingHttpTest {
             assertThat(object(segments.get(2))).containsEntry("fit", "FITS");
             assertThat(object(timing.get("totals"))).containsEntry("segmentCount", 3).containsEntry("tempoAdjustedCount", 1)
                     .containsEntry("overflowCount", 0);
-            assertThat(object(timing.get("lipTiming"))).containsEntry("status", "SOURCE_WINDOWS_ONLY");
+            assertThat(object(timing.get("lipTiming"))).containsEntry("status", "PCM_ACTIVITY_ONLY")
+                    .containsEntry("ticksPerSecond", 24000);
+            assertThat((List<?>) object(timing.get("lipTiming")).get("regions")).isNotEmpty();
             assertThat(timing.get("voice")).isEqualTo("ef_dora");
 
             // The registered audio is the timing-aligned track: tone at each window start, silence in the gaps.

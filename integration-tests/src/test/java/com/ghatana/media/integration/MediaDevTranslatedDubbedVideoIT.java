@@ -378,7 +378,9 @@ class MediaDevTranslatedDubbedVideoIT {
             JsonNode timing = dub.path("timing");
             System.out.println("J16_DUB_TIMING millis=" + dubMillis + " " + timing);
             assertThat(timing.path("voice").asString()).isEqualTo("ef_dora");
-            assertThat(timing.path("lipTiming").path("status").asString()).isEqualTo("SOURCE_WINDOWS_ONLY");
+            assertThat(timing.path("lipTiming").path("status").asString()).isEqualTo("PCM_ACTIVITY_ONLY");
+            assertThat(timing.path("lipTiming").path("ticksPerSecond").asInt()).isEqualTo(24_000);
+            assertThat(timing.path("lipTiming").path("regions").size()).isPositive();
             assertThat(timing.path("segments").size()).isEqualTo(revision.size());
             String audioId = dub.path("outputs").path("audio").path("artifact").path("artifactId").asString();
             String audioVersion = dub.path("outputs").path("audio").path("artifact").path("artifactVersionId").asString();
@@ -401,6 +403,15 @@ class MediaDevTranslatedDubbedVideoIT {
             assertThat(wavSeconds * 1000).isBetween(timing.path("totals").path("trackDurationMillis").asDouble() - 20,
                     timing.path("totals").path("trackDurationMillis").asDouble() + 20);
             short[] pcm = pcm24k(dubWav);
+            long previousActivityEnd = 0;
+            for (JsonNode region : timing.path("lipTiming").path("regions")) {
+                long start = region.path("startTick").asLong(-1);
+                long end = region.path("endTickExclusive").asLong(-1);
+                assertThat(start).isGreaterThanOrEqualTo(previousActivityEnd);
+                assertThat(end).isGreaterThan(start).isLessThanOrEqualTo(pcm.length);
+                assertThat(region.path("segmentId").asString()).isNotBlank();
+                previousActivityEnd = end;
+            }
             long worstOnsetMillis = 0;
             for (int i = 0; i < timing.path("segments").size(); i++) {
                 JsonNode segment = timing.path("segments").get(i);

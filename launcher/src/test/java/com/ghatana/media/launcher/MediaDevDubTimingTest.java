@@ -12,6 +12,59 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /** Pure fit/assembly rules of the DEV_ONLY dubbing lane; the audio is synthetic constant-amplitude samples. */
 class MediaDevDubTimingTest {
     @Test
+    void activityTimingMeasuresPlacedPcmAndDoesNotClaimVisualSynchronization() throws Exception {
+        short[] samples = new short[MediaDevDubTiming.samplesFor(300)];
+        java.util.Arrays.fill(samples, MediaDevDubTiming.samplesFor(30), MediaDevDubTiming.samplesFor(70), (short) 1000);
+        java.util.Arrays.fill(samples, MediaDevDubTiming.samplesFor(100), MediaDevDubTiming.samplesFor(130), (short) 1000);
+        java.util.Arrays.fill(samples, MediaDevDubTiming.samplesFor(230), MediaDevDubTiming.samplesFor(260), (short) 1000);
+        var placed = MediaDevDubTiming.fit(new MediaDevDubTiming.Segment("seg", 1000, 1500, samples), null);
+        var timing = MediaDevDubTiming.activityTiming(List.of(placed));
+        assertThat(timing).containsEntry("status", "PCM_ACTIVITY_ONLY").containsEntry("ticksPerSecond", 24000);
+        assertThat(timing.get("regions")).isEqualTo(List.of(
+                java.util.Map.of("segmentId", "seg", "startTick", 1030L * 24, "endTickExclusive", 1130L * 24),
+                java.util.Map.of("segmentId", "seg", "startTick", 1230L * 24, "endTickExclusive", 1260L * 24)));
+        assertThat(timing.get("note").toString()).contains("do not identify words", "visual lip");
+    }
+
+    @Test
+    void silenceAndIsolatedImpulsesDoNotBecomeActivityAndExcessIsExplicit() throws Exception {
+        short[] impulse = new short[MediaDevDubTiming.samplesFor(100)];
+        impulse[100] = Short.MAX_VALUE;
+        var silent = MediaDevDubTiming.fit(new MediaDevDubTiming.Segment("silent", 0, 100, impulse), null);
+        assertThat(MediaDevDubTiming.activityTiming(List.of(silent)))
+                .containsEntry("status", "NO_ACTIVITY_DETECTED").containsEntry("regions", List.of());
+        var active = MediaDevDubTiming.fit(new MediaDevDubTiming.Segment("active", 0, 100, tone(30, (short) 1000)), null);
+        assertThat(MediaDevDubTiming.activityTiming(java.util.Collections.nCopies(4097, active)))
+                .containsEntry("status", "ACTIVITY_LIMIT_EXCEEDED").containsEntry("regions", List.of());
+    }
+
+    @Test
+    void measuresThePinnedStockNarrationOnItsPlacedSampleClock() throws Exception {
+        java.nio.file.Path root = java.nio.file.Path.of("").toAbsolutePath();
+        var relative = java.nio.file.Path.of("examples/media-reference-pack/j16-generated-stock-v2/stock-speech.wav");
+        while (root != null && !java.nio.file.Files.isRegularFile(root.resolve(relative))) root = root.getParent();
+        assertThat(root).isNotNull();
+        byte[] wav = java.nio.file.Files.readAllBytes(root.resolve(relative));
+        assertThat(MediaDevProjectRenderRuntime.sha256Hex(wav))
+                .isEqualTo("1ce6942625a39df70e2663907111cc661a542127fa86a67abfd55a888e7d5fbe");
+        short[] pcm = MediaDevDubTiming.decodeWav(wav);
+        var placed = MediaDevDubTiming.fit(new MediaDevDubTiming.Segment("stock", 500, 8000, pcm), null);
+        var timing = MediaDevDubTiming.activityTiming(List.of(placed));
+        assertThat(timing).containsEntry("status", "PCM_ACTIVITY_ONLY");
+        var regions = (List<?>) timing.get("regions");
+        assertThat(regions).isNotEmpty();
+        long previous = 500L * 24;
+        for (Object item : regions) {
+            var region = (java.util.Map<?, ?>) item;
+            long start = ((Number) region.get("startTick")).longValue();
+            long end = ((Number) region.get("endTickExclusive")).longValue();
+            assertThat(start).isGreaterThanOrEqualTo(previous);
+            assertThat(end).isGreaterThan(start).isLessThanOrEqualTo(500L * 24 + pcm.length);
+            previous = end;
+        }
+    }
+
+    @Test
     void emptySynthesizedOrAdjustedAudioCannotBecomeAFittingSegment() {
         assertThatThrownBy(() -> MediaDevDubTiming.fit(
                 new MediaDevDubTiming.Segment("empty", 0, 1000, new short[0]), null))

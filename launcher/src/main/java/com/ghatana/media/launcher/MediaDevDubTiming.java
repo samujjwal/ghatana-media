@@ -28,6 +28,11 @@ final class MediaDevDubTiming {
     static final double MIN_TEMPO = 0.8;
     static final double MAX_TEMPO = 1.25;
     static final int MAX_TRACK_MILLIS = 20 * 60 * 1000;
+    private static final int ACTIVITY_WINDOW = SAMPLE_RATE / 100; // 10 ms
+    private static final int ACTIVITY_RMS = 256;
+    private static final int MIN_ACTIVITY = SAMPLE_RATE / 50; // 20 ms
+    private static final int MERGE_GAP = SAMPLE_RATE / 20; // 50 ms
+    private static final int MAX_ACTIVITY_REGIONS = 4096;
 
     enum Fit { FITS, TEMPO_ADJUSTED, OVERFLOW }
 
@@ -198,6 +203,53 @@ final class MediaDevDubTiming {
         short[] track = new short[mix.length];
         for (int i = 0; i < mix.length; i++) track[i] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, mix[i]));
         return track;
+    }
+
+    /**
+     * Measure PCM energy on the placed output, on its exact 24 kHz sample clock. These regions can
+     * guide a timing review. They do not identify phonemes, visemes, words, or visual lip motion.
+     */
+    static Map<String, Object> activityTiming(List<Placed> placed) {
+        List<Map<String, Object>> regions = new ArrayList<>();
+        for (Placed segment : placed) {
+            short[] samples = segment.samples();
+            long base = segment.placedStartMillis() * SAMPLE_RATE / 1000;
+            int start = -1, end = -1;
+            for (int at = 0; at < samples.length; at += ACTIVITY_WINDOW) {
+                int stop = Math.min(samples.length, at + ACTIVITY_WINDOW);
+                long energy = 0;
+                for (int i = at; i < stop; i++) energy += (long) samples[i] * samples[i];
+                boolean active = energy >= (long) ACTIVITY_RMS * ACTIVITY_RMS * (stop - at);
+                if (active) {
+                    if (start >= 0 && at - end > MERGE_GAP) {
+                        if (end - start >= MIN_ACTIVITY) {
+                            regions.add(activityRegion(segment.segmentId(), base + start, base + end));
+                        }
+                        start = -1;
+                    }
+                    if (start < 0) start = at;
+                    end = stop;
+                }
+            }
+            if (start >= 0 && end - start >= MIN_ACTIVITY) {
+                regions.add(activityRegion(segment.segmentId(), base + start, base + end));
+            }
+            if (regions.size() > MAX_ACTIVITY_REGIONS) {
+                return activityView("ACTIVITY_LIMIT_EXCEEDED", List.of());
+            }
+        }
+        return activityView(regions.isEmpty() ? "NO_ACTIVITY_DETECTED" : "PCM_ACTIVITY_ONLY", regions);
+    }
+
+    private static Map<String, Object> activityRegion(String segmentId, long start, long end) {
+        return Map.of("segmentId", segmentId, "startTick", start, "endTickExclusive", end);
+    }
+
+    private static Map<String, Object> activityView(String status, List<Map<String, Object>> regions) {
+        return Map.of("status", status, "ticksPerSecond", SAMPLE_RATE, "windowSamples", ACTIVITY_WINDOW,
+                "rmsThreshold", ACTIVITY_RMS, "minimumRegionSamples", MIN_ACTIVITY, "mergeGapSamples", MERGE_GAP,
+                "regions", List.copyOf(regions), "note", "Regions measure PCM signal energy on the placed dub clock "
+                        + "for timing review. They do not identify words, phonemes, visemes or visual lip synchronization.");
     }
 
     // ---- WAV ----

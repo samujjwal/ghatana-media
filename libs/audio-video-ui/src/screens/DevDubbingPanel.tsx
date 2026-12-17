@@ -417,6 +417,13 @@ export function DevDubbingPanel({ dubbing, locked = false, newRequestId = defaul
         {dub.replayed ? " Replayed: the same request identifier returned the existing dub." : " Created."}
       </p>
       {dub.timing.lipTimingNote && <p data-lip-timing-note>{dub.timing.lipTimingNote}</p>}
+      {dub.timing.activityRegions && <details>
+        <summary>Measured PCM activity regions ({dub.timing.activityRegions.length})</summary>
+        <p>Times use the placed dub's 24 kHz sample clock. Regions indicate signal energy only.</p>
+        <ul>{dub.timing.activityRegions.slice(0, 100).map((region) =>
+          <li key={`${region.segmentId}:${region.startTick}`}>{region.segmentId} · samples {region.startTick}–{region.endTickExclusive} (end exclusive)</li>)}</ul>
+        {dub.timing.activityRegions.length > 100 && <p>Showing the first 100 regions. The timing artifact contains all regions.</p>}
+      </details>}
       <dl>
         <dt>Audio</dt><dd><code>{dub.audio.artifactId}</code> <code>{dub.audio.artifactVersionId}</code></dd>
         <dt>Captions</dt><dd><code>{dub.captions.artifactId}</code> <code>{dub.captions.artifactVersionId}</code></dd>
