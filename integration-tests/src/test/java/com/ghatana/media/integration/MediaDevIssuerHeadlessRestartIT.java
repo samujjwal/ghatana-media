@@ -33,6 +33,8 @@ import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -900,6 +902,40 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(sha256(j18OutputBytes)).isEqualTo(j18Result.path("contentDigest").asString());
             Path j18OutputFile = work.resolve("canonical-j18-published.mp4");
             Files.write(j18OutputFile, j18OutputBytes);
+
+            // The hosted Studio performs a separate real render against this exact TEST project.
+            // Restart only after publication so the browser can reopen and read the same result.
+            Process studio = startJ18StudioBrowser(auth, tenant, principal, port, j18Project.projectId(),
+                    j18RevisionId, auth.token(renderPermissions), work, false);
+            try (BufferedReader events = new BufferedReader(new InputStreamReader(studio.getInputStream(), StandardCharsets.UTF_8))) {
+                JsonNode ack = readJ18StudioEvent(events, studio, "studio-j18-acknowledged", work);
+                assertThat(ack.path("projectId").asString()).isEqualTo(j18Project.projectId());
+                assertThat(ack.path("revisionId").asString()).isEqualTo(j18RevisionId);
+                String studioRequestId = ack.path("requestId").asString();
+                String studioJobId = ack.path("jobId").asString();
+                assertThat(studioRequestId).isNotBlank();
+                assertThat(studioJobId).isNotBlank();
+                JsonNode before = readJ18StudioEvent(events, studio, "studio-j18-published-before-restart", work);
+                assertThat(before.path("jobId").asString()).isEqualTo(studioJobId);
+                assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
+                        tenant, studioRequestId)).isEqualTo(1L);
+                stopLauncher(launcher);
+                launcher = null;
+                launcher = startLauncher(classpath, environment, log);
+                awaitReady(launcher, port, log);
+                studio.getOutputStream().write("studio-j18-host-restarted\n".getBytes(StandardCharsets.UTF_8));
+                studio.getOutputStream().flush();
+                JsonNode after = readJ18StudioEvent(events, studio, "studio-j18-published", work);
+                assertThat(after.path("jobId").asString()).isEqualTo(studioJobId);
+                assertThat(after.path("artifactId").asString()).isEqualTo(before.path("artifactId").asString());
+                assertThat(after.path("digest").asString()).isEqualTo(before.path("digest").asString());
+                assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
+                        tenant, studioRequestId)).isEqualTo(1L);
+                assertThat(studio.waitFor(30, TimeUnit.SECONDS)).isTrue();
+                assertThat(studio.exitValue()).isZero();
+            } finally {
+                if (studio.isAlive()) studio.destroyForcibly();
+            }
 
             // This selector validates the J18 canonical result with generated TEST inputs. The separate J-19
             // licensed selector owns optimizer execution; this synthetic render has no independent
@@ -2682,6 +2718,58 @@ class MediaDevIssuerHeadlessRestartIT {
                     .filter(path -> path.getFileName().toString().startsWith("media-dev-composite-"))
                     .count();
         }
+    }
+
+    static Process startJ18StudioBrowser(MediaDevIssuerHeadlessAuthFixture auth, String tenant,
+            String principal, int port, String projectId, String revisionId, String token, Path work,
+            boolean preparationOnly) throws Exception {
+        Path repoRoot = mediaRepoRoot();
+        Path vite = repoRoot.resolve("apps/media-studio/node_modules/vite/bin/vite.js");
+        assertThat(Files.isRegularFile(vite)).as("workspace Vite executable").isTrue();
+        Path vitePackage = vite.toRealPath().getParent().getParent().resolve("package.json");
+        String viteVersion = JSON.readTree(Files.readString(vitePackage)).path("version").asString();
+        ProcessBuilder builder = new ProcessBuilder("node", repoRoot.resolve(
+                "apps/media-studio/test/media-studio-live-browser.mjs").toString());
+        builder.directory(repoRoot.toFile());
+        builder.redirectError(ProcessBuilder.Redirect.appendTo(work.resolve("j18-studio-browser.log").toFile()));
+        Map<String, String> env = builder.environment();
+        env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));
+        env.put("MEDIA_J01_STUDIO_PORT", Integer.toString(MediaDevProjectTimelineRestartIT.freePort()));
+        env.put("MEDIA_J01_OWNER_USER", "j18-test-owner");
+        env.put("MEDIA_J01_TEST_PASSWORD", "test-fixture-does-not-prompt");
+        env.put("MEDIA_J01_OWNER_TENANT", tenant);
+        env.put("VITE_MEDIA_OIDC_ISSUER", auth.issuer());
+        env.put("VITE_MEDIA_OIDC_CLIENT_ID", "ghatana-media-explorer");
+        env.put("MEDIA_DEV_VITE_BINARY", vite.toString());
+        env.put("MEDIA_DEV_VITE_VERSION", viteVersion);
+        env.put("MEDIA_DEV_PLAYWRIGHT_MODULE", findJ18PlaywrightModule(repoRoot).toString());
+        env.put("MEDIA_STUDIO_VISUAL_MODE", "off");
+        env.put("MEDIA_J18_STUDIO_HOSTED", "true");
+        env.put("MEDIA_J18_STUDIO_PREPARATION_ONLY", Boolean.toString(preparationOnly));
+        env.put("MEDIA_J18_STUDIO_TEST_ACCESS_TOKEN", token);
+        env.put("MEDIA_J18_STUDIO_PROJECT_ID", projectId);
+        env.put("MEDIA_J18_STUDIO_REVISION_ID", revisionId);
+        env.put("MEDIA_J18_STUDIO_PRINCIPAL_ID", principal);
+        return builder.start();
+    }
+
+    static JsonNode readJ18StudioEvent(BufferedReader events, Process studio, String expected, Path work)
+            throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(180);
+        while (System.nanoTime() < deadline) {
+            if (events.ready()) {
+                String line = events.readLine();
+                if (line == null) break;
+                JsonNode event = JSON.readTree(line);
+                assertThat(event.path("event").asString()).isEqualTo(expected);
+                return event;
+            }
+            if (!studio.isAlive()) break;
+            Thread.sleep(50);
+        }
+        Path log = work.resolve("j18-studio-browser.log");
+        throw new AssertionError("Studio browser did not reach " + expected + ": "
+                + (Files.exists(log) ? Files.readString(log) : "no browser log"));
     }
 
     private static JsonNode assertJ18BrowserPlayback(Path downloaded, String expectedDigest, Path work)

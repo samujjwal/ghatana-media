@@ -552,8 +552,8 @@
       "disabled": false,
       "hasTestMethod": true,
       "needsLocalModel": false,
-      "needsChromium": false,
-      "needsNode": false,
+      "needsChromium": true,
+      "needsNode": true,
       "needsFfmpeg": false
     }
   },
@@ -1079,13 +1079,14 @@
       "taskId": "media.dev.outcome-multitrack-finished-master",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 5,
+      "selectorCount": 9,
       "classes": [
         "com.ghatana.media.integration.MediaDevExplorerCompositeLiveIT",
         "com.ghatana.media.integration.MediaDevExplorerMasterLiveIT",
         "com.ghatana.media.integration.MediaDevMasterIT",
         "com.ghatana.media.integration.MediaDevMultitrackCompositeIT",
-        "com.ghatana.media.integration.MediaStudioJ18PreparationIT"
+        "com.ghatana.media.integration.MediaStudioJ18PreparationIT",
+        "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT"
       ],
       "cpuOnly": true,
       "needsLocalModel": false,
@@ -1102,7 +1103,45 @@
       "evidenceNamesNotInIntegrationTree": [
         "LIMIT"
       ],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevExplorerCompositeLiveIT",
+          "method": "explorerPlacesRendersCancelsVerifiesAndPlaysTheFinishedMaster"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevExplorerMasterLiveIT",
+          "method": "explorerBuildsStemsMixesMastersAndPlaysTheVerifiedMasterInChromiumAndShowsTypedRefusals"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevMasterIT",
+          "method": "realLauncherMastersOriginalStemsToTheTargetAndSurvivesTheFaultSuite"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevMultitrackCompositeIT",
+          "method": "rendersAFinishedMasterAndMeasuresItAcrossRestartAndErasure"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevMultitrackCompositeIT",
+          "method": "refusesRightsTenantTimelineBudgetAndCancellationFaultsWithTypedOutcomes"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevMultitrackCompositeIT",
+          "method": "aKilledLauncherMidRenderLeavesNothingAndTheRetryRegistersExactlyOnce"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevMultitrackCompositeIT",
+          "method": "aHotAudioSumIsLimitedByDefaultAndTheDecodedMasterHonoursTheCeiling"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaStudioJ18PreparationIT",
+          "method": "licensedUploadRegistersExactProcessingRightsButTimelineAttachFailsClosedWithoutPolicy"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT",
+          "method": "canonicalJ18RenderPublishesAndReplaysAcrossLauncherRestart"
+        }
+      ]
     },
     {
       "id": "J-19",

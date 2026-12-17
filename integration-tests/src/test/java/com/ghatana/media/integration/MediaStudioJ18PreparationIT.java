@@ -10,7 +10,10 @@ import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import tools.jackson.databind.JsonNode;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -209,6 +212,24 @@ class MediaStudioJ18PreparationIT {
                     .path("revision");
             assertThat(originalRevision.path("revisionId").asString()).isEqualTo(exactRevisionId);
             assertThat(originalRevision.path("timelines").get(0).path("graph").path("clips")).isEmpty();
+
+            // The hosted browser must read this exact revision without submitting a render.
+            Process studio = MediaDevIssuerHeadlessRestartIT.startJ18StudioBrowser(auth, tenant, auth.principal(),
+                    port, projectId, exactRevisionId, auth.token(List.of(
+                            "media:artifact:create", "media:artifact:write", "media:artifact:read",
+                            "media:project:dev:create", "media:project:dev:read", "media:project:dev:write")),
+                    services, true);
+            try (BufferedReader events = new BufferedReader(new InputStreamReader(
+                    studio.getInputStream(), StandardCharsets.UTF_8))) {
+                JsonNode opened = MediaDevIssuerHeadlessRestartIT.readJ18StudioEvent(
+                        events, studio, "studio-j18-project-opened", services);
+                assertThat(opened.path("projectId").asString()).isEqualTo(projectId);
+                assertThat(opened.path("revisionId").asString()).isEqualTo(exactRevisionId);
+                assertThat(studio.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                assertThat(studio.exitValue()).isZero();
+            } finally {
+                if (studio.isAlive()) studio.destroyForcibly();
+            }
         } finally {
             if (launcher != null) stopLauncher(launcher);
             deleteBucket(LOCALSTACK, bucket);

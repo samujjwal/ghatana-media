@@ -25,7 +25,12 @@ const username = requiredEnv("MEDIA_J01_OWNER_USER");
 const password = requiredEnv("MEDIA_J01_TEST_PASSWORD");
 const expectedTenant = requiredEnv("MEDIA_J01_OWNER_TENANT");
 const storyboardOnly = process.env.MEDIA_J09_STUDIO_STORYBOARD_ONLY === "true";
-const storyboardTestToken = storyboardOnly ? requiredEnv("MEDIA_J09_STUDIO_TEST_ACCESS_TOKEN") : null;
+const j18Hosted = process.env.MEDIA_J18_STUDIO_HOSTED === "true";
+const j18PreparationOnly = process.env.MEDIA_J18_STUDIO_PREPARATION_ONLY === "true";
+assert.ok(!j18PreparationOnly || j18Hosted);
+assert.ok(!(storyboardOnly && j18Hosted));
+const browserTestToken = storyboardOnly ? requiredEnv("MEDIA_J09_STUDIO_TEST_ACCESS_TOKEN")
+  : j18Hosted ? requiredEnv("MEDIA_J18_STUDIO_TEST_ACCESS_TOKEN") : null;
 const viteBinary = requiredEnv("MEDIA_DEV_VITE_BINARY");
 const playwrightModule = requiredEnv("MEDIA_DEV_PLAYWRIGHT_MODULE");
 const expectedViteVersion = requiredEnv("MEDIA_DEV_VITE_VERSION");
@@ -321,10 +326,10 @@ async function signIn(page, baseUrl, contextResponse, onStage = () => {}) {
   return context;
 }
 
-async function installStoryboardTestOidc(page) {
+async function installTestOidc(page) {
   const issuerBase = issuer.endsWith("/") ? issuer.slice(0, -1) : issuer;
   let expectedChallenge = null;
-  const code = `studio-storyboard-${createHash("sha256").update(storyboardTestToken).digest("hex").slice(0, 20)}`;
+  const code = `studio-test-${createHash("sha256").update(browserTestToken).digest("hex").slice(0, 20)}`;
   await page.route(`${issuerBase}/.well-known/openid-configuration`, async (route) => {
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
       issuer, authorization_endpoint: `${issuerBase}/authorize`, token_endpoint: `${issuerBase}/token`,
@@ -353,9 +358,121 @@ async function installStoryboardTestOidc(page) {
     assert.equal(createHash("sha256").update(body.get("code_verifier")).digest("base64url"), expectedChallenge,
       "the browser completed the exact S256 PKCE challenge created for this login");
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
-      access_token: storyboardTestToken, token_type: "Bearer", expires_in: 600,
+      access_token: browserTestToken, token_type: "Bearer", expires_in: 600,
     }) });
   });
+}
+
+// Exercise the real hosted J18 controls against the managed launcher. The parent
+// restarts Media after admission and before this page reads the job outcome.
+async function runStudioJ18Hosted(page, verifiedContext, observed) {
+  const stage = (name) => process.stderr.write(`J18 Studio: ${name}\n`);
+  stage("context verified");
+  const projectId = requiredEnv("MEDIA_J18_STUDIO_PROJECT_ID");
+  const revisionId = requiredEnv("MEDIA_J18_STUDIO_REVISION_ID");
+  const principalId = requiredEnv("MEDIA_J18_STUDIO_PRINCIPAL_ID");
+  const submits = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/v2/jobs") submits.push(request);
+  });
+  assert.equal(verifiedContext.principalId, principalId);
+  const selected = page.waitForResponse((r) => r.request().method() === "PUT"
+    && new URL(r.url()).pathname === "/api/v1/workspace-context");
+  await page.getByRole("button", { name: "Confirm workspace", exact: true }).click();
+  stage("workspace confirmation clicked");
+  const selectionResponse = await selected;
+  stage(`workspace response ${selectionResponse.status()}`);
+  if (selectionResponse.status() !== 204) {
+    assert.fail(`Workspace selection returned ${selectionResponse.status()}`);
+  }
+  stage("workspace selected");
+  const projectPath = `/dev/v1/projects/${encodeURIComponent(projectId)}`;
+  const projectRead = page.waitForResponse((r) => r.request().method() === "GET"
+    && new URL(r.url()).pathname === projectPath);
+  await page.getByLabel("Project ID", { exact: true }).fill(projectId);
+  await page.getByRole("button", { name: "Open project by ID", exact: true }).click();
+  const projectResponse = await projectRead;
+  if (projectResponse.status() !== 200) {
+    assert.fail(`Project read ${projectResponse.status()}: ${await projectResponse.text()}`);
+  }
+  stage("project opened");
+  const panel = page.getByRole("region", { name: "J18 final render submission" });
+  await panel.getByRole("button", { name: "Prepare final render" }).waitFor();
+  if (j18PreparationOnly) {
+    assert.equal(await page.getByTestId("readback-revision-id").textContent(), revisionId);
+    assert.equal(submits.length, 0);
+    emit({ event: "studio-j18-project-opened", projectId, revisionId });
+    return;
+  }
+  await panel.getByLabel("Creative source profile").selectOption("original");
+  const prepared = page.waitForResponse((r) => r.request().method() === "GET"
+    && new URL(r.url()).pathname === `${projectPath}/revisions/${encodeURIComponent(revisionId)}`
+    && new URL(r.url()).searchParams.get("prepareRender") === "j18");
+  await panel.getByRole("button", { name: "Prepare final render" }).click();
+  const preparationResponse = await prepared;
+  assert.equal(preparationResponse.status(), 200);
+  stage("render prepared");
+  const preparation = (await preparationResponse.json()).renderPreparation;
+  assert.equal(preparation.projectRevisionRef.projectId, projectId);
+  assert.equal(preparation.projectRevisionRef.revisionId, revisionId);
+  assert.match(preparation.effectDigest, /^sha256:[a-f0-9]{64}$/u);
+  const submit = panel.getByRole("button", { name: "Submit confirmed render" });
+  assert.equal(await submit.isDisabled(), true);
+  await panel.getByLabel("Confirm the displayed effect digest").check();
+  const submitted = page.waitForResponse((r) => r.request().method() === "POST"
+    && new URL(r.url()).pathname === "/api/v2/jobs");
+  await submit.click();
+  const response = await submitted;
+  assert.equal(response.status(), 202);
+  stage("render acknowledged");
+  const acknowledgment = await response.json();
+  assert.equal(acknowledgment.outcome, "REQUEST_ACKNOWLEDGED");
+  assert.equal(acknowledgment.requestId, preparation.requestId);
+  await panel.getByRole("button", { name: "Read render outcome" }).waitFor();
+  emit({ event: "studio-j18-acknowledged", projectId, revisionId, requestId: acknowledgment.requestId,
+    jobId: acknowledgment.logicalJobId });
+  const readPublished = async () => {
+    const deadline = Date.now() + 120_000;
+    while (Date.now() < deadline) {
+      const read = page.waitForResponse((r) => r.request().method() === "GET"
+        && new URL(r.url()).pathname === `/api/v2/jobs/${encodeURIComponent(acknowledgment.logicalJobId)}`);
+      await panel.getByRole("button", { name: "Read render outcome" }).click();
+      const response = await read;
+      assert.equal(response.status(), 200);
+      const result = (await response.json()).job?.result?.j18MultitrackRenderResult;
+      if (result) {
+        await panel.getByText(/^Published:/u).waitFor();
+        return result;
+      }
+      await delay(500);
+    }
+    assert.fail("the Studio job did not publish within the observation window");
+  };
+  const beforeRestart = await readPublished();
+  stage("render published");
+  emit({ event: "studio-j18-published-before-restart", jobId: acknowledgment.logicalJobId,
+    artifactId: beforeRestart.artifactVersionRef.artifactId, digest: beforeRestart.contentDigest });
+  await awaitLine("studio-j18-host-restarted");
+  stage("host restarted");
+  // Reopening unmounts the panel. The saved request marker must recover the
+  // same admission and must never offer another submit for this revision.
+  const reopened = page.waitForResponse((r) => r.request().method() === "GET"
+    && new URL(r.url()).pathname === projectPath);
+  await page.getByRole("button", { name: "Open project by ID", exact: true }).click();
+  assert.equal((await reopened).status(), 200);
+  await panel.getByRole("button", { name: "Read render outcome" }).waitFor();
+  const published = await readPublished();
+  assert.deepEqual(published, beforeRestart, "published result is unchanged after restart");
+  assert.equal(published.projectRevisionRef.projectId, projectId);
+  assert.equal(published.projectRevisionRef.revisionId, revisionId);
+  assert.equal(await panel.getByRole("button", { name: "Submit confirmed render" }).count(), 0);
+  assert.equal(submits.length, 1, "reopening and reading the job must not resubmit it");
+  await panel.getByRole("region", { name: "J18 published artifact review" }).waitFor();
+  assert.equal(observed.pageErrors.length, 0);
+  stage("published result reopened");
+  emit({ event: "studio-j18-published", jobId: acknowledgment.logicalJobId,
+    artifactId: published.artifactVersionRef.artifactId, versionId: published.artifactVersionRef.versionId,
+    digest: published.contentDigest });
 }
 
 async function runStudioStoryboardComposition(page, baseUrl, verifiedContext, observed) {
@@ -645,6 +762,8 @@ const viteEnvironment = {
   VITE_MEDIA_OIDC_CLIENT_ID: clientId,
 };
 delete viteEnvironment.MEDIA_J01_TEST_PASSWORD;
+delete viteEnvironment.MEDIA_J09_STUDIO_TEST_ACCESS_TOKEN;
+delete viteEnvironment.MEDIA_J18_STUDIO_TEST_ACCESS_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--host", "127.0.0.1", "--port", String(studioPort), "--strictPort"], {
   cwd: studioRoot,
   env: viteEnvironment,
@@ -673,7 +792,11 @@ try {
     viewport: { width: 375, height: 812 }, deviceScaleFactor: 1, locale: "en-US", timezoneId: "UTC",
     colorScheme: "light", reducedMotion: "reduce",
   });
-  if (storyboardOnly) await installStoryboardTestOidc(contextPage);
+  if (j18Hosted) {
+    contextPage.setDefaultTimeout(30_000);
+    contextPage.setDefaultNavigationTimeout(30_000);
+  }
+  if (storyboardOnly || j18Hosted) await installTestOidc(contextPage);
   const observed = observeApi(contextPage);
   let contextResponseFailure = "";
   const contextResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
@@ -699,6 +822,8 @@ try {
   await assertStudioLandmarks(contextPage);
   if (storyboardOnly) {
     emit(await runStudioStoryboardComposition(contextPage, baseUrl, verifiedContext, observed));
+  } else if (j18Hosted) {
+    await runStudioJ18Hosted(contextPage, verifiedContext, observed);
   } else {
   const workspaceId = verifiedContext.selectedAuthorizedWorkspaceId;
   const workspaceSelectionResponse = contextPage.waitForResponse((response) => response.request().method() === "PUT"
