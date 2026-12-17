@@ -613,28 +613,39 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
         double longestFrame = a.out.stream().map(OutFrame::duration).mapToDouble(FfmpegMultitrackRenderer::toDouble).max().orElse(0);
         double aacFrame = wav == null ? 0 : 1024.0 / wav.rate;
         double tolerance = Math.max(longestFrame, aacFrame);
-        double containerDuration;
-        try {
-            containerDuration = Double.parseDouble(format.get("duration"));
-        } catch (RuntimeException e) {
-            throw new VerificationFailure("container duration unavailable");
+        double videoDuration = finiteProbeNumber(video.get("duration"), "video duration");
+        double videoStart = finiteProbeNumber(video.get("start_time"), "video start offset");
+        if (Math.abs(videoStart) > 1.0 / MICROS_PER_SECOND
+                || Math.abs(videoDuration - expectedDuration) > tolerance) {
+            throw new VerificationFailure("video timing differs from the plan");
         }
+        double containerDuration = finiteProbeNumber(format.get("duration"), "container duration");
         if (Math.abs(containerDuration - expectedDuration) > tolerance) {
             throw new VerificationFailure("container duration differs from the plan beyond one frame");
         }
         if (audio != null) {
-            double audioDuration = Double.parseDouble(audio.getOrDefault("duration", "NaN"));
+            double audioDuration = finiteProbeNumber(audio.get("duration"), "audio duration");
             double expectedAudio = toDouble(a.audioDuration);
             if (!(Math.abs(audioDuration - expectedAudio) <= tolerance)) {
                 throw new VerificationFailure("audio duration differs from the plan beyond one frame");
             }
-            if (Math.abs(Double.parseDouble(audio.getOrDefault("start_time", "NaN"))) > tolerance) {
+            if (Math.abs(finiteProbeNumber(audio.get("start_time"), "audio start offset")) > tolerance) {
                 throw new VerificationFailure("audio start offset exceeds one frame");
             }
         }
         return new Verification(streams.size(), video.get("codec_name"), audio == null ? null : audio.get("codec_name"),
                 sub == null ? null : sub.get("codec_name"), videoPts.size(), width, height, subtitleCues,
                 containerDuration, expectedDuration, tolerance, true);
+    }
+
+    private static double finiteProbeNumber(String value, String field) throws VerificationFailure {
+        try {
+            double parsed = Double.parseDouble(value);
+            if (Double.isFinite(parsed)) return parsed;
+        } catch (RuntimeException invalid) {
+            // Missing, N/A and malformed values cannot establish the output timing.
+        }
+        throw new VerificationFailure(field + " unavailable");
     }
 
     private static boolean exactPacketTime(BigInteger ticks, BigInteger timeBaseNumerator,

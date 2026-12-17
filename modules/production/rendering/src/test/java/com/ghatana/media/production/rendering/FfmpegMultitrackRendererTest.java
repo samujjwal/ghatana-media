@@ -397,6 +397,34 @@ class FfmpegMultitrackRendererTest {
     }
 
     @Test
+    void rejectsUnavailableProbeTimingBeforePublication() throws Exception {
+        requireTools();
+        Fixture valid = standard(true, false);
+        var accepted = renderer().render(valid.plan(), valid, out(), null);
+        assertThat(accepted.outcome()).as(accepted.toString()).isEqualTo(Outcome.COMPLETED);
+        Files.delete(accepted.outputPath());
+        for (String field : List.of("container", "video-duration", "video-start", "audio-duration", "audio-start")) {
+            Path script = tmp.resolve("invalid-probe-" + field + ".sh");
+            String condition = field.equals("container") ? "/^format[|]/"
+                    : field.startsWith("video") ? "/^stream[|].*codec_type=video[|]/" : "/^stream[|].*codec_type=audio[|]/";
+            String key = field.endsWith("start") ? "start_time" : "duration";
+            Files.writeString(script, "#!/bin/sh\n"
+                    + "if [ \"$1\" = \"-version\" ]; then exec \"" + ffprobe + "\" \"$@\"; fi\n"
+                    + "output=$(\"" + ffprobe + "\" \"$@\") || exit $?\n"
+                    + "printf '%s\\n' \"$output\" | awk '" + condition
+                    + " { sub(/[|]" + key + "=[^|]*/, \"|" + key + "=NaN\") } { print }'\n");
+            Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwx------"));
+            Fixture f = standard(true, false);
+            var renderer = new FfmpegMultitrackRenderer(new Config(ffmpeg, script, root(), ENV,
+                    Duration.ofSeconds(30), Duration.ofSeconds(120), true));
+            var result = renderer.render(f.plan(), f, out(), null);
+            assertThat(result.reason()).as(field + ": " + result).isEqualTo(Reason.VERIFICATION_FAILED);
+            assertThat(out()).isEmptyDirectory();
+            assertTempEmpty();
+        }
+    }
+
+    @Test
     void rendersVideoOnlyAsSingleStream() throws Exception {
         requireTools();
         Fixture f = standard(false, false);
