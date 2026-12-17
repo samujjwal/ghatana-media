@@ -3,6 +3,10 @@ services:
     image: ${MEDIA_DEV_TRANSCODE_IMAGE_ID:?qualified local image SHA-256 required}
     pull_policy: never
     build: !reset null
+    # The pinned codec binaries live in the image. Keep that filesystem read-only
+    # so their verified digests can be reused across admissions. Writable state
+    # remains in the existing explicit volumes and /tmp.
+    read_only: true
     environment:
       MEDIA_DEV_FFMPEG_JOB_SPOOL: /var/lib/media/transcode
       MEDIA_DEV_FFMPEG_JOB_FAULT_GATE_DIR: /var/lib/media/transcode/fault-gates

@@ -64,6 +64,45 @@ class MediaDevFfmpegTranscodeProviderTest {
         assertThat(provider.matchesDeployment(config, schema)).isFalse();
     }
 
+    @Test
+    void reusedReadOnlyCodecPinRejectsInPlaceChangesReplacementAndSymlinks() throws Exception {
+        Path codec = Files.writeString(spool.resolve("codec"), "encoder");
+        FileTime modified = Files.getLastModifiedTime(codec);
+        var pin = new MediaDevFfmpegTranscodeProvider.PinnedDigest(
+                codec, "sha256:" + sha("encoder"), ignored -> true);
+        assertThat(pin.matches()).isTrue();
+        assertThat(pin.matches()).isTrue();
+
+        // Restoring mtime cannot restore the filesystem change time.
+        Files.writeString(codec, "changed");
+        Files.setLastModifiedTime(codec, modified);
+        assertThat(pin.matches()).isFalse();
+        Files.writeString(codec, "encoder");
+        assertThat(pin.matches()).isTrue();
+
+        Path replacement = Files.writeString(spool.resolve("replacement"), "changed");
+        Files.setLastModifiedTime(replacement, Files.getLastModifiedTime(codec));
+        Files.move(replacement, codec, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        assertThat(pin.matches()).isFalse();
+
+        Path original = Files.writeString(spool.resolve("original"), "encoder");
+        Files.delete(codec);
+        Files.createSymbolicLink(codec, original);
+        assertThat(pin.matches()).isFalse();
+    }
+
+    @Test
+    void writableCodecFilesAreRehashedAndMissingIdentityFailsClosed() throws Exception {
+        Path codec = Files.writeString(spool.resolve("codec"), "encoder");
+        var pin = new MediaDevFfmpegTranscodeProvider.PinnedDigest(
+                codec, "sha256:" + sha("encoder"), ignored -> false);
+        assertThat(pin.matches()).isTrue();
+        Files.writeString(codec, "changed");
+        assertThat(pin.matches()).isFalse();
+        Files.delete(codec);
+        assertThat(pin.matches()).isFalse();
+    }
+
     private MediaDevFfmpegTranscodeProvider provider() {
         return new MediaDevFfmpegTranscodeProvider(Path.of("/bin/true"), Path.of("/bin/true"), spool, null);
     }

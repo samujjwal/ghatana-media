@@ -125,6 +125,8 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
     private final ProfilePins pins;
     private final Path ffmpeg;
     private final Path ffprobe;
+    private final PinnedDigest ffmpegDigest;
+    private final PinnedDigest ffprobeDigest;
     private final Path spool;
     private final Path gateDir;
     private MediaDevTranscodeQualificationHold qualificationHold;
@@ -168,6 +170,8 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
         }
         this.ffmpeg = ffmpeg;
         this.ffprobe = ffprobe;
+        this.ffmpegDigest = pins == null ? null : new PinnedDigest(ffmpeg, pins.ffmpeg());
+        this.ffprobeDigest = pins == null ? null : new PinnedDigest(ffprobe, pins.ffprobe());
         this.spool = spool;
         this.gateDir = gateDir;
         this.retention = retention;
@@ -225,11 +229,61 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
     boolean matchesDeployment(String configuration, String schema) {
         if (pins == null) return true; // direct, unmanaged DEV providers use the existing authority
         if (!pins.configuration().equals(configuration) || !pins.schema().equals(schema)) return false;
-        try {
-            return pins.ffmpeg().equals("sha256:" + digestFile(ffmpeg, Files.size(ffmpeg), 512L << 20))
-                    && pins.ffprobe().equals("sha256:" + digestFile(ffprobe, Files.size(ffprobe), 512L << 20));
-        } catch (IOException unavailable) {
-            return false;
+        return ffmpegDigest.matches() && ffprobeDigest.matches();
+    }
+
+    /** Reuse a verified digest only on a read-only filesystem with a stable Unix file identity and change time. */
+    static final class PinnedDigest {
+        @FunctionalInterface
+        interface ReadOnlyStore { boolean test(Path path) throws IOException; }
+
+        private record Identity(Object fileKey, long size, java.nio.file.attribute.FileTime modified,
+                                java.nio.file.attribute.FileTime changed) { }
+
+        private final Path path;
+        private final String expected;
+        private final ReadOnlyStore readOnlyStore;
+        private Identity verified;
+
+        PinnedDigest(Path path, String expected) {
+            this(path, expected, file -> Files.getFileStore(file).isReadOnly());
+        }
+
+        PinnedDigest(Path path, String expected, ReadOnlyStore readOnlyStore) {
+            this.path = path;
+            this.expected = expected;
+            this.readOnlyStore = readOnlyStore;
+        }
+
+        synchronized boolean matches() {
+            try {
+                Identity before = identity();
+                boolean reusable = readOnlyStore.test(path);
+                if (reusable && before.equals(verified)) return true;
+                String digest = "sha256:" + digestFile(path, before.size(), 512L << 20);
+                Identity after = identity();
+                if (!before.equals(after) || !expected.equals(digest)) {
+                    verified = null;
+                    return false;
+                }
+                verified = reusable && readOnlyStore.test(path) ? after : null;
+                return true;
+            } catch (IOException | UnsupportedOperationException | IllegalArgumentException unavailable) {
+                verified = null;
+                return false;
+            }
+        }
+
+        private Identity identity() throws IOException {
+            Map<String, Object> attributes = Files.readAttributes(path,
+                    "unix:isRegularFile,fileKey,size,lastModifiedTime,ctime", LinkOption.NOFOLLOW_LINKS);
+            if (!Boolean.TRUE.equals(attributes.get("isRegularFile"))
+                    || !(attributes.get("lastModifiedTime") instanceof java.nio.file.attribute.FileTime modified)
+                    || !(attributes.get("ctime") instanceof java.nio.file.attribute.FileTime changed)
+                    || attributes.get("fileKey") == null) {
+                throw new IOException("codec file identity is unavailable");
+            }
+            return new Identity(attributes.get("fileKey"), (long) attributes.get("size"), modified, changed);
         }
     }
 
