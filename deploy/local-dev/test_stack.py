@@ -2399,6 +2399,15 @@ class LocalStackTest(unittest.TestCase):
             self.assertIn(f"{test_class}.selected", str(failure.exception))
             self.assertNotIn("secret token", str(failure.exception))
 
+    def test_journey_requires_actual_gradle_test_task_execution(self):
+        task = "> Task :services:media:integration-tests:test"
+        stack._require_journey_test_task_execution(f"> Task :other:test UP-TO-DATE\n{task}\n")
+        for output in ("", task + " UP-TO-DATE\n", task + " FROM-CACHE\n",
+                       task + " SKIPPED\n", task + " NO-SOURCE\n",
+                       task + " FAILED\n", task + "\n" + task + "\n"):
+            with self.subTest(output=output), self.assertRaisesRegex(stack.StackError, "did not execute"):
+                stack._require_journey_test_task_execution(output)
+
     def test_journey_gradle_runner_keeps_exact_filters_in_full_composite(self):
         selectors = (
             ("com.ghatana.media.integration.FirstIT", "firstMethod"),
@@ -2452,7 +2461,8 @@ class LocalStackTest(unittest.TestCase):
                     report.write_text(xml)
                     now = time.time_ns()
                     os.utime(report, ns=(now, now))
-                return subprocess.CompletedProcess(command, 0, b"", b"")
+                return subprocess.CompletedProcess(
+                    command, 0, b"> Task :services:media:integration-tests:test\n", b"")
 
             with (
                 mock.patch.object(stack, "MEDIA_ROOT", root),
@@ -2484,7 +2494,8 @@ class LocalStackTest(unittest.TestCase):
                         '</testsuite>')
                     now = time.time_ns()
                     os.utime(report, ns=(now, now))
-                    return subprocess.CompletedProcess(command, 0, b"", b"")
+                    return subprocess.CompletedProcess(
+                        command, 0, b"> Task :services:media:integration-tests:test\n", b"")
 
                 with (
                     mock.patch.object(stack, "MEDIA_ROOT", root),

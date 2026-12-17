@@ -4401,12 +4401,24 @@ def _journey_selector_gradle_command(
     command = [
         "./gradlew", "-Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE",
         "-Pghatana.media.compositeScope=FULL", ":services:media:integration-tests:test",
+        "--console=plain",
     ]
     for test_class, method in selectors:
         command.extend(("--tests", test_class if method is None else f"{test_class}.{method}"))
     if offline:
         command.append("--offline")
     return command
+
+
+def _require_journey_test_task_execution(output: str) -> None:
+    # The integration test task explicitly disables caching and up-to-date
+    # reuse. A skipped task can leave a perfectly valid old JUnit XML behind.
+    # Require Gradle's plain-console execution line before trusting reports.
+    outcomes = re.findall(
+        r"^> Task :services:media:integration-tests:test(?: (UP-TO-DATE|FROM-CACHE|SKIPPED|NO-SOURCE|FAILED))?[ 	]*$",
+        output, flags=re.MULTILINE)
+    if outcomes != [""]:
+        raise StackError("journey integration test task did not execute exactly once")
 
 
 def _journey_report_path(test_class: str) -> pathlib.Path:
@@ -5225,8 +5237,11 @@ def _execute_journey_selection(selection: str, selectors: tuple[tuple[str, str |
         started_ns = time.time_ns()
         result = _execute_gradle(gradle, MEDIA_ROOT, env, capture=True)
         task_output = (result.stdout + result.stderr).decode(errors="replace")
-        reused = result.returncode == 0 and re.search(
-            r":services:media:integration-tests:test (?:UP-TO-DATE|FROM-CACHE)", task_output) is not None
+        if result.returncode == 0:
+            _require_journey_test_task_execution(task_output)
+        # Runtime authorities and providers are external Gradle inputs. The
+        # integration task is deliberately non-cacheable and must execute.
+        reused = False
         if journey_plans is not None:
             outcomes = _journey_batch_readback(journey_plans, reports, previous_reports, started_ns,
                                               class_methods, reused=reused)
@@ -5252,8 +5267,7 @@ def _execute_journey_selection(selection: str, selectors: tuple[tuple[str, str |
             _validate_junit_freshness(
                 previous_reports[test_class], signature, started_ns, reused=reused)
             total_tests += counts[0]
-    outcome = "reused compatible Gradle result" if reused else "executed"
-    print(f"Journey {selection}: {outcome}; selectors={len(selectors)}, JUnit tests={total_tests}, "
+    print(f"Journey {selection}: executed; selectors={len(selectors)}, JUnit tests={total_tests}, "
           "skipped=0, failures=0, errors=0.")
 
 
