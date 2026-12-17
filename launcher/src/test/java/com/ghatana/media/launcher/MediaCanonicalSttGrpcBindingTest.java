@@ -28,8 +28,12 @@ import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.MetadataUtils;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
@@ -47,6 +51,8 @@ import static org.mockito.Mockito.*;
 
 /** Exercises the actual generated service and interceptors with controlled speech and Shared responses. */
 class MediaCanonicalSttGrpcBindingTest {
+    @TempDir Path temporary;
+
     @Test void bindsVerifiedActorsAndRechecksSharedMembershipBeforeDisclosure() throws Exception {
         String previousSecret = System.getProperty("AV_JWT_SECRET");
         String secret = System.getenv("AV_JWT_SECRET");
@@ -130,6 +136,25 @@ class MediaCanonicalSttGrpcBindingTest {
             var success = call(channel, jwt, oidc, chunk, () -> {});
             assertThat(success.get(5, TimeUnit.SECONDS)).extracting(Transcription::getText)
                     .containsExactly("partial", "final");
+            Path cert = Path.of(getClass().getResource("/speech-grpc-tls/rotation-a-cert.pem").toURI());
+            Path keyFixture = Path.of(getClass().getResource("/speech-grpc-tls/rotation-a-key.pem").toURI());
+            Path tlsKey = Files.copy(keyFixture, temporary.resolve("server-key.pem"));
+            Files.setPosixFilePermissions(tlsKey, PosixFilePermissions.fromString("rw-------"));
+            Server network = MediaSpeechGrpcServer.start(0, cert, cert, tlsKey,
+                    List.of(binding.serviceDefinition()));
+            ManagedChannel remote = io.grpc.Grpc.newChannelBuilderForAddress("localhost", network.getPort(),
+                    io.grpc.TlsChannelCredentials.newBuilder().trustManager(cert.toFile())
+                            .keyManager(cert.toFile(), tlsKey.toFile()).build()).build();
+            try {
+                assertThat(call(remote, jwt, oidc, chunk, () -> {}).get(10, TimeUnit.SECONDS))
+                        .extracting(Transcription::getText).containsExactly("partial", "final");
+                assertThat(status(call(remote, jwt, null, chunk, () -> {})))
+                        .isEqualTo(Status.Code.UNAUTHENTICATED);
+            } finally {
+                remote.shutdownNow();
+                network.shutdownNow();
+                network.awaitTermination(5, TimeUnit.SECONDS);
+            }
             var wrongActor = call(channel, jwt(secret, "other-principal", tenant), oidc, chunk, () -> {});
             assertThat(status(wrongActor)).isEqualTo(Status.Code.PERMISSION_DENIED);
             var wrongTenant = call(channel, jwt(secret, principal, "tenant-b"), oidc, chunk, () -> {});
