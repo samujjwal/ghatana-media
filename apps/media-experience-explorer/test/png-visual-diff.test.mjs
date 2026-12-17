@@ -46,3 +46,16 @@ test("PNG pixel comparison fails on dimension mismatch and corrupt input", () =>
   assert.throws(() => comparePngBuffers(onePixel, twoPixels), /dimensions differ/u);
   assert.throws(() => decodePng(Buffer.from("nope")), /not a PNG/u);
 });
+
+test("different PNG encodings can have identical decoded RGBA pixels", () => {
+  const rgb = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAD0lEQVR4AQEEAPv/AAoUHgBoAD3oDLuDAAAAAElFTkSuQmCC", "base64");
+  const rgba = encodeRgbaPng(1, 1, Buffer.from([10, 20, 30, 255]));
+  assert.equal(rgb.equals(rgba), false);
+  const equal = comparePngBuffers(rgb, rgba);
+  assert.equal(equal.differingPixels, 0);
+  assert.equal(equal.bounds, null);
+  const changed = comparePngBuffers(rgb, encodeRgbaPng(1, 1, Buffer.from([10, 21, 30, 255])));
+  assert.equal(changed.differingPixels, 1);
+  assert.equal(changed.maximumChannelDelta, 1);
+  assert.deepEqual(changed.bounds, { left: 0, top: 0, right: 0, bottom: 0 });
+});

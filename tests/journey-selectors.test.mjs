@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { validateManifest, formatSelection, formatJourneyMetadata, testArgs, JOURNEY_IDS, REPO_ROOT } from '../scripts/check-journey-selectors.mjs';
+import { validateManifest, formatSelection, formatJourneyMetadata, testArgs, JOURNEY_IDS, REPO_ROOT, projectOpenTasks } from '../scripts/check-journey-selectors.mjs';
 
 const manifest = JSON.parse(readFileSync(join(REPO_ROOT, 'integration-tests/journey-selectors.v1.json'), 'utf8'));
 const remaining = JSON.parse(readFileSync(join(REPO_ROOT, 'docs/development/remaining-work.json'), 'utf8'));
@@ -467,4 +467,27 @@ test('selection formatter reports unknown and empty selections without starting 
   const empty = formatSelection(new Map([['J-18', []]]), 'J-18');
   assert.equal(empty.exitCode, 3);
   assert.equal(empty.stderr, 'J-18 has no integration test selectors named in its evidence; nothing to run');
+});
+
+test('open work projection excludes closed rows, optional rows and historical evidence', () => {
+  const rows = projectOpenTasks({ tasks: [
+    { id: 'verified', state: 'VERIFIED' },
+    { id: 'open', group: 'foundations', state: 'OPEN', progress: 'NEXT: repair\n\nold history',
+      requires: ['verified', 'dependent'], integrationPrerequisites: ['dependent'], verificationEvidence: 'DO_NOT_COPY' },
+    { id: 'dependent', state: 'OPEN', progress: 'old history only' },
+    { id: 'optional', state: 'OPTIONAL_DEFERRED_NO_CORE_BLOCKER' },
+  ] });
+  assert.deepEqual(rows.map(row => row.id), ['open', 'dependent']);
+  assert.deepEqual(rows[0].openPredecessors, ['dependent']);
+  assert.equal(rows[0].nextAction, 'repair');
+  assert.equal(rows[1].nextAction, null);
+  assert.equal(JSON.stringify(rows).includes('DO_NOT_COPY'), false);
+});
+
+test('live open projection matches the authoritative register without carrying evidence', () => {
+  const rows = projectOpenTasks(remaining);
+  const open = remaining.tasks.filter(task => task.state === 'OPEN');
+  assert.deepEqual(rows.map(row => row.id), open.map(task => task.id));
+  assert.equal(new Set(rows.map(row => row.id)).size, rows.length);
+  assert.ok(rows.every(row => !Object.hasOwn(row, 'verificationEvidence')));
 });

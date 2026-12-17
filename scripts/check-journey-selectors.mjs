@@ -4,6 +4,7 @@
 // sources, then prints Gradle --tests arguments for a journey selection.
 //
 // Usage:
+//   node scripts/check-journey-selectors.mjs --open-tasks    compact read-only OPEN work (JSON)
 //   node scripts/check-journey-selectors.mjs                 validate only
 //   node scripts/check-journey-selectors.mjs --print J-24    Gradle --tests args for one journey
 //   node scripts/check-journey-selectors.mjs --print cpu-only
@@ -343,7 +344,33 @@ export function formatJourneyMetadata(journey, testSelectors) {
   };
 }
 
+/** Read-only task projection; no historical evidence, selector execution or readiness promotion. */
+export function projectOpenTasks(remaining) {
+  const byId = new Map(remaining.tasks.map((task) => [task.id, task]));
+  return remaining.tasks.filter((task) => task.state === 'OPEN').map((task) => {
+    const first = (task.progress ?? '').split(/\r?\n/u, 1)[0];
+    return {
+      id: task.id,
+      group: task.group,
+      where: task.where ?? [],
+      readiness: task.workStartReadiness ?? null,
+      openPredecessors: [...new Set([...(task.requires ?? []), ...(task.integrationPrerequisites ?? [])])]
+        .filter((id) => byId.get(id)?.state === 'OPEN'),
+      nextAction: first.startsWith('NEXT: ') ? first.slice(6) : null,
+    };
+  });
+}
+
 function main(argv) {
+  if (argv.includes('--open-tasks')) {
+    if (argv.length !== 1) {
+      console.error('--open-tasks cannot be combined with selector arguments');
+      process.exit(2);
+    }
+    const remaining = JSON.parse(readFileSync(DEFAULT_REMAINING, 'utf8'));
+    console.log(JSON.stringify(projectOpenTasks(remaining), null, 2));
+    return;
+  }
   const printIdx = argv.indexOf('--print');
   const print = printIdx >= 0 ? argv[printIdx + 1] : undefined;
   const command = argv.includes('--command');

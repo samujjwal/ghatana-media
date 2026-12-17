@@ -13,6 +13,7 @@ import {
   RECENT_JOBS_TIMESTAMP_CAPTURE_MASK_SELECTOR,
   restoreRecentJobsTimestampMask,
 } from "./media-studio-visual-mask.mjs";
+import { comparePngBuffers } from "../../media-experience-explorer/test/png-visual-diff.mjs";
 
 const studioRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(studioRoot, "../..");
@@ -246,9 +247,16 @@ async function compareVisualBaseline(name, image) {
       + `run the pinned OIDC selector with MEDIA_STUDIO_UPDATE_VISUAL_BASELINE=${name} to create only this snapshot.`,
     { cause: error });
   }
-  assert.ok(image.equals(expected), `${name} differs from the reviewed pixel baseline `
-    + `(expected sha256=${createHash("sha256").update(expected).digest("hex")}, `
-    + `actual sha256=${createHash("sha256").update(image).digest("hex")}); inspect and explicitly regenerate if intended.`);
+  if (image.equals(expected)) return;
+  // The pinned renderer contract is unchanged. PNG container bytes can differ
+  // even when every decoded RGBA pixel is identical. No pixel tolerance or
+  // additional masking is allowed; malformed/unsupported images fail closed.
+  const pixels = comparePngBuffers(expected, image);
+  assert.equal(pixels.differingPixels, 0, `${name} differs from the reviewed pixel baseline `
+    + `(${pixels.differingPixels} pixels; bounds=${JSON.stringify(pixels.bounds)}; `
+    + `max channel delta=${pixels.maximumChannelDelta}; `
+    + `expected sha256=${createHash("sha256").update(expected).digest("hex")}, `
+    + `actual sha256=${createHash("sha256").update(image).digest("hex")}); inspect before any baseline change.`);
 }
 
 function requiredEnv(name) {
