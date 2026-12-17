@@ -31,6 +31,32 @@ RATE, WARMUP, MEASURED, REPETITIONS = 50, 30, 1000, 3
 MAX_SUBMISSIONS = sum(PROFILES) + len(PROFILES) * REPETITIONS * (WARMUP + MEASURED)
 MAX_JOURNAL_BYTES = 512 * 1024 * 1024
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
+def require_host_capacity(images=None):
+    """Check the Docker host's resource floor and any exact local image identities."""
+    result = stack._run(["docker", "info", "--format", "{{.NCPU}} {{.MemTotal}}"], timeout=20)
+    match = re.fullmatch(r"([1-9][0-9]*) ([1-9][0-9]*)", result.stdout.decode().strip())
+    if not match:
+        raise stack.StackError("Docker host capacity could not be verified")
+    cpu, memory = map(int, match.groups())
+    required_cpu = max(profile[0] for profile in PROFILES.values())
+    required_memory = max(profile[1] for profile in PROFILES.values()) * 1024 * 1024
+    if cpu < required_cpu or memory < required_memory:
+        raise stack.StackError(f"Docker host has {cpu} CPUs and {memory} bytes; fixed PXD-296 "
+                               f"requires at least {required_cpu} CPUs and {required_memory} bytes")
+    if images is not None:
+        if (not isinstance(images, list) or len(images) != 2 or
+                any(not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image)
+                    for image in images)):
+            raise stack.StackError("exact local Media and Auth Gateway image IDs required")
+        for image in images:
+            inspected = stack._run(["docker", "image", "inspect", "--format", "{{.Id}}", image],
+                                   timeout=20, check=False)
+            if inspected.returncode != 0 or inspected.stdout.decode().strip() != image:
+                raise stack.StackError("required exact local image is unavailable")
+    return {"dockerCpuCores": cpu, "dockerMemoryBytes": memory, "requiredCpuCores": required_cpu,
+            "requiredMemoryBytes": required_memory, "images": images, "qualified": False}
 # Only classify fixed messages emitted by the canonical transcode owner. Never
 # retain arbitrary response text, which may contain sensitive diagnostics.
 RECEIPT_UNKNOWN_REASONS = {
@@ -967,10 +993,11 @@ def measure_status(state, shared):
 
 def execute(state, shared):
     stack._check_execution_target(state, shared)
+    target = stack._load_json(state / "target.json")
+    require_host_capacity(target.get("reusedImages"))
     installed = stack._verify_installed_dispatch(state, shared)
     require_installed_hold(installed["media"], state)
     facts = stack._load_json(state / "transcode-source.json")
-    target = stack._load_json(state / "target.json")
     if (facts.get("targetBindingRef") != target["targetBindingRef"] or facts.get("tenantId") != "media-local"
             or not re.fullmatch(r"[0-9a-f]{64}", facts.get("sha256", ""))):
         raise stack.StackError("exact bound transcode source required")
@@ -1439,22 +1466,35 @@ def recover_submission(state, shared, request_id, job_id):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--state-dir", required=True, type=Path)
+    parser.add_argument("--state-dir", type=Path)
     parser.add_argument("--shared-root", type=Path, default=stack.MEDIA_ROOT.parent / "ghatana-shared")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
+    mode.add_argument("--check-host", action="store_true", help="check Docker resource floor and local images without provisioning")
     mode.add_argument("--measure-status", action="store_true", help="measure status reads on a recovered target")
     mode.add_argument("--inspect-journal", action="store_true", help="read unresolved original identities without mutation")
     mode.add_argument("--inspect-submission", metavar="REQUEST_ID", help="read one original request without mutation")
     mode.add_argument("--recover-submission", metavar="REQUEST_ID", help="cancel and fence one proved undispatched request")
     mode.add_argument("--execute-full", action="store_true", help="recreate only the bound Media service and run the full load")
     parser.add_argument("--job-id", help="exact original job for --recover-submission")
+    parser.add_argument("--images", nargs=2, metavar=("MEDIA_ID", "AUTH_ID"), help="exact local image IDs for --check-host")
     args = parser.parse_args()
+    if args.check_host != bool(args.images):
+        parser.error("--check-host requires --images, which is only valid with --check-host")
+    if not (args.check or args.check_host or args.state_dir):
+        parser.error("--state-dir is required for target operations")
     if bool(args.recover_submission) != bool(args.job_id):
         parser.error("--recover-submission and --job-id must be supplied together")
     if args.check:
         print(json.dumps({"profiles": PROFILES, "rate": RATE, "warmups": WARMUP, "measured": MEASURED,
                           "repetitions": REPETITIONS, "maximumSubmissions": MAX_SUBMISSIONS, "qualified": False}))
+        return
+    if args.check_host:
+        try:
+            report = require_host_capacity(args.images)
+        except stack.StackError as error:
+            parser.exit(1, f"{error}\n")
+        print(json.dumps(report, sort_keys=True))
         return
     if args.measure_status:
         print(json.dumps(measure_status(args.state_dir.resolve(), args.shared_root.resolve()), sort_keys=True))

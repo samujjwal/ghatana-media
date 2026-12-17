@@ -21,6 +21,30 @@ class Journal:
 
 
 class CapacityProfileTest(unittest.TestCase):
+    def test_host_capacity_rejects_insufficient_or_unknown_resources_before_images(self):
+        for output in (b"12 8321720320\n", b"9 34359738368\n", b"unknown\n"):
+            with self.subTest(output=output), patch.object(profile.stack, "_run",
+                    return_value=SimpleNamespace(stdout=output)) as run:
+                with self.assertRaises(profile.stack.StackError):
+                    profile.require_host_capacity(["sha256:" + "a" * 64, "sha256:" + "b" * 64])
+                self.assertEqual(run.call_count, 1)
+
+    def test_host_capacity_verifies_exact_local_images(self):
+        images = ["sha256:" + "a" * 64, "sha256:" + "b" * 64]
+        results = [SimpleNamespace(stdout=b"12 17179869184\n")]
+        results.extend(SimpleNamespace(returncode=0, stdout=image.encode()) for image in images)
+        with patch.object(profile.stack, "_run", side_effect=results):
+            self.assertFalse(profile.require_host_capacity(images)["qualified"])
+        for image_result in (SimpleNamespace(returncode=1, stdout=b""),
+                             SimpleNamespace(returncode=0, stdout=images[1].encode())):
+            with self.subTest(image_result=image_result), patch.object(profile.stack, "_run", side_effect=[
+                    results[0], image_result]):
+                with self.assertRaisesRegex(profile.stack.StackError, "image is unavailable"):
+                    profile.require_host_capacity(images)
+        with patch.object(profile.stack, "_run", return_value=results[0]):
+            with self.assertRaisesRegex(profile.stack.StackError, "exact local"):
+                profile.require_host_capacity(["latest", images[1]])
+
     def test_rejection_records_only_known_codes_without_response_text(self):
         for raw, expected in (("PROFILE_NOT_ADMITTED", "PROFILE_NOT_ADMITTED"),
                               ("secret-bearing text", "UNRECOGNIZED"), ({}, "UNRECOGNIZED")):

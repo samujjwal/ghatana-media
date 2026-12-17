@@ -506,6 +506,10 @@ execution.
 
 For the isolated, pinned transcode target, inspect the full control-plane schedule with
 `python3 deploy/local-dev/profile_control_plane.py --state-dir "$MEDIA_LOCAL_DEV_HOME" --check`.
+Before provisioning a fresh target, run
+`python3 deploy/local-dev/profile_control_plane.py --check-host --images "$MEDIA_IMAGE_ID" "$AUTH_IMAGE_ID"`.
+This read-only check requires the fixed profile's CPU and memory floor and both exact
+local image IDs. It does not establish spare capacity or qualification.
 The explicit `--execute-full` mode recreates only the bound Media service at each
 reference tier. It requires an idle target, the installed qualification-hold code,
 an exact licensed transcode source and sufficient private journal space. It offers
