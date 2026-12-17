@@ -169,3 +169,8 @@ export {
 export type {
   AuthoredMaster, AuthoredPlacement, AuthoredStem, DevMasterHostResponse, DevMasterPort, MasterFailure, MasterStatus, MasterView, StemKind, StemView,
 } from "./devMaster";
+export { matchesRigGlbExport, readRigGlbDocument } from "./devRigGlb";
+export type { RigGlbDocument } from "./devRigGlb";
+export { readRigPreview, rigPreviewGeometry } from "./devRigPreview";
+export type { RigPreview } from "./devRigPreview";
+export { RigPreviewView } from "./RigPreviewView";
