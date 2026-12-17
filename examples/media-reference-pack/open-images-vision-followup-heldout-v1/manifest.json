@@ -1,0 +1,317 @@
+{
+  "schemaVersion": "ghatana.media.open-images-vision-pilot.v1",
+  "purpose": "Frozen heldout evaluation, disjoint from prior image sets",
+  "selection": {
+    "seed": "ghatana-florence-followup-heldout-v1:",
+    "classes": [
+      "lamp",
+      "fork",
+      "spoon",
+      "knife",
+      "vase",
+      "guitar",
+      "train",
+      "piano"
+    ],
+    "maxPublisherPages": 64,
+    "maxImages": 8,
+    "maxPageBytes": 1048576,
+    "maxImageBytes": 2097152
+  },
+  "annotationSource": {
+    "boxesUrl": "https://storage.googleapis.com/openimages/v5/validation-annotations-bbox.csv",
+    "boxesSha256": "d8bbd59410af14835d7733165a7bb8a3f0213981b22dd5077b0b9f7878991ff2",
+    "classNamesUrl": "https://storage.googleapis.com/openimages/v7/oidv7-class-descriptions-boxable.csv",
+    "classNamesSha256": "1839e0e7e84130ae281f7f67413768601b031581c0c42e7fc17527b8e2a99aa9",
+    "imageMetadataUrl": "https://storage.googleapis.com/openimages/2018_04/validation/validation-images-with-rotation.csv",
+    "imageMetadataSha256": "ed93a0e121fe345effdfc7359b848dbc64a1ff6778c8c73563157cb500b33a17",
+    "license": "CC-BY-4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+    "attribution": "Google LLC, Open Images Dataset V7; validation bounding boxes (V5 file linked by V7 download page)"
+  },
+  "model": {
+    "id": "florence-community/Florence-2-large",
+    "revision": "4271c66b88cdbc05735372ec13b2360108de5317",
+    "fileSetSha256": "3bed675710103bd27a160d7f2fbf1702747c85c0f7cf91e9b51b8cd6f4f1d660",
+    "license": "MIT"
+  },
+  "evaluation": {
+    "iouThreshold": 0.5,
+    "minimumMicroPrecision": 0.5,
+    "minimumMicroRecall": 0.5,
+    "matching": "Per image, target class only; greedy descending IoU one-to-one. Group/inside/depiction annotations excluded. Predictions overlapping excluded group boxes by IoU >= threshold are ignored. No confidence calibration is claimed.",
+    "scope": "One target class per image; no inference of generalization or production admission."
+  },
+  "samples": [
+    {
+      "imageId": "cbc8443a05cf29cc",
+      "file": "cbc8443a05cf29cc.jpg",
+      "sha256": "7fd94641885c9402e2ea14a60147caa1c295a833b37a45b8e55286d6097726e3",
+      "sizeBytes": 108485,
+      "targetLabel": "lamp",
+      "labelId": "/m/0dtln",
+      "boxes": [
+        {
+          "xyxy": [
+            0.79375,
+            0.6645833,
+            0.8796875,
+            0.8229167
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/mmmavocado/5989290539",
+        "author": "Malcolm Manners",
+        "originalImageUrl": "https://c5.staticflickr.com/7/6121/5989290539_bbc9b0f218_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/cbc8443a05cf29cc.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "0e88bb0edb41c82c",
+      "file": "0e88bb0edb41c82c.jpg",
+      "sha256": "122a0bfe4c68d9e62e77bc5a5e8a7dd80cc5f42abc0a444372968943a92d528b",
+      "sizeBytes": 638084,
+      "targetLabel": "fork",
+      "labelId": "/m/0dt3t",
+      "boxes": [
+        {
+          "xyxy": [
+            0.059375,
+            0.23125,
+            0.171875,
+            0.9625
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/cornstalker/5505575747",
+        "author": "Matt Johnson",
+        "originalImageUrl": "https://c5.staticflickr.com/6/5012/5505575747_4c09039213_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/0e88bb0edb41c82c.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "516a089e0750d8d5",
+      "file": "516a089e0750d8d5.jpg",
+      "sha256": "9f70c1622441110e817a5e969fcc581bfeff45f70685eb799a7d5003192543b0",
+      "sizeBytes": 463153,
+      "targetLabel": "spoon",
+      "labelId": "/m/0cmx8",
+      "boxes": [
+        {
+          "xyxy": [
+            0.546875,
+            0.48125,
+            1.0,
+            0.9791667
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": true,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/tokyofoodcast/77055854",
+        "author": "tokyofoodcast",
+        "originalImageUrl": "https://farm6.staticflickr.com/37/77055854_35bb0204a4_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/516a089e0750d8d5.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "c0818fa38d34f5cd",
+      "file": "c0818fa38d34f5cd.jpg",
+      "sha256": "a9ac7f59bf0de2a85c55c6183164419f9803aff9ba906dbd8b29b801a0f014c3",
+      "sizeBytes": 455982,
+      "targetLabel": "knife",
+      "labelId": "/m/04ctx",
+      "boxes": [
+        {
+          "xyxy": [
+            0.2564516,
+            0.48080808,
+            0.5967742,
+            0.9353535
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/11045073@N05/6717016505",
+        "author": "Brett",
+        "originalImageUrl": "https://c6.staticflickr.com/8/7023/6717016505_59fb538b36_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/c0818fa38d34f5cd.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "10dc868dcca25738",
+      "file": "10dc868dcca25738.jpg",
+      "sha256": "3caa5bc2e59e6eca94fbe2c00b024e77bddbd10176bfd8675574ca163f36b188",
+      "sizeBytes": 189784,
+      "targetLabel": "vase",
+      "labelId": "/m/02s195",
+      "boxes": [
+        {
+          "xyxy": [
+            0.5840708,
+            0.3761062,
+            0.820059,
+            0.7079646
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/veisto/3530985327",
+        "author": "Antti T. Nissinen",
+        "originalImageUrl": "https://c1.staticflickr.com/3/2110/3530985327_1e7b7f6141_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/10dc868dcca25738.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "29de4e35add89b69",
+      "file": "29de4e35add89b69.jpg",
+      "sha256": "a021689c34e839adcbcd7590392268796a7047aad9da4beccf832293d95f90c5",
+      "sizeBytes": 460836,
+      "targetLabel": "guitar",
+      "labelId": "/m/0342h",
+      "boxes": [
+        {
+          "xyxy": [
+            0.24249423,
+            0.033898305,
+            0.7690531,
+            0.9661017
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/deborah_s_perspective/8469852035",
+        "author": "Deborah",
+        "originalImageUrl": "https://c2.staticflickr.com/9/8252/8469852035_e6162448cd_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/29de4e35add89b69.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "c8df8dacf9b9ba42",
+      "file": "c8df8dacf9b9ba42.jpg",
+      "sha256": "e0e251b4c7f66c4399e5b93e7e9014654785622f3acd36adad953734515de3b1",
+      "sizeBytes": 731184,
+      "targetLabel": "train",
+      "labelId": "/m/07jdr",
+      "boxes": [
+        {
+          "xyxy": [
+            0.0,
+            0.13541667,
+            1.0,
+            0.7125
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/somebox/7416821482",
+        "author": "Jeremy Seitz",
+        "originalImageUrl": "https://farm3.staticflickr.com/8150/7416821482_4a0d31a424_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/c8df8dacf9b9ba42.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "826a1256e88e800c",
+      "file": "826a1256e88e800c.jpg",
+      "sha256": "d0987df20a0d905f061f692b0732b923813d9db93ec1bba556d5e113f2bf77f7",
+      "sizeBytes": 328991,
+      "targetLabel": "piano",
+      "labelId": "/m/05r5c",
+      "boxes": [
+        {
+          "xyxy": [
+            0.275,
+            0.22083333,
+            0.5828125,
+            0.7416667
+          ],
+          "group": false,
+          "occluded": true,
+          "truncated": false,
+          "depiction": true,
+          "inside": false,
+          "source": "xclick"
+        },
+        {
+          "xyxy": [
+            0.428125,
+            0.079166666,
+            0.9015625,
+            0.88125
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/gordontarpley/4565310059",
+        "author": "Gordon Tarpley",
+        "originalImageUrl": "https://c5.staticflickr.com/4/3077/4565310059_bccc73903b_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/826a1256e88e800c.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    }
+  ]
+}

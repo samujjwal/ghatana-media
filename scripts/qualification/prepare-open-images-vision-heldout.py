@@ -16,6 +16,11 @@ import open_images_license as license_tools
 ROOT = Path(__file__).resolve().parents[2]
 PILOT = ROOT / 'examples/media-reference-pack/open-images-vision-pilot-v1'
 CLASSES = ('car', 'coffee cup', 'umbrella', 'book', 'aircraft', 'bus', 'laptop', 'motorcycle')
+FOLLOWUP_CLASSES = {
+    'development': ('table', 'dog', 'flower', 'candle'),
+    'heldout': ('lamp', 'fork', 'spoon', 'knife', 'vase', 'guitar', 'train', 'piano'),
+}
+PACK_ROOT = ROOT / 'examples/media-reference-pack'
 SEED = 'ghatana-florence-heldout-v1:'
 PAGE_LIMIT = 1024 * 1024
 IMAGE_LIMIT = 2 * 1024 * 1024
@@ -28,7 +33,9 @@ def rows(path, digest):
         return list(csv.DictReader(stream))
 
 
-def prepare(metadata_dir, human_path, output):
+def prepare(metadata_dir, human_path, output, followup=None):
+    classes = FOLLOWUP_CLASSES[followup] if followup else CLASSES
+    seed = 'ghatana-florence-followup-' + followup + '-v1:' if followup else SEED
     pilot = json.loads((PILOT / 'manifest.json').read_text())
     source = pilot['annotationSource']
     metadata = rows(metadata_dir / 'validation-images-with-rotation.csv', source['imageMetadataSha256'])
@@ -48,8 +55,14 @@ def prepare(metadata_dir, human_path, output):
         by_image.setdefault(row['ImageID'], []).append(row)
     meta = {r['ImageID']: r for r in metadata}
     excluded = {s['imageId'] for s in pilot['samples']}
-    targets = {mid: name for mid, name in names.items() if name.casefold() in CLASSES}
-    candidates = {name: set() for name in CLASSES}
+    if followup:
+        prior = [PACK_ROOT / 'open-images-vision-heldout-v1']
+        if followup == 'heldout':
+            prior.append(PACK_ROOT / 'open-images-vision-development-v1')
+        for pack in prior:
+            excluded.update(s['imageId'] for s in json.loads((pack / 'manifest.json').read_text())['samples'])
+    targets = {mid: name for mid, name in names.items() if name.casefold() in classes}
+    candidates = {name: set() for name in classes}
     for row in boxes:
         image_id, label = row['ImageID'], row['LabelName']
         item = meta.get(image_id, {})
@@ -64,10 +77,10 @@ def prepare(metadata_dir, human_path, output):
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise ValueError('OUTPUT_NOT_EMPTY')
-    page_budget = 20  # four pages already inspected during endpoint diagnosis
-    for name in CLASSES:
-        ranked = sorted(candidates[name], key=lambda item: hashlib.sha256((SEED + item[0]).encode()).digest())
-        if name == 'car':
+    page_budget = 64 if followup else 20  # four pages already inspected for the original set
+    for name in classes:
+        ranked = sorted(candidates[name], key=lambda item: hashlib.sha256((seed + item[0]).encode()).digest())
+        if not followup and name == 'car':
             ranked = ranked[2:]  # two previously rejected publisher pages
         for image_id, label in ranked:
             if image_id in excluded:
@@ -100,8 +113,10 @@ def prepare(metadata_dir, human_path, output):
         else:
             raise ValueError('INSUFFICIENT_VERIFIED_CANDIDATES: ' + name)
     manifest = {'schemaVersion': 'ghatana.media.open-images-vision-pilot.v1',
-                'purpose': 'Held-out development evaluation; eight independently annotated non-person validation images, distinct from pilot',
-                'selection': {'seed': SEED, 'classes': CLASSES, 'maxPublisherPages': 24, 'maxImages': 8,
+                'purpose': ('Frozen ' + followup + ' evaluation, disjoint from prior image sets' if followup else
+                            'Held-out development evaluation; eight independently annotated non-person validation images, distinct from pilot'),
+                'selection': {'seed': seed, 'classes': classes, 'maxPublisherPages': 64 if followup else 24,
+                              'maxImages': len(classes),
                               'maxPageBytes': PAGE_LIMIT, 'maxImageBytes': IMAGE_LIMIT},
                 'annotationSource': source, 'model': pilot['model'], 'evaluation': pilot['evaluation'], 'samples': samples}
     (output / 'manifest.json').write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n')
@@ -121,5 +136,7 @@ if __name__ == '__main__':
     parser.add_argument('--metadata-dir', required=True, type=Path)
     parser.add_argument('--human-labels', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--followup', choices=tuple(FOLLOWUP_CLASSES),
+                        help='Prepare a disjoint development set or a fresh held-out set before inference')
     args = parser.parse_args()
-    prepare(args.metadata_dir, args.human_labels, args.output)
+    prepare(args.metadata_dir, args.human_labels, args.output, args.followup)

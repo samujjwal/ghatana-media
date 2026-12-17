@@ -1,0 +1,106 @@
+{
+  "schemaVersion": "ghatana.media.open-images-license-admission.v1",
+  "manifestSha256": "3051f22bfaa647a04db13f1635c2e79cbcd5a97158180eeeaa949cb2ce7a3243",
+  "annotationSource": {
+    "boxesUrl": "https://storage.googleapis.com/openimages/v5/validation-annotations-bbox.csv",
+    "boxesSha256": "d8bbd59410af14835d7733165a7bb8a3f0213981b22dd5077b0b9f7878991ff2",
+    "classNamesUrl": "https://storage.googleapis.com/openimages/v7/oidv7-class-descriptions-boxable.csv",
+    "classNamesSha256": "1839e0e7e84130ae281f7f67413768601b031581c0c42e7fc17527b8e2a99aa9",
+    "imageMetadataUrl": "https://storage.googleapis.com/openimages/2018_04/validation/validation-images-with-rotation.csv",
+    "imageMetadataSha256": "ed93a0e121fe345effdfc7359b848dbc64a1ff6778c8c73563157cb500b33a17",
+    "license": "CC-BY-4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+    "attribution": "Google LLC, Open Images Dataset V7; validation bounding boxes (V5 file linked by V7 download page)",
+    "humanLabelsUrl": "https://storage.googleapis.com/openimages/v5/validation-annotations-human-imagelabels-boxable.csv",
+    "humanLabelsSha256": "d5ff236d3cdbba36dac1ee6f7fdf9a26934205cbec5b933b0872722e2b6d3417"
+  },
+  "records": [
+    {
+      "imageId": "bc7b4740914995e2",
+      "sha256": "ecbba88e599071e1f1ef7d8bc63800a533eb6aead4befe88d3b87f2344751f71",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/bc7b4740914995e2.jpg",
+      "originalPage": "https://www.flickr.com/photos/25772888@N05/2450638865",
+      "originalUrl": "https://farm3.staticflickr.com/2220/2450638865_2181941322_o.jpg",
+      "originalMd5Base64": "kNGhJhON3BSITAS/LR1sQQ==",
+      "author": "SuperChickenPerson",
+      "title": "000_0009",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "SuperChickenPerson",
+        "creatorUrl": "https://www.flickr.com/photos/25772888@N05",
+        "canonicalPage": "https://www.flickr.com/photos/25772888@N05/2450638865",
+        "pageSha256": "809b44b21ad05eed2ea33d3483ac95626101426ecd2204b077706ee2c3718473"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/04bcr3",
+      "boxesSha256": "31d3f0c8d2fc0f2bdcdb3f3fddaeca8165118929fd5d578b39fdf49967ae0636"
+    },
+    {
+      "imageId": "268f2cec5f170637",
+      "sha256": "892b43556500eef2b71e0ec98f369382eee93b77e4350e21534021d0ab7e5c81",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/268f2cec5f170637.jpg",
+      "originalPage": "https://www.flickr.com/photos/otwarteklatki/8194860560",
+      "originalUrl": "https://farm8.staticflickr.com/8345/8194860560_a6a88f2aaa_o.jpg",
+      "originalMd5Base64": "/71tG87hLSuhENxd7jUVGg==",
+      "author": "Otwarte Klatki",
+      "title": "0061",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Otwarte Klatki",
+        "creatorUrl": "https://www.flickr.com/photos/otwarteklatki",
+        "canonicalPage": "https://www.flickr.com/photos/otwarteklatki/8194860560",
+        "pageSha256": "b45f8aefe3082f9f40ff4513a633ad200b14626501d5904b47af2afb3ce95f7a"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/0bt9lr",
+      "boxesSha256": "bf1bdb5c77b57f04788d90bd1d8dd91011f981c0bd95bfeb1dfa2167d7e5a5f4"
+    },
+    {
+      "imageId": "74fda9f7b64734dd",
+      "sha256": "ae9bb8ed07437725f739e8dd7b3381d53a07135b7ce1cb86380e0a98078900d6",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/74fda9f7b64734dd.jpg",
+      "originalPage": "https://www.flickr.com/photos/47802536@N08/8283558985",
+      "originalUrl": "https://c6.staticflickr.com/9/8358/8283558985_bf5c84c6ef_o.jpg",
+      "originalMd5Base64": "o6/7mhMI703AAwbpcfJ+xQ==",
+      "author": "Brian Mortimer",
+      "title": "the woodman",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Brian Mortimer",
+        "creatorUrl": "https://www.flickr.com/photos/47802536@N08",
+        "canonicalPage": "https://www.flickr.com/photos/47802536@N08/8283558985",
+        "pageSha256": "03a0a0212d1e91b1ddd2082e16bf71e9a88631c3387c9effeeff94403a80953c"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/0c9ph5",
+      "boxesSha256": "8e283f55ce58b9123eafe1694f2bf9036a06f74956c7818017c05ddc52062b67"
+    },
+    {
+      "imageId": "0c252a0b60735372",
+      "sha256": "98b66e892eff4e5d1c5401d5674bbde8deabd285b0367e01d7c08e53c8e3ea12",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/0c252a0b60735372.jpg",
+      "originalPage": "https://www.flickr.com/photos/shankaronline/16313261301",
+      "originalUrl": "https://farm3.staticflickr.com/8671/16313261301_afff40daf3_o.jpg",
+      "originalMd5Base64": "ZFlnKzE1wj6Qcd3hvngltw==",
+      "author": "shankar s.",
+      "title": "Candle offerings outside the Shrine of Virgin Mary",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "shankar s.",
+        "creatorUrl": "https://www.flickr.com/photos/shankaronline",
+        "canonicalPage": "https://www.flickr.com/photos/shankaronline/16313261301",
+        "pageSha256": "7998ecab9dbe51e122ce8a64c657db9d0c817d590021a12bc42f2e732c4680de"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/0c06p",
+      "boxesSha256": "285b237d13b28ded6fddb5158b2916822e627e160f5dea43b486ab59af0bf9e4"
+    }
+  ],
+  "excluded": [],
+  "scope": "LOCAL_VISION_EVALUATION_ONLY",
+  "qualification": "NOT_QUALIFIED"
+}

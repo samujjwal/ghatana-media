@@ -1,0 +1,269 @@
+{
+  "schemaVersion": "ghatana.media.open-images-vision-pilot.v1",
+  "purpose": "Frozen development evaluation, disjoint from prior image sets",
+  "selection": {
+    "seed": "ghatana-florence-followup-development-v1:",
+    "classes": [
+      "table",
+      "dog",
+      "flower",
+      "candle"
+    ],
+    "maxPublisherPages": 64,
+    "maxImages": 4,
+    "maxPageBytes": 1048576,
+    "maxImageBytes": 2097152
+  },
+  "annotationSource": {
+    "boxesUrl": "https://storage.googleapis.com/openimages/v5/validation-annotations-bbox.csv",
+    "boxesSha256": "d8bbd59410af14835d7733165a7bb8a3f0213981b22dd5077b0b9f7878991ff2",
+    "classNamesUrl": "https://storage.googleapis.com/openimages/v7/oidv7-class-descriptions-boxable.csv",
+    "classNamesSha256": "1839e0e7e84130ae281f7f67413768601b031581c0c42e7fc17527b8e2a99aa9",
+    "imageMetadataUrl": "https://storage.googleapis.com/openimages/2018_04/validation/validation-images-with-rotation.csv",
+    "imageMetadataSha256": "ed93a0e121fe345effdfc7359b848dbc64a1ff6778c8c73563157cb500b33a17",
+    "license": "CC-BY-4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+    "attribution": "Google LLC, Open Images Dataset V7; validation bounding boxes (V5 file linked by V7 download page)"
+  },
+  "model": {
+    "id": "florence-community/Florence-2-large",
+    "revision": "4271c66b88cdbc05735372ec13b2360108de5317",
+    "fileSetSha256": "3bed675710103bd27a160d7f2fbf1702747c85c0f7cf91e9b51b8cd6f4f1d660",
+    "license": "MIT"
+  },
+  "evaluation": {
+    "iouThreshold": 0.5,
+    "minimumMicroPrecision": 0.5,
+    "minimumMicroRecall": 0.5,
+    "matching": "Per image, target class only; greedy descending IoU one-to-one. Group/inside/depiction annotations excluded. Predictions overlapping excluded group boxes by IoU >= threshold are ignored. No confidence calibration is claimed.",
+    "scope": "One target class per image; no inference of generalization or production admission."
+  },
+  "samples": [
+    {
+      "imageId": "bc7b4740914995e2",
+      "file": "bc7b4740914995e2.jpg",
+      "sha256": "ecbba88e599071e1f1ef7d8bc63800a533eb6aead4befe88d3b87f2344751f71",
+      "sizeBytes": 104700,
+      "targetLabel": "table",
+      "labelId": "/m/04bcr3",
+      "boxes": [
+        {
+          "xyxy": [
+            0.0970266,
+            0.5,
+            0.4710485,
+            0.6166667
+          ],
+          "group": false,
+          "occluded": true,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/25772888@N05/2450638865",
+        "author": "SuperChickenPerson",
+        "originalImageUrl": "https://farm3.staticflickr.com/2220/2450638865_2181941322_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/bc7b4740914995e2.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "268f2cec5f170637",
+      "file": "268f2cec5f170637.jpg",
+      "sha256": "892b43556500eef2b71e0ec98f369382eee93b77e4350e21534021d0ab7e5c81",
+      "sizeBytes": 177957,
+      "targetLabel": "dog",
+      "labelId": "/m/0bt9lr",
+      "boxes": [
+        {
+          "xyxy": [
+            0.008836525,
+            0.07743363,
+            0.35198823,
+            1.0
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        },
+        {
+          "xyxy": [
+            0.31222385,
+            0.11283186,
+            0.736377,
+            0.9137168
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/otwarteklatki/8194860560",
+        "author": "Otwarte Klatki",
+        "originalImageUrl": "https://farm8.staticflickr.com/8345/8194860560_a6a88f2aaa_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/268f2cec5f170637.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "74fda9f7b64734dd",
+      "file": "74fda9f7b64734dd.jpg",
+      "sha256": "ae9bb8ed07437725f739e8dd7b3381d53a07135b7ce1cb86380e0a98078900d6",
+      "sizeBytes": 112283,
+      "targetLabel": "flower",
+      "labelId": "/m/0c9ph5",
+      "boxes": [
+        {
+          "xyxy": [
+            0.26745912,
+            0.7214912,
+            0.43387815,
+            0.8245614
+          ],
+          "group": true,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        },
+        {
+          "xyxy": [
+            0.38038632,
+            0.32017544,
+            0.4754829,
+            0.39035088
+          ],
+          "group": true,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        },
+        {
+          "xyxy": [
+            0.6047548,
+            0.7280702,
+            0.67607725,
+            0.7982456
+          ],
+          "group": true,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        },
+        {
+          "xyxy": [
+            0.66567606,
+            0.34868422,
+            0.7444279,
+            0.41666666
+          ],
+          "group": true,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        },
+        {
+          "xyxy": [
+            0.8603269,
+            0.74561405,
+            0.8662704,
+            0.75877196
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        },
+        {
+          "xyxy": [
+            0.86329865,
+            0.7280702,
+            0.8707281,
+            0.7434211
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        },
+        {
+          "xyxy": [
+            0.87369984,
+            0.74122804,
+            0.88410103,
+            0.752193
+          ],
+          "group": false,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/47802536@N08/8283558985",
+        "author": "Brian Mortimer",
+        "originalImageUrl": "https://c6.staticflickr.com/9/8358/8283558985_bf5c84c6ef_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/74fda9f7b64734dd.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    },
+    {
+      "imageId": "0c252a0b60735372",
+      "file": "0c252a0b60735372.jpg",
+      "sha256": "98b66e892eff4e5d1c5401d5674bbde8deabd285b0367e01d7c08e53c8e3ea12",
+      "sizeBytes": 269614,
+      "targetLabel": "candle",
+      "labelId": "/m/0c06p",
+      "boxes": [
+        {
+          "xyxy": [
+            0.06314244,
+            0.22838138,
+            0.88105726,
+            1.0
+          ],
+          "group": true,
+          "occluded": false,
+          "truncated": false,
+          "depiction": false,
+          "inside": false,
+          "source": "xclick"
+        }
+      ],
+      "source": {
+        "originalPage": "https://www.flickr.com/photos/shankaronline/16313261301",
+        "author": "shankar s.",
+        "originalImageUrl": "https://farm3.staticflickr.com/8671/16313261301_afff40daf3_o.jpg",
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/0c252a0b60735372.jpg",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/"
+      }
+    }
+  ]
+}

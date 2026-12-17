@@ -1,0 +1,190 @@
+{
+  "schemaVersion": "ghatana.media.open-images-license-admission.v1",
+  "manifestSha256": "be89ee2d704d636a0d2f2f89d162727e20308ed753b37a60e08c61473ca5b68a",
+  "annotationSource": {
+    "boxesUrl": "https://storage.googleapis.com/openimages/v5/validation-annotations-bbox.csv",
+    "boxesSha256": "d8bbd59410af14835d7733165a7bb8a3f0213981b22dd5077b0b9f7878991ff2",
+    "classNamesUrl": "https://storage.googleapis.com/openimages/v7/oidv7-class-descriptions-boxable.csv",
+    "classNamesSha256": "1839e0e7e84130ae281f7f67413768601b031581c0c42e7fc17527b8e2a99aa9",
+    "imageMetadataUrl": "https://storage.googleapis.com/openimages/2018_04/validation/validation-images-with-rotation.csv",
+    "imageMetadataSha256": "ed93a0e121fe345effdfc7359b848dbc64a1ff6778c8c73563157cb500b33a17",
+    "license": "CC-BY-4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+    "attribution": "Google LLC, Open Images Dataset V7; validation bounding boxes (V5 file linked by V7 download page)",
+    "humanLabelsUrl": "https://storage.googleapis.com/openimages/v5/validation-annotations-human-imagelabels-boxable.csv",
+    "humanLabelsSha256": "d5ff236d3cdbba36dac1ee6f7fdf9a26934205cbec5b933b0872722e2b6d3417"
+  },
+  "records": [
+    {
+      "imageId": "cbc8443a05cf29cc",
+      "sha256": "7fd94641885c9402e2ea14a60147caa1c295a833b37a45b8e55286d6097726e3",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/cbc8443a05cf29cc.jpg",
+      "originalPage": "https://www.flickr.com/photos/mmmavocado/5989290539",
+      "originalUrl": "https://c5.staticflickr.com/7/6121/5989290539_bbc9b0f218_o.jpg",
+      "originalMd5Base64": "beA7gg5Au+iwwk9tzR7C9g==",
+      "author": "Malcolm Manners",
+      "title": "Mosquito net",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Malcolm Manners",
+        "creatorUrl": "https://www.flickr.com/photos/mmmavocado",
+        "canonicalPage": "https://www.flickr.com/photos/mmmavocado/5989290539",
+        "pageSha256": "b182eb6b0048e3e77ad80066f00a5fc6099c5c18d5150275effd539584ee6551"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/0dtln",
+      "boxesSha256": "2154f34c95c9843577e95c439283874eeb339c9c93c75b8fe343d0ca6c5625f7"
+    },
+    {
+      "imageId": "0e88bb0edb41c82c",
+      "sha256": "122a0bfe4c68d9e62e77bc5a5e8a7dd80cc5f42abc0a444372968943a92d528b",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/0e88bb0edb41c82c.jpg",
+      "originalPage": "https://www.flickr.com/photos/cornstalker/5505575747",
+      "originalUrl": "https://c5.staticflickr.com/6/5012/5505575747_4c09039213_o.jpg",
+      "originalMd5Base64": "xMGxeZd3P2IWL/cbqHlu0w==",
+      "author": "Matt Johnson",
+      "title": "Dinner at the 801 Chophouse",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Matt Johnson",
+        "creatorUrl": "https://www.flickr.com/photos/cornstalker",
+        "canonicalPage": "https://www.flickr.com/photos/cornstalker/5505575747",
+        "pageSha256": "25c3be91d5b61f8031c2ea48b1ed2590d637596a24547704cccbe84c219b2703"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/0dt3t",
+      "boxesSha256": "332ea6e007a4255f8f989da5c700d580fe699a9ceb9d64ea8bba9e1438100b2c"
+    },
+    {
+      "imageId": "516a089e0750d8d5",
+      "sha256": "9f70c1622441110e817a5e969fcc581bfeff45f70685eb799a7d5003192543b0",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/516a089e0750d8d5.jpg",
+      "originalPage": "https://www.flickr.com/photos/tokyofoodcast/77055854",
+      "originalUrl": "https://farm6.staticflickr.com/37/77055854_35bb0204a4_o.jpg",
+      "originalMd5Base64": "MJ6VS5k/cf2MSCe1zYmxlA==",
+      "author": "tokyofoodcast",
+      "title": "il_lupone_fennel_sausage.JPG",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "tokyofoodcast",
+        "creatorUrl": "https://www.flickr.com/photos/tokyofoodcast",
+        "canonicalPage": "https://www.flickr.com/photos/tokyofoodcast/77055854",
+        "pageSha256": "4dfe5325d42d18f16d7c04943a3cf6f737288147bcb7e8aaec98928cdb2f2b55"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/0cmx8",
+      "boxesSha256": "848af8118da53cda90ce3533e0ec94313cf3cbbb5aff3d305869ef6b56fb5806"
+    },
+    {
+      "imageId": "c0818fa38d34f5cd",
+      "sha256": "a9ac7f59bf0de2a85c55c6183164419f9803aff9ba906dbd8b29b801a0f014c3",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/c0818fa38d34f5cd.jpg",
+      "originalPage": "https://www.flickr.com/photos/11045073@N05/6717016505",
+      "originalUrl": "https://c6.staticflickr.com/8/7023/6717016505_59fb538b36_o.jpg",
+      "originalMd5Base64": "SAjS+ApYSTUPn8ygb0ys9w==",
+      "author": "Brett",
+      "title": "Colt 1911 Gold Cup Trophy and TAD Strider SnG CC",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Brett",
+        "creatorUrl": "https://www.flickr.com/photos/11045073@N05",
+        "canonicalPage": "https://www.flickr.com/photos/11045073@N05/6717016505",
+        "pageSha256": "016ef14c1e9f5efc59296d0a2634f3c51bbf9dcf170fddc5be63227275126b22"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/04ctx",
+      "boxesSha256": "aa8e239ab7cd267c517dc67fd75b815f35db4fcced91bc4f52bb05d67a64d834"
+    },
+    {
+      "imageId": "10dc868dcca25738",
+      "sha256": "3caa5bc2e59e6eca94fbe2c00b024e77bddbd10176bfd8675574ca163f36b188",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/10dc868dcca25738.jpg",
+      "originalPage": "https://www.flickr.com/photos/veisto/3530985327",
+      "originalUrl": "https://c1.staticflickr.com/3/2110/3530985327_1e7b7f6141_o.jpg",
+      "originalMd5Base64": "m4SLV8jLakr1CpQEPkJeGQ==",
+      "author": "Antti T. Nissinen",
+      "title": "IMG_2542",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Antti T. Nissinen",
+        "creatorUrl": "https://www.flickr.com/photos/veisto",
+        "canonicalPage": "https://www.flickr.com/photos/veisto/3530985327",
+        "pageSha256": "18d5595554dbeadd72b9f7878fd1b4e574bac1e2ed60e22c3b7833db77c41e27"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/02s195",
+      "boxesSha256": "2425dfe7b321580a32acaeefb38adffe2d228d9c63f70191c0585bcc0605c4bb"
+    },
+    {
+      "imageId": "29de4e35add89b69",
+      "sha256": "a021689c34e839adcbcd7590392268796a7047aad9da4beccf832293d95f90c5",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/29de4e35add89b69.jpg",
+      "originalPage": "https://www.flickr.com/photos/deborah_s_perspective/8469852035",
+      "originalUrl": "https://c2.staticflickr.com/9/8252/8469852035_e6162448cd_o.jpg",
+      "originalMd5Base64": "ox7mtDqYLScmPh+rpEcyRw==",
+      "author": "Deborah",
+      "title": "pimped uke",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Deborah",
+        "creatorUrl": "https://www.flickr.com/photos/deborah_s_perspective",
+        "canonicalPage": "https://www.flickr.com/photos/deborah_s_perspective/8469852035",
+        "pageSha256": "f0bb11470cdd3dd62434b9a95c9a90e3c0483f67247377bcb00a6273419fa69c"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/0342h",
+      "boxesSha256": "9f0abf1ecfbeaace353debb7ed92ade59756c47652575f458ef3c83bff0755cf"
+    },
+    {
+      "imageId": "c8df8dacf9b9ba42",
+      "sha256": "e0e251b4c7f66c4399e5b93e7e9014654785622f3acd36adad953734515de3b1",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/c8df8dacf9b9ba42.jpg",
+      "originalPage": "https://www.flickr.com/photos/somebox/7416821482",
+      "originalUrl": "https://farm3.staticflickr.com/8150/7416821482_4a0d31a424_o.jpg",
+      "originalMd5Base64": "diYIvLyeZuvkyeN/8XHVvg==",
+      "author": "Jeremy Seitz",
+      "title": "Re 4/4 Model II, Green",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Jeremy Seitz",
+        "creatorUrl": "https://www.flickr.com/photos/somebox",
+        "canonicalPage": "https://www.flickr.com/photos/somebox/7416821482",
+        "pageSha256": "9782e0b83e9a1ae89691f4641fc10a3c8ff8b5dd6ad18b1e5bac29da4a6ddff8"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/07jdr",
+      "boxesSha256": "a4f8416ca5a96834d62f9bdcf196dc16efc126a86e60c5c3424bc287a313688c"
+    },
+    {
+      "imageId": "826a1256e88e800c",
+      "sha256": "d0987df20a0d905f061f692b0732b923813d9db93ec1bba556d5e113f2bf77f7",
+      "distributedUrl": "https://open-images-dataset.s3.amazonaws.com/validation/826a1256e88e800c.jpg",
+      "originalPage": "https://www.flickr.com/photos/gordontarpley/4565310059",
+      "originalUrl": "https://c5.staticflickr.com/4/3077/4565310059_bccc73903b_o.jpg",
+      "originalMd5Base64": "AFOytQaquxFb2+eWHX0aNw==",
+      "author": "Gordon Tarpley",
+      "title": "Steinway Pianos Modeled in 3d studio max",
+      "license": "CC-BY-2.0",
+      "publisherEvidence": {
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "creator": "Gordon Tarpley",
+        "creatorUrl": "https://www.flickr.com/photos/gordontarpley",
+        "canonicalPage": "https://www.flickr.com/photos/gordontarpley/4565310059",
+        "pageSha256": "acccd4837bcd614b4ed653898083bb357a40ee63dde9d9197e216d4d149e8622"
+      },
+      "personVerification": "verification:0",
+      "targetLabelId": "/m/05r5c",
+      "boxesSha256": "29b9f97ea2e5b482a31a99b394fce0ce4a32927fcbdd9a1e75e7b2e36faa1d34"
+    }
+  ],
+  "excluded": [],
+  "scope": "LOCAL_VISION_EVALUATION_ONLY",
+  "qualification": "NOT_QUALIFIED"
+}

@@ -1,0 +1,275 @@
+{
+  "schemaVersion": "ghatana.media.open-images-vision-grounding-result.v1",
+  "stage": "development",
+  "manifestSha256": "3051f22bfaa647a04db13f1635c2e79cbcd5a97158180eeeaa949cb2ce7a3243",
+  "licenseEvidenceSha256": "cac2f1137aec8e83ddbfe090a8ecb573c6a33661632a665e7ed30479e7598980",
+  "runnerSha256": "62182f4d1b23c115ef3919932fd6408a61c79b4359b2402a268fcc8c18081cd7",
+  "developmentResultSha256": null,
+  "sidecarSha256": "d51e10c7be87da800813dd311b9e862f4fe832177788e04a8b339838a8b47c3f",
+  "modelManifestSha256": "879a7da5d88ac4b651cf50275adf1673beaa6519e1a71e3e5a23513d82ec57aa",
+  "model": {
+    "id": "florence-community/Florence-2-large",
+    "revision": "4271c66b88cdbc05735372ec13b2360108de5317",
+    "fileSetSha256": "3bed675710103bd27a160d7f2fbf1702747c85c0f7cf91e9b51b8cd6f4f1d660",
+    "license": "MIT"
+  },
+  "runtimeVersions": {
+    "torch": "2.15.0+cu132",
+    "transformers": "5.23.0",
+    "pillow": "13.0.0",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0"
+  },
+  "device": "CPU",
+  "computeDtype": "float32",
+  "maxNewTokens": 256,
+  "numBeams": 3,
+  "selectedMode": null,
+  "measurements": {
+    "generic": {
+      "samples": [
+        {
+          "imageId": "bc7b4740914995e2",
+          "targetLabel": "table",
+          "predictions": [],
+          "seconds": 88.51,
+          "truePositive": 0,
+          "falsePositive": 0,
+          "falseNegative": 1,
+          "ignoredPrediction": 0
+        },
+        {
+          "imageId": "268f2cec5f170637",
+          "targetLabel": "dog",
+          "predictions": [],
+          "seconds": 63.832,
+          "truePositive": 0,
+          "falsePositive": 0,
+          "falseNegative": 2,
+          "ignoredPrediction": 0
+        },
+        {
+          "imageId": "74fda9f7b64734dd",
+          "targetLabel": "flower",
+          "predictions": [],
+          "seconds": 74.338,
+          "truePositive": 0,
+          "falsePositive": 0,
+          "falseNegative": 3,
+          "ignoredPrediction": 0
+        },
+        {
+          "imageId": "0c252a0b60735372",
+          "targetLabel": "candle",
+          "predictions": [
+            [
+              0.630859375,
+              0.40707964601769914,
+              0.74609375,
+              0.9882005899705014
+            ],
+            [
+              0.599609375,
+              0.22861356932153393,
+              0.6748046875,
+              0.827433628318584
+            ],
+            [
+              0.294921875,
+              0.504424778761062,
+              0.390625,
+              0.9970501474926253
+            ],
+            [
+              0.4892578125,
+              0.39823008849557523,
+              0.5693359375,
+              0.883480825958702
+            ],
+            [
+              0.380859375,
+              0.5914454277286135,
+              0.4697265625,
+              0.9970501474926253
+            ],
+            [
+              0.8193359375,
+              0.2890855457227139,
+              0.880859375,
+              0.8584070796460177
+            ],
+            [
+              0.0625,
+              0.6991150442477876,
+              0.1708984375,
+              0.9985250737463127
+            ],
+            [
+              0.1533203125,
+              0.5014749262536873,
+              0.2197265625,
+              0.9970501474926253
+            ],
+            [
+              0.34765625,
+              0.308259587020649,
+              0.392578125,
+              0.7920353982300885
+            ]
+          ],
+          "seconds": 30.749,
+          "truePositive": 0,
+          "falsePositive": 9,
+          "falseNegative": 0,
+          "ignoredPrediction": 0
+        }
+      ],
+      "counts": {
+        "truePositive": 0,
+        "falsePositive": 9,
+        "falseNegative": 6,
+        "ignoredPrediction": 0
+      },
+      "microPrecision": 0.0,
+      "microRecall": 0.0,
+      "thresholdsMet": false
+    },
+    "query": {
+      "samples": [
+        {
+          "imageId": "bc7b4740914995e2",
+          "targetLabel": "table",
+          "predictions": [
+            [
+              0.09765625,
+              0.5032509752925878,
+              0.474609375,
+              0.6176853055916776
+            ]
+          ],
+          "seconds": 50.75,
+          "truePositive": 1,
+          "falsePositive": 0,
+          "falseNegative": 0,
+          "ignoredPrediction": 0
+        },
+        {
+          "imageId": "268f2cec5f170637",
+          "targetLabel": "dog",
+          "predictions": [
+            [
+              0.3125,
+              0.05726872246696035,
+              0.736328125,
+              0.8986784140969163
+            ],
+            [
+              0.0439453125,
+              0.10572687224669604,
+              0.34765625,
+              0.9985315712187959
+            ]
+          ],
+          "seconds": 56.37,
+          "truePositive": 2,
+          "falsePositive": 0,
+          "falseNegative": 0,
+          "ignoredPrediction": 0
+        },
+        {
+          "imageId": "74fda9f7b64734dd",
+          "targetLabel": "flower",
+          "predictions": [
+            [
+              0.3505859375,
+              0.7157287157287158,
+              0.4267578125,
+              0.8196248196248196
+            ]
+          ],
+          "seconds": 37.271,
+          "truePositive": 0,
+          "falsePositive": 1,
+          "falseNegative": 3,
+          "ignoredPrediction": 0
+        },
+        {
+          "imageId": "0c252a0b60735372",
+          "targetLabel": "candle",
+          "predictions": [
+            [
+              0.630859375,
+              0.40707964601769914,
+              0.74609375,
+              0.9882005899705014
+            ],
+            [
+              0.599609375,
+              0.22861356932153393,
+              0.6748046875,
+              0.827433628318584
+            ],
+            [
+              0.294921875,
+              0.504424778761062,
+              0.390625,
+              0.9970501474926253
+            ],
+            [
+              0.4892578125,
+              0.39823008849557523,
+              0.5693359375,
+              0.883480825958702
+            ],
+            [
+              0.380859375,
+              0.5914454277286135,
+              0.4697265625,
+              0.9970501474926253
+            ],
+            [
+              0.818359375,
+              0.28761061946902655,
+              0.880859375,
+              0.8584070796460177
+            ],
+            [
+              0.15234375,
+              0.5,
+              0.2197265625,
+              0.9970501474926253
+            ],
+            [
+              0.0625,
+              0.6991150442477876,
+              0.1708984375,
+              0.9985250737463127
+            ],
+            [
+              0.34765625,
+              0.308259587020649,
+              0.392578125,
+              0.7920353982300885
+            ]
+          ],
+          "seconds": 35.067,
+          "truePositive": 0,
+          "falsePositive": 9,
+          "falseNegative": 0,
+          "ignoredPrediction": 0
+        }
+      ],
+      "counts": {
+        "truePositive": 3,
+        "falsePositive": 10,
+        "falseNegative": 3,
+        "ignoredPrediction": 0
+      },
+      "microPrecision": 0.23076923076923078,
+      "microRecall": 0.5,
+      "thresholdsMet": false
+    }
+  },
+  "peakRssKiB": 5301552,
+  "qualification": "DEVELOPMENT_ONLY_NOT_PRODUCTION_QUALIFICATION"
+}
