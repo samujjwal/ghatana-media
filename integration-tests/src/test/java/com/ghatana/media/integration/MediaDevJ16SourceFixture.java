@@ -70,8 +70,25 @@ final class MediaDevJ16SourceFixture implements AutoCloseable {
         gateway = MediaSharedAuthGatewayFixture.start(services.resolve("shared-auth"), jdbc, postgres.getUsername(),
                 postgres.getPassword(), MediaDevProjectTimelineRestartIT.freePort(), issuer,
                 required("MEDIA_OIDC_JWKS_URI"), required("MEDIA_OIDC_AUDIENCE"), "workspace-membership");
-        var membership = gateway.resolveMembership(ownerToken, TENANT, workspace, "media.operation.artifact.derive.v1");
-        if (membership.statusCode() != 200) throw new AssertionError("J16 Shared membership HTTP " + membership.statusCode());
+        // Prove the exact current scopes before starting any heavyweight speech or translation work.
+        try {
+            for (String scope : List.of("media.operation.artifact.derive.v1",
+                    "media.operation.transcription-submission.v1", "media.operation.synthesis.v1",
+                    "media.operation-slice.begin-upload.v1", "media.operation-slice.append-upload-chunk.v1",
+                    "media.operation-slice.complete-upload.v1")) {
+                var membership = gateway.resolveMembership(ownerToken, TENANT, workspace, scope);
+                JsonNode body = membership.statusCode() == 200 ? JSON.readTree(membership.body()) : null;
+                boolean granted = body != null && "ALLOWED".equals(body.path("decision").asString())
+                        && body.path("grantedScopes").isArray()
+                        && java.util.stream.StreamSupport.stream(body.path("grantedScopes").spliterator(), false)
+                                .anyMatch(value -> scope.equals(value.asString()));
+                if (!granted) throw new AssertionError("J16 Shared membership did not grant " + scope
+                        + " (HTTP " + membership.statusCode() + ")");
+            }
+        } catch (Exception | AssertionError failure) {
+            try { gateway.close(); } catch (Exception cleanup) { failure.addSuppressed(cleanup); }
+            throw failure;
+        }
     }
 
     static void snapshotCatalog(Path source, Path destination) throws Exception {

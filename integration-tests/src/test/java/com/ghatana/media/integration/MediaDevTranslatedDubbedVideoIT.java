@@ -128,7 +128,7 @@ class MediaDevTranslatedDubbedVideoIT {
 
     @Test
     void licensedDubWorkerLossAndReplaySurviveRestart() throws Exception {
-        try (Live live = Live.start()) {
+        try (Live live = Live.start(true)) {
             var source = MediaDevJ16SourceFixture.source();
             String audioId = live.upload("narration-en.wav", "audio/wav", source.wav());
             var audio = storedArtifact(POSTGRES, live.tenant, live.owner, audioId);
@@ -203,7 +203,7 @@ class MediaDevTranslatedDubbedVideoIT {
     @Test
     void translatedDubCandidateRendersWithExactProjectAuthorityAndSurvivesFaultSuite() throws Exception {
         requireProtectedMuxTools();
-        try (Live live = Live.start()) {
+        try (Live live = Live.start(true)) {
             // ---- real input: Kokoro English narration over generated on-screen content, muxed to MP4 ----
             Source source = live.buildSource();
             String narrationId = live.upload("narration-en.wav", "audio/wav", source.wav);
@@ -865,9 +865,16 @@ class MediaDevTranslatedDubbedVideoIT {
         }
 
         static Live start() throws Exception {
+            return start(false);
+        }
+
+        static Live start(boolean warmTranslation) throws Exception {
             Live live = new Live();
             try {
                 live.startSidecar();
+                if (warmTranslation && "fp32".equals(System.getenv("MEDIA_DEV_QWEN_CPU_PROFILE"))) {
+                    MediaDevJ16SidecarWarmup.qwen(live.sidecarPort, live.sidecarToken);
+                }
                 live.launcher = live.startJ16Launcher();
                 awaitReady(live.launcher, live.port);
                 MediaDevProjectTimelineRestartIT.selectWorkspaceContext(live.port, live.tenant,
