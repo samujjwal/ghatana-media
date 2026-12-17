@@ -213,6 +213,7 @@ public final class MediaDevSpeechRuntime {
 
     private final MediaDevSpeechSpool spool;
     private final MediaDevRequestLedger ledger;
+    boolean hasDurableRequestLedger() { return ledger.durable(); }
     private final TranscriptionCacheService transcriptCache;
     /** Wall-clock budget of one recognition or synthesis; {@code MEDIA_DEV_SPEECH_TIMEOUT_SECONDS} may only shorten it. */
     static final String TIMEOUT_ENV = "MEDIA_DEV_SPEECH_TIMEOUT_SECONDS";
@@ -1007,6 +1008,11 @@ public final class MediaDevSpeechRuntime {
             if (tts == null || !tts.ready()) throw new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE",
                     "the local synthesis model is no longer current");
         }, output -> {
+            if (!runtime.artifactWorkspaceId(tenant, principal, output.artifact().artifactId(),
+                    output.artifact().versionId()).filter(context.workspaceId()::equals).isPresent()) {
+                throw new SpeechRefusedException(403, "WORKSPACE_ACCESS_DENIED",
+                        "the registered speech output belongs to a different workspace");
+            }
             Object evidence = output.lineage().get("rightsDecision");
             if (!(evidence instanceof String value) || value.isBlank()) {
                 throw new SpeechRefusedException(403, "RIGHTS_AUTHORITY_UNAVAILABLE", "output rights evidence is unavailable");

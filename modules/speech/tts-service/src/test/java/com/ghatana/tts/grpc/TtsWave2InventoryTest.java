@@ -20,7 +20,7 @@ class TtsWave2InventoryTest {
     private static final Pattern CAPABILITY = Pattern.compile("(?m)^  - id: (media\\.speech\\.synthesis\\.[\\w.-]+)$");
     private static final Pattern MATRIX_RPC = Pattern.compile("(?m)^\\| (\\w+) \\| ([A-Z_]+) \\|");
     private static final Pattern MATRIX_CAPABILITY = Pattern.compile("(?m)^\\| `(media\\.speech\\.synthesis\\.[\\w.-]+)` \\| ([A-Z_]+) \\|");
-    private static final List<String> EXPECTED_RPCS = List.of("Synthesize", "StreamSynthesize", "GetStatus", "GetMetrics",
+    private static final List<String> EXPECTED_RPCS = List.of("Synthesize", "StreamSynthesize", "RecoverStreamSynthesis", "GetStatus", "GetMetrics",
             "GetVoices", "LoadVoice", "CreateProfile", "GetProfile", "UpdateProfile", "CloneVoice", "SubmitFeedback");
     private static final List<String> EXPECTED_CAPABILITIES = List.of(
             "media.speech.synthesis.text-to-speech", "media.speech.synthesis.streaming", "media.speech.synthesis.multilingual",
@@ -35,6 +35,7 @@ class TtsWave2InventoryTest {
     private static final Map<String, Entry> RPCS = Map.ofEntries(
             Map.entry("Synthesize", new Entry("EXPLICITLY_NOT_ADMITTED", "The gRPC route rejects before engine lookup because no exact admitted voice-language-rights profile exists; no default substitution is permitted.")),
             Map.entry("StreamSynthesize", new Entry("EXPLICITLY_NOT_ADMITTED", "The gRPC handler rejects before engine lookup because no streaming provider is admitted.")),
+            Map.entry("RecoverStreamSynthesis", new Entry("EXPLICITLY_NOT_ADMITTED", "The standalone service leaves recovery unimplemented. The isolated Media binding provides authorized read-only recovery.")),
             Map.entry("GetStatus", new Entry("EXPLICITLY_NOT_ADMITTED", "Proto requires active_sessions absent from EngineStatus; route refuses before lookup and does not expose provider diagnostics.")),
             Map.entry("GetMetrics", new Entry("EXPLICITLY_NOT_ADMITTED", "Proto requires real_time_factor and active_sessions absent from EngineMetrics; requestCount is not a successful-synthesis count.")),
             Map.entry("GetVoices", new Entry("PROVIDER_DEPENDENT", "Lists engine-reported voices; list membership proves no rights or qualification.")),
@@ -113,6 +114,8 @@ class TtsWave2InventoryTest {
         assertFieldNumber(synthesizeRequest, "correlation_id", 8);
         assertFieldNumber(synthesizeRequest, "consent_status", 9);
         assertFieldNumber(synthesizeRequest, "retention_policy", 10);
+        assertFieldNumber(synthesizeRequest, "request_id", 11);
+        assertFieldNumber(synthesizeRequest, "workspace_id", 12);
         assertThat(synthesizeRequest.findFieldByName("protocol_version")).isNull();
 
         assertFieldNumber(SynthesisOptions.getDescriptor(), "output_format", 6);

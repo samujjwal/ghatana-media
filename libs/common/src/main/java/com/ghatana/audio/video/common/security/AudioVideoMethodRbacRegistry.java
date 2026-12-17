@@ -61,6 +61,8 @@ public final class AudioVideoMethodRbacRegistry {
         Map.entry("com.ghatana.audio.video.tts.grpc.TTSService/Synthesize", Set.of("av:user", "av:admin")),
         Map.entry("com.ghatana.audio.video.tts.grpc.TTSService/StreamSynthesize",
                 Set.of("av:user", "av:admin")),
+        Map.entry("com.ghatana.audio.video.tts.grpc.TTSService/RecoverStreamSynthesis",
+                Set.of("av:user", "av:admin")),
         Map.entry("com.ghatana.audio.video.vision.grpc.VisionService/AnalyzeImage",
                 Set.of("av:user", "av:admin")),
         Map.entry("com.ghatana.audio.video.vision.grpc.VisionService/DetectObjects",

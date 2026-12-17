@@ -69,6 +69,8 @@ class AudioVideoMethodRbacRegistryTest {
     void allowedAnyWithMultipleRoles() {
         Set<String> roles = Set.of("viewer", "av:user");
         assertThat(AudioVideoMethodRbacRegistry.isAllowedAny("com.ghatana.audio.video.tts.grpc.TTSService/Synthesize", roles)).isTrue();
+        assertThat(AudioVideoMethodRbacRegistry.isAllowedAny("com.ghatana.audio.video.tts.grpc.TTSService/RecoverStreamSynthesis", roles)).isTrue();
+        assertThat(AudioVideoMethodRbacRegistry.isAllowed("com.ghatana.audio.video.tts.grpc.TTSService/RecoverStreamSynthesis", "viewer")).isFalse();
     }
 
     @Test
@@ -132,7 +134,7 @@ class AudioVideoMethodRbacRegistryTest {
                         == AudioVideoMethodRbacRegistry.MethodDisposition.EXPLICIT_DENY)
                 .count();
 
-        assertThat(dispositioned).hasSize(45);
+        assertThat(dispositioned).hasSize(46);
         assertThat(explicitDenials).isEqualTo(30);
         assertThat(AudioVideoMethodRbacRegistry.methodDisposition(
                 "com.ghatana.audio.video.tts.grpc.TTSService/CloneVoice"))

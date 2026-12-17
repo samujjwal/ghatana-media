@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -89,11 +90,17 @@ public final class MediaCanonicalSttGrpcBinding {
     public ServerServiceDefinition serviceDefinition() { return definition; }
 
     static ServerInterceptor oidcInterceptor(OidcAccessTokenVerifier verifier) {
+        return oidcInterceptor(verifier, Set.of(STTServiceGrpc.getStreamTranscribeMethod().getFullMethodName()));
+    }
+
+    /** Shared by the opt-in speech bindings. Only explicitly listed methods may use this credential. */
+    static ServerInterceptor oidcInterceptor(OidcAccessTokenVerifier verifier, Set<String> methods) {
+        Set<String> allowed = Set.copyOf(methods);
         return new ServerInterceptor() {
           @Override public <ReqT, RespT> io.grpc.ServerCall.Listener<ReqT> interceptCall(
                   io.grpc.ServerCall<ReqT, RespT> call, Metadata headers, io.grpc.ServerCallHandler<ReqT, RespT> next) {
-            if (!call.getMethodDescriptor().getFullMethodName().endsWith("/StreamTranscribe")) {
-                call.close(Status.PERMISSION_DENIED.withDescription("STT_STREAM_ONLY"), new Metadata());
+            if (!allowed.contains(call.getMethodDescriptor().getFullMethodName())) {
+                call.close(Status.PERMISSION_DENIED.withDescription("SPEECH_STREAM_ONLY"), new Metadata());
                 return new io.grpc.ServerCall.Listener<>() { };
             }
             Iterable<String> supplied = headers.getAll(OIDC_BEARER);
@@ -113,6 +120,43 @@ public final class MediaCanonicalSttGrpcBinding {
         };
     }
 
+    static MediaSecurityFilter.VerifiedOidcBearer verifiedCredential(JwtServerInterceptor.VerifiedIdentity identity) {
+        var credential = CREDENTIAL.get();
+        if (identity == null || credential == null || !identity.tenantId().equals(credential.identity().tenantId())
+                || !identity.subject().equals(credential.identity().principalId())) {
+            throw Status.PERMISSION_DENIED.asRuntimeException();
+        }
+        return credential;
+    }
+
+    static MediaDevProjectRenderRuntime.RegistrationContext registrationContext(
+            MediaSecurityFilter.VerifiedOidcBearer credential, OidcAccessTokenVerifier verifier,
+            MediaSharedWorkspaceMembership membership, String workspace, String requestId) {
+        String tenant = credential.identity().tenantId(), principal = credential.identity().principalId();
+        return new MediaDevProjectRenderRuntime.RegistrationContext(
+                credential.identity().toAuthenticatedPrincipal(), workspace, requestId, scope -> {
+                    var current = MediaSecurityFilter.verifyGrpcOidcBearer(credential.token(), verifier);
+                    if (current == null || !current.identity().tenantId().equals(tenant)
+                            || !current.identity().principalId().equals(principal)
+                            || !Objects.equals(current.identityEpoch(), credential.identityEpoch())) {
+                        throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+                    }
+                    var result = membership.resolveCurrentSelectedWorkspaceResult(current, workspace, scope, null);
+                    if (result instanceof MediaSharedWorkspaceMembership.DirectResolutionDenied) {
+                        throw new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException();
+                    }
+                    if (!(result instanceof MediaSharedWorkspaceMembership.DirectResolutionAllowed allowed)
+                            || !allowed.membership().consumeForOperation(current.identity(), workspace,
+                                    current.identityEpoch(), scope)) {
+                        throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
+                    }
+                    var grant = allowed.membership();
+                    return new MediaDevProjectRenderRuntime.RegistrationAuthority(tenant, principal, workspace, scope,
+                            MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.SHARED_MEMBERSHIP,
+                            grant.membershipRevision(), grant.identityEpoch(), grant.checkedAt(), grant.membershipExpiresAt());
+                });
+    }
+
     private interface BoundSession extends CanonicalSttStreamGateway.Session {
         boolean current();
     }
@@ -120,11 +164,7 @@ public final class MediaCanonicalSttGrpcBinding {
     private static BoundSession open(MediaRuntime runtime, MediaDevSpeechRuntime speech,
             OidcAccessTokenVerifier verifier, MediaSharedWorkspaceMembership membership,
             JwtServerInterceptor.VerifiedIdentity identity, String streamId, byte[] tokenBytes) {
-        var credential = CREDENTIAL.get();
-        if (identity == null || credential == null || !identity.tenantId().equals(credential.identity().tenantId())
-                || !identity.subject().equals(credential.identity().principalId())) {
-            throw Status.PERMISSION_DENIED.asRuntimeException();
-        }
+        var credential = verifiedCredential(identity);
         String token = new String(tokenBytes, StandardCharsets.US_ASCII);
         if (!Arrays.equals(tokenBytes, token.getBytes(StandardCharsets.US_ASCII))
                 || !token.matches("[A-Za-z0-9._~-]{1,512}")) throw Status.INVALID_ARGUMENT.asRuntimeException();
@@ -152,29 +192,7 @@ public final class MediaCanonicalSttGrpcBinding {
         Object language = stream.metadata().get(MediaDevWhisperStreamProvider.LANGUAGE_KEY);
         if (!(language instanceof String tag)) throw Status.FAILED_PRECONDITION.asRuntimeException();
         String requestId = MediaDevSpeechStream.requestId(tenant, principal, streamId, artifactId, versionId);
-        var context = new MediaDevProjectRenderRuntime.RegistrationContext(
-                credential.identity().toAuthenticatedPrincipal(), workspace, requestId, scope -> {
-                    // Verify the bearer again at each authority boundary, then resolve current Shared membership.
-                    var current = MediaSecurityFilter.verifyGrpcOidcBearer(credential.token(), verifier);
-                    if (current == null || !current.identity().tenantId().equals(credential.identity().tenantId())
-                            || !current.identity().principalId().equals(credential.identity().principalId())
-                            || !Objects.equals(current.identityEpoch(), credential.identityEpoch())) {
-                        throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
-                    }
-                    var result = membership.resolveCurrentSelectedWorkspaceResult(current, workspace, scope, null);
-                    if (result instanceof MediaSharedWorkspaceMembership.DirectResolutionDenied) {
-                        throw new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException();
-                    }
-                    if (!(result instanceof MediaSharedWorkspaceMembership.DirectResolutionAllowed allowed)
-                            || !allowed.membership().consumeForOperation(current.identity(), workspace,
-                                    current.identityEpoch(), scope)) {
-                        throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
-                    }
-                    var grant = allowed.membership();
-                    return new MediaDevProjectRenderRuntime.RegistrationAuthority(tenant, principal, workspace, scope,
-                            MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.SHARED_MEMBERSHIP,
-                            grant.membershipRevision(), grant.identityEpoch(), grant.checkedAt(), grant.membershipExpiresAt());
-                });
+        var context = registrationContext(credential, verifier, membership, workspace, requestId);
         var request = new MediaDevSpeechRuntime.TranscribeRequest(requestId, artifactId, versionId, tag);
         MediaDevSpeechStream speechStream = speech.prepareStream(context, tenant, principal, request, streamId, token);
         if (!artifact.sha256().equals(speechStream.sourceDigest())) {

@@ -18,6 +18,9 @@ service TTSService {
     
     // Streaming synthesis for real-time audio output
     rpc StreamSynthesize(SynthesizeRequest) returns (stream AudioChunk);
+
+    // Read-only recovery of the exact original request. Never starts synthesis.
+    rpc RecoverStreamSynthesis(SynthesizeRequest) returns (stream AudioChunk);
     
     // Get current engine status and metrics
     rpc GetStatus(StatusRequest) returns (StatusResponse);
@@ -58,6 +61,11 @@ message SynthesizeRequest {
     string correlation_id = 8;
     string consent_status = 9;
     string retention_policy = 10;
+
+    // Stable idempotency identity and asserted selected workspace for governed DEV streaming.
+    // Older callers omit these fields and remain unsupported by the governed binding.
+    string request_id = 11;
+    string workspace_id = 12;
 }
 
 message SynthesizeResponse {
@@ -82,6 +90,16 @@ message AudioChunk {
     int32 sample_rate = 2;
     int64 timestamp_ms = 3;
     bool is_final = 4;
+
+    // Zero-based chunk sequence and PCM sample offset. The final receipt is an empty chunk.
+    uint64 sequence = 5;
+    uint64 sample_offset = 6;
+    // Present only on the final receipt after durable registration and current authorization.
+    string artifact_id = 7;
+    string artifact_version_id = 8;
+    string sha256 = 9; // SHA-256 of the registered WAV artifact, including its header.
+    uint64 sample_count = 10;
+    bool replayed = 11;
 }
 
 enum AudioFormat {

@@ -2,12 +2,13 @@
 
 This package-local inventory is a non-authoritative projection of the current gRPC boundary and the 17 registered PDP-0 capability intents. The source of truth remains `tts_service.proto` and `.product-experience/pdp-0-product-truth/capabilities.yaml`. The inventory does not qualify a provider or assert voice rights, model quality, or release status.
 
-## 11 gRPC RPCs
+## 12 gRPC RPCs
 
 | RPC | Current disposition | Boundary |
 |---|---|---|
 | Synthesize | EXPLICITLY_NOT_ADMITTED | The gRPC route rejects before engine lookup because no exact admitted voice-language-rights profile exists; no default voice/language substitution is permitted. |
 | StreamSynthesize | EXPLICITLY_NOT_ADMITTED | Handler rejects before engine lookup/session creation; no streaming provider is admitted at this gRPC boundary. |
+| RecoverStreamSynthesis | EXPLICITLY_NOT_ADMITTED | The standalone service leaves recovery unimplemented. The isolated Media binding provides authorized read-only recovery. |
 | GetStatus | EXPLICITLY_NOT_ADMITTED | The proto requires `active_sessions`, but the engine status contract has no session count; the route fails before engine lookup rather than serialize an unknown value as zero. Provider diagnostics are not exposed. |
 | GetMetrics | EXPLICITLY_NOT_ADMITTED | Proto3 has no presence for required `real_time_factor` and `active_sessions`; engine `requestCount` is not a successful-synthesis count. The route fails before engine lookup rather than imply zero or map unlike metrics. |
 | GetVoices | PROVIDER_DEPENDENT | Lists engine-reported voice metadata; availability is not rights or qualification. |
