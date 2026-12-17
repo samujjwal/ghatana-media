@@ -115,7 +115,9 @@ def prepare(state, shared, username, *, attach=False, refresh=False, restart=Fal
     env = os.environ.copy()
     env["MEDIA_J18_OWNER_USERNAME"] = username
     stack._installed_owner_environment(state, env, "J18", prepare=True)
-    path = state / "j18-creative-binding.json"
+    owner = stack._owner_workspace_request(state, username)
+    catalog = json.loads((stack.MEDIA_ROOT / "config/development/verified-source-license-catalog.json").read_text())
+    path = state / "j18-generated-creative-binding.json"
     previous = stack._load_json(path) if path.exists() else None
     if (attach or refresh) and previous is None:
         raise stack.StackError("prepare the dedicated J-18 creative project first")
@@ -125,14 +127,12 @@ def prepare(state, shared, username, *, attach=False, refresh=False, restart=Fal
     project = json.loads(result.stdout)
     if previous and any(project.get(key) != previous.get(key) for key in ("project", "timeline", "sources")):
         raise stack.StackError("existing J-18 creative binding differs")
-    owner = stack._owner_workspace_request(state, username)
     sources = {role: snapshots.load_source(state, shared, ref["artifactId"], ref["versionId"])
                for role, ref in project["sources"].items()}
     private_env = stack._env_values(state)
     snapshot = stack._owner_policy_snapshot_configuration(private_env)
     if snapshot is None:
         raise stack.StackError("an existing deployment policy snapshot is required")
-    catalog = json.loads((stack.MEDIA_ROOT / "config/development/verified-source-license-catalog.json").read_text())
     policy = make_snapshot(stack._load_json(Path(snapshot[0])), sources, owner, project, catalog,
                            recorder_version(state, shared) if project["attached"] else None)
     snapshots.install_snapshot(state, private_env, policy)
@@ -186,17 +186,18 @@ def render(state, shared, username, mode, argument=None, generation=1):
     env = os.environ.copy()
     env["MEDIA_J18_OWNER_USERNAME"] = username
     stack._installed_owner_environment(state, env, "J18", prepare=True)
+    env["MEDIA_J18_RENDER_GENERATION"] = str(generation)
     if generation == 2:
         env["MEDIA_J18_PRIOR_NO_EFFECT"] = json.dumps(prior_no_effect(state, shared), sort_keys=True)
-        env["MEDIA_J18_RENDER_GENERATION"] = "2"
-    if not (state / "j18-creative-binding.json").is_file():
+    binding = "j18-generated-creative-binding.json" if generation == 3 else "j18-creative-binding.json"
+    if not (state / binding).is_file():
         raise stack.StackError("prepare and attach the dedicated J-18 creative project first")
     if mode in ("submit", "retry") and not re.fullmatch(r"sha256:[0-9a-f]{64}", argument or ""):
         raise stack.StackError("an explicit exact prepared effect digest is required")
     command = ["node", "apps/media-experience-explorer/test/run-j18-creative-render.mjs", mode]
     if argument is not None:
         command.append(argument)
-    if mode != "retry" and not (mode == "submit" and generation == 2):
+    if mode != "retry" and not (mode == "submit" and generation in (2, 3)):
         result = stack._run(command, cwd=stack.MEDIA_ROOT, env=env, timeout=180)
         print(result.stdout.decode().strip())
         return
@@ -227,7 +228,7 @@ def main():
     parser.add_argument("--state-dir", required=True, type=Path)
     parser.add_argument("--shared-root", type=Path, default=stack.MEDIA_ROOT.parent / "ghatana-shared")
     parser.add_argument("--owner-username", required=True)
-    parser.add_argument("--render-generation", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--render-generation", type=int, choices=(1, 2, 3), default=3)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--attach", action="store_true", help="attach using the active exact policy")
     modes.add_argument("--refresh", action="store_true", help="inspect the current exact project head")

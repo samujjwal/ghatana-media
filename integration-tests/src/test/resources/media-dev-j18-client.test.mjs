@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  assertContextIdentity, assertJ18AdmissionAck, assertProjectReadback,
+  assertContextIdentity, assertJ18AdmissionAck, assertProjectReadback, J18_GENERATED_PROFILE,
   runJ18ClientAction,
 } from "./media-dev-j18-client.mjs";
 
@@ -93,6 +93,29 @@ test("accepts validated new and replay acknowledgements and rejects mismatched r
     { outcome: "OUTCOME_UNKNOWN", requestId: request.requestId, reason: "uncertain" });
 });
 
+test("generated creative preparation and acknowledgement bind the selected profile", async () => {
+  const request = j18Request();
+  request.profile.profileRef = J18_GENERATED_PROFILE;
+  request.directRequestFields.renderProfileRef = J18_GENERATED_PROFILE;
+  const ack = { outcome: "REQUEST_ACKNOWLEDGED", requestId: request.requestId,
+    logicalJobId: "job-generated", requestFingerprint: "fingerprint",
+    sourceSnapshotDigest: request.directRequestFields.sourceSnapshot.snapshotDigest,
+    renderProfileRef: J18_GENERATED_PROFILE, renderProfileVersionRef: request.profile,
+    durableAdmissionReceipt: { replayDisposition: "NEW_LOGICAL_REQUEST" } };
+  assert.equal(assertJ18AdmissionAck(ack, request).renderProfileRef, J18_GENERATED_PROFILE);
+  assert.throws(() => assertJ18AdmissionAck({ ...ack, renderProfileRef: "wrong" }, request));
+  const preparation = { profile: request.profile,
+    summary: { timelineRef: { timelineId: graph.timelineId, semanticVersionId: snapshot.semanticVersionId } } };
+  let limits;
+  const ports = { timelineClient: { getContext: async () => context, getProject: async () => readback },
+    canonicalClient: { prepareJ18FinalRenderJob: async (...args) => { limits = args[5]; return preparation; } } };
+  const action = { ...input, action: "prepare", requestId: request.requestId, purposeRef: request.purposeRef,
+    expectedProfile: J18_GENERATED_PROFILE, resourceBudget: { creativeProfile: "generated" } };
+  assert.equal((await runJ18ClientAction(action, ports)).preparation, preparation);
+  assert.deepEqual(limits, { creativeProfile: "generated" });
+  await assert.rejects(runJ18ClientAction({ ...action, expectedProfile: "wrong" }, ports));
+});
+
 test("attach requires and advances the exact current project head", async () => {
   const calls = [];
   const timelineClient = {
@@ -115,6 +138,7 @@ test("submit uses the saved preparation and returns replay or unknown once witho
   const request = j18Request();
   const preparation = {
     projectRevisionRef: { projectId: project.projectId, revisionId: revision.revisionId },
+    profile: request.profile,
     requestId: request.requestId, purposeRef: request.purposeRef,
     effectDigest: request.directRequestFields.explicitConfirmation.effectDigest,
   };

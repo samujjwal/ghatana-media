@@ -5,7 +5,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { client, issuer, signIn } from './installed-owner-pkce.mjs';
 import { creativeClips, loadCreativeSources, loadPorts } from '../../../scripts/media-dev-j18-creative.mjs';
-import { assertProjectReadback, assertTimelineStructure, runJ18ClientAction } from '../../../scripts/lib/media-dev-j18-client.mjs';
+import { assertProjectReadback, assertTimelineStructure, J18_GENERATED_PROFILE, runJ18ClientAction } from '../../../scripts/lib/media-dev-j18-client.mjs';
 import { assertJ18Published, saveJ18State, submitJ18Once, verifyJ18Master } from '../../../scripts/lib/media-dev-j18-publication.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -21,7 +21,14 @@ try {
   assert.equal(owner.issuer, issuer);
   assert.equal(owner.clientId, client);
   assert.equal(owner.tenant, 'media-local');
-  const binding = await readJson(join(env.MEDIA_LOCAL_DEV_HOME, 'j18-creative-binding.json'));
+  const generated = env.MEDIA_J18_RENDER_GENERATION === '3';
+  const binding = await readJson(join(env.MEDIA_LOCAL_DEV_HOME,
+    generated ? 'j18-generated-creative-binding.json' : 'j18-creative-binding.json'));
+  if (generated) {
+    assert.equal(binding.creativeScenario, 'DEV_ONLY_MACHINE_AUTHORED_ALTERNATIVE');
+    assert.equal(binding.ownerAuthored, false);
+    assert.equal(binding.satisfiesPxd299OwnerOverlay, false);
+  }
   assert.equal(binding.attached, true);
   const sources = await loadCreativeSources();
   for (const [role, ref] of Object.entries(binding.sources)) assert.equal(ref.sha256, sources[role]?.digest);
@@ -56,10 +63,12 @@ try {
     assert.equal(proof.sourceDigest, prior.preparation.sourceSnapshot.snapshotDigest);
     assert.ok(proof.jobId);
   }
-  const statePath = join(env.MEDIA_LOCAL_DEV_HOME, replacement ? 'j18-creative-render-r2.json' : 'j18-creative-render.json');
-  const requestId = 'j18-render-' + digest(binding.project + ':' + binding.head + (replacement ? ':r2' : ''));
+  const statePath = join(env.MEDIA_LOCAL_DEV_HOME, generated ? 'j18-generated-creative-render.json'
+    : replacement ? 'j18-creative-render-r2.json' : 'j18-creative-render.json');
+  const requestId = 'j18-render-' + digest(binding.project + ':' + binding.head + (generated ? ':generated-v1' : replacement ? ':r2' : ''));
   const request = { ...identity, projectId: binding.project, expectedHeadRevisionId: binding.head,
-    timelineId: binding.timeline, requestId, purposeRef: 'purpose-render' };
+    timelineId: binding.timeline, requestId, purposeRef: 'purpose-render',
+    ...(generated ? { expectedProfile: J18_GENERATED_PROFILE } : {}) };
   let state;
   try { state = await readJson(statePath); } catch (error) {
     if (error.code !== 'ENOENT' || mode !== 'prepare') throw error;
@@ -76,7 +85,8 @@ try {
     step = 'canonical preparation';
     if (!state.preparation) {
       const result = await runJ18ClientAction({ ...request, action: 'prepare',
-        resourceBudget: { maximumInputBytes: 16 * 1024 * 1024, maximumOutputBytes: 64 * 1024 * 1024 } }, ports);
+        resourceBudget: { maximumInputBytes: 16 * 1024 * 1024, maximumOutputBytes: 64 * 1024 * 1024,
+          ...(generated ? { creativeProfile: 'generated' } : {}) } }, ports);
       state.preparation = result.preparation;
       await saveJ18State(statePath, state);
     }

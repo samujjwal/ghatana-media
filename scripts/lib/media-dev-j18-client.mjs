@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const J18_PROFILE = "media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25";
+export const J18_GENERATED_PROFILE = "media.studio.profile.dev-j18-generated-creative-multitrack-master-h264-aac-cfr25";
 const MAX_RESULT_BYTES = 16 * 1024;
 const STRUCTURE = Object.freeze([
   { type: "addScene", sceneId: "scene-main", order: 0 },
@@ -72,7 +73,9 @@ export function assertJ18AdmissionAck(ack, request) {
   assert.equal(ack.requestId, request.requestId, "ack request identity must match the submitted intent");
   if (ack.outcome === "REQUEST_ACKNOWLEDGED") {
     assert.equal(ack.sourceSnapshotDigest, request.directRequestFields.sourceSnapshot.snapshotDigest);
-    assert.equal(ack.renderProfileRef, J18_PROFILE);
+    const profile = request.directRequestFields.renderProfileRef;
+    assert.ok([J18_PROFILE, J18_GENERATED_PROFILE].includes(profile), "unsupported J18 profile");
+    assert.equal(ack.renderProfileRef, profile);
     requireText(ack.logicalJobId, "logicalJobId");
     requireText(ack.requestFingerprint, "requestFingerprint");
     const replayDisposition = ack.durableAdmissionReceipt?.replayDisposition;
@@ -127,6 +130,7 @@ export async function runJ18ClientAction(input, ports) {
   }
   if (input.action === "submit") {
     const preparation = input.preparation;
+    assert.equal(preparation?.profile?.profileRef, input.expectedProfile ?? J18_PROFILE);
     assert.equal(preparation?.projectRevisionRef?.projectId, requireText(input.projectId, "projectId"));
     assert.equal(preparation?.projectRevisionRef?.revisionId,
       requireText(input.expectedHeadRevisionId, "expectedHeadRevisionId"));
@@ -208,6 +212,7 @@ export async function runJ18ClientAction(input, ports) {
       undefined,
       input.resourceBudget,
     );
+    assert.equal(preparation.profile.profileRef, input.expectedProfile ?? J18_PROFILE);
     assert.equal(preparation.summary.timelineRef.timelineId, timelineId);
     assert.equal(preparation.summary.timelineRef.semanticVersionId,
       timelineSnapshot(checked.revision, timelineId).semanticVersionId);
