@@ -8,6 +8,7 @@ import io
 import json
 import os
 import pathlib
+import socket
 import subprocess
 import sys
 import tempfile
@@ -2817,6 +2818,51 @@ class LocalStackTest(unittest.TestCase):
             with self.assertRaisesRegex(stack.StackError, "pinned local Unix"):
                 stack._frame_worker(state, image)
             execute.assert_called_once()
+
+    def test_frame_worker_socket_reuse_stale_cleanup_and_unsafe_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = pathlib.Path(directory).resolve()
+            path = stack._frame_socket(state)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                listener.bind(str(path))
+                path.chmod(0o600)
+                listener.listen(4)
+                self.assertTrue(stack._frame_worker_listening(path))
+                with mock.patch.object(stack.subprocess, "Popen") as start:
+                    with stack._grounded_frame_worker(state):
+                        self.assertTrue(path.exists())
+                    start.assert_not_called()
+            self.assertFalse(stack._frame_worker_listening(path))
+            self.assertFalse(path.exists())
+            path.write_text("not a socket")
+            with self.assertRaisesRegex(stack.StackError, "owner-only Unix socket"):
+                stack._frame_worker_listening(path)
+
+    def test_grounded_frame_worker_requires_pin_and_stops_only_its_own_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = pathlib.Path(directory).resolve()
+            with mock.patch.object(stack, "_env_values", return_value={}):
+                with self.assertRaisesRegex(stack.StackError, "target-pinned"):
+                    with stack._grounded_frame_worker(state):
+                        self.fail("missing pin must fail closed")
+            image = "sha256:" + "a" * 64
+            process = mock.Mock()
+            process.poll.return_value = None
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                def start_worker(*args, **kwargs):
+                    path = stack._frame_socket(state)
+                    listener.bind(str(path))
+                    path.chmod(0o600)
+                    listener.listen(4)
+                    return process
+
+                with (mock.patch.object(stack, "_env_values", return_value={"MEDIA_DEV_FRAME_WORKER_IMAGE": image}),
+                      mock.patch.object(stack, "_gradle_environment", return_value={}),
+                      mock.patch.object(stack.subprocess, "Popen", side_effect=start_worker) as start):
+                    with stack._grounded_frame_worker(state):
+                        self.assertEqual(start.call_args.args[0][-2:], ["--image", image])
+                    process.terminate.assert_called_once()
+                    process.wait.assert_called_once()
 
     def test_minio_key_persists_and_refuses_rotation_or_loss(self):
         with tempfile.TemporaryDirectory() as directory:

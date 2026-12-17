@@ -168,7 +168,10 @@ to verify durable replay. Schedule it when that interruption is acceptable.
 
 Enable the installed grounded-model profile as well as DI. The Media
 grounded-answer route needs the local vision engine even for a silent clip.
-For the local Linux AMD64 profile, run
+For the local Linux AMD64 profile, pin the verified codec image ID as
+`MEDIA_DEV_FRAME_WORKER_IMAGE` in the private target environment. Installed J-06
+verification reuses a listening worker or starts and stops its own pinned worker.
+To run the worker manually, use
 `python3 stack.py frame-worker --image "$GHATANA_MEDIA_VISION_WORKER_IMAGE"`
 on the selected host with JDK 27 and the SHA-256 image ID from the real
 codec worker build. Keep it running during frame extraction. Only the

@@ -3619,6 +3619,77 @@ def _frame_worker(state: pathlib.Path, image: str) -> None:
                       "com.ghatana.audio.video.vision.video.DevFrameExtractionHost"], env)
 
 
+def _frame_worker_listening(path: pathlib.Path) -> bool:
+    """Check the private DEV socket without submitting a frame request."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+        raise StackError("frame worker socket is not an owner-only Unix socket")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.settimeout(1)
+            probe.connect(str(path))
+        return True
+    except ConnectionRefusedError:
+        # Remove only the same owned socket that was observed to be stale.
+        current = path.lstat()
+        if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
+            raise StackError("frame worker socket changed during inspection")
+        path.unlink()
+        return False
+    except OSError as failure:
+        raise StackError("frame worker socket could not be verified") from failure
+
+
+@contextlib.contextmanager
+def _grounded_frame_worker(state: pathlib.Path):
+    """Reuse the local worker or start the target's pinned worker for this check only."""
+    path = _frame_socket(state)
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    process = None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as failure:
+            raise StackError("another grounded check owns the frame worker") from failure
+        if not _frame_worker_listening(path):
+            image = _env_values(state).get("MEDIA_DEV_FRAME_WORKER_IMAGE", "")
+            if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+                raise StackError("grounded verification needs a target-pinned DEV frame worker image")
+            env = _gradle_environment()  # The installed worker requires JDK 27.
+            process = subprocess.Popen(
+                [sys.executable, str(pathlib.Path(__file__).resolve()), "--state-dir", str(state),
+                 "--shared-root", str(MEDIA_ROOT.parent / "ghatana-shared"), "frame-worker", "--image", image],
+                cwd=MEDIA_ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            deadline = time.monotonic() + 30
+            while True:
+                # The new listener sets its owner-only mode immediately after bind.
+                # Never connect until that mode is in place.
+                try:
+                    ready_mode = stat.S_IMODE(path.lstat().st_mode) == 0o600
+                except FileNotFoundError:
+                    ready_mode = False
+                if ready_mode and _frame_worker_listening(path):
+                    break
+                if process.poll() is not None or time.monotonic() >= deadline:
+                    raise StackError("pinned DEV frame worker did not become ready")
+                time.sleep(0.2)
+        yield
+    finally:
+        try:
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+        finally:
+            os.close(fd)
+
+
 def _validate_qwen_cpu_profile(env: dict[str, str]) -> None:
     profile = env.get("MEDIA_DEV_QWEN_CPU_PROFILE", "nf4")
     memory = env.get("MEDIA_DEV_QWEN_MEMORY_LIMIT", "20g")
@@ -5370,7 +5441,7 @@ def main(argv: list[str] | None = None) -> int:
                        MEDIA_J06_SOURCE_VERSION=args.source_version)
             _configure_render_tool_environment(env)
             _j06_installed_environment(state, env)
-            with _grounded_verification_client(state) as client:
+            with _grounded_frame_worker(state), _grounded_verification_client(state) as client:
                 env["MEDIA_J06_GROUNDED_CLIENT"] = client
                 _run(["node", "apps/media-experience-explorer/test/dev-installed-grounded-answer.mjs",
                       *(["--excerpts"] if args.excerpts else [])],
