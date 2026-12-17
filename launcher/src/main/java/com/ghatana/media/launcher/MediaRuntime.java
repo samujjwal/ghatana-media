@@ -6862,7 +6862,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     }
 
     /** Re-reads the exact source and current source/policy decision at every effect boundary. */
-    private void requireCurrentSourceAuthorization(
+    MediaSourceAuthorizationContracts.Evidence requireCurrentSourceAuthorization(
             ProcessingJobRequest request,
             MediaArtifact artifact,
             MediaProcessingProvider provider,
@@ -6871,7 +6871,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         if (!WAVE2_SOURCE_RIGHTS_JOB_TYPES.contains(request.jobType())
                 && provider.processingBoundary() != ProcessingBoundary.EXTERNAL
                 && !config.productionLike()
-                && !(request.jobType() == JobType.TRANSCODE && expectedEvidence != null)) return;
+                && !(request.jobType() == JobType.TRANSCODE && expectedEvidence != null)) return null;
         String operation = request.jobType().name();
         // Local diagnostic jobs retain their development behavior. Every external provider
         // effect and every production modality must carry evidence through this boundary.
@@ -6879,7 +6879,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 && provider.processingBoundary() != ProcessingBoundary.EXTERNAL
                 && request.jobType()
                         != com.ghatana.media.runtime.MediaRuntimeContracts.JobType.SPEECH_TO_TEXT
-                && sourceAuthorizationAuthority == null) return;
+                && sourceAuthorizationAuthority == null) return null;
         if (expectedEvidence == null || sourceAuthorizationAuthority == null) {
             throw new MediaCapabilityNotAdmittedException(
                     MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, operation,
@@ -6920,6 +6920,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (refreshed == null
                     || refreshed.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
                     || !sameAuthorityBinding(expectedEvidence, refreshed.evidence())
+                    || !refreshed.evidence().matches(authorizationRequest)
                     || !refreshed.evidence().currentAt(clock)) {
                 throw new MediaCapabilityNotAdmittedException(
                         MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, operation,
@@ -6935,6 +6936,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, operation,
                         "source-bound consent is missing, stale, or revoked");
             }
+            return refreshed.evidence();
         } catch (MediaCapabilityNotAdmittedException denied) {
             throw denied;
         } catch (RuntimeException unavailable) {
@@ -11386,17 +11388,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
                     "TRANSCODE_PROFILE", "current profile and destination approval changed or expired");
         }
-        MediaSourceAuthorizationContracts.Request rightsRequest = sourceAuthorizationRequest(request, source, provider);
-        MediaSourceAuthorizationContracts.Decision rights = sourceAuthorizationAuthority.revalidate(
-                rightsRequest, execution.sourceRights(), authenticated);
-        if (rights == null || rights.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
-                || rights.evidence() == null || !rights.evidence().matches(rightsRequest)
-                || !rights.evidence().currentAt(clock)) {
-            throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
-                    "SOURCE_RIGHTS", "current source-use rights no longer admit this exact transcode");
-        }
-        Evidence freshRights = rights.evidence();
-        requireCurrentSourceAuthorization(request, source, provider, freshRights, authenticated);
+        // This also reloads the exact source and checks consent. Revalidate once
+        // per boundary against the original evidence, including its revocation epoch.
+        Evidence freshRights = Objects.requireNonNull(requireCurrentSourceAuthorization(
+                request, source, provider, execution.sourceRights(), authenticated));
         ProcessingAttempt reserved = jobStore.findProcessingAttempt(
                         accepted.tenantId(), accepted.jobId(), 1)
                 .orElseThrow(() -> new IllegalStateException("canonical transcode reservation is unavailable"));
@@ -11447,19 +11442,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 .filter(value -> value.expiresAt().isAfter(checkedAt))
                 .orElseThrow(() -> new MediaCapabilityNotAdmittedException(
                         MediaCapabilityNotAdmittedException.Reason.SOURCE_VERSION_STALE, "TRANSCODE_SOURCE"));
-        MediaSourceAuthorizationContracts.Request rightsRequest = sourceAuthorizationRequest(
-                request, currentSource, provider);
-        MediaSourceAuthorizationContracts.Decision currentRights = MediaRightsConsentComposition.withJobParameters(
-                request.parameters(), () -> sourceAuthorizationAuthority.revalidate(
-                        rightsRequest, execution.sourceRights(), authenticated));
-        if (currentRights == null || currentRights.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
-                || currentRights.evidence() == null || !currentRights.evidence().matches(rightsRequest)
-                || !currentRights.evidence().currentAt(clock)) {
-            throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
-                    "SOURCE_RIGHTS", "current source-use rights changed or expired at effect boundary");
-        }
-        Evidence rights = currentRights.evidence();
-        requireCurrentSourceAuthorization(request, currentSource, provider, rights, authenticated);
+        Evidence rights = Objects.requireNonNull(requireCurrentSourceAuthorization(
+                request, currentSource, provider, execution.sourceRights(), authenticated));
         Instant validUntil = min(currentProfile.validUntil(), rights.expiresAt(), currentSource.expiresAt());
         if (!validUntil.isAfter(checkedAt)) {
             throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,

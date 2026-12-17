@@ -17,6 +17,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaJobRequestFingerprint;
 import com.ghatana.media.runtime.MediaJobRequestFingerprint.ProviderDescriptor;
 import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -44,6 +45,73 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MediaRuntimeJobGovernanceTest {
+
+    @Test
+    void transcodeBoundaryRevalidatesOnceAndRejectsRevokedExpiredOrMismatchedEvidence() throws Exception {
+        var delegate = allowSourceAuthorization();
+        var calls = new AtomicInteger();
+        var mode = new AtomicReference<>("current");
+        var authority = new MediaSourceAuthorizationContracts.Authority() {
+            @Override public String authorityId() { return delegate.authorityId(); }
+            @Override public boolean ready() { return true; }
+            @Override public boolean productionEligible() { return false; }
+            @Override public MediaSourceAuthorizationContracts.Decision resolve(
+                    MediaSourceAuthorizationContracts.Request request,
+                    MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal) {
+                return delegate.resolve(request, principal);
+            }
+            @Override public MediaSourceAuthorizationContracts.Decision revalidate(
+                    MediaSourceAuthorizationContracts.Request request, MediaSourceAuthorizationContracts.Evidence expected,
+                    MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal) {
+                calls.incrementAndGet();
+                if (mode.get().equals("revoked")) {
+                    return new MediaSourceAuthorizationContracts.Decision(MediaSourceAuthorizationContracts.Status.DENIED, null);
+                }
+                if (mode.get().equals("expired")) {
+                    Instant now = Instant.now();
+                    var expired = new MediaSourceAuthorizationContracts.Evidence(
+                            expected.authorityId(), expected.decisionId(), expected.tenantId(), expected.principalId(),
+                            expected.sourceOwnerId(), expected.artifactId(), expected.sourceVersion(), expected.sourceSha256(),
+                            expected.operation(), expected.purpose(), expected.providerId(), expected.providerVersion(),
+                            expected.processingBoundary(), expected.processingRegion(), expected.providerRetention(),
+                            expected.allowedOperations(), expected.allowedRegions(), expected.allowedProviderRetentions(),
+                            expected.rightsDecisionId(), expected.policyDecisionId(), expected.policyVersion(), expected.sourceKind(),
+                            expected.humanConsentDisposition(), expected.consentDecisionId(), expected.sourceClockEvidenceRef(),
+                            expected.revocationEpoch(), now.minusSeconds(60), now.minusSeconds(1), expected.sourceVersionId());
+                    return new MediaSourceAuthorizationContracts.Decision(MediaSourceAuthorizationContracts.Status.ALLOWED, expired);
+                }
+                return delegate.revalidate(request, expected, principal);
+            }
+        };
+        var provider = new LocalMediaRuntimeSupport.DiagnosticProcessor();
+        try (var runtime = runtime(Files.createTempDirectory("media-transcode-rights-boundary-"),
+                List.of(provider), null, authority)) {
+            var artifact = artifact(runtime);
+            var job = new ProcessingJobRequest("request-transcode-rights", "tenant-a", "principal-a", "correlation",
+                    artifact.artifactId(), artifact.version().value(), JobType.TRANSCODE, provider.providerId(), Map.of(), governance());
+            var principal = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal("tenant-a", "principal-a", Instant.now());
+            var sourceRequest = new MediaSourceAuthorizationContracts.Request("tenant-a", "principal-a", artifact.artifactId(),
+                    artifact.version(), artifact.sha256(), JobType.TRANSCODE.name(), job.governanceContext().purpose(),
+                    provider.providerId(), provider.providerVersion(), provider.processingBoundary(), provider.processingRegion(),
+                    provider.providerDataRetention(), artifact.versionId());
+            var evidence = authority.resolve(sourceRequest, principal).evidence();
+            assertThat(runtime.requireCurrentSourceAuthorization(job, artifact, provider, evidence, principal)).isEqualTo(evidence);
+            assertThat(calls).hasValue(1);
+            for (String failure : List.of("revoked", "expired")) {
+                mode.set(failure);
+                assertThatThrownBy(() -> runtime.requireCurrentSourceAuthorization(job, artifact, provider, evidence, principal))
+                        .isInstanceOf(MediaCapabilityNotAdmittedException.class);
+            }
+            var staleSource = new MediaSourceAuthorizationContracts.Request("tenant-a", "principal-a", artifact.artifactId(),
+                    artifact.version(), artifact.sha256(), JobType.TRANSCODE.name(), job.governanceContext().purpose(),
+                    provider.providerId(), provider.providerVersion(), provider.processingBoundary(), provider.processingRegion(),
+                    provider.providerDataRetention(), "different-source-version");
+            var mismatched = authority.resolve(staleSource, principal).evidence();
+            assertThatThrownBy(() -> runtime.requireCurrentSourceAuthorization(job, artifact, provider, mismatched, principal))
+                    .isInstanceOf(MediaCapabilityNotAdmittedException.class);
+            assertThat(calls).hasValue(3);
+        }
+    }
 
     @Test
     void submitPolicyDenialCreatesNoJobAndCallsNoProvider() throws Exception {
