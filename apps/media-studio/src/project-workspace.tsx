@@ -10,6 +10,7 @@ import { createMediaStudioDevProjectOutputsPort } from "./dev-project-outputs-cl
 import { matchesExactProjectRevision, matchesProjectHead } from "./project-readback";
 import { J18PreparationInspector } from "./j18-preparation-inspector";
 import { J18FinalRenderPanel } from "./j18-final-render-panel";
+import type { StudioExportClient } from "./j18-published-export";
 import { MediaDevOnlyRenderExportClient } from "@audio-video/client/dev-render-export";
 import type { DeliveryRead } from "./j22-delivery-readback";
 
@@ -115,15 +116,17 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
     () => createMediaStudioDevProjectOutputsPort(accessTokenProvider, tenantId, principalId, fetch, window.location.origin),
     [accessTokenProvider, tenantId, principalId],
   );
-  const deliveryRead = React.useMemo<DeliveryRead | undefined>(() => {
+  const exportClient = React.useMemo<StudioExportClient | undefined>(() => {
     if (!tenantId || !principalId || !accessToken
       || !["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname.toLowerCase())) return undefined;
     const client = new MediaDevOnlyRenderExportClient({
       baseUrl: window.location.origin, tenantId, defaultHeaders: { "X-Principal-Id": principalId },
       getAccessToken: async () => (await accessTokenProvider()) ?? undefined,
     });
-    return (requestId, signal) => client.getExport(requestId, signal);
+    return client;
   }, [tenantId, principalId, accessToken, accessTokenProvider]);
+  const deliveryRead = React.useMemo<DeliveryRead | undefined>(() => exportClient
+    ? (requestId, signal) => exportClient.getExport(requestId, signal) : undefined, [exportClient]);
   const hasCurrentProjectReadback = projectReadbackBinding.client === client
     && projectReadbackBinding.accessToken === accessToken
     && projectReadbackBinding.tenantId === tenantId
@@ -213,7 +216,8 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
           project={project} revision={revision} />}
         {canonicalClient && <J18FinalRenderPanel client={canonicalClient} accessToken={accessToken}
           getAccessToken={getAccessToken} tenantId={tenantId} principalId={principalId}
-          project={project} revision={revision} onInspectJob={onInspectJob} deliveryRead={deliveryRead} reviewPort={outputs} />}
+          project={project} revision={revision} onInspectJob={onInspectJob} deliveryRead={deliveryRead} reviewPort={outputs}
+          exportClient={exportClient} />}
         <DevProjectTimelineWorkspaceScreen key={timelineHeadRefreshVersion} client={client} outputs={outputs} project={project} revision={revision}
           onRevisionObserved={onRevisionObserved} scopeNotice={STUDIO_TIMELINE_SCOPE_NOTICE} />
         </>}

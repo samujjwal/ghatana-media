@@ -4,6 +4,7 @@ import { readFinalRenderJobOutcome, type FinalRenderJobAdmissionReceipt, type Pr
 import type { DevProject, DevProjectRevision } from "@audio-video/client/dev-project-timeline";
 import { DevReviewSection, type DevReviewPort } from "@audio-video/ui/screens";
 import { J22DeliveryReadback, type DeliveryRead } from "./j22-delivery-readback";
+import { J18PublishedExport, type StudioExportClient } from "./j18-published-export";
 
 const PURPOSE = "studio:j18:final-render:v1";
 const DIGEST = /^sha256:[a-f0-9]{64}$/u;
@@ -23,13 +24,14 @@ export interface J18FinalRenderPanelProps {
   readonly deliveryRead?: DeliveryRead;
   /** Existing DEV_ONLY review authority for the authenticated Studio caller. */
   readonly reviewPort?: DevReviewPort;
+  readonly exportClient?: StudioExportClient;
 }
 
 const newReviewRequestId = (): string => `studio-review:${crypto.randomUUID()}`;
 
 type Binding = ReturnType<typeof bindingFor>;
 function bindingFor(p: J18FinalRenderPanelProps) {
-  return { client: p.client, reviewPort: p.reviewPort, token: p.accessToken, tokenProvider: p.getAccessToken, tenant: p.tenantId,
+  return { client: p.client, reviewPort: p.reviewPort, exportClient: p.exportClient, token: p.accessToken, tokenProvider: p.getAccessToken, tenant: p.tenantId,
     principal: p.principalId, projectTenant: p.project.tenantId, project: p.project.projectId,
     workspace: p.project.workspaceId, owner: p.project.ownerPrincipalId, head: p.project.headRevisionId,
     revisionTenant: p.revision.tenantId, revisionProject: p.revision.projectId, revision: p.revision.revisionId };
@@ -91,7 +93,7 @@ export function J18FinalRenderPanel(props: J18FinalRenderPanelProps): React.Reac
     active.current?.abort(); active.current = null; busy.current = false;
     setEntry(null);
     return () => { epoch.current += 1; active.current?.abort(); active.current = null; busy.current = false; };
-  }, [props.client, props.reviewPort, props.accessToken, props.getAccessToken, props.tenantId, props.principalId,
+  }, [props.client, props.reviewPort, props.exportClient, props.accessToken, props.getAccessToken, props.tenantId, props.principalId,
     props.project.tenantId, props.project.projectId, props.project.workspaceId, props.project.ownerPrincipalId,
     props.project.headRevisionId, props.revision.tenantId, props.revision.projectId, props.revision.revisionId]);
 
@@ -215,6 +217,14 @@ export function J18FinalRenderPanel(props: J18FinalRenderPanelProps): React.Reac
         && <J22DeliveryReadback read={props.deliveryRead}
           artifactId={state.readback.j18MultitrackRenderResult.artifactVersionRef.artifactId}
           versionId={state.readback.j18MultitrackRenderResult.artifactVersionRef.versionId} />}
+      {valid && props.exportClient && state.readback?.outcome === "OBSERVED"
+        && state.readback.readObservation.effectFinality === "PUBLISHED" && state.readback.j18MultitrackRenderResult && (() => {
+          const { artifactVersionRef, contentDigest } = state.readback.j18MultitrackRenderResult;
+          return <J18PublishedExport key={JSON.stringify([binding.tenant, binding.principal, binding.project, binding.revision,
+            artifactVersionRef.artifactId, artifactVersionRef.versionId, contentDigest])}
+            client={props.exportClient!} tenant={binding.tenant!} principal={binding.principal!} project={binding.project}
+            revision={binding.revision} artifactId={artifactVersionRef.artifactId} versionId={artifactVersionRef.versionId} digest={contentDigest} />;
+        })()}
       {valid && props.reviewPort?.principalId === binding.principal && state.readback?.outcome === "OBSERVED"
         && state.readback.readObservation.effectFinality === "PUBLISHED" && state.readback.j18MultitrackRenderResult && (() => {
           const { artifactId, versionId } = state.readback.j18MultitrackRenderResult.artifactVersionRef;
