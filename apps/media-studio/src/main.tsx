@@ -5,6 +5,8 @@ import "@audio-video/ui/styles.css";
 import { ArtifactIntakeScreen, FirstUseProjectScreen, type ArtifactUploadCapability, type ArtifactIntakeProjection, type FirstUseProjectProjection } from "@audio-video/ui/screens";
 import { MediaDevProjectTimelineClient, MediaDevProjectTimelineError, type DevProject, type DevProjectContext, type DevProjectListRecord, type DevProjectRead, type DevProjectRevision } from "@audio-video/client/dev-project-timeline";
 import { MediaDevArtifactMetadataClient, type MediaCompletedArtifactVersionInspection } from "@audio-video/client/dev-artifact-metadata";
+import { MediaDevOnlyRenderExportClient } from "@audio-video/client/dev-render-export";
+import { ExistingArtifactDelivery } from "./existing-artifact-delivery";
 import { MediaOperationClient, type CanonicalMediaArtifactObservation } from "@audio-video/client/operations";
 import { MediaWorkspaceContextClient, MediaWorkspaceSelectionError } from "@audio-video/client/workspace-context";
 import { canInspectDevProjectById, canOpenObservedDevProject, isCurrentHostContextClient, matchesProjectHead, readProjectForCurrentClient } from "./project-readback";
@@ -102,6 +104,12 @@ function App(): React.ReactElement {
   const artifactMetadataClient = React.useMemo(() => token && context ? new MediaDevArtifactMetadataClient({
     baseUrl: hostUrl, tenantId: context.tenantId, getAccessToken,
   }) : null, [token, context?.tenantId, getAccessToken]);
+  const deliveryClient = React.useMemo(() => token && context
+    && ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname.toLowerCase())
+    ? new MediaDevOnlyRenderExportClient({ baseUrl: hostUrl, tenantId: context.tenantId, getAccessToken,
+      defaultHeaders: { "X-Principal-Id": context.principalId } }) : null, [token, context, getAccessToken]);
+  const readDelivery = React.useMemo(() => deliveryClient
+    ? (requestId: string, signal?: AbortSignal) => deliveryClient.getExport(requestId, signal) : null, [deliveryClient]);
   const workspaceContextClient = React.useMemo(() => new MediaWorkspaceContextClient(), []);
   React.useEffect(() => () => {
     exactVersionReadController.current?.abort();
@@ -213,7 +221,16 @@ function App(): React.ReactElement {
       if (!isCurrentHostContextClient(currentClientRef.current, client) || workspaceRequestEpoch.current !== requestEpoch) return;
       setSelectedWorkspaceId(workspaceId);
       // listProjects is the canonical PXD-294 observation; a selector alone never grants access.
-      const listed = await canonicalClient!.listProjects(workspaceId);
+      let listed: Awaited<ReturnType<NonNullable<typeof canonicalClient>["listProjects"]>>;
+      try {
+        listed = await canonicalClient!.listProjects(workspaceId);
+      } catch {
+        if (workspaceRequestEpoch.current === requestEpoch) {
+          setProjects(undefined); setAccess("unknown");
+          setProjectMessage("The project list is unavailable. Exact-ID reads still require host authorization.");
+        }
+        return;
+      }
       if (!isCurrentHostContextClient(currentClientRef.current, client) || workspaceRequestEpoch.current !== requestEpoch) return;
       if (listed.outcome !== "OBSERVED" || listed.tenantId !== context.tenantId || listed.principalId !== context.principalId || listed.workspaceId !== workspaceId) {
         setProjects(undefined); setAccess("unknown"); setProjectMessage("The project list is unknown. No cached project rows are shown."); return;
@@ -394,7 +411,9 @@ function App(): React.ReactElement {
     {!token ? <section aria-labelledby="sign-in"><h2 id="sign-in">Sign in</h2>{oidc ? <button onClick={() => void beginLogin(oidc, browserDeps()).then((url) => { window.location.assign(url); }).catch(() => setAuthMessage("The identity provider could not start sign-in."))}>Sign in with your organization</button> : <p>Sign-in is unavailable until the OIDC issuer and client ID are configured.</p>}<p role="status">{authMessage}</p></section> : <>
       <button onClick={() => clearSession("Disconnected. In-memory identity cleared.")}>Sign out</button>
       <CurrentHostContextGate currentClient={client} contextClient={contextClient}>
-      <MediaStudioWorkspaceNavigation artifactVersionAvailable={completedUpload !== null} />
+      <MediaStudioWorkspaceNavigation artifactVersionAvailable={completedUpload !== null}
+        existingDeliveryAvailable={Boolean(contextMatchesCurrentClient && selectedWorkspaceId
+          && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && artifactMetadataClient && readDelivery)} />
       <section id="studio-projects" className="media-studio-workspace" aria-label="Projects and timeline" tabIndex={-1}>
       <section aria-label="Workspace selection"><label htmlFor="workspace-selection">Workspace ID</label><input id="workspace-selection" value={workspaceCandidate} onChange={(event) => updateWorkspaceCandidate(event.target.value)} /><button type="button" onClick={() => void confirmWorkspaceSelection()} disabled={!context || !workspaceCandidate.trim() || access === "loading" || workspaceSelectionPending} aria-busy={workspaceSelectionPending}>{workspaceSelectionPending ? "Confirming workspace…" : "Confirm workspace"}</button></section>
       <FirstUseProjectScreen data={projectWorkflowData} context={contextPort} actionPort={actionPort} actions={[action]} project={projectProjection} onProjectNameDraftChange={setDraft}
@@ -433,6 +452,10 @@ function App(): React.ReactElement {
         readClient={canonicalClient} tenantId={context?.tenantId ?? null}
         principalId={context?.principalId ?? null} data={jobStatusWorkflowData} context={contextPort} actionPort={actionPort} />
       <JobListLookup readClient={canonicalClient} onInspectJob={inspectJob} />
+      {contextMatchesCurrentClient && selectedWorkspaceId
+        && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && artifactMetadataClient && readDelivery &&
+        <ExistingArtifactDelivery key={JSON.stringify([context.tenantId, context.principalId, selectedWorkspaceId])}
+          metadata={artifactMetadataClient} readDelivery={readDelivery} />}
       {completedArtifact && <p>Artifact {completedArtifact.artifactId} · SHA-256 {completedArtifact.sha256}</p>}
       {completedUpload && access === "resolved" && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && <section id="studio-exact-artifact-version" tabIndex={-1} aria-label="Exact artifact version inspection">
           <h2>Inspect exact artifact version</h2>

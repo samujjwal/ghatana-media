@@ -26,11 +26,13 @@ const password = requiredEnv("MEDIA_J01_TEST_PASSWORD");
 const expectedTenant = requiredEnv("MEDIA_J01_OWNER_TENANT");
 const storyboardOnly = process.env.MEDIA_J09_STUDIO_STORYBOARD_ONLY === "true";
 const j18Hosted = process.env.MEDIA_J18_STUDIO_HOSTED === "true";
+const j22Hosted = process.env.MEDIA_J22_STUDIO_HOSTED === "true";
 const j18PreparationOnly = process.env.MEDIA_J18_STUDIO_PREPARATION_ONLY === "true";
 assert.ok(!j18PreparationOnly || j18Hosted);
-assert.ok(!(storyboardOnly && j18Hosted));
+assert.ok([storyboardOnly, j18Hosted, j22Hosted].filter(Boolean).length <= 1);
 const browserTestToken = storyboardOnly ? requiredEnv("MEDIA_J09_STUDIO_TEST_ACCESS_TOKEN")
-  : j18Hosted ? requiredEnv("MEDIA_J18_STUDIO_TEST_ACCESS_TOKEN") : null;
+  : j18Hosted ? requiredEnv("MEDIA_J18_STUDIO_TEST_ACCESS_TOKEN")
+  : j22Hosted ? requiredEnv("MEDIA_J22_STUDIO_TEST_ACCESS_TOKEN") : null;
 const viteBinary = requiredEnv("MEDIA_DEV_VITE_BINARY");
 const playwrightModule = requiredEnv("MEDIA_DEV_PLAYWRIGHT_MODULE");
 const expectedViteVersion = requiredEnv("MEDIA_DEV_VITE_VERSION");
@@ -361,6 +363,65 @@ async function installTestOidc(page) {
       access_token: browserTestToken, token_type: "Bearer", expires_in: 600,
     }) });
   });
+}
+
+// Read the existing receiver ledger through Studio without issuing another delivery.
+async function runStudioJ22Hosted(page, verifiedContext, observed) {
+  const artifactId = requiredEnv("MEDIA_J22_STUDIO_ARTIFACT_ID");
+  const versionId = requiredEnv("MEDIA_J22_STUDIO_VERSION_ID");
+  const otherArtifactId = requiredEnv("MEDIA_J22_STUDIO_OTHER_ARTIFACT_ID");
+  const otherVersionId = requiredEnv("MEDIA_J22_STUDIO_OTHER_VERSION_ID");
+  const requestId = requiredEnv("MEDIA_J22_STUDIO_REQUEST_ID");
+  const expectedReceipt = requiredEnv("MEDIA_J22_STUDIO_RECEIPT");
+  const expectedDigest = requiredEnv("MEDIA_J22_STUDIO_DIGEST");
+  assert.equal(verifiedContext.principalId, requiredEnv("MEDIA_J22_STUDIO_PRINCIPAL_ID"));
+  const selection = page.waitForResponse((r) => r.request().method() === "PUT"
+    && new URL(r.url()).pathname === "/api/v1/workspace-context");
+  await page.getByRole("button", { name: "Confirm workspace", exact: true }).click();
+  assert.equal((await selection).status(), 204);
+  const workspace = page.getByRole("region", { name: "Existing artifact delivery" });
+  await workspace.waitFor();
+  const writes = [];
+  page.on("request", (request) => {
+    if (!["GET", "HEAD", "OPTIONS"].includes(request.method())) writes.push(request.url());
+  });
+  const open = async (id, version) => {
+    await workspace.getByLabel("Artifact ID", { exact: true }).fill(id);
+    await workspace.getByLabel("Artifact version ID", { exact: true }).fill(version);
+    const metadata = page.waitForResponse((r) => r.request().method() === "GET"
+      && new URL(r.url()).pathname === `/dev/v1/artifacts/${encodeURIComponent(id)}/metadata`
+      && new URL(r.url()).searchParams.get("versionId") === version);
+    await workspace.getByRole("button", { name: "Inspect existing version" }).press("Enter");
+    assert.equal((await metadata).status(), 200);
+    await workspace.getByRole("region", { name: "J22 delivery readback" }).waitFor();
+  };
+  const read = async (id) => {
+    const panel = workspace.getByRole("region", { name: "J22 delivery readback" });
+    await panel.getByLabel("Delivery request ID").fill(id);
+    const response = page.waitForResponse((r) => r.request().method() === "GET"
+      && new URL(r.url()).pathname === `/dev/v1/exports/${encodeURIComponent(id)}`);
+    await panel.getByRole("button", { name: "Read delivery acknowledgment" }).press("Enter");
+    return { panel, response: await response };
+  };
+  await open(artifactId, versionId);
+  const delivered = await read(requestId);
+  assert.equal(delivered.response.status(), 200);
+  const receipt = await delivered.response.json();
+  assert.equal(receipt.artifactId, artifactId);
+  assert.equal(receipt.artifactVersionId, versionId);
+  assert.equal(receipt.destinationReceiptRef, expectedReceipt);
+  assert.equal(receipt.artifactDigest, expectedDigest);
+  await delivered.panel.getByText("Delivered with verified destination receipt.").waitFor();
+  assert.ok((await delivered.panel.textContent()).includes(expectedReceipt));
+  assert.ok((await delivered.panel.textContent()).includes(expectedDigest));
+  await open(otherArtifactId, otherVersionId);
+  const mismatch = await read(requestId);
+  assert.equal(mismatch.response.status(), 200);
+  await mismatch.panel.getByText("Delivery could not be confirmed for this exact version. Check the request ID and read again.").waitFor();
+  assert.ok(!(await mismatch.panel.textContent()).includes(expectedReceipt));
+  assert.deepEqual(writes, [], "inspection must never resend or mutate the delivery");
+  assert.equal(observed.pageErrors.length, 0);
+  emit({ event: "studio-j22-readback", requestId, artifactId, versionId, receipt: expectedReceipt, digest: expectedDigest });
 }
 
 // Exercise the real hosted J18 controls against the managed launcher. The parent
@@ -764,6 +825,7 @@ const viteEnvironment = {
 delete viteEnvironment.MEDIA_J01_TEST_PASSWORD;
 delete viteEnvironment.MEDIA_J09_STUDIO_TEST_ACCESS_TOKEN;
 delete viteEnvironment.MEDIA_J18_STUDIO_TEST_ACCESS_TOKEN;
+delete viteEnvironment.MEDIA_J22_STUDIO_TEST_ACCESS_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--host", "127.0.0.1", "--port", String(studioPort), "--strictPort"], {
   cwd: studioRoot,
   env: viteEnvironment,
@@ -792,11 +854,11 @@ try {
     viewport: { width: 375, height: 812 }, deviceScaleFactor: 1, locale: "en-US", timezoneId: "UTC",
     colorScheme: "light", reducedMotion: "reduce",
   });
-  if (j18Hosted) {
+  if (j18Hosted || j22Hosted) {
     contextPage.setDefaultTimeout(30_000);
     contextPage.setDefaultNavigationTimeout(30_000);
   }
-  if (storyboardOnly || j18Hosted) await installTestOidc(contextPage);
+  if (storyboardOnly || j18Hosted || j22Hosted) await installTestOidc(contextPage);
   const observed = observeApi(contextPage);
   let contextResponseFailure = "";
   const contextResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
@@ -824,6 +886,8 @@ try {
     emit(await runStudioStoryboardComposition(contextPage, baseUrl, verifiedContext, observed));
   } else if (j18Hosted) {
     await runStudioJ18Hosted(contextPage, verifiedContext, observed);
+  } else if (j22Hosted) {
+    await runStudioJ22Hosted(contextPage, verifiedContext, observed);
   } else {
   const workspaceId = verifiedContext.selectedAuthorizedWorkspaceId;
   const workspaceSelectionResponse = contextPage.waitForResponse((response) => response.request().method() === "PUT"

@@ -1,0 +1,66 @@
+import React from "react";
+import type { MediaArtifactVersionInspection, MediaDevArtifactMetadataClient } from "@audio-video/client/dev-artifact-metadata";
+import { J22DeliveryReadback, type DeliveryRead } from "./j22-delivery-readback";
+
+interface Props {
+  readonly metadata: Pick<MediaDevArtifactMetadataClient, "inspectArtifactVersion">;
+  readonly readDelivery: DeliveryRead;
+}
+
+const ARTIFACT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const VERSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u;
+const DIGEST = /^(?:sha256:)?[a-f0-9]{64}$/u;
+
+/** Inspect an existing exact version before reading its delivery ledger. Neither action sends media. */
+export function ExistingArtifactDelivery({ metadata, readDelivery }: Props): React.ReactElement {
+  const [artifact, setArtifact] = React.useState("");
+  const [version, setVersion] = React.useState("");
+  const [state, setState] = React.useState<
+    { kind: "idle" | "loading" | "unavailable" } |
+    { kind: "observed"; artifact: string; version: string; metadata: Props["metadata"]; value: MediaArtifactVersionInspection }
+  >({ kind: "idle" });
+  const active = React.useRef<AbortController | null>(null);
+  React.useEffect(() => () => { active.current?.abort(); active.current = null; }, [metadata]);
+  const reset = () => {
+    active.current?.abort(); active.current = null;
+    setState({ kind: "idle" });
+  };
+  const artifactId = artifact.trim();
+  const versionId = version.trim();
+  const valid = ARTIFACT_ID.test(artifactId) && VERSION_ID.test(versionId) && !DIGEST.test(versionId);
+  const inspect = async () => {
+    if (!valid || active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setState({ kind: "loading" });
+    try {
+      const value = await metadata.inspectArtifactVersion(artifactId, versionId, controller.signal);
+      if (active.current === controller && !controller.signal.aborted) {
+        setState({ kind: "observed", artifact: artifactId, version: versionId, metadata, value });
+      }
+    } catch {
+      if (active.current === controller && !controller.signal.aborted) setState({ kind: "unavailable" });
+    } finally {
+      if (active.current === controller) active.current = null;
+    }
+  };
+  const observed = state.kind === "observed" && state.metadata === metadata
+    && state.artifact === artifactId && state.version === versionId
+    ? state : null;
+  return <section id="studio-existing-delivery" tabIndex={-1} aria-label="Existing artifact delivery">
+    <h2>Inspect existing artifact delivery</h2>
+    <p>Read an exact artifact version and its existing delivery acknowledgment. These reads do not send media or establish rights.</p>
+    <form onSubmit={(event) => { event.preventDefault(); void inspect(); }}>
+      <label>Artifact ID <input value={artifact} autoComplete="off" onChange={(event) => { reset(); setArtifact(event.currentTarget.value); }} /></label>
+      <label>Artifact version ID <input value={version} autoComplete="off" onChange={(event) => { reset(); setVersion(event.currentTarget.value); }} /></label>
+      <button type="submit" disabled={!valid || state.kind === "loading"}>Inspect existing version</button>
+    </form>
+    {state.kind === "loading" && <p role="status">Reading exact version metadata…</p>}
+    {state.kind === "unavailable" && <p role="status">The exact artifact version could not be confirmed for this caller.</p>}
+    {observed && <>
+      <p role="status">Observed version {observed.artifact} / {observed.version} · {observed.value.outputs[0].payload.declaredMediaType}</p>
+      <J22DeliveryReadback key={JSON.stringify([observed.artifact, observed.version])}
+        read={readDelivery} artifactId={observed.artifact} versionId={observed.version} />
+    </>}
+  </section>;
+}

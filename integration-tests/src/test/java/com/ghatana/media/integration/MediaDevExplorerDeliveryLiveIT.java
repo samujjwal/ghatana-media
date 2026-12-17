@@ -42,6 +42,75 @@ class MediaDevExplorerDeliveryLiveIT {
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
 
     @Test
+    void studioReadsTheExactReceiverReceiptAfterRestartWithoutResending() throws Exception {
+        Process browser = null;
+        try (MediaDevAckRig rig = new MediaDevAckRig(POSTGRES, LOCALSTACK, "300000")) {
+            rig.start();
+            MediaDevAckRig.Artifact artifact = rig.artifact("studio-delivered", 160, 120, true);
+            MediaDevAckRig.Artifact other = rig.artifact("studio-other", 64, 64, false);
+            String request = "studio-j22-" + rig.run;
+            var exported = rig.export(request, artifact);
+            assertThat(exported.statusCode()).as(exported.body()).isEqualTo(201);
+            JsonNode receipt = JSON.readTree(exported.body());
+            assertThat(receipt.path("ackState").asString()).isEqualTo("DELIVERED");
+            String receiptRef = receipt.path("destinationReceiptRef").asString();
+            String digest = receipt.path("artifactDigest").asString();
+            assertThat(receiptRef).startsWith("dev-http-receiver-receipt:");
+            int puts = rig.receiver.putRequests();
+            assertThat(rig.receiver.storedBytes(rig.objectKey(request))).isEqualTo(artifact.bytes());
+            assertThat(rig.ledgerRows(request)).isEqualTo(1);
+            rig.restart();
+
+            Path root = findMediaRepoRoot();
+            Path vite = root.resolve("apps/media-studio/node_modules/vite/bin/vite.js");
+            assertThat(Files.isRegularFile(vite)).as("Studio Vite executable").isTrue();
+            ProcessBuilder builder = new ProcessBuilder("node",
+                    root.resolve("apps/media-studio/test/media-studio-live-browser.mjs").toString());
+            builder.directory(root.toFile());
+            builder.redirectError(ProcessBuilder.Redirect.appendTo(rig.log.toFile()));
+            var env = builder.environment();
+            env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(rig.port));
+            env.put("MEDIA_J01_STUDIO_PORT", Integer.toString(MediaDevProjectTimelineRestartIT.freePort()));
+            env.put("MEDIA_J01_OWNER_USER", "j22-test-owner");
+            env.put("MEDIA_J01_TEST_PASSWORD", "test-fixture-does-not-prompt");
+            env.put("MEDIA_J01_OWNER_TENANT", rig.tenant);
+            env.put("VITE_MEDIA_OIDC_ISSUER", rig.auth.issuer());
+            env.put("VITE_MEDIA_OIDC_CLIENT_ID", "ghatana-media-explorer");
+            env.put("MEDIA_DEV_VITE_BINARY", vite.toString());
+            env.put("MEDIA_DEV_VITE_VERSION", packageVersion(vite));
+            env.put("MEDIA_DEV_PLAYWRIGHT_MODULE", findPlaywrightModule(root).toString());
+            env.put("MEDIA_STUDIO_VISUAL_MODE", "off");
+            env.put("MEDIA_J22_STUDIO_HOSTED", "true");
+            env.put("MEDIA_J22_STUDIO_TEST_ACCESS_TOKEN", rig.ownerToken());
+            env.put("MEDIA_J22_STUDIO_PRINCIPAL_ID", rig.owner);
+            env.put("MEDIA_J22_STUDIO_ARTIFACT_ID", artifact.artifactId());
+            env.put("MEDIA_J22_STUDIO_VERSION_ID", artifact.versionId());
+            env.put("MEDIA_J22_STUDIO_OTHER_ARTIFACT_ID", other.artifactId());
+            env.put("MEDIA_J22_STUDIO_OTHER_VERSION_ID", other.versionId());
+            env.put("MEDIA_J22_STUDIO_REQUEST_ID", request);
+            env.put("MEDIA_J22_STUDIO_RECEIPT", receiptRef);
+            env.put("MEDIA_J22_STUDIO_DIGEST", digest);
+            browser = builder.start();
+            try (BufferedReader output = new BufferedReader(new InputStreamReader(
+                    browser.getInputStream(), StandardCharsets.UTF_8))) {
+                JsonNode event = readBrowserEvent(browser, output, "studio-j22-readback", rig.log);
+                assertThat(event.path("requestId").asString()).isEqualTo(request);
+                assertThat(event.path("artifactId").asString()).isEqualTo(artifact.artifactId());
+                assertThat(event.path("versionId").asString()).isEqualTo(artifact.versionId());
+                assertThat(event.path("receipt").asString()).isEqualTo(receiptRef);
+                assertThat(event.path("digest").asString()).isEqualTo(digest);
+            }
+            assertThat(browser.waitFor(30, TimeUnit.SECONDS)).isTrue();
+            assertThat(browser.exitValue()).isZero();
+            assertThat(rig.receiver.putRequests()).as("Studio readback never resends").isEqualTo(puts);
+            assertThat(rig.ledgerRows(request)).isEqualTo(1);
+            assertThat(rig.receiver.storedBytes(rig.objectKey(request))).isEqualTo(artifact.bytes());
+        } finally {
+            if (browser != null && browser.isAlive()) stopProcessTree(browser);
+        }
+    }
+
+    @Test
     void explorerShowsTheAckStateForLostAckRevokedCredentialAndChecksumMismatchAndReconcilesWithoutADuplicateUpload() throws Exception {
         Process browser = null;
         boolean passed = false;
