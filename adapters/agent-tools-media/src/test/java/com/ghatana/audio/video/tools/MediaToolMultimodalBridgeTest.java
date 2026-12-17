@@ -34,6 +34,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
@@ -215,7 +216,14 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
         var binding = MultimodalCanonicalRequestAdapter.map(envelope, envelope.input()).binding();
         var plan = new MediaOwnedChildPlanAuthority.Plan(binding.getAnalysisRequest(), "provider", "v1", List.of(
                 new MediaOwnedChildPlanAuthority.Child("stt", JobType.SPEECH_TO_TEXT, "stt-provider", "v1", Map.of()),
-                new MediaOwnedChildPlanAuthority.Child("vision", JobType.VISION, "vision-provider", "v1", Map.of())));
+                new MediaOwnedChildPlanAuthority.Child("vision", JobType.VISION, "vision-provider", "v1", Map.of())),
+                Map.of("speech", Set.of(JobType.SPEECH_TO_TEXT), "vision", Set.of(JobType.VISION)));
+        assertThatThrownBy(() -> new MediaOwnedChildPlanAuthority.Plan(binding.getAnalysisRequest(), "provider", "v1",
+                plan.children(), Map.of("speech", Set.of(JobType.SPEECH_TO_TEXT),
+                        "vision", Set.of(JobType.SPEECH_TO_TEXT)))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new MediaOwnedChildPlanAuthority.Plan(binding.getAnalysisRequest(), "provider", "v1",
+                plan.children(), Map.of("speech", Set.of(JobType.SPEECH_TO_TEXT))))
+                .isInstanceOf(IllegalArgumentException.class);
         var ownedAuthority = new MediaOwnedChildPlanAuthority(runtime, plan);
         var selected = ownedAuthority.resolve(actor, source, binding).orElseThrow();
         var prepared = new MediaCanonicalOperationExecutor(runtime).prepareExistingCrossModal(binding, actor, selected);

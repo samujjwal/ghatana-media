@@ -57,7 +57,8 @@ final class MediaJ25QualifiedHostProbe extends EventloopTestBase {
         var plan = new MediaOwnedChildPlanAuthority.Plan(analysis, "media-multimodal-delegating",
                 "multimodal-delegating-v1", List.of(
                 new MediaOwnedChildPlanAuthority.Child("speech", JobType.SPEECH_TO_TEXT, "test-stt", "v1", sttParameters),
-                new MediaOwnedChildPlanAuthority.Child("vision", JobType.VISION, "test-vision", "v1", Map.of())));
+                new MediaOwnedChildPlanAuthority.Child("vision", JobType.VISION, "test-vision", "v1", Map.of())),
+                Map.of("speech", Set.of(JobType.SPEECH_TO_TEXT), "vision", Set.of(JobType.VISION)));
         var jobs = new MediaToolJobBridge(new RuntimeMediaJobSubmissionPort(runtime), "dev")
                 .withOwnedMultimodal(plan, 4096, Duration.ofSeconds(30));
         var input = Map.<String, Object>of(

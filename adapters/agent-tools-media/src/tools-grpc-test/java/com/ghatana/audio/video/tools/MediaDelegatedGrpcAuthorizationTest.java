@@ -6,6 +6,8 @@ package com.ghatana.audio.video.tools;
 
 import com.ghatana.audio.video.common.platform.AuthGatewayClient;
 import com.ghatana.audio.video.common.platform.IdentityContinuationGateway;
+import com.ghatana.agent.framework.tools.ToolActionClass;
+import com.ghatana.agent.framework.tools.ToolExecutionEnvelope;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.VerifiedIdentity;
 import com.ghatana.media.runtime.MediaRuntimeContracts.*;
@@ -100,6 +102,45 @@ class MediaDelegatedGrpcAuthorizationTest extends EventloopTestBase {
                     "", "clock", 0, now.minusSeconds(1), now.plusSeconds(60), "version-id");
             return new MediaSourceAuthorizationContracts.Decision(MediaSourceAuthorizationContracts.Status.ALLOWED, evidence);
         }
+    }
+
+    @Test void crossModalGrantRequiresExactVersionOperationAndWorkspace(@TempDir Path dir) {
+        var clock = Clock.systemUTC();
+        var actor = new VerifiedIdentity("issuer", "subject", "tenant", clock.instant(), AssuranceSource.OIDC_VERIFIED)
+                .toAuthenticatedPrincipal();
+        var store = new FileMediaDelegationGrantStore(dir.resolve("grants"));
+        var grant = new MediaDelegationGrant("grant", "tenant", actor.principalId(), "agent",
+                AudioVideoToolHandlerFactory.TOOL_ID_MULTIMODAL,
+                Set.of("media.operation.capability.media-multimodal-analyze-cross-modal"), Set.of("source"),
+                Map.of("source", "av1_source"), "workspace", clock.instant().minusSeconds(1),
+                clock.instant().plusSeconds(60), null);
+        store.issue(grant);
+        var identities = new MediaVerifiedSubmissionAuthority(token -> Optional.empty(),
+                mock(IdentityContinuationGateway.class), (identity, invocation, agent, tool) -> Optional.empty(), clock);
+        var authorization = new MediaDelegatedGrpcAuthorization(Map.of("a".repeat(64),
+                new MediaDelegatedGrpcAuthorization.AgentBinding("agent", "release")), identities,
+                (envelope, metadata) -> new GrpcServerAuthorization.Denied("DENIED"), store, clock);
+        var input = Map.<String, Object>of("input1", Map.of("artifactType", "authorized-media-artifacts",
+                        "payload", Map.of("artifactId", "source", "versionId", "av1_source")),
+                "input2", Map.of("artifactType", "analysis-request", "payload", Map.of(
+                        "dimensions", List.of("speech", "vision"), "criteria", Map.of(
+                                "subjectRefs", List.of("subject"), "analysisMethodRef", "method",
+                                "profileRef", "profile", "configurationDigest", "sha256:" + "a".repeat(64),
+                                "purposeRef", "analysis"))));
+        var envelope = new ToolExecutionEnvelope("call", AudioVideoToolHandlerFactory.TOOL_ID_MULTIMODAL,
+                "1.0.0", "agent", "release", "tenant", ToolActionClass.CALL_EXTERNAL, "1.0", input, clock.instant());
+        assertThat(authorization.current(envelope, actor, "workspace")).isTrue();
+        assertThat(authorization.current(envelope, actor, "other-workspace")).isFalse();
+        var otherInput = Map.<String, Object>of("input1", Map.of("artifactType", "authorized-media-artifacts",
+                        "payload", Map.of("artifactId", "source", "versionId", "av1_other")),
+                "input2", input.get("input2"));
+        var other = new ToolExecutionEnvelope("call", envelope.toolId(), "1.0.0", "agent", "release", "tenant",
+                ToolActionClass.CALL_EXTERNAL, "1.0", otherInput, clock.instant());
+        assertThat(authorization.current(other, actor, "workspace")).isFalse();
+        assertThat(store.find("grant").orElseThrow()).isEqualTo(grant);
+        assertThat(store.revoke("grant", clock.instant())).isTrue();
+        assertThat(store.find("grant").orElseThrow().sourceArtifactVersionIds()).isEqualTo(grant.sourceArtifactVersionIds());
+        assertThat(authorization.current(envelope, actor, "workspace")).isFalse();
     }
 
     @Test void mutualTlsUserMembershipToolsDecisionAndLiveGrantAreAllRequired(@TempDir Path dir) throws Exception {

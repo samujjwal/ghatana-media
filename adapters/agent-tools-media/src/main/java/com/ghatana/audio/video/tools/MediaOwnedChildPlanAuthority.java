@@ -41,7 +41,7 @@ public final class MediaOwnedChildPlanAuthority implements MediaToolMultimodalBr
 
     /** The exact approved analysis contract and provider pins selected by the host. */
     public record Plan(CanonicalAnalysisRequest analysis, String parentProviderId, String parentProviderVersion,
-                       List<Child> children) {
+                       List<Child> children, Map<String, Set<JobType>> dimensionModalities) {
         public Plan {
             Objects.requireNonNull(analysis, "analysis");
             if (!analysis.hasCriteria() || parentProviderId == null || parentProviderId.isBlank()
@@ -53,6 +53,23 @@ public final class MediaOwnedChildPlanAuthority implements MediaToolMultimodalBr
                     java.util.stream.Collectors.toSet()).equals(Set.of(JobType.SPEECH_TO_TEXT, JobType.VISION))
                     || children.get(0).key().equals(children.get(1).key())) {
                 throw new IllegalArgumentException("host plan requires distinct speech and vision children");
+            }
+            var dimensions = new LinkedHashMap<String, Set<JobType>>();
+            dimensionModalities.forEach((dimension, modalities) -> {
+                var selected = Set.copyOf(modalities);
+                if (dimension == null || dimension.isBlank() || selected.isEmpty()
+                        || !Set.of(JobType.SPEECH_TO_TEXT, JobType.VISION).containsAll(selected)) {
+                    throw new IllegalArgumentException("invalid host dimension binding");
+                }
+                dimensions.put(dimension, selected);
+            });
+            dimensionModalities = Map.copyOf(dimensions);
+            var requested = Set.copyOf(analysis.getDimensionsList());
+            var modalities = dimensionModalities.values().stream().flatMap(Set::stream)
+                    .collect(java.util.stream.Collectors.toSet());
+            if (requested.size() != analysis.getDimensionsCount() || !requested.equals(dimensionModalities.keySet())
+                    || !modalities.equals(Set.of(JobType.SPEECH_TO_TEXT, JobType.VISION))) {
+                throw new IllegalArgumentException("host plan requires exact dimensions covering speech and vision");
             }
         }
     }

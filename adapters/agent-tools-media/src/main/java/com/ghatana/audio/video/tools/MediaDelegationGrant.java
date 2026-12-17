@@ -7,6 +7,8 @@ package com.ghatana.audio.video.tools;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.Set;
+import java.util.Map;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 
 /**
  * Explicit, scoped, revocable delegation of ONE user's authority to ONE calling agent for ONE Media tool.
@@ -24,6 +26,8 @@ import java.util.Set;
  * @param operations        launcher operations this grant covers (see {@link MediaLauncherDelegate.Operation})
  * @param sourceArtifactIds exact source artifact ids the agent may name as an input; empty means the operation takes
  *                          no source input (for example synthesis from text)
+ * @param sourceArtifactVersionIds exact immutable versions for operations requiring version-scoped delegation
+ * @param workspaceId host-authorized workspace for operations requiring workspace-scoped delegation
  * @param issuedAt          issue time
  * @param expiresAt         end of validity
  * @param revokedAt         revocation time, or {@code null} while the grant is live
@@ -41,6 +45,8 @@ public record MediaDelegationGrant(
         String toolId,
         Set<String> operations,
         Set<String> sourceArtifactIds,
+        Map<String, String> sourceArtifactVersionIds,
+        String workspaceId,
         Instant issuedAt,
         Instant expiresAt,
         Instant revokedAt) {
@@ -54,14 +60,28 @@ public record MediaDelegationGrant(
         operations = Set.copyOf(Objects.requireNonNull(operations, "operations"));
         if (operations.isEmpty()) throw new IllegalArgumentException("a grant must name at least one operation");
         sourceArtifactIds = Set.copyOf(Objects.requireNonNull(sourceArtifactIds, "sourceArtifactIds"));
+        sourceArtifactVersionIds = Map.copyOf(Objects.requireNonNull(sourceArtifactVersionIds, "sourceArtifactVersionIds"));
+        for (var entry : sourceArtifactVersionIds.entrySet()) {
+            if (!sourceArtifactIds.contains(entry.getKey())) throw new IllegalArgumentException("version requires source scope");
+            new MediaArtifactVersionReference(entry.getKey(), entry.getValue());
+        }
+        if (workspaceId != null) workspaceId = required(workspaceId, "workspaceId");
         Objects.requireNonNull(issuedAt, "issuedAt");
         Objects.requireNonNull(expiresAt, "expiresAt");
         if (!expiresAt.isAfter(issuedAt)) throw new IllegalArgumentException("expiresAt must be after issuedAt");
     }
 
+    /** Existing grants have no immutable-version or workspace binding. */
+    public MediaDelegationGrant(String grantId, String tenantId, String principalId, String agentId, String toolId,
+            Set<String> operations, Set<String> sourceArtifactIds, Instant issuedAt, Instant expiresAt, Instant revokedAt) {
+        this(grantId, tenantId, principalId, agentId, toolId, operations, sourceArtifactIds, Map.of(), null,
+                issuedAt, expiresAt, revokedAt);
+    }
+
     public MediaDelegationGrant revoked(Instant at) {
         return new MediaDelegationGrant(grantId, tenantId, principalId, agentId, toolId, operations,
-                sourceArtifactIds, issuedAt, expiresAt, Objects.requireNonNull(at, "at"));
+                sourceArtifactIds, sourceArtifactVersionIds, workspaceId, issuedAt, expiresAt,
+                Objects.requireNonNull(at, "at"));
     }
 
     public boolean isRevoked() { return revokedAt != null; }

@@ -127,6 +127,8 @@ public final class FileMediaDelegationGrantStore implements MediaDelegationGrant
         view.put("toolId", grant.toolId());
         view.put("operations", new TreeSet<>(grant.operations()));
         view.put("sourceArtifactIds", new TreeSet<>(grant.sourceArtifactIds()));
+        view.put("sourceArtifactVersionIds", new java.util.TreeMap<>(grant.sourceArtifactVersionIds()));
+        view.put("workspaceId", grant.workspaceId());
         view.put("issuedAt", grant.issuedAt().toString());
         view.put("expiresAt", grant.expiresAt().toString());
         view.put("revokedAt", grant.revokedAt() == null ? null : grant.revokedAt().toString());
@@ -156,10 +158,23 @@ public final class FileMediaDelegationGrantStore implements MediaDelegationGrant
         node.path("operations").forEach(item -> operations.add(item.asString()));
         java.util.Set<String> sources = new java.util.LinkedHashSet<>();
         node.path("sourceArtifactIds").forEach(item -> sources.add(item.asString()));
+        Map<String, String> versions = new LinkedHashMap<>();
+        JsonNode versionNode = node.path("sourceArtifactVersionIds");
+        if (!versionNode.isMissingNode()) {
+            if (!versionNode.isObject()) throw new IOException("invalid grant version scope");
+            for (var entry : versionNode.properties()) {
+                if (!entry.getValue().isString()) throw new IOException("invalid grant version");
+                versions.put(entry.getKey(), entry.getValue().asString());
+            }
+        }
+        JsonNode workspace = node.path("workspaceId");
+        if (!workspace.isNull() && !workspace.isMissingNode() && !workspace.isString())
+            throw new IOException("invalid grant workspace");
         JsonNode revoked = node.path("revokedAt");
         return new MediaDelegationGrant(node.path("grantId").asString(), node.path("tenantId").asString(),
                 node.path("principalId").asString(), node.path("agentId").asString(), node.path("toolId").asString(),
-                operations, sources, Instant.parse(node.path("issuedAt").asString()),
+                operations, sources, versions, workspace.isNull() || workspace.isMissingNode() ? null : workspace.asString(),
+                Instant.parse(node.path("issuedAt").asString()),
                 Instant.parse(node.path("expiresAt").asString()),
                 revoked.isNull() || revoked.isMissingNode() ? null : Instant.parse(revoked.asString()));
     }

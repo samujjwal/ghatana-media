@@ -98,15 +98,16 @@ public final class MediaDelegatedGrpcAuthorization implements ServerInterceptor,
             return decision instanceof Denied denied ? denied : new Denied("MEDIA_TOOLS_IDENTITY_MISMATCH");
         }
         var principal = identity.toAuthenticatedPrincipal();
-        return current(envelope, principal) ? allowed : new Denied("MEDIA_DELEGATION_NOT_CURRENT");
+        return current(envelope, principal, null) ? allowed : new Denied("MEDIA_DELEGATION_NOT_CURRENT");
     }
 
     /** Rechecked at the handler boundary after any Tools policy or approval wait. */
-    boolean current(ToolExecutionEnvelope envelope, AuthenticatedPrincipal principal) {
+    boolean current(ToolExecutionEnvelope envelope, AuthenticatedPrincipal principal, String workspace) {
         if (principal == null || !principal.tenantId().equals(envelope.tenantId())) return false;
         try {
             String operation;
             String source = null;
+            String sourceVersion = null;
             Map<String, Object> input = envelope.input();
             switch (envelope.toolId()) {
                 case SpeechToTextToolHandler.TOOL_ID -> {
@@ -125,7 +126,12 @@ public final class MediaDelegatedGrpcAuthorization implements ServerInterceptor,
                     source = AgentToolInput.sourceArtifactId(
                             AgentToolInput.source(input, "mediaSource", "imageBytes", 20 * 1024 * 1024, true));
                 }
-                // The existing grant vocabulary has no cross-modal operation or two-source binding.
+                case MultimodalInferenceToolHandler.TOOL_ID -> {
+                    var binding = MultimodalCanonicalRequestAdapter.map(envelope, input).binding();
+                    operation = binding.getOperationRef();
+                    source = binding.getSourceArtifactId();
+                    sourceVersion = binding.getSourceVersionId();
+                }
                 default -> { return false; }
             }
             Optional<MediaDelegationGrant> found = grants.findFor(envelope.tenantId(), principal.principalId(),
@@ -138,7 +144,10 @@ public final class MediaDelegatedGrpcAuthorization implements ServerInterceptor,
                     && grant.agentId().equals(envelope.callerAgentId()) && grant.toolId().equals(envelope.toolId())
                     && !grant.isRevoked() && !now.isBefore(grant.issuedAt()) && now.isBefore(grant.expiresAt())
                     && grant.operations().contains(operation)
-                    && (source == null || grant.sourceArtifactIds().contains(source));
+                    && (source == null || grant.sourceArtifactIds().contains(source))
+                    && (grant.workspaceId() == null || workspace == null || grant.workspaceId().equals(workspace))
+                    && (sourceVersion == null || (grant.workspaceId() != null
+                        && sourceVersion.equals(grant.sourceArtifactVersionIds().get(source))));
         } catch (RuntimeException unavailable) {
             return false;
         }
