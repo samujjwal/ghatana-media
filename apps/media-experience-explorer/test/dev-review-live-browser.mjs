@@ -435,6 +435,30 @@ try {
   }
   emit({ event: "re-reviewed", caseId1, caseId2, v2Width: media2.width,
     posts: apiRequests.filter((entry) => entry.method === "POST").map((entry) => `${entry.who}:${entry.path.replace(/^\/dev\/v1\//u, "")}`) });
+  // The host first verifies delivery of the accepted version. Revoke that exact assignment afterward.
+  await nextLine("EXPORTED");
+  await uploaderPage.getByRole("button", { name: "Review version 2" }).click();
+  await uploaderPage.locator(`[data-case-panel][data-case-id='${caseId2}']`).waitFor({ timeout: 15_000 });
+  const activeAssignment = uploaderPage.locator("[data-review-assignments] tr[data-status='ACTIVE']");
+  assert.equal(await activeAssignment.count(), 1);
+  const assignmentId = await activeAssignment.getAttribute("data-assignment-id");
+  const revoked = post(uploaderPage, `/dev/v1/reviews/${caseId2}/assignments/${assignmentId}/revoke`);
+  await activeAssignment.getByRole("button", { name: "Revoke reviewer access" }).click();
+  assert.equal((await revoked).status(), 200);
+  await uploaderPage.locator(`[data-assignment-id='${assignmentId}'][data-status='REVOKED']`).waitFor({ timeout: 15_000 });
+  await expectRow(uploaderPage, 2, "ACCEPT_STALE", true);
+  assert.equal(await versionRow(uploaderPage, 2).getAttribute("data-accepted-for-head"), "false");
+  // An already-open reviewer page must discard its cached case and media when access is refused.
+  await reviewerPage.locator("#review-case-id").fill(caseId2);
+  const denied = reviewerPage.waitForResponse((response) => new URL(response.url()).pathname === `/dev/v1/reviews/${caseId2}`
+    && response.request().method() === "GET", { timeout: 30_000 });
+  await reviewerPage.getByRole("button", { name: "Open review case" }).click();
+  assert.equal((await denied).status(), 403);
+  await alertOf(reviewerPage, "REVIEWER_NOT_ASSIGNED");
+  assert.equal(await reviewerPage.locator("[data-case-panel]").count(), 0);
+  assert.equal(await reviewerPage.locator("video[data-verified-review-video]").count(), 0);
+  assert.deepEqual(pageErrors, []);
+  emit({ event: "revoked", caseId: caseId2, assignmentId });
 } finally {
   if (browser) await browser.close();
   stdinLines.close();

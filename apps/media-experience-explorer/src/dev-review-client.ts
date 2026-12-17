@@ -51,6 +51,27 @@ export function requireDevReviewDecisionReadback(
   }
 }
 
+/** Verify revocation against the exact case and independently read assignment. */
+export function requireDevReviewRevocationReadback(
+  response: DevReviewResponse, readback: DevReviewResponse,
+  expected: { caseId: string; subjectReference: string; assignmentId: string; reviewerId: string },
+): void {
+  const receipt = response.body;
+  const found = readback.body;
+  const assignment = receipt?.assignment;
+  const saved = Array.isArray(found?.assignments)
+    ? found.assignments.find((item: DevReviewResponse["body"]) => item?.assignmentId === expected.assignmentId) : undefined;
+  if (response.status !== 200 || readback.status !== 200 || receipt?.scope !== "DEV_ONLY"
+    || receipt.establishesApproval !== false || receipt.reviewCaseId !== expected.caseId
+    || assignment?.assignmentId !== expected.assignmentId || assignment.reviewerPrincipalId !== expected.reviewerId
+    || assignment.status !== "REVOKED" || !Number.isSafeInteger(assignment.assignmentVersion)
+    || found?.reviewCaseId !== expected.caseId || found.subject?.reference !== expected.subjectReference
+    || saved?.status !== "REVOKED" || saved.reviewerPrincipalId !== expected.reviewerId
+    || saved.assignmentVersion !== assignment.assignmentVersion) {
+    throw new DevReviewHostError("OUTCOME_UNKNOWN", response.status, "The exact assignment revocation could not be verified.");
+  }
+}
+
 /**
  * Loopback fetch adapter for the DEV_ONLY versioned review routes. The token is read from page memory per call and never
  * stored; a response that cannot be read is an unknown outcome and the page does not retry on its own.
@@ -65,6 +86,7 @@ export interface DevReviewClient {
   comment(caseId: string, body: unknown): Promise<DevReviewResponse>;
   decide(caseId: string, body: unknown): Promise<DevReviewResponse>;
   assign(caseId: string, body: unknown): Promise<DevReviewResponse>;
+  revoke(caseId: string, assignmentId: string, body: unknown): Promise<DevReviewResponse>;
   readContent(caseId: string): Promise<{ readonly bytes: ArrayBuffer; readonly contentType: string; readonly sha256: string }>;
 }
 
@@ -131,6 +153,7 @@ export function createDevReviewClient(options: { readonly origin: string; readon
     comment: (caseId, body) => call("POST", `/dev/v1/reviews/${id(caseId)}/comments`, body),
     decide: (caseId, body) => call("POST", `/dev/v1/reviews/${id(caseId)}/decisions`, body),
     assign: (caseId, body) => call("POST", `/dev/v1/reviews/${id(caseId)}/assignments`, body),
+    revoke: (caseId, assignmentId, body) => call("POST", `/dev/v1/reviews/${id(caseId)}/assignments/${id(assignmentId)}/revoke`, body),
     readContent: async (caseId) => {
       const response = await raw("GET", `/dev/v1/reviews/${id(caseId)}/content`, undefined);
       if (!response.ok) throw await refusal(response);

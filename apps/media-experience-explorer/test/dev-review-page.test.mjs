@@ -119,6 +119,28 @@ test("review confirmation is scoped to the exact case, subject, revision and dec
   assert.match(source, /setConfirmedFor\(event\.target\.checked \? confirmationKey : null\)/u);
 });
 
+test("revocation requires the same exact assignment in the receipt and durable case readback", async () => {
+  const adapter = stripTypeScriptTypes(await read("src/dev-review-client.ts"), { mode: "transform" });
+  const { requireDevReviewRevocationReadback, createDevReviewClient } = await import(`data:text/javascript,${encodeURIComponent(adapter)}`);
+  const intent = { caseId: "case-one", subjectReference: "artifact_version:asset@v1", assignmentId: "assignment-one", reviewerId: "reviewer" };
+  const assignment = { assignmentId: intent.assignmentId, reviewerPrincipalId: intent.reviewerId, status: "REVOKED", assignmentVersion: 2 };
+  const receipt = { scope: "DEV_ONLY", establishesApproval: false, reviewCaseId: intent.caseId, assignment };
+  const observed = { reviewCaseId: intent.caseId, subject: { reference: intent.subjectReference }, assignments: [assignment] };
+  requireDevReviewRevocationReadback({ status: 200, body: receipt }, { status: 200, body: observed }, intent);
+  for (const altered of [{ ...observed, subject: { reference: "artifact_version:asset@v2" } },
+    { ...observed, assignments: [] }, { ...observed, assignments: [{ ...assignment, status: "ACTIVE" }] },
+    { ...observed, assignments: [{ ...assignment, assignmentVersion: 3 }] }]) {
+    assert.throws(() => requireDevReviewRevocationReadback({ status: 200, body: receipt },
+      { status: 200, body: altered }, intent), { code: "OUTCOME_UNKNOWN" });
+  }
+  const visits = [];
+  const client = createDevReviewClient({ origin: "http://127.0.0.1", bearerToken: () => "fixture-token",
+    fetch: async (url, init) => { visits.push([new URL(url).pathname, init.method, init.body]); return Response.json(receipt); } });
+  const command = { requestId: "revoke-one", expectedCaseRevision: 3 };
+  await client.revoke(intent.caseId, intent.assignmentId, command);
+  assert.deepEqual(visits, [["/dev/v1/reviews/case-one/assignments/assignment-one/revoke", "POST", JSON.stringify(command)]]);
+});
+
 
 test("a review mutation receiving a server failure remains ambiguous without an automatic retry", async () => {
   const adapter = stripTypeScriptTypes(await read("src/dev-review-client.ts"), { mode: "transform" });

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { createDevReviewClient, devReviewConfirmationKey, DevReviewHostError, requireDevReviewDecisionReadback, type DevReviewClient, type DevReviewResponse } from "./dev-review-client";
+import { createDevReviewClient, devReviewConfirmationKey, DevReviewHostError, requireDevReviewDecisionReadback, requireDevReviewRevocationReadback, type DevReviewClient, type DevReviewResponse } from "./dev-review-client";
 import { configureDevOidcConnection } from "./dev-oidc-connection";
 import type { OidcSession } from "./oidc-login";
 
@@ -30,7 +30,9 @@ function describeState(version: Json): string {
     case "NOT_ASSIGNED": return "Not assigned to you.";
     case "IN_REVIEW": return version.superseded ? "In review, but superseded: decisions are no longer accepted." : "In review: no decision yet.";
     case "ACCEPT_CURRENT": return `Accepted by an assigned reviewer (${version.latestScope ?? "scope n/a"}), ${head}.`;
-    case "ACCEPT_STALE": return `Earlier acceptance is STALE: a newer version exists. It does not apply to the newer version.`;
+    case "ACCEPT_STALE": return version.superseded
+      ? "Earlier acceptance is STALE: a newer version exists. It does not apply to the newer version."
+      : "Earlier acceptance is STALE: the reviewer assignment is no longer current.";
     default: return `${String(version.state).replace(/_/gu, " ").toLowerCase()} (${head}).`;
   }
 }
@@ -51,6 +53,7 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
   const shownCase = useRef<{ id: string; subject: string; revision: number; currentness: string } | null>(null);
   const observation = useRef(0);
   const decisionAttempt = useRef<{ key: string; requestId: string } | null>(null);
+  const revokeAttempt = useRef<{ key: string; requestId: string } | null>(null);
   const [message, setMessage] = useState("");
   const [playback, setPlayback] = useState("");
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
@@ -90,7 +93,17 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
   ) => {
     const sequence = ++observation.current;
     await guard(async () => {
-      const response = await client.getCase(caseId);
+      let response: DevReviewResponse;
+      try { response = await client.getCase(caseId); } catch (failure) {
+        if (failure instanceof DevReviewHostError && failure.status === 403 && sequence === observation.current) {
+          if (shownCase.current?.id === caseId) {
+            shownCase.current = null;
+            setCase(null); setLineage(null); setVideoUrl(null); setPlayback(""); setConfirmedFor(null);
+          }
+          setAssigned((rows) => rows.filter((row) => row.reviewCaseId !== caseId));
+        }
+        throw failure;
+      }
       const { body: found, status } = response;
       const previous = shownCase.current;
       const wanted = expectedSubject ?? (previous?.id === caseId ? previous.subject : undefined);
@@ -199,6 +212,22 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
       setMessage(`Reviewer ${reviewerId.trim()} assigned to this exact version.`);
     });
   };
+
+  const revoke = (assignment: Json): Promise<void> => guard(async () => {
+    if (!kase || kase.role !== "OWNER" || assignment.status !== "ACTIVE") return;
+    const intent = { caseId: kase.reviewCaseId, subjectReference: kase.subject.reference,
+      assignmentId: assignment.assignmentId, reviewerId: assignment.reviewerPrincipalId };
+    const key = JSON.stringify([intent, kase.caseRevision]);
+    if (revokeAttempt.current?.key !== key) revokeAttempt.current = { key, requestId: requestId("revoke") };
+    const receipt = await client.revoke(intent.caseId, intent.assignmentId, {
+      requestId: revokeAttempt.current.requestId, expectedCaseRevision: kase.caseRevision,
+    });
+    await loadCase(intent.caseId, intent.subjectReference, (readback) => {
+      requireDevReviewRevocationReadback(receipt, readback, intent);
+      revokeAttempt.current = null;
+      return `Reviewer ${intent.reviewerId} access revoked for this exact version.`;
+    });
+  });
 
   const comments: Json[] = (kase?.records ?? []).filter((record: Json) => record.kind === "COMMENT");
   const decisions: Json[] = (kase?.records ?? []).filter((record: Json) => record.kind === "DECISION");
@@ -320,7 +349,18 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
             <button type="submit" disabled={busy}>Record decision</button>
           </form>
 
-          {isOwner ? (
+          {isOwner ? (<>
+            <div className="review-scroll" tabIndex={0} role="region" aria-label="Reviewer assignments">
+              <table data-review-assignments><caption>Reviewer assignments for this exact version</caption>
+                <thead><tr><th scope="col">Reviewer</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead>
+                <tbody>{(kase.assignments ?? []).map((assignment: Json) => (
+                  <tr key={assignment.assignmentId} data-assignment-id={assignment.assignmentId} data-status={assignment.status}>
+                    <td>{assignment.reviewerPrincipalId}</td><td>{assignment.status}</td>
+                    <td>{assignment.status === "ACTIVE" ? <button type="button" disabled={busy} onClick={() => void revoke(assignment)}>
+                      Revoke reviewer access</button> : "—"}</td>
+                  </tr>))}</tbody>
+              </table>
+            </div>
             <form onSubmit={(event) => void assign(event)} aria-label="Assign a reviewer">
               <div className="review-field"><label htmlFor="review-reviewer">Reviewer principal id</label>
                 <input id="review-reviewer" required value={reviewerId} onChange={(event) => setReviewerId(event.target.value)} autoComplete="off" /></div>
@@ -332,7 +372,7 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
               </fieldset>
               <button type="submit" disabled={busy}>Assign reviewer for 2 hours</button>
             </form>
-          ) : null}
+          </>) : null}
         </article>
       ) : null}
     </section>
