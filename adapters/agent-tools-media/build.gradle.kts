@@ -18,6 +18,8 @@ dependencies {
         implementation(libs.grpc.stub)
         implementation(libs.grpc.protobuf)
         testImplementation(libs.grpc.inprocess)
+        testImplementation(libs.grpc.netty.shaded)
+        testImplementation("com.ghatana.platform:testing-activej:${providers.gradleProperty("ghatana.shared.version").get()}")
     }
     // Optional integration boundary: keep canonical Tool SPI adapters out of core modality libraries.
     implementation(project(":services:media:libs:common"))
@@ -46,5 +48,10 @@ tasks.test {
     useJUnitPlatform()
     // Cross-process claim tests launch separate JVMs and pass the exact test runtime
     // classpath explicitly instead of depending on Gradle Test worker classloader internals.
-    doFirst { systemProperty("media.child.classpath", ledgerTestRuntimeClasspath.asPath) }
+    doFirst {
+        systemProperty("media.child.classpath", ledgerTestRuntimeClasspath.asPath)
+        if (toolsGrpc) {
+            systemProperty("media.test.tls", rootProject.file("libs/common/src/test/resources/tls").absolutePath)
+        }
+    }
 }

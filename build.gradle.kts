@@ -85,7 +85,12 @@ if (mediaCompositeScope == "FOCUSED") {
     val focusedToolArtifacts = if (
         "launcher" in focusedMediaModules || "runtime-integration" in focusedMediaModules
     ) {
-        setOf("tool-runtime", "tool-test-support", "tool-runtime-api", "tool-contracts")
+        setOf("tool-runtime", "tool-test-support", "tool-runtime-api", "tool-contracts") +
+            if (providers.gradleProperty("ghatana.media.agentToolsGrpc").orNull == "true") {
+                setOf("tool-transport-grpc")
+            } else {
+                emptySet()
+            }
     } else {
         emptySet()
     }

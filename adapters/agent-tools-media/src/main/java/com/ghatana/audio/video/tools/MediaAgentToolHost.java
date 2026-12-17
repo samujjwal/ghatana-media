@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiPredicate;
 
 /**
  * Optional Media-owned registration and authenticated invocation boundary for Media agent tools.
@@ -52,13 +53,16 @@ public final class MediaAgentToolHost {
         private final MediaJobSubmissionContext submission;
         private final ToolExecutionEnvelope envelope;
         private final ToolContract contract;
+        private final BiPredicate<ToolExecutionEnvelope, AuthenticatedPrincipal> currentDelegation;
 
         private InvocationContext(AuthenticatedPrincipal authenticated, MediaJobSubmissionContext submission,
-                ToolExecutionEnvelope envelope, ToolContract contract) {
+                ToolExecutionEnvelope envelope, ToolContract contract,
+                BiPredicate<ToolExecutionEnvelope, AuthenticatedPrincipal> currentDelegation) {
             this.authenticated = authenticated;
             this.submission = submission;
             this.envelope = envelope;
             this.contract = contract;
+            this.currentDelegation = currentDelegation;
         }
     }
 
@@ -132,7 +136,15 @@ public final class MediaAgentToolHost {
             ToolExecutionEnvelope envelope,
             AuthenticatedPrincipal authenticated,
             MediaJobSubmissionContext submissionContext) {
+        return execute(envelope, authenticated, submissionContext, (request, principal) -> true);
+    }
+
+    // The authenticated transport can recheck a live delegation after Tools policy/approval waits.
+    Promise<ToolExecutionResult> execute(ToolExecutionEnvelope envelope, AuthenticatedPrincipal authenticated,
+            MediaJobSubmissionContext submissionContext,
+            BiPredicate<ToolExecutionEnvelope, AuthenticatedPrincipal> currentDelegation) {
         Objects.requireNonNull(envelope, "envelope");
+        Objects.requireNonNull(currentDelegation, "currentDelegation");
         if (!handlers.containsKey(envelope.toolId())) return failure(envelope, "MEDIA_TOOL_NOT_REGISTERED");
         ToolContract contract = contracts.get(envelope.toolId());
         if (!contract.toolVersion().equals(envelope.toolVersion())
@@ -157,7 +169,7 @@ public final class MediaAgentToolHost {
             return failure(envelope, "MEDIA_TOOL_INVOCATION_IN_PROGRESS");
         }
         InvocationContext invocationContext = new InvocationContext(authenticated, submissionContext,
-                envelope, contract);
+                envelope, contract, currentDelegation);
         if (contexts.putIfAbsent(invocationId, invocationContext) != null) {
             activeInvocations.remove(invocationId);
             return failure(envelope, "MEDIA_TOOL_INVOCATION_CONTEXT_UNAVAILABLE");
@@ -197,6 +209,10 @@ public final class MediaAgentToolHost {
         if (!context.authenticated.tenantId().equals(envelope.tenantId())) {
             return failure(envelope, MediaToolJobBridge.PRINCIPAL_TENANT_MISMATCH);
         }
+        if (!delegationCurrent(context)) {
+            return Promise.of(ToolExecutionResult.denied(envelope.invocationId(),
+                    "MEDIA_DELEGATION_NOT_CURRENT", Instant.now()));
+        }
         Instant started = Instant.now();
         return handler.handleWithSubmissionContext(
                 context.envelope, context.contract, context.authenticated, context.submission)
@@ -208,6 +224,11 @@ public final class MediaAgentToolHost {
                     }
                     return Promise.ofException(failure);
                 }).map(result -> {
+                    // A long-running job or replay may finish after the delegation was revoked.
+                    if (!delegationCurrent(context)) {
+                        return ToolExecutionResult.denied(envelope.invocationId(),
+                                "MEDIA_DELEGATION_NOT_CURRENT", Instant.now());
+                    }
                     // A durable replay retains the original result in the ledger. Tools validates
                     // completion against this invocation's start, so report the time at which
                     // this host observed the replay while preserving its exact outcome and output.
@@ -221,6 +242,14 @@ public final class MediaAgentToolHost {
                             result.errorMessage(), result.correlationId(), observed, Duration.between(started, observed),
                             result.failure(), result.operationId(), result.attemptId());
                 });
+    }
+
+    private static boolean delegationCurrent(InvocationContext context) {
+        try {
+            return context.currentDelegation.test(context.envelope, context.authenticated);
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
 
     private static Map<String, ToolContract> contracts(Map<String, ToolContract> supplied) {

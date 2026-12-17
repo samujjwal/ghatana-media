@@ -69,6 +69,12 @@ public final class MediaVerifiedSubmissionAuthority implements ServerInterceptor
     private final WorkspaceSelection workspaces;
     private final Clock clock;
 
+    // The bearer is verified by the outer interceptor. No request header supplies this identity.
+    Optional<VerifiedIdentity> currentIdentity() {
+        Caller caller = callerKey.get();
+        return caller == null ? Optional.empty() : Optional.of(caller.identity());
+    }
+
     public MediaVerifiedSubmissionAuthority(VerifiedIdentityPort identities, IdentityContinuationGateway memberships,
             WorkspaceSelection workspaces, Clock clock) {
         this.identities = Objects.requireNonNull(identities);
