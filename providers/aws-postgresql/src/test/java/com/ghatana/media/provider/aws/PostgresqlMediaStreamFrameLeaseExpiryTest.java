@@ -25,7 +25,9 @@ import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 
 import java.sql.DriverManager;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
@@ -52,6 +54,86 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
     @Container
     private static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
+
+    @Test
+    void durableClientsKeepIndependentSourceCursorsThroughReconnectAndEosAt1_16And64() throws Exception {
+        String bucket = "media-stream-clients-" + UUID.randomUUID().toString().replace("-", "");
+        createBucket(bucket);
+        String tenant = "tenant-durable-clients";
+        var completed = new ArrayList<StreamSession>();
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var streams = new PostgresqlMediaStreamSessionStore();
+             var workers = Executors.newFixedThreadPool(64)) {
+            for (int clients : List.of(1, 16, 64)) {
+                var start = new CountDownLatch(1);
+                var results = new ArrayList<java.util.concurrent.Future<StreamSession>>();
+                for (int i = 0; i < clients; i++) {
+                    final String id = "stream-" + clients + "-" + i + "-" + UUID.randomUUID();
+                    results.add(workers.submit(() -> {
+                        if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timed out");
+                        Instant now = Instant.now();
+                        Instant lease = now.plusSeconds(300);
+                        var opened = streams.create(new StreamSession(tenant, id, "owner", StreamKind.AUDIO,
+                                "fixture-provider", StreamState.OPEN, -1, 0, 1024, 0, lease, now, now, null,
+                                Map.of(), 1, "", 0, StreamFinality.NONE, null, "", null, null, null,
+                                "audio-clock-v1", "capture://microphone/source@v1", 0), TOKEN_HASH);
+                        var connected = streams.connect(opened, TOKEN_HASH, lease);
+                        assertThatThrownBy(() -> streams.beginFrame(connected, 1, "gap"))
+                                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("not contiguous");
+                        var reserved = streams.beginFrame(connected, 0, "first");
+                        assertThatThrownBy(() -> streams.recordFrame(reserved, 0, 1025, false, "audio@v1", 0L))
+                                .isInstanceOf(IllegalStateException.class).hasMessageContaining("buffered bytes");
+                        var first = streams.recordFrame(reserved, 0, 512, false, "audio@v1", 0L);
+                        assertThatThrownBy(() -> streams.beginFrame(first, 2, "reordered"))
+                                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("not contiguous");
+                        var reconnected = streams.connect(first, TOKEN_HASH, lease);
+                        assertThat(reconnected.sourceCursor()).isZero();
+                        var secondReservation = streams.beginFrame(reconnected, 1, "second");
+                        var second = streams.recordFrame(secondReservation, 1, 1024, false, "audio@v1", 1L);
+                        var eos = streams.recordFrame(streams.beginFrame(second, 2, "eos"), 2, 0, true);
+                        assertThat(eos.state()).isEqualTo(StreamState.DRAINING);
+                        assertThat(eos.sourceCursor()).isEqualTo(1L);
+                        return eos;
+                    }));
+                }
+                start.countDown();
+                for (var result : results) completed.add(result.get(90, TimeUnit.SECONDS));
+            }
+            // An authority refusal after reservation must remain UNKNOWN across reconstruction.
+            Instant now = Instant.now();
+            var opened = streams.create(new StreamSession(tenant, "revoked-" + UUID.randomUUID(), "owner",
+                    StreamKind.AUDIO, "fixture-provider", StreamState.OPEN, -1, 0, 1024, 0,
+                    now.plusSeconds(300), now, now, null, Map.of(), 1), TOKEN_HASH);
+            var reserved = streams.beginFrame(streams.connect(opened, TOKEN_HASH, now.plusSeconds(300)), 0, "revoked");
+            assertThatThrownBy(() -> streams.recordFrame(reserved, 0, 0, false, null, null, null, null,
+                    () -> { throw new SecurityException("authority revoked"); }))
+                    .isInstanceOf(SecurityException.class);
+            var unknown = streams.markFrameOutcomeUnknown(reserved);
+            assertThat(unknown.finality()).isEqualTo(StreamFinality.UNKNOWN);
+            completed.add(unknown);
+        }
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var recovered = new PostgresqlMediaStreamSessionStore()) {
+            for (var session : completed) {
+                assertThat(recovered.find(tenant, session.sessionId())).contains(session);
+                if (session.finality() == StreamFinality.UNKNOWN) {
+                    assertThat(recovered.frameReceipt(tenant, "owner", session.sessionId(), session.version(), 0)
+                            .orElseThrow().outcome()).isEqualTo(PostgresqlMediaStreamSessionStore.FrameOutcome.UNKNOWN);
+                } else {
+                    for (int sequence = 0; sequence < 3; sequence++) {
+                        var receipt = recovered.frameReceipt(tenant, "owner", session.sessionId(),
+                                session.version(), sequence).orElseThrow();
+                        assertThat(receipt.outcome()).isEqualTo(sequence == 2
+                                ? PostgresqlMediaStreamSessionStore.FrameOutcome.EOS
+                                : PostgresqlMediaStreamSessionStore.FrameOutcome.ACK);
+                        if (sequence < 2) assertThat(receipt.sourceCursor()).isEqualTo((long) sequence);
+                    }
+                    assertThat(recovered.frameReceipt(tenant, "other-owner", session.sessionId(),
+                            session.version(), 0)).isEmpty();
+                }
+            }
+        }
+    }
 
     @Test
     void streamSessionAndNativeOpenIntentCommitAndReadBackTogether() throws Exception {
