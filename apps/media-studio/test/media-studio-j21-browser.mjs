@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { installTestOidc, testOidcEnvironment } from "../../media-experience-explorer/test/oidc-browser-fixture.mjs";
+
+const env = (name) => {
+  const value = process.env[name]?.trim();
+  assert.ok(value, `${name} is required`);
+  return value;
+};
+const port = Number(env("MEDIA_J21_STUDIO_PORT"));
+const base = `http://127.0.0.1:${port}`;
+const projectId = env("MEDIA_J21_PROJECT");
+const reviewerId = env("MEDIA_J21_REVIEWER");
+const ownerToken = env("MEDIA_J21_OWNER_TOKEN");
+const reviewerToken = env("MEDIA_J21_REVIEWER_TOKEN");
+const { chromium } = await import(env("MEDIA_DEV_PLAYWRIGHT_MODULE"));
+const viteEnv = { ...process.env, ...testOidcEnvironment(port) };
+delete viteEnv.MEDIA_J21_OWNER_TOKEN;
+delete viteEnv.MEDIA_J21_REVIEWER_TOKEN;
+const vite = spawn(process.execPath, [env("MEDIA_DEV_VITE_BINARY"), "--host", "127.0.0.1", "--port", String(port), "--strictPort"], {
+  cwd: fileURLToPath(new URL("../", import.meta.url)),
+  env: viteEnv,
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let viteLog = "";
+vite.stdout.on("data", (chunk) => { viteLog = (viteLog + chunk).slice(-8000); });
+vite.stderr.on("data", (chunk) => { viteLog = (viteLog + chunk).slice(-8000); });
+const input = createInterface({ input: process.stdin });
+const messages = [];
+let wake;
+input.on("line", (line) => { messages.push(line); wake?.(); });
+async function expectLine(expected) {
+  while (!messages.length) await new Promise((resolve) => { wake = resolve; });
+  wake = undefined;
+  assert.equal(messages.shift(), expected);
+}
+const emit = (event, fields = {}) => process.stdout.write(JSON.stringify({ event, ...fields }) + "\n");
+const response = (page, method, path) => page.waitForResponse((r) =>
+  r.request().method() === method && new URL(r.url()).pathname === path, { timeout: 30_000 });
+
+let browser;
+try {
+  let ready = false;
+  for (let i = 0; i < 100; i++) {
+    try { if ((await fetch(base)).ok) { ready = true; break; } } catch {}
+    if (vite.exitCode !== null) break;
+    await delay(250);
+  }
+  assert.ok(ready, `Studio did not start: ${viteLog}`);
+  const executablePath = process.env.MEDIA_J21_CHROME || chromium.executablePath();
+  browser = await chromium.launch({ headless: true, executablePath });
+  async function login(token) {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    page.setDefaultTimeout(30_000);
+    await installTestOidc(page, port, token);
+    const context = response(page, "GET", "/dev/v1/context");
+    await page.goto(base);
+    await page.getByRole("button", { name: "Sign in with your organization" }).click();
+    const verified = await context;
+    assert.equal(verified.status(), 200);
+    const identity = await verified.json();
+    const selected = response(page, "PUT", "/api/v1/workspace-context");
+    await page.getByRole("button", { name: "Confirm workspace" }).click();
+    assert.equal((await selected).status(), 204);
+    return { page, identity };
+  }
+  const owner = await login(ownerToken);
+  const reviewer = await login(reviewerToken);
+  assert.equal(reviewer.identity.principalId, reviewerId);
+  assert.notEqual(owner.identity.principalId, reviewer.identity.principalId);
+  await owner.page.getByLabel("Project ID", { exact: true }).fill(projectId);
+  await owner.page.getByRole("button", { name: "Open project by ID" }).click();
+  const outputs = owner.page.locator('[data-outputs="DEV_ONLY"]');
+  await outputs.getByRole("button", { name: "Open review case" }).waitFor();
+  const opened = response(owner.page, "POST", "/dev/v1/reviews");
+  await outputs.getByRole("button", { name: "Open review case" }).click();
+  const openResponse = await opened;
+  assert.equal(openResponse.status(), 201);
+  const caseBody = await openResponse.json();
+  const caseId = caseBody.reviewCaseId;
+  assert.ok(caseId);
+  assert.equal(caseBody.subject.kind, "PROJECT_REVISION");
+  await outputs.getByLabel("Reviewer principal ID").fill(reviewerId);
+  await outputs.getByRole("group", { name: "Reviewer scopes" }).getByLabel("APPROVAL").check();
+  const assigned = response(owner.page, "POST", `/dev/v1/reviews/${caseId}/assignments`);
+  await outputs.getByRole("button", { name: "Assign reviewer", exact: true }).click();
+  assert.equal((await assigned).status(), 201);
+  await outputs.getByRole("button", { name: `Revoke ${reviewerId} assignment` }).waitFor();
+  assert.equal(await outputs.getByRole("button", { name: "Record DEV_ONLY decision" }).isDisabled(), true);
+
+  const known = reviewer.page.getByRole("region", { name: "Known review workspace" });
+  await known.getByLabel("Known review case ID").fill(caseId);
+  const read = response(reviewer.page, "GET", `/dev/v1/reviews/${caseId}`);
+  await known.getByRole("button", { name: "Reopen known review case" }).click();
+  assert.equal((await read).status(), 200);
+  await known.locator(`[data-review-case="${caseId}"]`).waitFor();
+  assert.equal(await known.getByRole("button", { name: "Assign reviewer" }).count(), 0);
+  assert.equal(await known.getByRole("button", { name: "Record DEV_ONLY decision" }).isEnabled(), false);
+  emit("reviewer-opened", { caseId });
+  await expectLine("HEAD-ADVANCED");
+
+  const staleRead = response(reviewer.page, "GET", `/dev/v1/reviews/${caseId}`);
+  await known.getByRole("button", { name: "Re-read review case" }).click();
+  assert.equal((await staleRead).status(), 200);
+  await known.locator('[data-currentness="STALE"]').waitFor();
+  assert.equal(await known.getByRole("button", { name: "Record DEV_ONLY decision" }).isDisabled(), true);
+  emit("review-stale", { caseId });
+  await expectLine("TEST-STALE-DENIED");
+
+  // The assignment ID is generated by the host and appears in the revoke request.
+  const revokeResponse = owner.page.waitForResponse((r) => r.request().method() === "POST"
+    && new URL(r.url()).pathname.startsWith(`/dev/v1/reviews/${caseId}/assignments/`)
+    && new URL(r.url()).pathname.endsWith("/revoke"), { timeout: 30_000 });
+  await outputs.getByRole("button", { name: `Revoke ${reviewerId} assignment` }).click();
+  assert.equal((await revokeResponse).status(), 200);
+  await outputs.locator('[data-assignment-status="REVOKED"]').waitFor();
+  const denied = response(reviewer.page, "GET", `/dev/v1/reviews/${caseId}`);
+  await known.getByRole("button", { name: "Re-read review case" }).click();
+  assert.equal((await denied).status(), 403);
+  await known.getByRole("alert").waitFor();
+  emit("review-revoked", { caseId });
+  await expectLine("TEST-REVOKED-DENIED");
+  emit("done", { caseId });
+} finally {
+  input.close();
+  await browser?.close();
+  vite.kill("SIGTERM");
+}

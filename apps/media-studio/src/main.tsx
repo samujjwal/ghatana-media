@@ -7,6 +7,7 @@ import { MediaDevProjectTimelineClient, MediaDevProjectTimelineError, type DevPr
 import { MediaDevArtifactMetadataClient, type MediaCompletedArtifactVersionInspection } from "@audio-video/client/dev-artifact-metadata";
 import { MediaDevOnlyRenderExportClient } from "@audio-video/client/dev-render-export";
 import { ExistingArtifactDelivery } from "./existing-artifact-delivery";
+import { StudioKnownReview } from "./studio-known-review";
 import { MediaOperationClient, type CanonicalMediaArtifactObservation } from "@audio-video/client/operations";
 import { MediaWorkspaceContextClient, MediaWorkspaceSelectionError } from "@audio-video/client/workspace-context";
 import { canInspectDevProjectById, canOpenObservedDevProject, isCurrentHostContextClient, matchesProjectHead, readProjectForCurrentClient } from "./project-readback";
@@ -430,6 +431,9 @@ function App(): React.ReactElement {
           aria-busy={projectLookupPending}>{projectLookupPending ? "Reading project…" : "Open project by ID"}</button>
       </section>}
       {selectedWorkspaceId && selectedWorkspaceId !== context?.selectedAuthorizedWorkspaceId && <p role="status">Project readback is unavailable because the confirmed workspace differs from the DEV context.</p>}
+      {contextMatchesCurrentClient && token && context && selectedWorkspaceId === context.selectedAuthorizedWorkspaceId &&
+        <StudioKnownReview key={JSON.stringify([context.tenantId, context.principalId, selectedWorkspaceId])}
+          getAccessToken={getAccessToken} tenantId={context.tenantId} principalId={context.principalId} />}
       {projectMessage && <p role="status">{projectMessage}</p>}
       {selected && revision && projectReadbackBinding && client && contextMatchesCurrentClient && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && selected.project.workspaceId === selectedWorkspaceId
         && <React.Suspense fallback={<p role="status" aria-live="polite">Loading the selected project timeline…</p>}>
