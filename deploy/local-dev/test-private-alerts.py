@@ -17,6 +17,28 @@ import stack
 HERE = Path(__file__).resolve().parent
 
 
+def live_receiver_receipts(compose, command):
+    """Read the durable receipts through the restarted, healthy receiver container."""
+    container = command(compose + ["ps", "-q", "private-alert-receiver"], check=False)
+    if not re.fullmatch(r"[0-9a-f]{64}", container):
+        return None
+    health = command(["docker", "inspect", "--format", "{{.State.Health.Status}}", container], check=False)
+    if health != "healthy":
+        return None
+    raw = command(compose + ["exec", "-T", "private-alert-receiver", "python", "/opt/receiver.py",
+                             "--directory", "/data", "--token-file", "/run/alerts/token", "--read"], check=False)
+    try:
+        rows = json.loads(raw)
+        if not isinstance(rows, list) or any(not isinstance(row, dict)
+                or not isinstance(row.get("fingerprint"), str)
+                or not isinstance(row.get("startsAt"), str)
+                or row.get("status") not in {"firing", "resolved"} for row in rows):
+            return None
+        return {(row["fingerprint"], row["startsAt"], row["status"]) for row in rows}
+    except (ValueError, TypeError):
+        return None
+
+
 def run(state, shared):
     stack._check_execution_target(state, shared, pin=True)
     target = stack._load_json(state / "target.json")
@@ -106,7 +128,11 @@ def run(state, shared):
              lambda: any(row[:2] in firing and row[2] == "resolved" for row in receipts()))
         saved = set(receipts())
         command(compose + ["restart", "private-alert-receiver"])
-        wait("private receipts survived receiver restart", lambda: set(receipts()) >= saved)
+        def receiver_recovered():
+            observed = live_receiver_receipts(compose, command)
+            return observed is not None and observed >= saved
+
+        wait("healthy private receiver read back receipts after restart", receiver_recovered)
     finally:
         if disconnected:
             command(["docker", "network", "connect", target["composeProject"] + "_default", prom], check=False)

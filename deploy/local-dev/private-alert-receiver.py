@@ -12,6 +12,7 @@ import re
 import sqlite3
 
 MAX_BODY = 64 * 1024
+MAX_RECEIPTS = 4096
 EXPECTED = {"alertname": "MediaLocalLauncherScrapeFailed", "environment": "media-local",
             "service": "media-launcher", "severity": "critical"}
 
@@ -71,7 +72,7 @@ class Receipts:
             db.execute("BEGIN IMMEDIATE")
             existing = db.execute("SELECT 1 FROM receipts WHERE fingerprint=? AND starts_at=? AND status=?",
                                   (fingerprint, starts, status)).fetchone()
-            if not existing and db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] >= 4096:
+            if not existing and db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] >= MAX_RECEIPTS:
                 raise ValueError("receipt capacity exhausted")
             db.execute("INSERT OR IGNORE INTO receipts VALUES (?, ?, ?, ?, ?)",
                        (fingerprint, starts, status, datetime.now(timezone.utc).isoformat(),
@@ -80,7 +81,7 @@ class Receipts:
     def read(self):
         with closing(self.connect()) as db:
             return [dict(zip(("fingerprint", "startsAt", "status", "receivedAt", "payloadSha256"), row))
-                    for row in db.execute("SELECT * FROM receipts ORDER BY received_at LIMIT 1000")]
+                    for row in db.execute("SELECT * FROM receipts ORDER BY received_at LIMIT ?", (MAX_RECEIPTS,))]
 
     def handler(self):
         receipts = self
