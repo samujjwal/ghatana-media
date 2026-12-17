@@ -46,6 +46,8 @@ export interface DevVoiceTimelinePlacement {
 export interface DevVoiceSynthesisPort {
   getCapabilities(): Promise<DevVoiceHostResponse>;
   synthesize(request: DevVoiceSynthesisRequest): Promise<DevVoiceHostResponse>;
+  /** Optional bounded PCM stream. Progress is informational until the exact registered output is verified. */
+  streamSynthesize?(request: DevVoiceSynthesisRequest, onProgress: (sampleCount: number) => void): Promise<DevVoiceHostResponse>;
   readOutput?(artifactId: string): Promise<DevVoiceHostResponse>;
   /** Optional exact-version content read; without it the result cannot be played or saved on this page. */
   readArtifactContent?: DevArtifactContentReader["readArtifactContent"];

@@ -5,6 +5,7 @@ import type {
 import { MediaDevProjectTimelineClient, MediaDevProjectTimelineError } from "@audio-video/client/dev-project-timeline";
 import type { DevProjectRevision, DevRationalTime, DevTimelineClip } from "@audio-video/client/dev-project-timeline";
 import { createDevArtifactContentClient } from "./dev-artifact-content-client";
+import { readVoiceStream, requireVoiceStreamWav } from "./dev-voice-synthesis-stream";
 
 export const VOICE_TIMELINE_ID = "timeline-main";
 export const VOICE_SCENE_ID = "scene-voice";
@@ -112,6 +113,42 @@ export function createDevVoiceSynthesisClient(options: {
     const message = typeof error?.message === "string" && error.message ? error.message : "The local Media request failed.";
     const details = error?.details && typeof error.details === "object" ? error.details as Record<string, unknown> : undefined;
     throw new DevVoiceHostError(code, response.status, message, details);
+  }
+
+  async function streamSynthesize(request: Parameters<DevVoiceSynthesisPort["synthesize"]>[0],
+                                  onProgress: (samples: number) => void): Promise<DevVoiceHostResponse> {
+    const token = await options.bearerToken();
+    if (!token || token.startsWith("Bearer ")) throw new DevVoiceHostError("INVALID_CONFIGURATION", 0, "A raw DEV_ONLY bearer token is required.");
+    let response: Response;
+    try {
+      response = await fetcher.call(globalThis, `${options.origin}/dev/v1/speech/syntheses/stream`, {
+        method: "POST", credentials: "omit", redirect: "error", cache: "no-store",
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/x-ndjson", "Content-Type": "application/json" },
+        body: JSON.stringify(request),
+      });
+    } catch {
+      throw new DevVoiceHostError("OUTCOME_UNKNOWN", 0, "The voice stream did not return a response. Retry the same request.");
+    }
+    if (!response.ok) {
+      const body = await response.json().catch(() => null) as { error?: { code?: unknown; message?: unknown } } | null;
+      throw new DevVoiceHostError(typeof body?.error?.code === "string" ? body.error.code : "HTTP_ERROR",
+        response.status, typeof body?.error?.message === "string" ? body.error.message : "The voice stream was refused.");
+    }
+    const stream = await readVoiceStream(response, onProgress);
+    try {
+      const saved = await call("GET", `/dev/v1/speech/outputs/${encodeURIComponent(stream.artifactId)}`, undefined, false);
+      const view = parseVoiceSynthesisView(saved, stream.artifactId);
+      if (view.artifact.artifactVersionId !== stream.artifactVersionId || view.artifact.sha256 !== stream.sha256
+        || view.sampleRate !== 24_000 || view.durationMillis !== Math.floor(stream.sampleCount * 1000 / 24_000)) {
+        throw new Error("The stream receipt does not match the saved output.");
+      }
+      const content = await readVerifiedContent({ readArtifactContent }, view.artifact);
+      requireVoiceStreamWav(stream, content.bytes);
+      // The final stream event identifies whether this request created or replayed the output.
+      return { status: stream.replayed ? 200 : 201, body: { ...(saved.body as Record<string, unknown>), replayed: stream.replayed } };
+    } catch {
+      throw new DevVoiceHostError("OUTCOME_UNKNOWN", 0, "The registered voice output could not be reconciled with the stream. Retry the same request.");
+    }
   }
 
   // The timeline graph stores an artifact/version reference. Resolve the speech
@@ -249,6 +286,7 @@ export function createDevVoiceSynthesisClient(options: {
   return {
     getCapabilities: () => call("GET", "/dev/v1/speech/capabilities", undefined, false),
     synthesize: (request) => call("POST", "/dev/v1/speech/syntheses", request, true),
+    streamSynthesize,
     readOutput: (id) => call("GET", `/dev/v1/speech/outputs/${encodeURIComponent(id)}`, undefined, false),
     readArtifactContent,
     addToTimeline,

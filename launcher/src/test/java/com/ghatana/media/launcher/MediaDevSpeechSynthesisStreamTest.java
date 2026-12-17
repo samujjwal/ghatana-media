@@ -90,6 +90,22 @@ class MediaDevSpeechSynthesisStreamTest {
                 .isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
     }
 
+    @Test void replayRequiresTheOriginalRightsAndInstalledModel() {
+        var lineage = Map.<String, Object>of("rightsDecision", "grant-1", "model",
+                Map.of("manifestSha256", "manifest-1"));
+        assertThatCode(() -> MediaDevSpeechRuntime.requireMatchingSynthesisLineage(
+                lineage, "grant-1", "manifest-1")).doesNotThrowAnyException();
+        for (String[] changed : new String[][] {{"grant-2", "manifest-1"}, {"grant-1", "manifest-2"},
+                {"", "manifest-1"}, {"grant-1", null}}) {
+            assertThatThrownBy(() -> MediaDevSpeechRuntime.requireMatchingSynthesisLineage(lineage, changed[0], changed[1]))
+                    .isInstanceOfSatisfying(MediaDevSpeechRuntime.SpeechRefusedException.class,
+                            failure -> assertThat(failure.code()).isEqualTo("RIGHTS_DECISION_STALE"));
+        }
+        assertThatThrownBy(() -> MediaDevSpeechRuntime.requireMatchingSynthesisLineage(
+                Map.of("rightsDecision", "grant-1"), "grant-1", "manifest-1"))
+                .isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
+    }
+
     @Test void refusesImplicitConversionAndMismatchedAudioLineageBeforeDelivery() throws Exception {
         var audio = Map.<String, Object>of("sampleRate", 24_000, "channels", 1, "bitsPerSample", 16,
                 "durationMillis", 100);

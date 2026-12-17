@@ -125,6 +125,7 @@ async function loadClient(targetFailure, requests) {
         (requests.audioReads ??= []).push(request);
         return { status: 200, contentType: "audio/wav", bytes: requests.audioBytes ?? voiceWav(24000) };
       } };
+      if (specifier === "./dev-voice-synthesis-stream") return {};
       throw new Error(`Unexpected dependency ${specifier}`);
     },
     crypto: globalThis.crypto,

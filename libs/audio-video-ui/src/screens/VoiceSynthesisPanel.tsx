@@ -76,6 +76,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, newR
   const [selectedPhrase, setSelectedPhrase] = React.useState(0);
   const [rate, setRate] = React.useState("1");
   const [pending, setPending] = React.useState<"synthesize" | "read" | null>(null);
+  const [streamSamples, setStreamSamples] = React.useState<number | null>(null);
   const [outputId, setOutputId] = React.useState("");
   const [failure, setFailure] = React.useState<VoiceFailure | null>(null);
   const [formErrors, setFormErrors] = React.useState<Partial<Record<FormField, string>>>({});
@@ -119,6 +120,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, newR
       setText("");
       setSelectedPhrase(0);
       setPending(null);
+      setStreamSamples(null);
       setOutputId("");
       setFailure(null);
       setFormErrors({});
@@ -136,6 +138,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, newR
     if (locked) {
       synthesisInFlight.current = null;
       setPending(null);
+      setStreamSamples(null);
       setShown(null);
       setResultStale(false);
       setFailure(null);
@@ -260,7 +263,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, newR
     });
   };
 
-  const synthesizeText = async (inputText: string, scope: "text" | "phrase"): Promise<void> => {
+  const synthesizeText = async (inputText: string, scope: "text" | "phrase", streaming = false): Promise<void> => {
     if (!capabilities || disabled || synthesisInFlight.current !== null) return;
     const errors: Partial<Record<FormField, string>> = {};
     const trimmed = inputText.trim();
@@ -315,7 +318,12 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, newR
       attempt.pending.add(operation);
       history.unresolvedByFingerprint.set(fingerprint, attempt);
       dispatched = true;
-      const response = await owner.synthesize(request);
+      if (streaming && owner.streamSynthesize) setStreamSamples(0);
+      const response = streaming && owner.streamSynthesize
+        ? await owner.streamSynthesize(request, (count) => {
+          if (ownsInteraction(owner, generation)) setStreamSamples(count);
+        })
+        : await owner.synthesize(request);
       const view = await verifyVoiceSynthesisResponse(response, request, capabilities);
       settleAttempt(history, fingerprint, attempt, operation, "known");
       if (!ownsInteraction(owner, generation)) return;
@@ -343,7 +351,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, newR
       }
     } finally {
       if (synthesisInFlight.current === operation) synthesisInFlight.current = null;
-      if (ownsInteraction(owner, generation)) setPending(null);
+      if (ownsInteraction(owner, generation)) { setPending(null); setStreamSamples(null); }
     }
   };
 
@@ -510,7 +518,9 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, newR
       {Object.keys(formErrors).length > 0 && <ul role="alert" className="voice-errors">
         {(Object.entries(formErrors) as [FormField, string][]).map(([field, message]) => <li key={field} id={errorId(field)}>{message}</li>)}
       </ul>}
-      <p><button type="submit" disabled={disabled} aria-describedby={unavailableDescription} aria-busy={pending === "synthesize"}>{pending === "synthesize" ? "Synthesizing…" : "Synthesize"}</button></p>
+      <p><button type="submit" disabled={disabled} aria-describedby={unavailableDescription} aria-busy={pending === "synthesize"}>{pending === "synthesize" ? "Synthesizing…" : "Synthesize"}</button>
+        {voice.streamSynthesize && <button type="button" disabled={disabled}
+          onClick={() => void synthesizeText(text, "text", true)}>Stream synthesis</button>}</p>
     </form>
 
     {voice.readOutput && <form aria-label="Reopen a saved synthesis" onSubmit={(event) => void reopen(event)}>
@@ -521,7 +531,9 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, newR
     </form>}
 
     <p role="status" aria-live="polite" aria-atomic="true" data-synthesis-status>
-      {pending === "read" ? "Reading the saved synthesis." : pending === "synthesize" ? "Synthesizing with the local model. The result is shown only after the host registers it." : shown?.via === "reopened" ? "Saved synthesis reopened." : shown?.scope === "phrase" ? "Phrase preview registered." : shown ? "Synthesis registered." : resultStale ? "Inputs changed. Synthesize again or reopen a saved clip to review it." : "Nothing synthesized yet."}
+      {pending === "read" ? "Reading the saved synthesis." : pending === "synthesize" && streamSamples !== null
+        ? `Receiving PCM: ${streamSamples} samples. Verifying the registered output before playback.`
+        : pending === "synthesize" ? "Synthesizing with the local model. The result is shown only after the host registers it." : shown?.via === "reopened" ? "Saved synthesis reopened." : shown?.scope === "phrase" ? "Phrase preview registered." : shown ? "Synthesis registered." : resultStale ? "Inputs changed. Synthesize again or reopen a saved clip to review it." : "Nothing synthesized yet."}
     </p>
 
     {failure && <div role="alert" className="voice-failure" data-failure-code={failure.code} data-failure-tone={failure.tone}>

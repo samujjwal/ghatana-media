@@ -1067,10 +1067,10 @@ public final class MediaDevSpeechRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.speech.synthesize.v1", request.voice(),
                 request.locale(), request.speakingRate(), request.text());
         if (replayOnly) return ledger.replayOnly(tenantId, principalId, LANE_SYNTHESIZE, request.requestId(),
-                fingerprint, outputs -> replaySynthesis(tenantId, principalId, request, outputs),
+                fingerprint, outputs -> replaySynthesis(context, tenantId, principalId, request, rights.evidenceRef(), outputs),
                 () -> new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
         return ledger.run(tenantId, principalId, LANE_SYNTHESIZE, request.requestId(), fingerprint,
-                outputs -> replaySynthesis(tenantId, principalId, request, outputs),
+                outputs -> replaySynthesis(context, tenantId, principalId, request, rights.evidenceRef(), outputs),
                 () -> produceSynthesis(context, tenantId, principalId, request, synthesizer, rights,
                         spoolKey, spoolFingerprint),
                 output -> List.of(new OutputRef("audio", output.artifact().artifactId(),
@@ -1078,14 +1078,15 @@ public final class MediaDevSpeechRuntime {
                 () -> new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
     }
 
-    private SpeechOutput replaySynthesis(String tenantId, String principalId, SynthesizeRequest request,
+    private SpeechOutput replaySynthesis(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                          String tenantId, String principalId, SynthesizeRequest request, String rightsEvidence,
                                           List<OutputRef> outputs) {
         if (outputs.size() != 1 || !"audio".equals(outputs.getFirst().role())) {
             throw MediaDevRequestLedger.outputUnavailable(LANE_SYNTHESIZE);
         }
         OutputRef ref = outputs.getFirst();
         String textDigest = MediaDevProjectRenderRuntime.sha256Hex(request.text().getBytes(StandardCharsets.UTF_8));
-        return reopen(tenantId, principalId, ref.artifactId())
+        SpeechOutput output = reopen(tenantId, principalId, ref.artifactId())
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref)
                         && "audio/wav".equals(found.artifact().contentType())
                         && KIND_SYNTHESIS.equals(found.lineage().get("kind"))
@@ -1096,6 +1097,23 @@ public final class MediaDevSpeechRuntime {
                         && found.lineage().get("speakingRate") instanceof Number rate
                         && request.speakingRate() == rate.doubleValue())
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_SYNTHESIZE));
+        context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
+        requireCurrentSynthesis(ttsGate, tenantId, principalId, rightsEvidence);
+        if (tts == null || !tts.ready()) {
+            throw new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE", "the local synthesis model is no longer current");
+        }
+        requireMatchingSynthesisLineage(output.lineage(), rightsEvidence, tts.install().manifestSha256());
+        return output;
+    }
+
+    /** A replay must not disclose a result under a different grant or installed model. */
+    static void requireMatchingSynthesisLineage(Map<String, Object> lineage, String rightsEvidence, String manifestSha256) {
+        if (rightsEvidence == null || rightsEvidence.isBlank() || !rightsEvidence.equals(lineage.get("rightsDecision"))
+                || !(lineage.get("model") instanceof Map<?, ?> model)
+                || manifestSha256 == null || !manifestSha256.equals(model.get("manifestSha256"))) {
+            throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE",
+                    "the saved synthesis does not match the current authorization and model");
+        }
     }
 
     private SpeechOutput produceSynthesis(MediaDevProjectRenderRuntime.RegistrationContext context,

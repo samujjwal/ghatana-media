@@ -91,6 +91,23 @@ const type = (text: string) => fireEvent.change(screen.getByLabelText("Text to s
 const options = (label: string) => Array.from((screen.getByLabelText(label) as HTMLSelectElement).options).map((o) => o.value);
 
 describe("VoiceSynthesisPanel", () => {
+  it("reports stream progress and exposes the result only after its receipt resolves", async () => {
+    const result = deferred<DevVoiceHostResponse>();
+    const streamSynthesize = vi.fn((_: DevVoiceSynthesisRequest, progress: (samples: number) => void) => {
+      progress(480);
+      return result.promise;
+    });
+    const port = fakePort({ streamSynthesize });
+    await mounted(port);
+    fireEvent.change(screen.getByLabelText("Text to speak"), { target: { value: "Hello world." } });
+    fireEvent.click(screen.getByRole("button", { name: "Stream synthesis" }));
+    await waitFor(() => expect(screen.getByText(/Receiving PCM: 480 samples/u)).toBeTruthy());
+    expect(screen.queryByRole("heading", { name: "Synthesized clip" })).toBeNull();
+    expect(port.synthesize).not.toHaveBeenCalled();
+    const request = streamSynthesize.mock.calls[0]![0];
+    await act(async () => result.resolve({ status: 201, body: synthBody({ request }) }));
+    await screen.findByRole("heading", { name: "Synthesized clip" });
+  });
   it.each(["valid", "corrupt", "edited"] as const)("hands off only the current verified clip to the mixer: %s", async (scenario) => {
     const bytes = voiceWav();
     const sha256 = createHash("sha256").update(bytes).digest("hex");
