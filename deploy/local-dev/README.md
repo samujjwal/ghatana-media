@@ -534,7 +534,10 @@ absent to disable capture.
   `MEDIA_CAPTURE_GRPC_TIMEOUT_MS` accepts 1–30000 and defaults to 5000.
 - Supply all three exact binding values `SOURCE_REF`, `SOURCE_VERSION` and
   `CLOCK_EPOCH` with the prefix `MEDIA_CAPTURE_GRPC_AUDIO_`,
-  `MEDIA_CAPTURE_GRPC_VIDEO_` or both. Omit all keys for an unused modality.
+  `MEDIA_CAPTURE_GRPC_VIDEO_` or `MEDIA_CAPTURE_GRPC_MULTIMODAL_`. Omit all keys
+  for an unused modality. Mixed capture requires a sealed AV container with a
+  complete native packet index, a shared clock and current source grants for
+  multimodal, audio and video operations.
   Use literal values without quoting or shell substitution. Pins accept ASCII
   letters, digits and `._~:/@%+,-`.
 

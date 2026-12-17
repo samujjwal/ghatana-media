@@ -3641,7 +3641,7 @@ def _capture_grpc_overrides(state: pathlib.Path, env: dict[str, str]) -> list[st
         if not re.fullmatch(r"[1-9][0-9]{0,4}", value) or int(value) > maximum:
             raise StackError("invalid capture peer " + name)
     files = ["compose.capture-grpc.yml"]
-    for kind in ("AUDIO", "VIDEO"):
+    for kind in ("AUDIO", "VIDEO", "MULTIMODAL"):
         if any(key.startswith(kind + "_") for key in settings):
             for field in ("SOURCE_REF", "SOURCE_VERSION", "CLOCK_EPOCH"):
                 value = settings.pop(kind + "_" + field, "")

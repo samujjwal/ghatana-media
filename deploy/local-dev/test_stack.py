@@ -360,7 +360,7 @@ class LocalStackTest(unittest.TestCase):
             self.assertEqual(stack._capture_grpc_overrides(pathlib.Path("."), {}), [])
 
     def test_capture_grpc_modalities_select_only_their_pins_and_fixed_read_only_mounts(self):
-        for kinds in (("AUDIO",), ("VIDEO",), ("AUDIO", "VIDEO")):
+        for kinds in (("AUDIO",), ("VIDEO",), ("MULTIMODAL",), ("AUDIO", "VIDEO", "MULTIMODAL")):
             with self.subTest(kinds=kinds), tempfile.TemporaryDirectory() as temp:
                 state = pathlib.Path(temp)
                 env = self._capture_target(state, kinds)
@@ -368,7 +368,7 @@ class LocalStackTest(unittest.TestCase):
                 self.assertEqual(args[::2], ["-f"] * (1 + len(kinds)))
                 files = [pathlib.Path(arg) for arg in args[1::2]]
                 merged = "".join(path.read_text() for path in files)
-                for kind in ("AUDIO", "VIDEO"):
+                for kind in ("AUDIO", "VIDEO", "MULTIMODAL"):
                     for field in ("SOURCE_REF", "SOURCE_VERSION", "CLOCK_EPOCH"):
                         self.assertEqual("MEDIA_CAPTURE_GRPC_" + kind + "_" + field in merged, kind in kinds)
                 self.assertEqual(merged.count("read_only: true"), 3)
