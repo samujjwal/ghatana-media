@@ -32,6 +32,7 @@ const host = httpServer(async (request, response) => {
   calls.push({ method: request.method, path: url.pathname, body });
   if (url.pathname === "/dev/v1/context") return json(response, { scope: "DEV_ONLY", principalId: "owner-1" });
   if (url.pathname === "/dev/v1/speech/transcriptions/stream/open") {
+    if (JSON.parse(body).artifactId === "audio-unknown") return json(response, { error: { code: "UNAVAILABLE" } }, 503);
     assert.deepEqual(JSON.parse(body), source);
     return json(response, { scope: "DEV_ONLY", ...stream, sourceRef: "artifact:audio-1@av1_audio_1", clockDomainRef: "pcm-16000" }, 201);
   }
@@ -74,6 +75,12 @@ try {
   await installTestOidc(page, port, "browser-test-token");
   await page.goto(`http://127.0.0.1:${port}/dev-caption-correction.html`);
   await signInWithConfiguredOidc(page);
+  await page.getByLabel("Audio artifact id").fill("audio-unknown");
+  await page.getByLabel("Exact audio version id").fill(source.artifactVersionId);
+  await page.getByRole("button", { name: "Open and transcribe" }).click();
+  await page.getByText(/Stream opening was not confirmed/u).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Open and transcribe" }).count(), 0);
+  await page.getByRole("button", { name: "Clear local stream reference" }).click();
   await page.getByLabel("Audio artifact id").fill(source.artifactId);
   await page.getByLabel("Exact audio version id").fill(source.artifactVersionId);
   await page.getByRole("button", { name: "Open and transcribe" }).click();
@@ -81,7 +88,7 @@ try {
   await page.getByRole("button", { name: "Resume same stream" }).click();
   await page.getByText(/Exact caption caption-1 verified by readback/u).waitFor();
   await page.getByText(/Opened machine caption/u).waitFor();
-  assert.equal(calls.filter(call => call.path.endsWith("/stream/open")).length, 1);
+  assert.equal(calls.filter(call => call.path.endsWith("/stream/open") && JSON.parse(call.body).artifactId === source.artifactId).length, 1);
   assert.equal(calls.filter(call => call.path.endsWith("/stream")).length, 2);
   assert.ok(calls.some(call => call.path.includes("/transcript-1/content")));
   const stored = await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }));
