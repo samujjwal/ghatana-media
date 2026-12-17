@@ -82,6 +82,13 @@ class MediaDevTranslatedDubbedVideoIT {
     private static final double DUB_WER_MAX = 0.30;
 
     @Test
+    void isolatedLauncherBecomesReadyWithoutInference() throws Exception {
+        try (Live live = Live.start()) {
+            live.passed = true;
+        }
+    }
+
+    @Test
     void protectedRecorderOciPreflight() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeTrue(MediaDevJ16OciFixture.enabled());
         MediaDevJ16OciFixture.prove();
@@ -876,7 +883,7 @@ class MediaDevTranslatedDubbedVideoIT {
                     MediaDevJ16SidecarWarmup.qwen(live.sidecarPort, live.sidecarToken);
                 }
                 live.launcher = live.startJ16Launcher();
-                awaitReady(live.launcher, live.port);
+                MediaDevJ16LauncherReadiness.await(live.launcher, live.port, live.log);
                 MediaDevProjectTimelineRestartIT.selectWorkspaceContext(live.port, live.tenant,
                         live.ownerToken(), live.fixture.workspace);
                 return live;
@@ -945,7 +952,7 @@ class MediaDevTranslatedDubbedVideoIT {
         void restart() throws Exception {
             stopJ16Launcher();
             launcher = startJ16Launcher();
-            awaitReady(launcher, port);
+            MediaDevJ16LauncherReadiness.await(launcher, port, log);
             MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, ownerToken(), fixture.workspace);
         }
 
@@ -1051,14 +1058,7 @@ class MediaDevTranslatedDubbedVideoIT {
                 sidecar.waitFor(15, TimeUnit.SECONDS);
             }
             if (!passed) {
-                try {
-                    List<String> lines = Files.readAllLines(log);
-                    System.out.println("J16 launcher log tail:\n" + String.join("\n",
-                            lines.subList(Math.max(0, lines.size() - 40), lines.size()).stream()
-                                    .filter(line -> !line.startsWith("Picked up JAVA_TOOL_OPTIONS:"))
-                                    .map(line -> line.replaceAll("\\b[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}\\b", "[REDACTED-JWT]"))
-                                    .toList()));
-                } catch (java.io.IOException ignored) { }
+                System.out.println("J16 launcher log tail:\n" + MediaDevJ16LauncherReadiness.tail(log));
             }
             fixture.close();
             dropSchema(POSTGRES, schema);
