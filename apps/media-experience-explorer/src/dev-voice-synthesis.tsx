@@ -6,6 +6,7 @@ import { DevMasterPanel, VoiceSynthesisPanel } from "@audio-video/ui/screens";
 import { createDevMasterClient } from "./dev-master-client";
 import { createDevProjectOutputsClient } from "./dev-project-outputs-client";
 import { createDevVoiceSynthesisClient } from "./dev-voice-synthesis-client";
+import { DevVerifiedVoicePlayer } from "./dev-verified-voice-player";
 import { configureDevOidcConnection } from "./dev-oidc-connection";
 import type { OidcSession } from "./oidc-login";
 
@@ -97,6 +98,7 @@ async function connectWithSession(session: OidcSession): Promise<void> {
     const bearerToken = () => connection === attempt && oidcSession === session ? auth.accessTokenFor(session) : "";
     const masters = createDevMasterClient({ origin, bearerToken, fetch: scopedFetch });
     root.render(<VoiceSynthesisPanel voice={createDevVoiceSynthesisClient({ origin, bearerToken, fetch: scopedFetch })}
+      renderWavPlayer={(url, artifact) => <DevVerifiedVoicePlayer key={artifact.artifactVersionId} url={url} artifact={artifact} />}
       onOpenInMixer={(artifact) => {
         if (connection !== attempt || attempt.signal.aborted || oidcSession !== session) return;
         mixerRoot.render(<>

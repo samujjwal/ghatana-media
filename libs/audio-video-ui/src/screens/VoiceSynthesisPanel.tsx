@@ -13,6 +13,8 @@ export interface VoiceSynthesisPanelProps {
   readonly locked?: boolean;
   /** Open the real mixer with this exact, verified output. Does not submit a mix. */
   readonly onOpenInMixer?: (artifact: RegisteredArtifact) => void;
+  /** Optional host controls for the exact verified output. */
+  readonly renderWavPlayer?: (url: string, artifact: RegisteredArtifact) => React.ReactNode;
   /** Injectable for deterministic tests; must return a fresh opaque id per call. */
   readonly newRequestId?: () => string;
 }
@@ -66,7 +68,7 @@ function speechPhrases(value: string): string[] {
  * never hard-coded; a stock-voice clip is synthesized from the typed text, verified against its registered SHA-256
  * before it can be played, and may be placed on a project timeline audio track. No voice cloning exists here.
  */
-export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, newRequestId = defaultRequestId }: VoiceSynthesisPanelProps): React.ReactElement {
+export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, renderWavPlayer, newRequestId = defaultRequestId }: VoiceSynthesisPanelProps): React.ReactElement {
   const idPrefix = React.useId().replace(/:/gu, "");
   const scopedId = (value: string): string => idPrefix + "-" + value;
   const [state, setState] = React.useState<CapabilitiesState>({ phase: "loading" });
@@ -557,7 +559,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, newR
       </dl>
       {shown.view.note && <p>{shown.view.note}</p>}
       <DevVerifiedContent key={shown.view.artifact.artifactVersionId} reader={verifiedVoiceReader}
-        artifact={shown.view.artifact} kind="wav" locked={locked} />
+        artifact={shown.view.artifact} kind="wav" locked={locked} {...(renderWavPlayer ? { renderWavPlayer } : {})} />
       {onOpenInMixer && <>
         <p><button type="button" disabled={locked || !verifiedVoiceReader || mixerRead.phase === "loading"}
           onClick={() => void openInMixer()} aria-describedby={scopedId("voice-mixer-status")}>Open verified clip in mixer</button></p>

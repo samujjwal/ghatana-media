@@ -22,6 +22,8 @@ export interface DevVerifiedContentProps {
   /** Test seam; defaults to the browser's SHA-256. */
   readonly digest?: DigestFunction;
   readonly maxBytes?: number;
+  /** Host player for verified WAV bytes. The preview owns and revokes the object URL. */
+  readonly renderWavPlayer?: (url: string, artifact: RegisteredArtifact) => React.ReactNode;
 }
 
 type Phase = "idle" | "loading" | "verified" | "failed";
@@ -30,7 +32,7 @@ type Phase = "idle" | "loading" | "verified" | "failed";
  * Preview and Download for one registered artifact version. The content is read with the bearer token in a header,
  * and is shown or saved only after its SHA-256 equals the registered one. Mount it keyed by artifact version.
  */
-export function DevVerifiedContent({ reader, artifact, kind, displayName, previewable = kind !== "json" && kind !== "vtt", locked = false, digest, maxBytes }: DevVerifiedContentProps): React.ReactElement {
+export function DevVerifiedContent({ reader, artifact, kind, displayName, previewable = kind !== "json" && kind !== "vtt", locked = false, digest, maxBytes, renderWavPlayer }: DevVerifiedContentProps): React.ReactElement {
   const [phase, setPhase] = React.useState<Phase>("idle");
   const [message, setMessage] = React.useState("Content not loaded.");
   const [failure, setFailure] = React.useState<string | null>(null);
@@ -116,7 +118,8 @@ export function DevVerifiedContent({ reader, artifact, kind, displayName, previe
       data-state={phase} data-failure={failure ?? undefined} className="dev-content-status">{message}</p>}
     {phase === "verified" && url && kind === "gif" && <img src={url} alt={`Preview of registered GIF ${artifact.artifactId}`} data-verified-preview="gif" />}
     {phase === "verified" && url && kind === "mp4" && <video src={url} controls preload="metadata" aria-label={`Preview of registered MP4 ${artifact.artifactId}`} data-verified-preview="mp4" />}
-    {phase === "verified" && url && kind === "wav" && <audio src={url} controls preload="metadata" aria-label={`Preview of ${contentName} ${artifact.artifactId}`} data-verified-preview="wav" />}
+    {phase === "verified" && url && kind === "wav" && (renderWavPlayer ? renderWavPlayer(url, artifact)
+      : <audio src={url} controls preload="metadata" aria-label={`Preview of ${contentName} ${artifact.artifactId}`} data-verified-preview="wav" />)}
     {previewError && <p role="alert">{previewError}</p>}
     {spatial && kind === "glb" && <SpatialSkeletonPreview model={spatial} />}
   </section>;

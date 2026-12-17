@@ -91,6 +91,42 @@ const type = (text: string) => fireEvent.change(screen.getByLabelText("Text to s
 const options = (label: string) => Array.from((screen.getByLabelText(label) as HTMLSelectElement).options).map((o) => o.value);
 
 describe("VoiceSynthesisPanel", () => {
+  it.each(["valid", "corrupt"] as const)("renders the host player only for verified WAV bytes: %s", async (scenario) => {
+    const bytes = voiceWav();
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const returned = bytes.slice();
+    if (scenario === "corrupt") returned[44] = 1;
+    const originalUrl = globalThis.URL;
+    vi.stubGlobal("URL", class extends originalUrl {
+      static createObjectURL() { return "blob:verified-player"; }
+      static revokeObjectURL() { /* test URL */ }
+    });
+    const player = vi.fn(() => React.createElement("p", null, "Host voice player"));
+    const port = fakePort({
+      synthesize: async (request) => {
+        const body = synthBody({ request, durationMillis: 1 }) as { artifact: Record<string, unknown> };
+        return { status: 201, body: { ...body, artifact: { ...body.artifact, sizeBytes: bytes.length, sha256 } } };
+      },
+      readArtifactContent: async () => ({ status: 200, contentType: "audio/wav", bytes: returned }),
+    });
+    render(React.createElement(VoiceSynthesisPanel, { voice: asPort(port), renderWavPlayer: player }));
+    await waitFor(() => expect((screen.getByLabelText("Voice") as HTMLSelectElement).options.length).toBeGreaterThan(0));
+    type("A stock voice.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await screen.findByRole("heading", { name: "Synthesized clip" });
+    expect(player).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Preview WAV/u }));
+    if (scenario === "valid") {
+      await screen.findByText("Host voice player");
+      expect(player).toHaveBeenCalledWith("blob:verified-player", expect.objectContaining({
+        artifactId: "art-1", artifactVersionId: "av1_test_voice", sha256,
+      }));
+    } else {
+      expect((await screen.findByRole("alert")).textContent).toContain("CONTENT_DIGEST_MISMATCH");
+      expect(player).not.toHaveBeenCalled();
+    }
+  });
+
   it("reports stream progress and exposes the result only after its receipt resolves", async () => {
     const result = deferred<DevVoiceHostResponse>();
     const streamSynthesize = vi.fn((_: DevVoiceSynthesisRequest, progress: (samples: number) => void) => {

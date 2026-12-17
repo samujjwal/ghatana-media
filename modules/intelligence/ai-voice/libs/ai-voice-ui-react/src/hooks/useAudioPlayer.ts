@@ -27,6 +27,8 @@ export type AudioPlaybackStatus =
 
 export interface UseAudioPlayerOptions {
   readonly audioPath?: string;
+  /** Optional mounted element for hosts that expose native audio controls. Null waits for mounting. */
+  readonly audioElement?: HTMLAudioElement | null;
   readonly autoPlay?: boolean;
   readonly loop?: boolean;
   readonly initialVolume?: number;
@@ -69,6 +71,7 @@ export function useAudioPlayer(
 ): UseAudioPlayerResult {
   const {
     audioPath,
+    audioElement,
     autoPlay = false,
     loop = false,
     initialVolume = 1,
@@ -136,7 +139,8 @@ export function useAudioPlayer(
       return;
     }
 
-    const audio = new Audio();
+    if (audioElement === null) return;
+    const audio = audioElement ?? new Audio();
     audio.preload = "metadata";
     audio.volume = clamp(initialVolume, 0, 1);
     audio.playbackRate = clamp(playbackRate, 0.25, 4);
@@ -197,9 +201,17 @@ export function useAudioPlayer(
         setState((previous) => ({ ...previous, duration: audio.duration }));
       }
     };
+    const onTimeChange = (): void => {
+      if (Number.isFinite(audio.currentTime)) {
+        setState((previous) => ({ ...previous, currentTime: audio.currentTime }));
+        callbackRef.current.onTimeUpdate?.(audio.currentTime);
+      }
+    };
 
     audio.addEventListener("loadedmetadata", onLoadedMetadata);
     audio.addEventListener("durationchange", onDurationChange);
+    audio.addEventListener("timeupdate", onTimeChange);
+    audio.addEventListener("seeked", onTimeChange);
     audio.addEventListener("playing", onPlaying);
     audio.addEventListener("pause", onPause);
     audio.addEventListener("waiting", onWaiting);
@@ -214,6 +226,8 @@ export function useAudioPlayer(
       audio.pause();
       audio.removeEventListener("loadedmetadata", onLoadedMetadata);
       audio.removeEventListener("durationchange", onDurationChange);
+      audio.removeEventListener("timeupdate", onTimeChange);
+      audio.removeEventListener("seeked", onTimeChange);
       audio.removeEventListener("playing", onPlaying);
       audio.removeEventListener("pause", onPause);
       audio.removeEventListener("waiting", onWaiting);
@@ -226,6 +240,7 @@ export function useAudioPlayer(
     };
   }, [
     audioPath,
+    audioElement,
     autoPlay,
     initialVolume,
     playbackRate,
