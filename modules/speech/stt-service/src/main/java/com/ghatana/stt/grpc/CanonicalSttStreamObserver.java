@@ -12,7 +12,7 @@ import java.security.MessageDigest;
 import java.util.function.Predicate;
 
 /** Binds one live RPC to one host-owned canonical session and rechecks rights on every effect. */
-final class CanonicalSttStreamObserver implements StreamObserver<AudioChunk> {
+public final class CanonicalSttStreamObserver implements StreamObserver<AudioChunk> {
     private final StreamObserver<Transcription> response;
     private final JwtServerInterceptor.VerifiedIdentity identity;
     private final CanonicalSttStreamGateway gateway;
@@ -22,6 +22,35 @@ final class CanonicalSttStreamObserver implements StreamObserver<AudioChunk> {
     private SttStreamSequenceValidator sequence;
     private byte[] token;
     private boolean terminal;
+
+    /**
+     * Bind a host-composed stream-only service to the verified interceptor identity. The host
+     * predicate must resolve current source rights and consent for that identity and source.
+     * It is called before dispatch and again before every disclosure.
+     */
+    public static StreamObserver<AudioChunk> bind(StreamObserver<Transcription> response,
+            CanonicalSttStreamGateway gateway, Predicate<CanonicalSttStreamGateway.Source> currentRights) {
+        java.util.Objects.requireNonNull(gateway, "gateway");
+        java.util.Objects.requireNonNull(currentRights, "currentRights");
+        if (!SttGrpcService.requireAuthenticatedTenantPrincipal(response)) {
+            return new StreamObserver<>() {
+                public void onNext(AudioChunk ignored) { }
+                public void onError(Throwable ignored) { }
+                public void onCompleted() { }
+            };
+        }
+        var identity = JwtServerInterceptor.verifiedIdentity();
+        return new CanonicalSttStreamObserver(response, identity, gateway, source -> {
+            boolean allowed;
+            try { allowed = currentRights.test(source); }
+            catch (RuntimeException unavailable) {
+                response.onError(Status.FAILED_PRECONDITION.withDescription("STT_RIGHTS_NOT_ADMITTED").asRuntimeException());
+                return false;
+            }
+            if (!allowed) response.onError(Status.PERMISSION_DENIED.withDescription("STT_RIGHTS_DENIED").asRuntimeException());
+            return allowed;
+        });
+    }
 
     CanonicalSttStreamObserver(StreamObserver<Transcription> response,
             JwtServerInterceptor.VerifiedIdentity identity, CanonicalSttStreamGateway gateway,

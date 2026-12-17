@@ -165,4 +165,22 @@ class CanonicalSttStreamObserverTest {
             assertThat(cancelled.closes).isEqualTo(1);
         }
     }
+
+    @Test void hostBindingRequiresVerifiedIdentityAndCurrentRights() {
+        Gateway gateway = new Gateway();
+        Response missing = new Response();
+        var unverified = CanonicalSttStreamObserver.bind(missing, gateway, source -> true);
+        unverified.onNext(chunk(1));
+        assertThat(Status.fromThrowable(missing.error).getCode()).isEqualTo(Status.Code.UNAUTHENTICATED);
+        assertThat(gateway.opens).isZero();
+
+        Response denied = new Response();
+        var bound = new java.util.concurrent.atomic.AtomicReference<StreamObserver<AudioChunk>>();
+        VerifiedJwtContext.create("tenant-a", SUBJECT).run(() -> bound.set(
+                CanonicalSttStreamObserver.bind(denied, gateway, source -> false)));
+        bound.get().onNext(chunk(1));
+        assertThat(Status.fromThrowable(denied.error).getCode()).isEqualTo(Status.Code.PERMISSION_DENIED);
+        assertThat(gateway.accepts).isZero();
+        assertThat(gateway.closes).isEqualTo(1);
+    }
 }
