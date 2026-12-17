@@ -575,6 +575,16 @@
       "needsChromium": true,
       "needsNode": true,
       "needsFfmpeg": false
+    },
+    "com.ghatana.media.integration.MediaStudioJ12AnimationLiveIT": {
+      "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaStudioJ12AnimationLiveIT.java",
+      "tagIntegration": true,
+      "disabled": false,
+      "hasTestMethod": true,
+      "needsLocalModel": false,
+      "needsChromium": true,
+      "needsNode": true,
+      "needsFfmpeg": true
     }
   },
   "journeys": [
@@ -943,10 +953,11 @@
       "taskId": "media.dev.outcome-two-dimensional-animation",
       "taskState": "VERIFIED",
       "runnable": true,
-      "selectorCount": 2,
+      "selectorCount": 3,
       "classes": [
         "com.ghatana.media.integration.MediaDevAnimationIT",
-        "com.ghatana.media.integration.MediaDevExplorerAnimationLiveIT"
+        "com.ghatana.media.integration.MediaDevExplorerAnimationLiveIT",
+        "com.ghatana.media.integration.MediaStudioJ12AnimationLiveIT"
       ],
       "cpuOnly": true,
       "needsLocalModel": false,

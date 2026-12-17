@@ -16,6 +16,7 @@ import type { DeliveryRead } from "./j22-delivery-readback";
 import { ProjectTimelinePreview } from "./project-timeline-preview";
 import { createStudioAnimationPort } from "./dev-animation-port";
 import { StudioTrackedRegionEditor } from "./studio-tracked-region-editor";
+import { StudioCreativeOutputs } from "./studio-creative-outputs";
 
 const STUDIO_TIMELINE_SCOPE_NOTICE = "Media verifies the OIDC bearer and resolves current Shared workspace membership for each timeline operation. This editor remains DEV_ONLY and does not establish production authority.";
 
@@ -233,6 +234,11 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
         {tenantId && principalId && accessToken && <StudioTrackedRegionEditor project={project} revision={revision}
           client={client} getAccessToken={accessTokenProvider} tenantId={tenantId} principalId={principalId}
           onRevisionObserved={onRevisionObserved} />}
+        {tenantId && principalId && accessToken && <details>
+          <summary>Creative outputs</summary>
+          <StudioCreativeOutputs tenantId={tenantId} principalId={principalId} workspaceId={project.workspaceId}
+            getAccessToken={accessTokenProvider} />
+        </details>}
         {canonicalClient && <J18PreparationInspector client={canonicalClient} accessToken={accessToken}
           getAccessToken={getAccessToken} tenantId={tenantId} principalId={principalId}
           project={project} revision={revision} />}
