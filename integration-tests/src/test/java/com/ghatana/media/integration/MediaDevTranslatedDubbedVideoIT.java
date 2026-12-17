@@ -643,6 +643,16 @@ class MediaDevTranslatedDubbedVideoIT {
         int beforeWorker = live.rows("dubSchema");
         Map<String, Object> workerDub = dubBody("dub-worker-" + live.run, translatedId, version, null, "ALLOW_SPILL");
         List<ProcessHandle> workers = live.workers();
+        if (workers.isEmpty()) {
+            // A launcher restart stops the lazy shared Kokoro worker. Warm it through the
+            // authenticated speech route before holding it for the real dub dispatch.
+            JsonNode warmup = live.ownerPost("/dev/v1/speech/syntheses", Map.of(
+                    "requestId", "j16-worker-warmup-" + live.run,
+                    "text", "The worker is ready.", "voice", "af_heart"), 201);
+            assertThat(warmup.path("artifact").path("artifactId").asString()).isNotBlank();
+            assertThat(live.rows("dubSchema")).isEqualTo(beforeWorker);
+            workers = live.workers();
+        }
         assertThat(workers).as("the exact previously used Kokoro worker").hasSize(1);
         ProcessHandle worker = workers.getFirst();
         String container = MediaDevJ16OciFixture.enabled() ? live.containerName() : null;
