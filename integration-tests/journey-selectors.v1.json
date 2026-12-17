@@ -585,6 +585,16 @@
       "needsChromium": true,
       "needsNode": true,
       "needsFfmpeg": true
+    },
+    "com.ghatana.media.integration.MediaStudioCreativeOutputsLiveIT": {
+      "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaStudioCreativeOutputsLiveIT.java",
+      "tagIntegration": true,
+      "disabled": false,
+      "hasTestMethod": true,
+      "needsLocalModel": false,
+      "needsChromium": true,
+      "needsNode": true,
+      "needsFfmpeg": false
     }
   },
   "journeys": [
@@ -1007,14 +1017,15 @@
       "taskId": "media.dev.outcome-scientific-simulation",
       "taskState": "VERIFIED",
       "runnable": true,
-      "selectorCount": 6,
+      "selectorCount": 7,
       "classes": [
         "com.ghatana.media.integration.MediaDevAnimationIT",
         "com.ghatana.media.integration.MediaDevExplorerRegionEditLiveIT",
         "com.ghatana.media.integration.MediaDevExplorerSimulationLiveIT",
         "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
         "com.ghatana.media.integration.MediaDevRegionEditIT",
-        "com.ghatana.media.integration.MediaDevSimulationIT"
+        "com.ghatana.media.integration.MediaDevSimulationIT",
+        "com.ghatana.media.integration.MediaStudioCreativeOutputsLiveIT"
       ],
       "cpuOnly": false,
       "needsLocalModel": true,

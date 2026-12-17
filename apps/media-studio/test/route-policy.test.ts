@@ -13,6 +13,14 @@ describe("Media Studio development proxy route policy", () => {
     expect(isAllowedMediaStudioRequest("POST", "/dev/v1/creative-outputs/output-1")).toBe(false);
     expect(isAllowedMediaStudioRequest("GET", "/dev/v1/creative-outputs/output-1?extra=1")).toBe(false);
   });
+
+  it("admits only canonical read-only rig render inspection", () => {
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/rigs/renders/render%3A1")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/rigs/renders/render%3a1")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/rigs/renders/render%2Fother")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/rigs/renders/render-1?extra=1")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/rigs/renders/render-1")).toBe(false);
+  });
   it("retains the existing authenticated workspace and upload operations", () => {
     expect(isAllowedMediaStudioRequest("PUT", "/api/v1/workspace-context")).toBe(true);
     expect(isAllowedMediaStudioRequest("GET", "/api/v1/projects?workspaceId=w1&pageToken=p1")).toBe(true);

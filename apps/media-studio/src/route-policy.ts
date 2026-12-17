@@ -16,6 +16,7 @@ const regionLineageGet = route(`/dev/v1/region-edits/lineages/${encodedId}`);
 const regionLineageMutation = route(`/dev/v1/region-edits/lineages/${encodedId}/(?:edits|undo|project-apply|project-undo)`);
 const creativeOutputCreate = route("/dev/v1/creative-outputs/(?:audio-repairs|simulations|spatial-glb)");
 const creativeOutputGet = route(`/dev/v1/creative-outputs/${encodedId}`);
+const rigRenderGet = route(`/dev/v1/rigs/renders/${encodedId}`);
 const storyboardSceneGraphResolve = route(`/dev/v1/projects/${encodedId}/storyboard-scene-graphs/resolve`);
 const projectRender = route(`/dev/v1/projects/${encodedId}/renders`);
 const projectRenderRead = route(`/dev/v1/projects/${encodedId}/renders/${encodedId}`);
@@ -142,6 +143,7 @@ export function isAllowedMediaStudioRequest(method: string, rawUrl: string): boo
   if (regionLineageMutation.test(path)) return method === "POST" && exact && pathIdsAreCanonical(path);
   if (creativeOutputCreate.test(path)) return method === "POST" && exact;
   if (creativeOutputGet.test(path)) return method === "GET" && exact && pathIdsAreCanonical(path);
+  if (rigRenderGet.test(path)) return method === "GET" && exact && pathIdsAreCanonical(path);
   if (path === "/dev/v1/projects") return method === "POST" && exact;
   if (path === "/dev/v1/reviews") return method === "POST" && exact;
   if (reviewCaseGet.test(path)) return method === "GET" && exact && pathIdsAreCanonical(path);
