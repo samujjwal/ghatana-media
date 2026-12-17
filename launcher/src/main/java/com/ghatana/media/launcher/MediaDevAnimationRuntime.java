@@ -436,7 +436,11 @@ final class MediaDevAnimationRuntime {
         out.put("primitives", List.of("RECTANGLE", "ELLIPSE", "LINE", "RASTER_ASSET"));
         out.put("easings", List.of("LINEAR", "EASE_IN", "EASE_OUT", "EASE_IN_OUT"));
         out.put("text", "NOT_SUPPORTED");
-        out.put("encoder", outputProfileConfiguration());
+        Map<String, Object> encoderStatus = new LinkedHashMap<>(outputProfileConfiguration());
+        encoderStatus.put("defaultCrf", DEFAULT_CRF);
+        encoderStatus.put("minCrf", MIN_CRF);
+        encoderStatus.put("maxCrf", MAX_CRF);
+        out.put("encoder", Map.copyOf(encoderStatus));
         out.put("compositedVideoOperation", Map.of("operationRef", COMPOSITED_VIDEO_OPERATION,
                 "scope", "DEV_ONLY", "profileId", outputProfileId,
                 "profileVersion", outputProfileVersion,
