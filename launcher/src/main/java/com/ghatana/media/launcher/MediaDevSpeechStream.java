@@ -49,6 +49,7 @@ final class MediaDevSpeechStream {
     private boolean recoveredEos;
     private boolean recoveryReadOnly;
     private String connectionToken;
+    private long externalStartedNanos;
 
     private MediaDevSpeechStream(MediaRuntime runtime, MediaDevSpeechRuntime speech,
             LocalWhisperCppSttProvider provider, MediaDevSpeechRuntime.SpeechRightsGate gate, Duration budget,
@@ -244,6 +245,76 @@ final class MediaDevSpeechStream {
         current = liveBinding();
         requireAck(port.endOfStreamWithFeedback(current, this::sourceCurrent), frames);
         finish(sink, false);
+    }
+
+    /** Accept one exact source frame from a live gRPC connection. Wire sequences start at one. */
+    String acceptExternalFrame(long wireSequence, long timestampMs, byte[] supplied) {
+        int frames = (pcm.length + FRAME_BYTES - 1) / FRAME_BYTES;
+        if (recoveredEos || wireSequence < 1 || wireSequence > frames || supplied == null) throw bindingUnavailable();
+        if (externalStartedNanos == 0) externalStartedNanos = System.nanoTime();
+        Duration remaining = budget.minusNanos(System.nanoTime() - externalStartedNanos);
+        if (remaining.isNegative() || remaining.isZero()) {
+            throw new SpeechRefusedException(503, "SPEECH_TIMEOUT", "the stream exceeded its processing budget");
+        }
+        int sequence = Math.toIntExact(wireSequence - 1);
+        int start = sequence * FRAME_BYTES;
+        byte[] expected = Arrays.copyOfRange(pcm, start, Math.min(pcm.length, start + FRAME_BYTES));
+        if (timestampMs != sequence * 5000L || !java.security.MessageDigest.isEqual(expected, supplied)) {
+            throw bindingUnavailable();
+        }
+        if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
+        var current = liveBinding();
+        if (current.lastAcknowledgedSequence() != sequence - 1L) throw bindingUnavailable();
+        var feedback = port.offerWithFeedback(current, new AudioStreamSession.DecodedFrame(sequence,
+                timestampMs, expected, sourceRef, (long) sequence), this::sourceCurrent);
+        requireAck(feedback, sequence);
+        if (feedback.backpressured()) throw new SpeechRefusedException(429, "STREAM_BACKPRESSURE",
+                "canonical stream is backpressured; reconcile the same stream");
+        if (sequence + 1 == frames) return null;
+        if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
+        ByteBuffer input = ByteBuffer.wrap(pcm, 0, start + expected.length).order(ByteOrder.LITTLE_ENDIAN);
+        short[] samples = new short[input.remaining() / 2];
+        for (int i = 0; i < samples.length; i++) samples[i] = input.getShort();
+        try {
+            var runner = provider.runner();
+            if (runner == null) throw unavailable();
+            var result = runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "speech_stream_partial",
+                    tenant, () -> {
+                        try {
+                            return runner.transcribe(PcmWav.encode(new PcmWav.Pcm(samples, SAMPLE_RATE)),
+                                    request.language(), remaining, () -> Thread.currentThread().isInterrupted());
+                        } catch (LocalSpeechException failure) { throw unavailable(); }
+                    });
+            if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
+            return result.text();
+        } catch (MediaDevRenderAdmission.CapacityExhaustedException capacity) {
+            throw new SpeechRefusedException(429, "STREAM_BACKPRESSURE", "speech capacity is exhausted");
+        }
+    }
+
+    /** Finality requires every authoritative source frame, canonical EOS, and registered transcript readback. */
+    String finishExternal() {
+        int frames = (pcm.length + FRAME_BYTES - 1) / FRAME_BYTES;
+        if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
+        if (!recoveredEos) {
+            var current = liveBinding();
+            if (current.lastAcknowledgedSequence() != frames - 1L) throw bindingUnavailable();
+            requireAck(port.endOfStreamWithFeedback(current, this::sourceCurrent), frames);
+        }
+        Map<String, Object> finalEvent = new java.util.LinkedHashMap<>();
+        try { finish(finalEvent::putAll, recoveredEos && recoveryReadOnly); }
+        catch (IOException impossible) { throw new IllegalStateException(impossible); }
+        return (String) finalEvent.get("text");
+    }
+
+    boolean currentExternal() { return sourceCurrent(); }
+
+    String sourceDigest() { return source.sha256(); }
+
+    /** Release the per-RPC decoded source buffer without changing canonical stream finality. */
+    void disposeExternal() {
+        Arrays.fill(pcm, (byte) 0);
+        connectionToken = null;
     }
 
     private void finish(EventSink sink, boolean replayOnly) throws IOException {

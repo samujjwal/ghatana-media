@@ -123,6 +123,40 @@ class MediaDevSpeechStreamTest {
         verify(speech).transcribe(context, TENANT, PRINCIPAL, request, false);
     }
 
+    @Test void grpcFramesMustMatchExactSourceClockAndCompleteBeforeFinality() throws Exception {
+        setup();
+        var stream = prepare();
+        byte[] first = new byte[MediaDevSpeechStream.FRAME_BYTES];
+        byte[] last = new byte[16_000 * 2];
+        byte[] altered = first.clone();
+        altered[0] = 1;
+        assertThatThrownBy(() -> stream.acceptExternalFrame(1, 0, altered))
+                .isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
+        assertThatThrownBy(() -> stream.acceptExternalFrame(1, 1, first))
+                .isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
+        assertThatThrownBy(stream::finishExternal).isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
+        assertThat(port.offers).isZero();
+        assertThat(stream.acceptExternalFrame(1, 0, first)).isEqualTo("partial text");
+        assertThatThrownBy(() -> stream.acceptExternalFrame(1, 0, first))
+                .isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
+        assertThat(stream.acceptExternalFrame(2, 5000, last)).isNull();
+        assertThat(stream.finishExternal()).isEqualTo("final text");
+        assertThat(port.offers).isEqualTo(2);
+        verify(speech).transcribe(context, TENANT, PRINCIPAL, request, false);
+        stream.disposeExternal();
+    }
+
+    @Test void grpcFramesStopOnRevokedRights() throws Exception {
+        setup();
+        var stream = prepare();
+        allowed.set(false);
+        assertThatThrownBy(() -> stream.acceptExternalFrame(1, 0, new byte[MediaDevSpeechStream.FRAME_BYTES]))
+                .isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
+        assertThat(port.offers).isZero();
+        verify(runner, never()).transcribe(any(), anyString(), any(), any());
+        stream.disposeExternal();
+    }
+
     @Test void revokedSourceStopsBeforeAnotherFrameOrFinal() throws Exception {
         setup();
         var stream = prepare();

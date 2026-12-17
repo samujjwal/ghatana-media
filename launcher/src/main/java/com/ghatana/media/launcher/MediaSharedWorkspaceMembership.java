@@ -184,9 +184,15 @@ final class MediaSharedWorkspaceMembership {
     DirectResolutionResult resolveCurrentSelectedWorkspaceResult(
             HttpExchange exchange, String selectedWorkspaceId, String operationScope,
             MediaOperationDeadline deadline) {
-        if (deadline != null) deadline.requireRemainingNanos();
         MediaSecurityFilter.VerifiedOidcBearer credential = exchange == null
                 ? null : MediaSecurityFilter.verifiedOidcBearer(exchange);
+        return resolveCurrentSelectedWorkspaceResult(credential, selectedWorkspaceId, operationScope, deadline);
+    }
+
+    DirectResolutionResult resolveCurrentSelectedWorkspaceResult(
+            MediaSecurityFilter.VerifiedOidcBearer credential, String selectedWorkspaceId, String operationScope,
+            MediaOperationDeadline deadline) {
+        if (deadline != null) deadline.requireRemainingNanos();
         if (!gateway.isEnabled() || credential == null || credential.identityEpoch() == null
                 || !validWorkspace(selectedWorkspaceId) || !supportedOperationScope(operationScope)) {
             return new DirectResolutionUnavailable();

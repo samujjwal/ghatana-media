@@ -303,6 +303,15 @@ public final class MediaSecurityFilter implements HttpHandler {
         return bearer == null ? null : bearer.authorizedParty();
     }
 
+    /** Re-verifies a bearer for a host-owned gRPC binding using the same OIDC authority as HTTP. */
+    static VerifiedOidcBearer verifyGrpcOidcBearer(String token, OidcAccessTokenVerifier verifier) {
+        if (verifier == null || token == null || token.isBlank()) return null;
+        var result = verifier.verifyToken(token);
+        if (!result.verified() || result.identity() == null || result.identityEpoch() == null
+                || !result.permissions().containsAll(Set.of("media:artifact:read", "media:artifact:create"))) return null;
+        return new VerifiedOidcBearer(token, result.identity(), result.identityEpoch(), result.authorizedParty());
+    }
+
     static final class VerifiedOidcBearer {
         private final String token;
         private final VerifiedIdentity identity;
