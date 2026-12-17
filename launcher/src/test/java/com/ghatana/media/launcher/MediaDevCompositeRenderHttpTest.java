@@ -349,7 +349,16 @@ class MediaDevCompositeRenderHttpTest {
     }
 
     @Test
-    void canonicalJ18RendersTheExactLicensedCreativePack() throws Exception {
+    void canonicalJ18RendersLicensedSourcesWithTestOverlay() throws Exception {
+        renderLicensedCreativePack(false);
+    }
+
+    @Test
+    void generatedCreativeProfileRendersExactMachineAuthoredSourcesWithoutOwnerClaims() throws Exception {
+        renderLicensedCreativePack(true);
+    }
+
+    private void renderLicensedCreativePack(boolean generatedProfile) throws Exception {
         tools();
         Path root = Files.createTempDirectory("media-dev-j18-licensed-pack-");
         Path work = Files.createDirectories(root.resolve("work"));
@@ -367,7 +376,15 @@ class MediaDevCompositeRenderHttpTest {
             MediaArtifact videoB = upload(runtime, "b.mp4", "video/mp4", Files.readAllBytes(licensed.resolve("video-b.mp4")));
             MediaArtifact music = upload(runtime, "music.wav", "audio/wav", Files.readAllBytes(licensed.resolve("music-jingle.wav")));
             MediaArtifact narration = upload(runtime, "narration.wav", "audio/wav", Files.readAllBytes(generated.resolve("stock-narration.wav")));
-            MediaArtifact graphic = upload(runtime, "overlay.png", "image/png", Files.readAllBytes(generated.resolve("generated-credit.png")));
+            byte[] graphicBytes;
+            if (generatedProfile) {
+                graphicBytes = Files.readAllBytes(generated.resolve("generated-credit.png"));
+            } else {
+                ByteArrayOutputStream png = new ByteArrayOutputStream();
+                assertThat(ImageIO.write(new BufferedImage(100, 30, BufferedImage.TYPE_INT_RGB), "png", png)).isTrue();
+                graphicBytes = png.toByteArray();
+            }
+            MediaArtifact graphic = upload(runtime, "overlay.png", "image/png", graphicBytes);
             MediaArtifact caption = upload(runtime, "captions.vtt", "text/vtt", Files.readAllBytes(licensed.resolve("captions.vtt")));
             String workspace = projectOwner.workspaceId(TENANT, OWNER);
             var created = projectOwner.createProject(TENANT, OWNER, workspace, "J18 licensed pack", "j18-pack-create");
@@ -398,7 +415,40 @@ class MediaDevCompositeRenderHttpTest {
             var actor = new AuthenticatedPrincipal(TENANT, OWNER, Instant.now(), AssuranceSource.SHARED_SECRET_JWT);
             var owner = MediaCanonicalRecorderRenderPlanResolver.resolveOwnerForProfile(
                     new MediaCanonicalJobSubmitRequest.ProjectRevisionRef(TENANT, committed.projectId(), committed.revisionId()),
-                    actor, projectOwner, MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID);
+                    actor, projectOwner, generatedProfile ? MediaCanonicalRecorderRenderPlanResolver.J18_GENERATED_PROFILE_ID
+                            : MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID);
+            if (generatedProfile) {
+                assertThat(owner.profile().configuration().get("creativeSourceSemantics"))
+                        .isEqualTo(Map.of(
+                                "scope", "DEV_ONLY_MACHINE_AUTHORED_ALTERNATIVE",
+                                "manifestSha256", "8cb8797744ca2e1b925643faa4adfe3716ae732ffbb2478babecb6b0e99e9c7c",
+                                "graphicClipId", "ov-1", "graphicSha256", graphic.sha256(),
+                                "narrationClipId", "aud-nar", "narrationSha256", narration.sha256(),
+                                "ownerAuthored", false, "satisfiesPxd299OwnerOverlay", false));
+                Map<String, MediaArtifact> byId = Map.of(
+                        videoA.artifactId(), videoA, videoB.artifactId(), videoB, music.artifactId(), music,
+                        narration.artifactId(), narration, graphic.artifactId(), graphic, caption.artifactId(), caption);
+                var roles = owner.plan().orderedRoleSources();
+                List<MediaArtifact> artifacts = new ArrayList<>(roles.stream()
+                        .map(role -> byId.get(role.sourceVersion().artifactId())).toList());
+                MediaCanonicalRecorderRenderPlanResolver.validateCreativeSources(
+                        owner.profile().version().profileRef(), roles, artifacts);
+                assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.validateCreativeSources(
+                        MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID, roles, artifacts))
+                        .hasMessageContaining("cannot satisfy the owner-authored J18 overlay");
+                int graphicIndex = java.util.stream.IntStream.range(0, roles.size())
+                        .filter(i -> roles.get(i).clipId().equals("ov-1")).findFirst().orElseThrow();
+                MediaArtifact original = artifacts.get(graphicIndex);
+                artifacts.set(graphicIndex, new MediaArtifact(original.tenantId(), original.principalId(),
+                        original.artifactId(), original.versionId(), original.fileName(), original.contentType(),
+                        original.sizeBytes(), "0".repeat(64), original.objectReference(), original.classification(),
+                        original.createdAt(), original.expiresAt(), original.metadata()));
+                assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.validateCreativeSources(
+                        owner.profile().version().profileRef(), roles, artifacts))
+                        .hasMessageContaining("exact machine-authored graphic and stock narration");
+            } else {
+                assertThat(owner.profile().configuration()).doesNotContainKey("creativeSourceSemantics");
+            }
             var submit = MediaCanonicalRecorderRenderPlanResolverTest.validRequest(owner, actor, "j18-pack-render", "fixture-purpose");
             var resolved = MediaCanonicalRecorderRenderPlanResolver.resolve(submit, actor, projectOwner, Instant.now());
             Map<String, Object> bounds = new java.util.LinkedHashMap<>(resolved.resolvedPurposeFields());
@@ -417,6 +467,17 @@ class MediaDevCompositeRenderHttpTest {
                 assertThat(rendered.captionCompanion()).isPresent();
                 assertThat(new String(rendered.captionCompanionBytes(), StandardCharsets.UTF_8))
                         .startsWith("WEBVTT").contains("A white rabbit pauses", "An orange animal reaches");
+            }
+            if (generatedProfile) {
+                verdicts.put(graphic.artifactId(), Verdict.REVOKED);
+                try {
+                    assertThatThrown(() -> renderer.renderVerifiedOutput(claim, snapshot, resolved.rendererRequest(),
+                            () -> true, () -> currentRightsReadback(claim, snapshot), () -> { }, actor))
+                            .isInstanceOfSatisfying(MediaDevSpeechRuntime.SpeechRefusedException.class,
+                                    refused -> assertThat(refused.code()).isEqualTo("RIGHTS_DECISION_REVOKED"));
+                } finally {
+                    verdicts.remove(graphic.artifactId());
+                }
             }
         } finally {
             deleteTree(root);

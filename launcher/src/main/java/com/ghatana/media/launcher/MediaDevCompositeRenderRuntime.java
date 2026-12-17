@@ -12,6 +12,7 @@ import com.ghatana.media.production.rendering.ProtectedRecorderToolchain;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.CurrentRegisteredCreditAuthority;
 import com.ghatana.media.production.rendering.RecorderToolchainMeasurement;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts;
+import com.ghatana.media.runtime.MediaJ18RenderContracts;
 import com.ghatana.media.runtime.MediaTimebase;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
@@ -955,8 +956,9 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 || !attempt.outputSlotId().equals(snapshot.outputSlotId())) {
             throw new IllegalArgumentException("verified render output requires the matching durable LOCAL_RENDER attempt");
         }
-        if (ownerRequest == null && Set.of(MediaCanonicalRecorderRenderPlanResolver.PROFILE_ID,
-                MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID).contains(snapshot.renderProfile().profileRef())) {
+        if (ownerRequest == null && (MediaCanonicalRecorderRenderPlanResolver.PROFILE_ID.equals(
+                snapshot.renderProfile().profileRef()) || MediaJ18RenderContracts.isMultitrackProfile(
+                snapshot.renderProfile().profileRef()))) {
             throw new IllegalArgumentException(
                     "the canonical final-playable profile requires its owner-derived renderer request");
         }
@@ -1062,7 +1064,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         Objects.requireNonNull(registeredMp4, "registeredMp4");
         Objects.requireNonNull(registeredCaptionVtt, "registeredCaptionVtt");
         Objects.requireNonNull(currentLeaseFence, "currentLeaseFence");
-        boolean j18 = MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID.equals(snapshot.renderProfile().profileRef());
+        boolean j18 = MediaJ18RenderContracts.isMultitrackProfile(snapshot.renderProfile().profileRef());
         if (!(MediaCanonicalRecorderRenderPlanResolver.PROFILE_ID.equals(snapshot.renderProfile().profileRef()) || j18)
                 || !snapshot.sourceSnapshot().projectBacked()
                 || !snapshot.sourceSnapshot().projectRevisionRef().equals(canonicalProjectRevisionRef(
@@ -1459,8 +1461,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
             MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest,
             RenderSubmissionSnapshot snapshot,
             PreparedRender prepared) {
-        boolean j18 = MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID
-                .equals(ownerRequest.profile().version().profileRef());
+        boolean j18 = MediaJ18RenderContracts.isMultitrackProfile(ownerRequest.profile().version().profileRef());
         int expectedFps = j18 ? MediaCanonicalRecorderRenderPlanResolver.J18_FPS : 30;
         if (!ownerRequest.requestId().equals(snapshot.requestId())
                 || !ownerRequest.projectId().equals(prepared.revision().projectId())
@@ -1561,8 +1562,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
             throw MediaDevCompositePlan.bad("timeline.clips", "TIMELINE_NO_VIDEO",
                     "the canonical final-playable profile requires VIDEO source versions");
         }
-        if (MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID
-                .equals(ownerRequest.profile().version().profileRef())) {
+        if (MediaJ18RenderContracts.isMultitrackProfile(ownerRequest.profile().version().profileRef())) {
             for (Probe probe : videoProbes) {
                 if (!probe.hasVideo() || probe.width() < 2 || probe.height() < 2
                         || probe.width() > 8192 || probe.height() > 8192) {
@@ -1779,7 +1779,19 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         if (!timeline.equals(ownerRequest.exactTimelineSnapshot())) {
             throw new IllegalArgumentException("owner-derived renderer timeline no longer matches the exact project revision");
         }
-        return prepareResolved(tenantId, principalId, request, revision, timeline, planned, purpose);
+        PreparedRender prepared = prepareResolved(tenantId, principalId, request, revision, timeline, planned, purpose);
+        if (MediaJ18RenderContracts.isMultitrackProfile(profileRef)) {
+            Map<String, MediaArtifact> byClip = new LinkedHashMap<>();
+            for (Resolved source : prepared.sources()) byClip.put(source.clip().clipId(), source.artifact());
+            List<MediaArtifact> ordered = ownerRequest.orderedSourceClips().stream()
+                    .map(role -> byClip.get(role.clipId())).toList();
+            if (ordered.stream().anyMatch(Objects::isNull)) {
+                throw new IllegalArgumentException("generated creative source manifest is incomplete");
+            }
+            MediaCanonicalRecorderRenderPlanResolver.validateCreativeSources(
+                    profileRef, ownerRequest.orderedSourceClips(), ordered);
+        }
+        return prepared;
     }
 
     private PreparedRender prepare(String tenantId, String principalId, Request request,
@@ -1807,7 +1819,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
             boolean canonicalProfile, String profileRef) {
         MediaDevCompositePlan.Limits limits = new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds());
         if (!canonicalProfile) return MediaDevCompositePlan.plan(timeline, request.spec(), limits);
-        if (MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID.equals(profileRef)) {
+        if (MediaJ18RenderContracts.isMultitrackProfile(profileRef)) {
             return MediaDevCompositePlan.planCanonicalJ18(timeline, request.spec(), limits);
         }
         return MediaDevCompositePlan.planCanonicalFinalPlayable(timeline, request.spec(), limits);
@@ -2031,8 +2043,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 spec = exactOwnerGeometry(ownerRequest, sources, probes);
                 request = new Request(request.requestId(), request.projectId(), request.revisionId(), request.timelineId(),
                         spec, request.maxOutputBytes(), request.annotations());
-                boolean j18 = MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID
-                        .equals(ownerRequest.profile().version().profileRef());
+                boolean j18 = MediaJ18RenderContracts.isMultitrackProfile(ownerRequest.profile().version().profileRef());
                 planned = j18
                         ? MediaDevCompositePlan.planCanonicalJ18(prepared.timeline(), spec,
                                 new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds()))

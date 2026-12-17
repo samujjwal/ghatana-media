@@ -77,6 +77,7 @@ export function J18FinalRenderPanel(props: J18FinalRenderPanelProps): React.Reac
   const active = React.useRef<AbortController | null>(null);
   const busy = React.useRef(false);
   const [entry, setEntry] = React.useState<{ binding: Binding; state: State } | null>(null);
+  const [generatedCreative, setGeneratedCreative] = React.useState(false);
   const valid = props.tenantId !== null && props.principalId !== null
     && (Boolean(props.accessToken?.trim()) || props.getAccessToken !== undefined)
     && props.project.tenantId === props.tenantId && props.revision.tenantId === props.tenantId
@@ -113,7 +114,8 @@ export function J18FinalRenderPanel(props: J18FinalRenderPanelProps): React.Reac
     try {
       const requestId = `studio-j18-render:${crypto.randomUUID()}`;
       const value = await props.client.prepareJ18FinalRenderJob(binding.project, binding.revision, requestId, PURPOSE, task.signal,
-        { maximumInputBytes: 268_435_456, maximumOutputBytes: 1_073_741_824 });
+        { maximumInputBytes: 268_435_456, maximumOutputBytes: 1_073_741_824,
+          ...(generatedCreative ? { creativeProfile: "generated" as const } : {}) });
       if (!task.isCurrent()) return;
       if (value.requestId !== requestId || value.purposeRef !== PURPOSE || !DIGEST.test(value.effectDigest)
         || value.projectRevisionRef.tenantId !== binding.tenant || value.projectRevisionRef.projectId !== binding.project
@@ -178,7 +180,17 @@ export function J18FinalRenderPanel(props: J18FinalRenderPanelProps): React.Reac
     <h3>J18 final render</h3>
     <p>DEV_ONLY · Prepare and explicitly confirm the exact render effect for this revision.</p>
     {!valid && <p role="status">A current project revision and authenticated caller are required.</p>}
-    {valid && state.kind === "idle" && <button type="button" onClick={() => void prepare()}>Prepare final render</button>}
+    {valid && state.kind === "idle" && <>
+      <label>Creative source profile
+        <select value={generatedCreative ? "generated" : "original"}
+          onChange={event => setGeneratedCreative(event.target.value === "generated")}>
+          <option value="original">Original J18 profile</option>
+          <option value="generated">DEV machine-authored creative pack</option>
+        </select>
+      </label>
+      {generatedCreative && <p>Machine-authored artwork and stock narration do not satisfy the PXD-299 owner overlay.</p>}
+      <button type="button" onClick={() => void prepare()}>Prepare final render</button>
+    </>}
     {state.kind === "preparing" && <p role="status">Preparing final render…</p>}
     {state.kind === "ready" && <>
       <dl><dt>Revision</dt><dd>{state.preparation.projectRevisionRef.revisionId}</dd>

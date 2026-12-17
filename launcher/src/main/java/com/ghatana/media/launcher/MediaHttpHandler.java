@@ -3907,10 +3907,10 @@ public final class MediaHttpHandler implements HttpHandler {
                 throw new IllegalArgumentException("render preparation query contains an unsupported or repeated parameter");
             }
         }
-        if (!"j18".equals(values.get("prepareRender"))
+        if (!Set.of("j18", "j18-generated").contains(values.getOrDefault("prepareRender", ""))
                 || !values.keySet().containsAll(Set.of("prepareRender", "requestId", "purposeRef"))
                 || !values.get("requestId").matches("^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$")) {
-            throw new IllegalArgumentException("J18 render preparation requires prepareRender=j18 and one valid requestId");
+            throw new IllegalArgumentException("J18 render preparation requires a supported selector and one valid requestId");
         }
         String purposeRef = values.get("purposeRef");
         if (purposeRef == null || purposeRef.isBlank() || purposeRef.length() > 256
@@ -3922,7 +3922,7 @@ public final class MediaHttpHandler implements HttpHandler {
         long maximumOutputBytes = boundedJ18PreparationBudget(values.get("maximumOutputBytes"),
                 1_073_741_824L, "maximumOutputBytes");
         return new J18RenderPreparationQuery(values.get("requestId"), purposeRef,
-                maximumInputBytes, maximumOutputBytes);
+                maximumInputBytes, maximumOutputBytes, "j18-generated".equals(values.get("prepareRender")));
     }
 
     private static long boundedJ18PreparationBudget(String value, long maximum, String field) {
@@ -3948,9 +3948,13 @@ public final class MediaHttpHandler implements HttpHandler {
                 authenticated.tenantId(), authorizedProject.projectId(), revisionId);
         var owner = MediaCanonicalRecorderRenderPlanResolver.resolveOwnerForProfile(
                 requestedRevision, authenticated, devProjectTimeline,
-                MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID);
+                query.generatedCreative() ? MediaCanonicalRecorderRenderPlanResolver.J18_GENERATED_PROFILE_ID
+                        : MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID);
         if (!authorizedProject.workspaceId().equals(owner.workspaceId())) {
             throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+        if (query.generatedCreative()) {
+            runtime.requireGeneratedCreativeSources(owner, authenticated);
         }
 
         Map<String, Object> direct = new LinkedHashMap<>();
@@ -4017,7 +4021,8 @@ public final class MediaHttpHandler implements HttpHandler {
                 "frameRateDenominator", 1,
                 "captionCompanionRequired", !companions.isEmpty());
         Map<String, Object> prepared = new LinkedHashMap<>();
-        prepared.put("schemaVersion", "media.canonical-render-preparation.j18.v1");
+        prepared.put("schemaVersion", query.generatedCreative() ? "media.canonical-render-preparation.j18-generated.v1"
+                : "media.canonical-render-preparation.j18.v1");
         prepared.put("authenticatedContext", Map.of(
                 "tenantId", authenticated.tenantId(), "principalId", authenticated.principalId()));
         prepared.put("projectRevisionRef", Map.of(
@@ -4045,7 +4050,8 @@ public final class MediaHttpHandler implements HttpHandler {
             String requestId,
             String purposeRef,
             long maximumInputBytes,
-            long maximumOutputBytes) { }
+            long maximumOutputBytes,
+            boolean generatedCreative) { }
 
     /** Parses only the two PDP-1 list parameters; duplicate, malformed, and trusted-context overrides fail closed. */
     private static ProjectListQueryParameters projectListQuery(HttpExchange exchange) {

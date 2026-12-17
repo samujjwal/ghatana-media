@@ -708,7 +708,7 @@ export interface FinalRenderJobSubmissionInput {
 
 /** Exact read-only J18 plan projection returned by the authenticated Media host. */
 export interface PreparedJ18FinalRenderJob {
-  readonly schemaVersion: "media.canonical-render-preparation.j18.v1";
+  readonly schemaVersion: "media.canonical-render-preparation.j18.v1" | "media.canonical-render-preparation.j18-generated.v1";
   readonly authenticatedContext: RecorderRenderAuthenticatedContext;
   readonly projectRevisionRef: Readonly<{ readonly tenantId: string; readonly projectId: string; readonly revisionId: string }>;
   readonly requestId: string;
@@ -1048,7 +1048,8 @@ export function finalRenderSubmissionInputFromPreparation(
   renderJobDigest(prepared.immutableInputFingerprint,
     "J18 render preparation.immutableInputFingerprint");
   const confirmationRecord = renderJobRecord(confirmation, "user confirmation", ["confirmed", "effectDigest"]);
-  if (prepared.schemaVersion !== "media.canonical-render-preparation.j18.v1"
+  if ((prepared.schemaVersion !== "media.canonical-render-preparation.j18.v1"
+    && prepared.schemaVersion !== "media.canonical-render-preparation.j18-generated.v1")
     || confirmationRecord.confirmed !== true
     || renderJobDigest(confirmationRecord.effectDigest, "user confirmation.effectDigest") !== effectDigest) {
     throw new ScenarioError("INVALID_SCENARIO",
@@ -1110,6 +1111,13 @@ export function finalRenderSubmissionInputFromPreparation(
     }
     renderJobDigest(timingBinding.planDigest, "caption companion.timingBinding.planDigest");
     renderJobText(timingBinding.comparisonRule as string, "caption companion.timingBinding.comparisonRule", 512);
+  }
+
+  const expectedProfile = prepared.schemaVersion === "media.canonical-render-preparation.j18-generated.v1"
+    ? "media.studio.profile.dev-j18-generated-creative-multitrack-master-h264-aac-cfr25"
+    : "media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25";
+  if ((prepared.profile as RecorderRenderProfileIdentity)?.profileRef !== expectedProfile) {
+    throw new ScenarioError("INVALID_SCENARIO", "J18 preparation profile does not match its scenario");
   }
 
   const context = renderJobRecord(prepared.authenticatedContext,

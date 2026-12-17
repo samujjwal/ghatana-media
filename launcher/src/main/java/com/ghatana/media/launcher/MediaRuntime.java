@@ -1656,8 +1656,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     private static boolean isJ18RecorderOutput(MediaArtifact artifact) {
         return isRecorderOutput(artifact)
-                && MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID
-                        .equals(artifact.metadata().get("renderProfileRef"));
+                && MediaJ18RenderContracts.isMultitrackProfile(artifact.metadata().get("renderProfileRef"));
     }
 
     /** The direct HTTP download must satisfy the same current recorder disclosure decision as typed result readback. */
@@ -3430,6 +3429,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         final MediaDevCompositeRenderRuntime.RecorderToolchainBinding toolchain;
         try {
             sourceArtifacts = resolveExactRenderSourceArtifacts(resolved, authenticated);
+            MediaCanonicalRecorderRenderPlanResolver.validateCreativeSources(
+                    resolved.profile().version().profileRef(), resolved.plan().orderedRoleSources(), sourceArtifacts);
             compositeRenderOwner.requireRecorderCaptionBindings(authenticated, resolved, sourceArtifacts);
             executionBounds = bindCanonicalRenderHostBounds(
                     resolved, sourceArtifacts, requestedExecutionBounds, compositeRenderOwner);
@@ -3462,8 +3463,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
 
         Map<String, Object> purposeAndRights = new LinkedHashMap<>(resolved.resolvedPurposeFields());
-        if (MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID.equals(
-                resolved.profile().version().profileRef())) {
+        if (MediaJ18RenderContracts.isMultitrackProfile(resolved.profile().version().profileRef())) {
             var exactOwnerRequest = resolved.rendererRequest();
             purposeAndRights.put("projectRevisionRef", Map.of(
                     "tenantId", authenticated.tenantId(),
@@ -3663,6 +3663,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             Map<String, Object> requestedBounds = canonicalRenderExecutionBounds(
                     request, resolved, compositeRenderOwner);
             List<MediaArtifact> sourceArtifacts = resolveExactRenderSourceArtifacts(resolved, authenticated);
+            MediaCanonicalRecorderRenderPlanResolver.validateCreativeSources(
+                    resolved.profile().version().profileRef(), resolved.plan().orderedRoleSources(), sourceArtifacts);
             compositeRenderOwner.requireRecorderCaptionBindings(authenticated, resolved, sourceArtifacts);
             Map<String, Object> currentExecutionBounds = bindCanonicalRenderHostBounds(
                     resolved, sourceArtifacts, requestedBounds, compositeRenderOwner);
@@ -4085,6 +4087,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 "requestFingerprint", fingerprint,
                 "observedAt", clock.instant().toString(),
                 "uncertaintyReason", uncertaintyReason);
+    }
+
+    void requireGeneratedCreativeSources(
+            MediaCanonicalRecorderRenderPlanResolver.OwnerResolved owner, AuthenticatedPrincipal authenticated) {
+        List<MediaArtifact> artifacts = resolveExactRenderSourceArtifacts(owner.sourceSnapshot(), authenticated);
+        MediaCanonicalRecorderRenderPlanResolver.validateCreativeSources(
+                owner.profile().version().profileRef(), owner.plan().orderedRoleSources(), artifacts);
     }
 
     private List<MediaArtifact> resolveExactRenderSourceArtifacts(
@@ -8683,8 +8692,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     }
 
     private static boolean isJ18MultitrackProfile(RenderSubmissionSnapshot snapshot) {
-        return snapshot != null && MediaJ18RenderContracts.J18_MULTITRACK_PROFILE_REF
-                .equals(snapshot.renderProfile().profileRef());
+        return snapshot != null && MediaJ18RenderContracts.isMultitrackProfile(snapshot.renderProfile().profileRef());
     }
 
     private static boolean j18ResultMatchesAcceptedSnapshot(

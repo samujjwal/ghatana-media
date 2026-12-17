@@ -97,6 +97,9 @@ describe("Media Studio development proxy route policy", () => {
 
   it("allows only the bounded read-only J18 preparation query on an exact revision", () => {
     expect(isAllowedMediaStudioRequest("GET",
+      "/dev/v1/projects/project-1/revisions/revision-1?prepareRender=j18-generated&requestId=r1&purposeRef=purpose%3Arender"))
+      .toBe(true);
+    expect(isAllowedMediaStudioRequest("GET",
       "/dev/v1/projects/project-1/revisions/revision-1?prepareRender=j18&requestId=render-intent%3Adev-v1&purposeRef=purpose%3Arender"))
       .toBe(true);
     expect(isAllowedMediaStudioRequest("GET",

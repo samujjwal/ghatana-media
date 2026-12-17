@@ -115,6 +115,7 @@ export function J18PreparationInspector(props: J18PreparationInspectorProps): Re
   const currentBinding = React.useRef(binding);
   currentBinding.current = binding;
   const [state, setState] = React.useState<PreparationState>({ kind: "idle" });
+  const [generatedCreative, setGeneratedCreative] = React.useState(false);
   const activeRequest = React.useRef<AbortController | null>(null);
   const requestEpoch = React.useRef(0);
   const visibleState = currentStateFor(state, binding);
@@ -160,7 +161,7 @@ export function J18PreparationInspector(props: J18PreparationInspectorProps): Re
         requestId,
         J18_PURPOSE_REF,
         controller.signal,
-        J18_PREPARATION_LIMITS,
+        { ...J18_PREPARATION_LIMITS, ...(generatedCreative ? { creativeProfile: "generated" as const } : {}) },
       );
       if (!isCurrent()) return;
       if (value.projectRevisionRef.projectId !== requestedBinding.projectId
@@ -187,6 +188,14 @@ export function J18PreparationInspector(props: J18PreparationInspectorProps): Re
     <p>Read-only check for the exact selected revision. This does not submit a render.</p>
     <p><strong>DEV_ONLY · NOT_ADMITTED</strong></p>
     <p>Selected revision: <code>{props.revision.revisionId}</code></p>
+    <label>Creative source profile
+      <select value={generatedCreative ? "generated" : "original"} disabled={visibleState.kind === "loading"}
+        onChange={event => { setGeneratedCreative(event.target.value === "generated"); setState({ kind: "idle" }); }}>
+        <option value="original">Original J18 profile</option>
+        <option value="generated">DEV machine-authored creative pack</option>
+      </select>
+    </label>
+    {generatedCreative && <p>Machine-authored artwork does not satisfy the PXD-299 owner overlay.</p>}
     {!exactCurrentRevision && <p role="status" aria-live="polite"><strong>DEV_ONLY · NOT_ADMITTED</strong> Preparation is unavailable because the selected revision is not the current project head.</p>}
     {!verifiedCallerAvailable && <p role="status" aria-live="polite"><strong>DEV_ONLY · NOT_ADMITTED</strong> Preparation is unavailable until the authenticated caller and access-token provider are configured.</p>}
     <button type="button" onClick={() => void inspect()} disabled={!exactCurrentRevision || !verifiedCallerAvailable || visibleState.kind === "loading"}

@@ -8,6 +8,7 @@ import {
 } from "./http-core";
 import {
   createFinalRenderJobSubmission,
+  finalRenderSubmissionInputFromPreparation,
   readFinalRenderJobOutcome,
 } from "./recorder-orchestrator";
 import {
@@ -264,6 +265,26 @@ function acknowledgedRenderSubmission(submission: ReturnType<typeof createFinalR
 }
 
 describe("MediaCanonicalClient canonical final-render job submit", () => {
+  it("selects the generated creative profile only on explicit request and rejects cross-profile responses", async () => {
+    const original = preparedJ18Response();
+    const generated = preparedJ18Response({
+      schemaVersion: "media.canonical-render-preparation.j18-generated.v1",
+      profile: { ...original.renderPreparation.profile,
+        profileRef: "media.studio.profile.dev-j18-generated-creative-multitrack-master-h264-aac-cfr25" },
+    });
+    const { fetchImpl, calls } = recordedFetch(() => jsonResponse(generated));
+    const client = clientWith(fetchImpl);
+    const args = ["project-j18", "revision-j18", "render-intent:j18-client-v1", "purpose:render"] as const;
+    const preparation = await client.prepareJ18FinalRenderJob(...args, undefined, { creativeProfile: "generated" });
+    expect(preparation.schemaVersion).toBe("media.canonical-render-preparation.j18-generated.v1");
+    expect(calls[0]?.url).toContain("prepareRender=j18-generated");
+    await expect(client.prepareJ18FinalRenderJob(...args)).rejects.toThrow(/schemaVersion/u);
+    const submission = finalRenderSubmissionInputFromPreparation(preparation, {
+      confirmed: true, effectDigest: preparation.effectDigest,
+    });
+    expect(submission.profile.profileRef).toBe(generated.renderPreparation.profile.profileRef);
+  });
+
   it("prepares J18 from the authenticated revision owner and submits only after exact digest confirmation", async () => {
     const { fetchImpl, calls } = recordedFetch((url, init) => {
       if (url.includes("/dev/v1/projects/project-j18/revisions/revision-j18?")) {

@@ -1,6 +1,8 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaJobRequestFingerprint;
+import com.ghatana.media.runtime.MediaJ18RenderContracts;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRecorderCreditRegistration;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
@@ -55,7 +57,14 @@ final class MediaCanonicalRecorderRenderPlanResolver {
     static final String PROFILE_ID = "media.recorder.profile.dev-final-mp4-h264-aac-cfr30";
     static final String PROFILE_VERSION = "1";
     static final String J18_PROFILE_ID = "media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25";
+    static final String J18_GENERATED_PROFILE_ID = MediaJ18RenderContracts.J18_GENERATED_CREATIVE_PROFILE_REF;
     static final String J18_PROFILE_VERSION = "1";
+    private static final String J18_GENERATED_MANIFEST_SHA256 =
+            "8cb8797744ca2e1b925643faa4adfe3716ae732ffbb2478babecb6b0e99e9c7c";
+    private static final String J18_GENERATED_GRAPHIC_SHA256 =
+            "02eab0c6eaae16f2abbbcdc25be66d862838afe49b9bc8209ab4b07f6266d9da";
+    private static final String J18_STOCK_NARRATION_SHA256 =
+            "8a498be225f2e634f800f15fabcbb62773099a31617d5cd2f17dfa6dab0f1662";
     static final int J18_FPS = 25;
     static final String OUTPUT_SLOT = "final-playable-recording";
     static final int FPS = 30;
@@ -238,7 +247,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
             Objects.requireNonNull(profile, "profile");
             orderedSourceClips = List.copyOf(orderedSourceClips);
             exactOrderedCaptionClipRefs = List.copyOf(exactOrderedCaptionClipRefs);
-            boolean j18 = J18_PROFILE_ID.equals(profile.version().profileRef());
+            boolean j18 = MediaJ18RenderContracts.isMultitrackProfile(profile.version().profileRef());
             if ((j18 && (creditSlate != null || compositionSpec == null
                             || compositionSpec.fps() != J18_FPS
                             || compositionSpec.width() != 640 || compositionSpec.height() != 360
@@ -401,7 +410,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 plan.timelineSnapshot(), ownerResolved.profile(), plan.orderedRoleSources(),
                 plan.exactOrderedCaptionClipRefs(), plan.creditSlate(),
                 compositionSpec(ownerResolved.profile(), plan.orderedRoleSources()),
-                ownerResolved.profile().version().profileRef().equals(J18_PROFILE_ID) ? J18_FPS : FPS,
+                MediaJ18RenderContracts.isMultitrackProfile(ownerResolved.profile().version().profileRef()) ? J18_FPS : FPS,
                 1, plan.finalDurationFrames(), MAX_OUTPUT_BYTES, OUTPUT_SLOT, plan.captionSidecarRequired());
         SourceRightsRequirements sourceRights = new SourceRightsRequirements(
                 text(request.canonicalRequest().get("purpose"), "purpose"),
@@ -620,14 +629,14 @@ final class MediaCanonicalRecorderRenderPlanResolver {
             throw new ResolutionFailure("SOURCE_UNAVAILABLE",
                     "the exact current project workspace could not be resolved", unavailable);
         }
-        boolean j18Profile = J18_PROFILE_ID.equals(profileSelector);
+        boolean j18Profile = MediaJ18RenderContracts.isMultitrackProfile(profileSelector);
         if (profileSelector != null && !j18Profile && !PROFILE_ID.equals(profileSelector)) {
             throw failure("PROFILE_UNAVAILABLE", "the requested immutable render profile is not source-defined");
         }
         if (j18Profile && !revision.revisionId().equals(currentHeadRevisionId)) {
             throw failure("PLAN_UNAVAILABLE", "J18 requires the exact current committed project revision");
         }
-        DevRenderProfile profile = resolveProfile(revision, authenticated, j18Profile);
+        DevRenderProfile profile = resolveProfile(revision, authenticated, j18Profile, profileSelector);
         Projection projection = projectTimeline(revision, timeline, authenticated.tenantId(), j18Profile);
         if (j18Profile) compositionSpec(profile, projection.orderedRoleSources());
         boolean hasRecorderCapture = timeline.graph().clips().stream().anyMatch(clip ->
@@ -1193,8 +1202,9 @@ final class MediaCanonicalRecorderRenderPlanResolver {
     }
 
     private static DevRenderProfile resolveProfile(
-            Revision revision, AuthenticatedPrincipal authenticated, boolean j18Profile) {
-        return j18Profile ? resolveJ18Profile(revision, authenticated) : resolveRecorderV1Profile(revision, authenticated);
+            Revision revision, AuthenticatedPrincipal authenticated, boolean j18Profile, String profileSelector) {
+        return j18Profile ? resolveJ18Profile(revision, authenticated, profileSelector)
+                : resolveRecorderV1Profile(revision, authenticated);
     }
 
     private static DevRenderProfile resolveRecorderV1Profile(Revision revision, AuthenticatedPrincipal authenticated) {
@@ -1259,13 +1269,14 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 List.of(new OutputSlot(OUTPUT_SLOT, "final-playable-recording")));
     }
 
-    private static DevRenderProfile resolveJ18Profile(Revision revision, AuthenticatedPrincipal authenticated) {
+    private static DevRenderProfile resolveJ18Profile(
+            Revision revision, AuthenticatedPrincipal authenticated, String profileId) {
         if (!revision.tenantId().equals(authenticated.tenantId())) {
             throw failure("PROFILE_UNAVAILABLE", "render profile tenant does not match authenticated tenant");
         }
         Map<String, Object> identity = Map.of(
                 "tenantId", revision.tenantId(), "projectId", revision.projectId(),
-                "revisionId", revision.revisionId(), "profileId", J18_PROFILE_ID,
+                "revisionId", revision.revisionId(), "profileId", profileId,
                 "profileVersion", J18_PROFILE_VERSION);
         String profileVersionRef = PROFILE_OWNER + ":sha256:" + sha256Hex(
                 MediaJobRequestFingerprint.canonicalJson(identity).getBytes(StandardCharsets.UTF_8));
@@ -1309,6 +1320,14 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 "truePeakCeilingDbtp", "-1.0",
                 "audioClipGains", audioClipGains,
                 "graphics", graphics));
+        if (J18_GENERATED_PROFILE_ID.equals(profileId)) {
+            configuration.put("creativeSourceSemantics", Map.of(
+                    "scope", "DEV_ONLY_MACHINE_AUTHORED_ALTERNATIVE",
+                    "manifestSha256", J18_GENERATED_MANIFEST_SHA256,
+                    "graphicClipId", "ov-1", "graphicSha256", J18_GENERATED_GRAPHIC_SHA256,
+                    "narrationClipId", "aud-nar", "narrationSha256", J18_STOCK_NARRATION_SHA256,
+                    "ownerAuthored", false, "satisfiesPxd299OwnerOverlay", false));
+        }
         Map<String, Object> configurationCopy = immutableMap(configuration);
         String companionPolicyRef = ".product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml"
                 + "#derivedValueObjects/@id=media.recorder.value.render-profile.v1/"
@@ -1337,7 +1356,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
         String configurationDigest = prefixedDigest(MediaJobRequestFingerprint.canonicalJson(Map.of(
                 "identity", identity, "configuration", configurationCopy, "output", output)));
         RenderProfileVersionRef version = new RenderProfileVersionRef(
-                J18_PROFILE_ID, J18_PROFILE_VERSION, profileVersionRef, configurationDigest);
+                profileId, J18_PROFILE_VERSION, profileVersionRef, configurationDigest);
         return new DevRenderProfile(version, identity, configurationCopy, output,
                 List.of(new OutputSlot(OUTPUT_SLOT, "final-playable-recording")));
     }
@@ -1378,7 +1397,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
 
     static MediaDevCompositePlan.Spec compositionSpec(
             DevRenderProfile profile, List<RoleBoundSource> orderedRoleSources) {
-        if (!J18_PROFILE_ID.equals(profile.version().profileRef())) return null;
+        if (!MediaJ18RenderContracts.isMultitrackProfile(profile.version().profileRef())) return null;
         Map<String, Object> settings = object(profile.configuration().get("compositionSettings"),
                 "J18 compositionSettings");
         Map<String, Object> color = object(settings.get("colorAdjustment"), "J18 colorAdjustment");
@@ -1433,6 +1452,42 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                         decimal(color.get("saturation"), "colorAdjustment.saturation")),
                 overlays, gains, MediaDevCompositePlan.AudioPeakPolicy.LIMIT,
                 decimal(settings.get("truePeakCeilingDbtp"), "truePeakCeilingDbtp"));
+    }
+
+    /** The DEV alternative binds exact bytes. Known machine artwork cannot stand in for owner artwork. */
+    static void validateCreativeSources(
+            String profileRef, List<RoleBoundSource> roles, List<MediaArtifact> artifacts) {
+        if (!MediaJ18RenderContracts.isMultitrackProfile(profileRef)) return;
+        if (roles.size() != artifacts.size()) {
+            throw failure("SOURCE_UNAVAILABLE", "generated creative source manifest is incomplete");
+        }
+        boolean graphic = false;
+        boolean narration = false;
+        for (int index = 0; index < roles.size(); index++) {
+            RoleBoundSource role = roles.get(index);
+            MediaArtifact artifact = artifacts.get(index);
+            if (!role.sourceVersion().artifactId().equals(artifact.artifactId())
+                    || !role.sourceVersion().versionId().equals(artifact.versionId())
+                    || !role.sourceVersion().tenantId().equals(artifact.tenantId())) {
+                throw failure("SOURCE_UNAVAILABLE", "generated creative source identity differs from the plan");
+            }
+            if ("ov-1".equals(role.clipId())) {
+                if (J18_PROFILE_ID.equals(profileRef) && J18_GENERATED_GRAPHIC_SHA256.equals(artifact.sha256())) {
+                    throw failure("SOURCE_UNAVAILABLE", "machine-authored graphic cannot satisfy the owner-authored J18 overlay");
+                }
+                graphic = role.role() == SourceRole.GRAPHIC
+                        && "image/png".equals(artifact.contentType())
+                        && J18_GENERATED_GRAPHIC_SHA256.equals(artifact.sha256());
+            } else if ("aud-nar".equals(role.clipId())) {
+                narration = role.role() == SourceRole.NARRATION
+                        && "audio/wav".equals(artifact.contentType())
+                        && J18_STOCK_NARRATION_SHA256.equals(artifact.sha256());
+            }
+        }
+        if (J18_GENERATED_PROFILE_ID.equals(profileRef) && (!graphic || !narration)) {
+            throw failure("SOURCE_UNAVAILABLE",
+                    "generated creative profile requires the exact machine-authored graphic and stock narration");
+        }
     }
 
     static void validateJ18CompositionControls(

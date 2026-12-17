@@ -87,8 +87,7 @@ final class MediaDevArtifactVersionMetadataRoutes {
         // Canonical J18 outputs are disclosed only while their exact published result remains readable under
         // current source rights. Legacy recorder metadata keeps its existing publication-only behavior.
         if (MediaRuntime.isRecorderOutput(artifact)
-                && MediaJ18RenderContracts.J18_MULTITRACK_PROFILE_REF
-                        .equals(artifact.metadata().get("renderProfileRef"))
+                && MediaJ18RenderContracts.isMultitrackProfile(artifact.metadata().get("renderProfileRef"))
                 && !runtime.recorderOutputReadable(artifact, MediaSecurityFilter.authenticatedPrincipal(exchange))) {
             out.error(exchange, 404, "NOT_FOUND_IN_CALLER_SCOPE", NOT_FOUND_MESSAGE, Map.of());
             return;

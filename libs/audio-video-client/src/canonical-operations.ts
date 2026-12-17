@@ -42,6 +42,7 @@ import type {
 export interface J18FinalRenderPreparationLimits {
   readonly maximumInputBytes?: number;
   readonly maximumOutputBytes?: number;
+  readonly creativeProfile?: "generated";
 }
 
 function canonicalJ18PreparationLimits(
@@ -52,10 +53,14 @@ function canonicalJ18PreparationLimits(
     throw new TypeError("J18 preparation limits must be an object.");
   }
   const keys = Object.keys(limits);
-  if (keys.some((key) => key !== "maximumInputBytes" && key !== "maximumOutputBytes")) {
+  if (keys.some((key) => key !== "maximumInputBytes" && key !== "maximumOutputBytes" && key !== "creativeProfile")) {
     throw new TypeError("J18 preparation limits contain unsupported fields.");
   }
-  const normalized: { maximumInputBytes?: number; maximumOutputBytes?: number } = {};
+  const normalized: { maximumInputBytes?: number; maximumOutputBytes?: number; creativeProfile?: "generated" } = {};
+  if (limits.creativeProfile !== undefined) {
+    if (limits.creativeProfile !== "generated") throw new TypeError("Unsupported J18 creative profile.");
+    normalized.creativeProfile = limits.creativeProfile;
+  }
   for (const [key, maximum] of [["maximumInputBytes", 268_435_456],
     ["maximumOutputBytes", 1_073_741_824]] as const) {
     const value = limits[key];
@@ -1537,8 +1542,10 @@ function parseJ18MultitrackRenderResult(input: unknown): CanonicalJ18MultitrackR
   exactFields(purpose, ["purpose", "purposeRef"], [], "PDP-1 J-18 purposeBinding");
   inspectEqual(boundedText(purpose, "purpose", "PDP-1 J-18 purposeBinding", 1, 240),
     J18_MULTITRACK_PURPOSE, "J-18 processing purpose");
-  inspectEqual(boundedText(purpose, "purposeRef", "PDP-1 J-18 purposeBinding", 1, 256),
-    J18_MULTITRACK_PURPOSE_REF, "J-18 processing purpose reference");
+  const purposeRef = boundedText(purpose, "purposeRef", "PDP-1 J-18 purposeBinding", 1, 256);
+  if (![J18_MULTITRACK_PURPOSE_REF, "studio:j18:final-render:v1", "studio:j18:read-only-preparation:v1"].includes(purposeRef)) {
+    inspectEqual(purposeRef, J18_MULTITRACK_PURPOSE_REF, "J-18 processing purpose reference");
+  }
   boundedText(value, "expectedOutputSlotRef", "PDP-1 J-18 multitrack render result", 1, 384);
   boundedText(value, "decoderProbeEvidenceRef", "PDP-1 J-18 multitrack render result", 1, 384);
   const rights = value.sourceRightsDecisionRefs;
@@ -1565,8 +1572,10 @@ function parseJ18MultitrackRenderResult(input: unknown): CanonicalJ18MultitrackR
   const profileRef = boundedText(value, "renderProfileRef", "PDP-1 J-18 multitrack render result", 1, 384);
   const profileVersionRef = boundedText(profileVersion, "profileRef", "PDP-1 J-18 renderProfileVersionRef", 1, 384);
   const profileVersionNumber = boundedText(profileVersion, "profileVersion", "PDP-1 J-18 renderProfileVersionRef", 1, 128);
-  inspectEqual(profileRef, J18_MULTITRACK_PROFILE_REF, "J-18 render profile");
-  inspectEqual(profileVersionRef, J18_MULTITRACK_PROFILE_REF, "J-18 render profile version identity");
+  if (profileRef !== "media.studio.profile.dev-j18-generated-creative-multitrack-master-h264-aac-cfr25") {
+    inspectEqual(profileRef, J18_MULTITRACK_PROFILE_REF, "J-18 render profile");
+  }
+  inspectEqual(profileVersionRef, profileRef, "J-18 render profile version identity");
   inspectEqual(profileVersionNumber, J18_MULTITRACK_PROFILE_VERSION, "J-18 render profile version");
 
   const artifactVersion = asRecord(value.artifactVersionRef, "PDP-1 J-18 artifactVersionRef");
@@ -2087,6 +2096,7 @@ function safePathSegment(name: string, value: string): string {
 }
 
 const J18_RENDER_PROFILE_REF = "media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25";
+const J18_GENERATED_PROFILE_REF = "media.studio.profile.dev-j18-generated-creative-multitrack-master-h264-aac-cfr25";
 const PREPARED_RENDER_REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$/u;
 
 function freezePreparedProjection<T>(value: T): T {
@@ -2099,7 +2109,7 @@ function parsePreparedJ18FinalRenderJob(
   input: unknown,
   expected: { readonly tenantId: string; readonly principalId: string; readonly projectId: string;
     readonly revisionId: string; readonly requestId: string; readonly purposeRef: string;
-    readonly maximumInputBytes: number; readonly maximumOutputBytes: number },
+    readonly maximumInputBytes: number; readonly maximumOutputBytes: number; readonly generatedCreative: boolean },
 ): PreparedJ18FinalRenderJob {
   const response = asRecord(input, "J18 render preparation response");
   exactFields(response, ["scope", "renderPreparation"], [], "J18 render preparation response");
@@ -2108,7 +2118,8 @@ function parsePreparedJ18FinalRenderJob(
   exactFields(raw, ["schemaVersion", "authenticatedContext", "projectRevisionRef", "requestId", "resolvedPlan",
     "sourceSnapshot", "profile", "deadline", "resourceBudget", "purpose", "purposeRef",
     "requiredCompanionArtifacts", "immutableInputFingerprint", "effectDigest", "summary"], [], "J18 render preparation");
-  if (raw.schemaVersion !== "media.canonical-render-preparation.j18.v1") {
+  if (raw.schemaVersion !== (expected.generatedCreative
+    ? "media.canonical-render-preparation.j18-generated.v1" : "media.canonical-render-preparation.j18.v1")) {
     throw new TypeError("J18 render preparation schemaVersion is unsupported.");
   }
   const context = asRecord(raw.authenticatedContext, "J18 render preparation authenticatedContext");
@@ -2173,7 +2184,7 @@ function parsePreparedJ18FinalRenderJob(
     || deadline.maximumDurationMs !== 60_000
     || budget.maximumAttempts !== 1
     || budget.maximumCostUnits !== 0
-    || profile.profileRef !== J18_RENDER_PROFILE_REF
+    || profile.profileRef !== (expected.generatedCreative ? J18_GENERATED_PROFILE_REF : J18_RENDER_PROFILE_REF)
     || source.projectBacked !== true || sourceRevision.objectType !== "media.domain.project-revision"
     || sourceRevisionIdentity.tenantId !== projectRevision.tenantId
     || sourceRevisionIdentity.projectId !== projectRevision.projectId
@@ -2308,7 +2319,8 @@ export class MediaCanonicalClient {
     const canonicalLimits = canonicalJ18PreparationLimits(limits);
     const maximumInputBytes = canonicalLimits?.maximumInputBytes ?? 268_435_456;
     const maximumOutputBytes = canonicalLimits?.maximumOutputBytes ?? 1_073_741_824;
-    const query = new URLSearchParams({ prepareRender: "j18", requestId, purposeRef });
+    const generatedCreative = canonicalLimits?.creativeProfile === "generated";
+    const query = new URLSearchParams({ prepareRender: generatedCreative ? "j18-generated" : "j18", requestId, purposeRef });
     if (canonicalLimits?.maximumInputBytes !== undefined) {
       query.set("maximumInputBytes", String(canonicalLimits.maximumInputBytes));
     }
@@ -2321,7 +2333,7 @@ export class MediaCanonicalClient {
       undefined,
       { parse: (value) => parsePreparedJ18FinalRenderJob(value, {
         tenantId: this.tenantId, principalId, projectId, revisionId, requestId, purposeRef,
-        maximumInputBytes, maximumOutputBytes,
+        maximumInputBytes, maximumOutputBytes, generatedCreative,
       }) },
       signal,
     );

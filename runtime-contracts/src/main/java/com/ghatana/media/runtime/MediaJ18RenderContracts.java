@@ -23,7 +23,14 @@ public final class MediaJ18RenderContracts {
             "media.render-result-contract.j18-multitrack-master.v1";
     public static final String J18_MULTITRACK_PROFILE_REF =
             "media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25";
+    public static final String J18_GENERATED_CREATIVE_PROFILE_REF =
+            "media.studio.profile.dev-j18-generated-creative-multitrack-master-h264-aac-cfr25";
     public static final String J18_MULTITRACK_PROFILE_VERSION = "1";
+
+    /** Both profiles share the render contract. The generated alternative never asserts owner authorship. */
+    public static boolean isMultitrackProfile(Object profileRef) {
+        return J18_MULTITRACK_PROFILE_REF.equals(profileRef) || J18_GENERATED_CREATIVE_PROFILE_REF.equals(profileRef);
+    }
 
     private MediaJ18RenderContracts() { }
 
@@ -89,8 +96,8 @@ public final class MediaJ18RenderContracts {
                 throw new IllegalArgumentException("J18 result allows at most one caption companion");
             }
             String resultTenantId = jobRevisionRef.tenantId();
-            if (!J18_MULTITRACK_PROFILE_REF.equals(renderProfileRef)
-                    || !J18_MULTITRACK_PROFILE_REF.equals(renderProfileVersionRef.profileRef())
+            if (!isMultitrackProfile(renderProfileRef)
+                    || !renderProfileRef.equals(renderProfileVersionRef.profileRef())
                     || !J18_MULTITRACK_PROFILE_VERSION.equals(renderProfileVersionRef.profileVersion())
                     || !jobRevisionRef.jobId().equals(logicalJobId)
                     || !projectRevisionRef.tenantId().equals(jobRevisionRef.tenantId())
@@ -327,7 +334,7 @@ public final class MediaJ18RenderContracts {
                 || !Long.valueOf(1L).equals(job.canonicalTargetOperationVersion())
                 || !snapshot.sourceSnapshot().projectBacked()
                 || snapshot.sourceSnapshot().projectRevisionRef().isBlank()
-                || !J18_MULTITRACK_PROFILE_REF.equals(snapshot.renderProfile().profileRef())
+                || !isMultitrackProfile(snapshot.renderProfile().profileRef())
                 || !J18_MULTITRACK_PROFILE_VERSION.equals(snapshot.renderProfile().profileVersion())
                 || !snapshot.destinationOptions().isEmpty()
                 || !snapshot.requestId().equals(job.requestId())

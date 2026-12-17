@@ -820,8 +820,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 && RenderSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())) {
             try {
                 RenderSubmissionSnapshot snapshot = decodeRenderSubmissionSnapshot(acceptedSnapshotJson);
-                j18 |= snapshot == null || MediaJ18RenderContracts.J18_MULTITRACK_PROFILE_REF
-                        .equals(snapshot.renderProfile().profileRef());
+                j18 |= snapshot == null || MediaJ18RenderContracts.isMultitrackProfile(snapshot.renderProfile().profileRef());
             } catch (RuntimeException malformedSnapshot) {
                 j18 = true;
             }

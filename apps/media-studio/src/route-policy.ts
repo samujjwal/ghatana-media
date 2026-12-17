@@ -70,7 +70,7 @@ function isJ18PreparationQuery(rawQuery: string | null): boolean {
   } catch {
     return false;
   }
-  if (values.get("prepareRender") !== "j18"
+  if (!["j18", "j18-generated"].includes(values.get("prepareRender") ?? "")
     || !values.has("requestId") || !values.has("purposeRef")
     || !/^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$/u.test(values.get("requestId") ?? "")) return false;
   const purposeRef = values.get("purposeRef") ?? "";

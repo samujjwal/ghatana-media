@@ -51,6 +51,13 @@ function confirm() {
 afterEach(() => { cleanup(); sessionStorage.clear(); });
 
 describe("J18 final render submission", () => {
+  it("prepares the generated creative profile only after explicit selection", async () => {
+    const h = setup();
+    render(<J18FinalRenderPanel {...props} client={h.client} />);
+    fireEvent.change(screen.getByRole("combobox", { name: "Creative source profile" }), { target: { value: "generated" } });
+    await ready();
+    expect((h.prepare.mock.calls[0] as unknown[])?.[5]).toMatchObject({ creativeProfile: "generated" });
+  });
   it("opens review only for the exact published artifact and rejects unrelated case readback", async () => {
     const h = setup();
     const subject = { kind: "ARTIFACT_VERSION", artifactId: "output-a", artifactVersionId: "version-a" };

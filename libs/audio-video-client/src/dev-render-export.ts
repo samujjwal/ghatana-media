@@ -595,11 +595,13 @@ export class MediaDevOnlyRenderExportClient {
       || readback.job.principalId !== this.principalId
       || readback.readObservation.readVersion !== readback.job.version
       || result.schemaVersion !== "media.render-result-contract.j18-multitrack-master.v1"
-      || result.renderProfileRef !== J18_MULTITRACK_PROFILE_REF
-      || result.renderProfileVersionRef.profileRef !== J18_MULTITRACK_PROFILE_REF
+      || (result.renderProfileRef !== J18_MULTITRACK_PROFILE_REF
+        && result.renderProfileRef !== "media.studio.profile.dev-j18-generated-creative-multitrack-master-h264-aac-cfr25")
+      || result.renderProfileVersionRef.profileRef !== result.renderProfileRef
       || result.renderProfileVersionRef.profileVersion !== "1"
       || result.purposeBinding.purpose !== J18_MULTITRACK_PURPOSE
-      || result.purposeBinding.purposeRef !== J18_MULTITRACK_PURPOSE_REF
+      || ![J18_MULTITRACK_PURPOSE_REF, "studio:j18:final-render:v1", "studio:j18:read-only-preparation:v1"]
+        .includes(result.purposeBinding.purposeRef)
       || result.logicalJobId !== readback.job.jobId || result.requestId !== readback.job.requestId
       || `sha256:${result.requestFingerprint}` !== readback.job.requestFingerprint
       || result.jobRevisionRef.tenantId !== readback.job.tenantId

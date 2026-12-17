@@ -90,6 +90,18 @@ describe("J18 preparation inspector", () => {
     expect(screen.getAllByText(/DEV_ONLY · NOT_ADMITTED/u).length).toBeGreaterThan(0);
   });
 
+  it("explicitly selects the machine-authored development scenario", async () => {
+    const prepare = vi.fn<PreparationMethod>(async (_projectId, _revisionId, requestId) =>
+      preparedFor(project, revision, "principal-a", requestId));
+    render(<J18PreparationInspector client={makeClient(prepare)} accessToken="token-a"
+      tenantId="tenant-a" principalId="principal-a" project={project} revision={revision} />);
+    fireEvent.change(screen.getByRole("combobox", { name: "Creative source profile" }), { target: { value: "generated" } });
+    expect(screen.getByText(/Machine-authored artwork does not satisfy/u)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Inspect exact revision preparation" }));
+    await screen.findByText(/Read-only preparation returned for exact revision/);
+    expect(prepare.mock.calls[0]?.[5]).toMatchObject({ creativeProfile: "generated" });
+  });
+
   it("uses a bounded stable request for the exact selected project revision", async () => {
     const prepare = vi.fn<PreparationMethod>(async (_projectId, _revisionId, requestId) => preparedFor(project, revision, "principal-a", requestId));
     const props = {

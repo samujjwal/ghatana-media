@@ -544,6 +544,26 @@ derivedValueObjects:
         codec: NOT_ESTABLISHED
         license: NOT_ASSERTED
         production: NOT_ADMITTED
+    j18GeneratedCreativeDevOnlyCandidate:
+      profileId: media.studio.profile.dev-j18-generated-creative-multitrack-master-h264-aac-cfr25
+      profileVersion: "1"
+      scope: DEV_ONLY_MACHINE_AUTHORED_ALTERNATIVE
+      purpose: Render the generated creative pack as a separate development scenario without asserting owner authorship or PXD-299 acceptance.
+      compositionRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1/j18MultitrackDevOnlyCandidate
+      sourcePackManifest: examples/media-reference-pack/j18-generated-creative-v1/manifest.json
+      manifestSha256: 8cb8797744ca2e1b925643faa4adfe3716ae732ffbb2478babecb6b0e99e9c7c
+      exactSources:
+        - {clipId: ov-1, role: GRAPHIC, contentType: image/png, sha256: 02eab0c6eaae16f2abbbcdc25be66d862838afe49b9bc8209ab4b07f6266d9da, authorship: MACHINE}
+        - {clipId: aud-nar, role: NARRATION, contentType: audio/wav, sha256: 8a498be225f2e634f800f15fabcbb62773099a31617d5cd2f17dfa6dab0f1662, authorship: SYNTHETIC_STOCK_VOICE}
+      ownerAuthored: false
+      satisfiesPxd299OwnerOverlay: false
+      rights: Require current per-source authorization for every exact artifact version through the existing source-rights authority.
+      negativeCases:
+        - reject-missing-or-mismatched-generated-source-digests-or-roles
+        - reject-missing-stale-expired-or-revoked-source-rights
+        - reject-claims-of-owner-authorship-or-PXD-299-owner-overlay-completion
+      qualification:
+        production: NOT_ADMITTED
     classification: SCOPED_PROJECTION_OF_EXISTING_MEDIA_DOMAIN_NOT_NEW_INDEPENDENT_STORE
   - id: media.recorder.value.run-receipt.v1
     identity: [tenantId, runId, attemptId, receiptId]
