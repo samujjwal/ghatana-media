@@ -1,6 +1,6 @@
 import React from "react";
 import { MediaDevProjectTimelineError } from "@audio-video/client/dev-project-timeline";
-import { DevProjectTimelineWorkspaceScreen, type DevProjectTimelineWorkspacePort } from "@audio-video/ui/screens";
+import { DevAnimationPanel, DevProjectTimelineWorkspaceScreen, type DevAnimationPort, type DevProjectTimelineWorkspacePort } from "@audio-video/ui/screens";
 import type {
   DevProject,
   DevProjectRevision,
@@ -14,8 +14,18 @@ import type { StudioExportClient } from "./j18-published-export";
 import { MediaDevOnlyRenderExportClient } from "@audio-video/client/dev-render-export";
 import type { DeliveryRead } from "./j22-delivery-readback";
 import { ProjectTimelinePreview } from "./project-timeline-preview";
+import { createStudioAnimationPort } from "./dev-animation-port";
 
 const STUDIO_TIMELINE_SCOPE_NOTICE = "Media verifies the OIDC bearer and resolves current Shared workspace membership for each timeline operation. This editor remains DEV_ONLY and does not establish production authority.";
+
+function StudioAnimationWorkspace({ animation }: { readonly animation: DevAnimationPort }): React.ReactElement {
+  const [open, setOpen] = React.useState(false);
+  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>2D animation workspace</summary>
+    <p>Animation creates a separate registered artifact. Attach it to a timeline explicitly.</p>
+    {open && <DevAnimationPanel animation={animation} />}
+  </details>;
+}
 
 export interface MediaStudioProjectWorkspaceProps {
   readonly client: DevProjectTimelineWorkspacePort;
@@ -117,6 +127,9 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
     () => createMediaStudioDevProjectOutputsPort(accessTokenProvider, tenantId, principalId, fetch, window.location.origin),
     [accessTokenProvider, tenantId, principalId],
   );
+  const animation = React.useMemo(() => tenantId && principalId && accessToken && outputs.readArtifactContent
+    ? createStudioAnimationPort(accessTokenProvider, tenantId, outputs.readArtifactContent) : null,
+  [tenantId, principalId, accessToken, accessTokenProvider, outputs]);
   const exportClient = React.useMemo<StudioExportClient | undefined>(() => {
     if (!tenantId || !principalId || !accessToken
       || !["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname.toLowerCase())) return undefined;
@@ -214,6 +227,8 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
         <p>Read back exact revision: <span className="media-studio-project-revision-id" data-testid="readback-revision-id">{revision.revisionId}</span></p>
         {tenantId && principalId && <ProjectTimelinePreview key={JSON.stringify([tenantId, principalId, project.projectId, revision.revisionId])}
           project={project} revision={revision} client={client} outputs={outputs} tenantId={tenantId} principalId={principalId} />}
+        {animation && <StudioAnimationWorkspace key={JSON.stringify(["animation", tenantId, principalId, project.projectId, revision.revisionId])}
+          animation={animation} />}
         {canonicalClient && <J18PreparationInspector client={canonicalClient} accessToken={accessToken}
           getAccessToken={getAccessToken} tenantId={tenantId} principalId={principalId}
           project={project} revision={revision} />}

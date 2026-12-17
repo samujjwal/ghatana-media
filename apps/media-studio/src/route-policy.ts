@@ -11,6 +11,9 @@ const timelineEdit = route(`/dev/v1/projects/${encodedId}/timelines/${encodedId}
 const timelineEditReceipt = route(`/dev/v1/projects/${encodedId}/timelines/${encodedId}/edits/receipt`);
 const projectRestore = route(`/dev/v1/projects/${encodedId}/restore`);
 const storyboardPlanSave = route(`/dev/v1/projects/${encodedId}/storyboard-plans`);
+const animationRenderGet = route(`/dev/v1/animations/renders/${encodedId}`);
+const regionLineageGet = route(`/dev/v1/region-edits/lineages/${encodedId}`);
+const regionLineageMutation = route(`/dev/v1/region-edits/lineages/${encodedId}/(?:edits|undo|project-apply|project-undo)`);
 const storyboardSceneGraphResolve = route(`/dev/v1/projects/${encodedId}/storyboard-scene-graphs/resolve`);
 const projectRender = route(`/dev/v1/projects/${encodedId}/renders`);
 const projectRenderRead = route(`/dev/v1/projects/${encodedId}/renders/${encodedId}`);
@@ -128,6 +131,13 @@ export function isAllowedMediaStudioRequest(method: string, rawUrl: string): boo
   if (artifactUploadCompletion.test(path)) return method === "POST" && exact && pathIdsAreCanonical(path);
 
   if (path === "/dev/v1/context" || path === "/dev/v1/artifact-upload-policy") return method === "GET" && exact;
+  if (path === "/dev/v1/animations/status") return method === "GET" && exact;
+  if (path === "/dev/v1/animations/renders") return method === "POST" && exact;
+  if (animationRenderGet.test(path)) return method === "GET" && exact && pathIdsAreCanonical(path);
+  if (path === "/dev/v1/region-edits/status") return method === "GET" && exact;
+  if (path === "/dev/v1/region-edits/lineages") return method === "POST" && exact;
+  if (regionLineageGet.test(path)) return method === "GET" && exact && pathIdsAreCanonical(path);
+  if (regionLineageMutation.test(path)) return method === "POST" && exact && pathIdsAreCanonical(path);
   if (path === "/dev/v1/projects") return method === "POST" && exact;
   if (path === "/dev/v1/reviews") return method === "POST" && exact;
   if (reviewCaseGet.test(path)) return method === "GET" && exact && pathIdsAreCanonical(path);
