@@ -59,9 +59,12 @@ const devProjectRoutes = [
   // DEV_ONLY exact-version content read for verified previews/downloads. The version travels in If-Match (no query).
   { method: "GET", path: new RegExp(`^/dev/v1/spatial/exports/${OPAQUE_ID}$`, "u") },
   { method: "GET", path: new RegExp(`^/dev/v1/artifacts/${OPAQUE_ID}/content$`, "u") },
-  // DEV_ONLY local speech lane used by the "Voice synthesis" page (synthesis only; transcription is not proxied).
+  // DEV_ONLY source-bound transcription and registered voice streams. Only these exact POST routes are forwarded.
   { method: "GET", path: /^\/dev\/v1\/speech\/capabilities$/u },
   { method: "POST", path: /^\/dev\/v1\/speech\/syntheses$/u },
+  { method: "POST", path: /^\/dev\/v1\/speech\/syntheses\/stream$/u },
+  { method: "POST", path: /^\/dev\/v1\/speech\/transcriptions\/stream\/open$/u },
+  { method: "POST", path: /^\/dev\/v1\/speech\/transcriptions\/stream$/u },
   { method: "GET", path: new RegExp(`^/dev/v1/speech/outputs/${OPAQUE_ID}$`, "u") },
   // DEV_ONLY human caption correction used by the "Caption correction" page (exact-version read and correct).
   { method: "POST", path: /^\/dev\/v1\/captions\/corrections$/u },
