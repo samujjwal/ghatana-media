@@ -655,8 +655,7 @@ public final class MediaDevGroundedAnswerRuntime {
         document.put("answerModel", Map.of("execution", "DETERMINISTIC", "generationContract", excerptVersion(request)));
         document.put("modelReply", Map.of("applicable", false, "modelReplyChars", 0,
                 "modelReplySha256", MediaDevProjectRenderRuntime.sha256Hex("")));
-        document.put("claims", Map.of("quality", "NONE", "note", "Exact observed excerpts with source-clock times. "
-                + "No semantic identity, accuracy or production claim is made."));
+        document.put("claims", claimDisclosure(request));
         final byte[] bytes;
         try { bytes = JSON.writeValueAsBytes(document); }
         catch (RuntimeException failure) { throw new GroundedRegistrationFailedException(failure); }
@@ -837,6 +836,19 @@ public final class MediaDevGroundedAnswerRuntime {
                             : "RIGHTS_" + resolution.verdict().name(), resolution);
         }
         return resolution;
+    }
+
+    private static Map<String, Object> claimDisclosure(AskRequest request) {
+        if (request.excerptContract() != null) {
+            // The selector uses shared words and time overlap. It produces no calibrated score.
+            return Map.of("quality", "NONE", "confidenceCalibration", "UNCALIBRATED",
+                    "confidenceScoreAvailable", false, "note", "Exact observed excerpts with source-clock times. "
+                    + "Word and time overlap is heuristic. No semantic identity, accuracy or production claim is made.");
+        }
+        return Map.of("quality", "NONE", "note", request.excerptModalities().isEmpty()
+                ? "Local open-model output. Citation integrity is validated server-side; entailment of a claim by its "
+                        + "cited evidence is not verified and no accuracy, rights or production claim is made."
+                : "Exact observed excerpts with source-clock times. No semantic identity, accuracy or production claim is made.");
     }
 
     private GroundedResult run(MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -1033,10 +1045,7 @@ public final class MediaDevGroundedAnswerRuntime {
             document.put("excerptSource", request.excerptSource().view());
             document.put("speechGuidedSampling", speechGuidedSampling);
         }
-        document.put("claims", Map.of("quality", "NONE", "note",
-                request.excerptModalities().isEmpty() ? "Local open-model output. Citation integrity is validated server-side; entailment of a claim by its "
-                        + "cited evidence is not verified and no accuracy, rights or production claim is made."
-                        : "Exact observed excerpts with source-clock times. No semantic identity, accuracy or production claim is made."));
+        document.put("claims", claimDisclosure(request));
         final byte[] bytes;
         try {
             bytes = JSON.writeValueAsBytes(document);

@@ -319,6 +319,7 @@ class MediaDevGroundedAnswerTest {
             assertStagedSourceWasRemoved(f);
             Map<String, Object> document = castMap(view.get("document"));
             assertThat(castMap(document.get("answer"))).containsEntry("status", "GROUNDED");
+            assertThat(castMap(document.get("claims"))).doesNotContainKey("confidenceCalibration");
             List<Map<String, Object>> claims = castList(castMap(document.get("answer")).get("claims"));
             assertThat(claims).hasSize(2);
             assertThat(claims.get(0).get("evidenceIds")).isEqualTo(List.of("T0"));
@@ -1086,6 +1087,9 @@ class MediaDevGroundedAnswerTest {
             assertThat(v2.statusCode()).as(new String(v2.body())).isEqualTo(201);
             var v2View = map(v2);
             assertThat(castMap(v2View.get("document"))).containsEntry("excerptContract", "source-excerpts-v2");
+            assertThat(castMap(castMap(v2View.get("document")).get("claims")))
+                    .containsEntry("quality", "NONE").containsEntry("confidenceCalibration", "UNCALIBRATED")
+                    .containsEntry("confidenceScoreAvailable", false);
             assertThat(castMap(v2View.get("lineage"))).containsEntry("excerptContract", "source-excerpts-v2");
             assertThat(f.post(body, PRINCIPAL).statusCode()).isEqualTo(200);
             body.put("excerptContract", "unknown");
@@ -1129,6 +1133,8 @@ class MediaDevGroundedAnswerTest {
             assertThat(result.statusCode()).as(new String(result.body())).isEqualTo(201);
             var view = map(result);
             var document = castMap(view.get("document"));
+            assertThat(castMap(document.get("claims"))).containsEntry("confidenceCalibration", "UNCALIBRATED")
+                    .containsEntry("confidenceScoreAvailable", false);
             var sampling = castMap(document.get("speechGuidedSampling"));
             assertThat(sampling).containsEntry("speechExecution", "REUSED_VERIFIED_RESULT").containsEntry("speechSource", ref);
             assertThat(castMap(view.get("lineage"))).containsEntry("speechGuidedSampling", sampling).containsEntry("excerptSource", ref);
