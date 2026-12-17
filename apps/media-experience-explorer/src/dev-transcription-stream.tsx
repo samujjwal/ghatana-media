@@ -16,6 +16,7 @@ export function DevTranscriptionStream({ client, onCaptionReady }: {
   const [session, setSession] = React.useState<Session | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [finished, setFinished] = React.useState(false);
+  const [openUnconfirmed, setOpenUnconfirmed] = React.useState(false);
   const [status, setStatus] = React.useState("No stream opened.");
   const [partial, setPartial] = React.useState("");
   const active = React.useRef<AbortController | null>(null);
@@ -25,7 +26,7 @@ export function DevTranscriptionStream({ client, onCaptionReady }: {
     return () => { mounted.current = false; active.current?.abort(); };
   }, []);
   const valid = isOpaqueId(artifactId.trim()) && isOpaqueArtifactVersionId(versionId.trim()) && language.trim() !== "";
-  const locked = busy || session !== null;
+  const locked = busy || session !== null || openUnconfirmed;
 
   async function run(existing: Session | null): Promise<void> {
     if (active.current) return;
@@ -58,6 +59,7 @@ export function DevTranscriptionStream({ client, onCaptionReady }: {
       onCaptionReady(result.captionArtifactId);
     } catch (failure) {
       if (!mounted.current) return;
+      if (!current) setOpenUnconfirmed(true);
       setStatus(current
         ? `Stream outcome unconfirmed. Resume this same stream to reconcile. ${controller.signal.aborted ? "Reading stopped locally." : failure instanceof Error ? failure.message : ""}`
         : `Stream opening was not confirmed. No stream credential is available to resume. ${failure instanceof Error ? failure.message : ""}`);
@@ -69,7 +71,7 @@ export function DevTranscriptionStream({ client, onCaptionReady }: {
 
   function reset(): void {
     if (active.current) return;
-    setSession(null); setFinished(false); setPartial("");
+    setSession(null); setFinished(false); setOpenUnconfirmed(false); setPartial("");
     setStatus("Local stream reference cleared. Clearing it does not cancel server work.");
   }
 
@@ -83,10 +85,10 @@ export function DevTranscriptionStream({ client, onCaptionReady }: {
       <input id="stream-audio-version" value={versionId} disabled={locked} autoComplete="off" onChange={(event) => setVersionId(event.target.value)} />
       <label htmlFor="stream-language">Language code</label>
       <input id="stream-language" value={language} disabled={locked} maxLength={16} onChange={(event) => setLanguage(event.target.value)} />
-      {!session && <button type="submit" disabled={!valid || busy}>Open and transcribe</button>}
+      {!session && !openUnconfirmed && <button type="submit" disabled={!valid || busy}>Open and transcribe</button>}
       {session && !finished && <button type="button" disabled={busy} onClick={() => void run(session)}>Resume same stream</button>}
       {busy && <button type="button" onClick={() => active.current?.abort()}>Stop reading</button>}
-      {session && <button type="button" disabled={busy} onClick={reset}>Clear local stream reference</button>}
+      {(session || openUnconfirmed) && <button type="button" disabled={busy} onClick={reset}>Clear local stream reference</button>}
     </form>
     <p role="status" aria-live="polite">{status}</p>
     {partial && <p aria-label={finished ? "Final transcript" : "Unreviewed partial transcript"}>{partial}</p>}
