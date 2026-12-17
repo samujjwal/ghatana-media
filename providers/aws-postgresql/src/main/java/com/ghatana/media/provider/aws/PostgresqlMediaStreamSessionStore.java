@@ -10,6 +10,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrameModality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionReadSnapshot;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamLeaseAuthority;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamTerminalFrameOutcome;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamTerminalFrameReceipt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamCloseAcknowledgement;
@@ -59,9 +60,40 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
     @Override public boolean supportsPerFrameModalityCheckpoint() { return true; }
     @Override public boolean supportsAtomicStreamOpenedLifecycleEvent() { return true; }
 
+    @Override public void requireCurrentLeaseForDispatch(StreamSession expected) {
+        ensureOpen();
+        if (expected == null || expected.leaseAuthority() == null || expected.inFlightSequence() == null
+                || expected.finality() != StreamFinality.NONE
+                || expected.state() != StreamState.CONNECTED && expected.state() != StreamState.DEGRADED) {
+            throw new IllegalArgumentException("An exact fenced stream reservation is required");
+        }
+        try (Connection connection = state.connection()) {
+            boolean originalAutoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                StreamRow current = read(connection, expected.tenantId(), expected.sessionId(), true);
+                Instant now = currentDatabaseTime(connection);
+                if (current == null || !current.session().equals(expected)
+                        || current.session().leaseExpiresAt() == null
+                        || !current.session().leaseExpiresAt().isAfter(now)) {
+                    throw new IllegalStateException("Media stream lease fence is stale or expired");
+                }
+                requireNoProviderCloseReservation(connection, expected);
+                connection.commit();
+            } catch (SQLException | RuntimeException | Error failure) {
+                try { connection.rollback(); } catch (SQLException rollback) { failure.addSuppressed(rollback); }
+                throw failure;
+            } finally {
+                connection.setAutoCommit(originalAutoCommit);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("check Media stream dispatch lease", failure);
+        }
+    }
+
     @Override
     public StreamSession create(StreamSession session, String connectionTokenHash) {
-        return createInternal(session, connectionTokenHash, null, null);
+        return createInternal(session, connectionTokenHash, null, null, null);
     }
 
     @Override
@@ -75,15 +107,26 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             StreamSession session, String connectionTokenHash, MediaLifecycleEventIntent event,
             String workspaceId) {
         validateStreamOpenedIntent(session, event);
-        return createInternal(session, connectionTokenHash, event, workspaceId);
+        return createInternal(session, connectionTokenHash, event, workspaceId, null);
+    }
+
+    @Override public StreamSession createWithLeasePolicy(StreamSession session, String connectionTokenHash,
+            MediaLifecycleEventIntent event, String workspaceId, int reconnectBudget) {
+        if (reconnectBudget < 0 || reconnectBudget > 1000 || session.state() != StreamState.OPEN
+                || session.reconnectCount() != 0 || session.version() != 1) {
+            throw new IllegalArgumentException("Invalid initial stream lease policy");
+        }
+        if (event != null) validateStreamOpenedIntent(session, event);
+        return createInternal(session, connectionTokenHash, event, workspaceId, reconnectBudget);
     }
 
     private StreamSession createInternal(
-            StreamSession session, String connectionTokenHash, MediaLifecycleEventIntent event, String workspaceId) {
+            StreamSession session, String connectionTokenHash, MediaLifecycleEventIntent event, String workspaceId,
+            Integer reconnectBudget) {
         ensureOpen();
         java.util.Objects.requireNonNull(session, "session");
         requireHash(connectionTokenHash);
-        if (session.finality() != StreamFinality.NONE || session.inFlightSequence() != null
+        if (session.leaseAuthority() != null || session.finality() != StreamFinality.NONE || session.inFlightSequence() != null
                 || session.inFlightFrameModality() != null || session.lastFrameModality() != null) {
             throw new IllegalArgumentException("New Media stream sessions cannot contain provider outcome state");
         }
@@ -104,6 +147,10 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 session.version(), connectionTokenHash, session.acknowledgementRevision(), session.finality(),
                 session.inFlightSequence(), session.inFlightAttemptId(), null, null, null,
                 session.clockDomainRef(), session.sourceRef(), session.sequenceStart(), null, null));
+        if (reconnectBudget != null) {
+            persistable = persistable.withLeaseAuthority(new StreamLeaseAuthority(
+                    java.util.UUID.randomUUID().toString(), 1, reconnectBudget));
+        }
         try (Connection connection = state.connection()) {
             if (event == null) {
                 insertSession(connection, persistable, connectionTokenHash, workspaceId);
@@ -151,10 +198,13 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                         + "in_flight_attempt_id,source_version,source_cursor,clock_domain_ref,source_pts_status,source_pts_ticks,"
                         + "source_pts_timebase_numerator,source_pts_timebase_denominator,source_pts_clock_id,"
                         + "source_pts_unknown_reason,source_ref,sequence_start,in_flight_frame_modality,"
-                        + "last_frame_modality,workspace_id) "
-                        + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                        + "last_frame_modality,workspace_id,lease_authority_version,lease_fencing_token,reconnect_budget_remaining,"
+                        + "lease_authority_expires_at,lease_authority_reconnect_count,frame_lease_fencing_token) "
+                        + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
             bindInsert(statement, session, connectionTokenHash);
             statement.setString(37, workspaceId);
+            bindLeaseAuthority(statement, 38, session.leaseAuthority());
+            bindLeaseBindings(statement, 41, session);
             statement.executeUpdate();
         }
     }
@@ -194,7 +244,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 session.inFlightSequence(), session.inFlightAttemptId(), session.sourceVersion(),
                 session.sourceCursor(), session.sourcePresentationTime(), session.clockDomainRef(),
                 session.sourceRef(), session.sequenceStart(), session.inFlightFrameModality(),
-                session.lastFrameModality()));
+                session.lastFrameModality())).withLeaseAuthority(session.leaseAuthority());
     }
 
     @Override
@@ -304,6 +354,10 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 if (current == null || !current.session().equals(expected)) {
                     throw new IllegalStateException("Media stream session version or ownership changed");
                 }
+                if (expected.leaseAuthority() != null && expected.state() != StreamState.OPEN
+                        && expected.leaseAuthority().reconnectBudgetRemaining() == 0) {
+                    throw new IllegalStateException("Media stream reconnect budget exhausted");
+                }
                 if (!MessageDigest.isEqual(
                         current.tokenHash().getBytes(StandardCharsets.UTF_8),
                         tokenHash.getBytes(StandardCharsets.UTF_8))) {
@@ -328,7 +382,9 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                         expected.sequenceTokenHash(), expected.acknowledgementRevision() + 1, expected.finality(),
                         null, "", expected.sourceVersion(), expected.sourceCursor(),
                         expected.sourcePresentationTime(), expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart(),
-                        expected.inFlightFrameModality(), expected.lastFrameModality()));
+                        expected.inFlightFrameModality(), expected.lastFrameModality()))
+                        .withLeaseAuthority(nextLeaseAuthority(
+                                expected.leaseAuthority(), expected.state() == StreamState.OPEN ? 0 : 1));
                 update(connection, expected, updated, "connection_token_hash=?",
                         statement -> statement.setString(1, tokenHash), true, now,
                         "Media stream connection lease is absent or expired");
@@ -404,7 +460,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                         expected.inFlightSequence(), expected.inFlightAttemptId(),
                         expected.sourceVersion(), expected.sourceCursor(), expected.sourcePresentationTime(),
                         expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart(),
-                        expected.inFlightFrameModality(), expected.lastFrameModality()));
+                        expected.inFlightFrameModality(), expected.lastFrameModality()))
+                        .withLeaseAuthority(nextLeaseAuthority(expected.leaseAuthority(), 0));
                 update(connection, expected, renewedSession, null, null, true, now,
                         "Expired Media stream lease cannot be renewed");
                 StreamRow renewed = read(connection, expected.tenantId(), expected.sessionId(), false);
@@ -878,7 +935,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                         expected.inFlightSequence(), expected.inFlightAttemptId(), expected.sourceVersion(),
                         expected.sourceCursor(), expected.sourcePresentationTime(), expected.clockDomainRef(),
                         expected.sourceRef(), expected.sequenceStart(), expected.inFlightFrameModality(),
-                        expected.lastFrameModality()));
+                        expected.lastFrameModality())).withLeaseAuthority(expected.leaseAuthority());
                 MediaLifecycleEvent origin = PostgresqlMediaLifecycleOutboxWriter.findOrigin(
                         connection, state.mapper(), expected.tenantId(), "media.stream.opened",
                         "stream-session", expected.sessionId());
@@ -978,7 +1035,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                         && (row.session().leaseExpiresAt() == null || !row.session().leaseExpiresAt().isAfter(now))) {
                     throw new IllegalStateException("Media stream connection lease is absent or expired");
                 }
-                StreamSession updated = mutation.apply(now);
+                StreamSession updated = mutation.apply(now).withLeaseAuthority(expected.leaseAuthority());
                 update(connection, expected, updated, requireLiveLease ? NO_PROVIDER_CLOSE_RESERVED : null,
                         null, requireLiveLease, now, "Media stream session version or ownership changed", fingerprint);
                 connection.commit();
@@ -1043,7 +1100,9 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 + "sequence_token_hash=?,acknowledgement_revision=?,finality=?,in_flight_sequence=?,"
                 + "in_flight_attempt_id=?,source_version=?,source_cursor=?,clock_domain_ref=?,source_pts_status=?,source_pts_ticks=?,"
                 + "source_pts_timebase_numerator=?,source_pts_timebase_denominator=?,source_pts_clock_id=?,"
-                + "source_pts_unknown_reason=?,in_flight_frame_modality=?,last_frame_modality=? "
+                + "source_pts_unknown_reason=?,in_flight_frame_modality=?,last_frame_modality=?,"
+                + "lease_authority_version=?,lease_fencing_token=?,reconnect_budget_remaining=?,"
+                + "lease_authority_expires_at=?,lease_authority_reconnect_count=?,frame_lease_fencing_token=? "
                 + "WHERE tenant_id=? AND session_id=? AND version=?"
                 + (extraPredicate == null ? "" : " AND " + extraPredicate)
                 + (databaseClockLeaseFence
@@ -1071,10 +1130,12 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             bindSourcePresentationTime(statement, 18, updated.sourcePresentationTime());
             statement.setString(24, enumName(updated.inFlightFrameModality()));
             statement.setString(25, enumName(updated.lastFrameModality()));
-            statement.setString(26, expected.tenantId());
-            statement.setString(27, expected.sessionId());
-            statement.setLong(28, expected.version());
-            OffsetPreparedStatement extras = new OffsetPreparedStatement(statement, 28);
+            bindLeaseAuthority(statement, 26, updated.leaseAuthority());
+            bindLeaseBindings(statement, 29, updated);
+            statement.setString(32, expected.tenantId());
+            statement.setString(33, expected.sessionId());
+            statement.setLong(34, expected.version());
+            OffsetPreparedStatement extras = new OffsetPreparedStatement(statement, 34);
             if (extraBinder != null) extraBinder.bind(extras);
             if (bindApplicationClock) {
                 statement.setLong(extras.nextIndex(), applicationClockFallback.toEpochMilli());
@@ -1331,7 +1392,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 + "in_flight_sequence,in_flight_attempt_id,source_version,source_cursor,clock_domain_ref,source_pts_status,"
                 + "source_pts_ticks,source_pts_timebase_numerator,source_pts_timebase_denominator,"
                 + "source_pts_clock_id,source_pts_unknown_reason,source_ref,sequence_start,"
-                + "in_flight_frame_modality,last_frame_modality "
+                + "in_flight_frame_modality,last_frame_modality,lease_authority_version,lease_fencing_token,"
+                + "reconnect_budget_remaining "
                 + "FROM media_stream_sessions "
                 + "WHERE tenant_id=? AND session_id=?" + (lock ? " FOR UPDATE" : "");
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -1361,7 +1423,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                                 readSourcePresentationTime(result), result.getString("clock_domain_ref"),
                                 result.getString("source_ref"), result.getLong("sequence_start"),
                                 enumValue(result.getString("in_flight_frame_modality")),
-                                enumValue(result.getString("last_frame_modality"))),
+                                enumValue(result.getString("last_frame_modality")))
+                                .withLeaseAuthority(readLeaseAuthority(result)),
                         result.getString("connection_token_hash"));
             }
         }
@@ -1445,7 +1508,55 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 session.inFlightSequence(), session.inFlightAttemptId(), session.sourceVersion(), session.sourceCursor(),
                 session.sourcePresentationTime(), session.clockDomainRef(),
                 session.sourceRef(), session.sequenceStart(), session.inFlightFrameModality(),
-                session.lastFrameModality());
+                session.lastFrameModality()).withLeaseAuthority(session.leaseAuthority());
+    }
+
+    private static StreamLeaseAuthority nextLeaseAuthority(StreamLeaseAuthority current, int reconnects) {
+        if (current == null) return null;
+        if (current.reconnectBudgetRemaining() < reconnects) {
+            throw new IllegalStateException("Media stream reconnect budget exhausted");
+        }
+        return new StreamLeaseAuthority(java.util.UUID.randomUUID().toString(),
+                Math.incrementExact(current.fencingToken()), current.reconnectBudgetRemaining() - reconnects);
+    }
+
+    private static void bindLeaseAuthority(PreparedStatement statement, int index, StreamLeaseAuthority authority)
+            throws SQLException {
+        if (authority == null) {
+            statement.setNull(index, java.sql.Types.VARCHAR);
+            statement.setNull(index + 1, java.sql.Types.BIGINT);
+            statement.setNull(index + 2, java.sql.Types.INTEGER);
+        } else {
+            statement.setString(index, authority.leaseVersion());
+            statement.setLong(index + 1, authority.fencingToken());
+            statement.setInt(index + 2, authority.reconnectBudgetRemaining());
+        }
+    }
+
+    private static StreamLeaseAuthority readLeaseAuthority(ResultSet row) throws SQLException {
+        String version = row.getString("lease_authority_version");
+        Long fence = nullable(row, "lease_fencing_token");
+        Long budget = nullable(row, "reconnect_budget_remaining");
+        if (version == null && fence == null && budget == null) return null;
+        if (version == null || fence == null || budget == null) {
+            throw new IllegalStateException("Incomplete Media stream lease authority");
+        }
+        return new StreamLeaseAuthority(version, fence, Math.toIntExact(budget));
+    }
+
+    /** Mirrored bindings make old, unfenced SQL writers fail the database constraint on a fenced session. */
+    private static void bindLeaseBindings(PreparedStatement statement, int index, StreamSession session)
+            throws SQLException {
+        if (session.leaseAuthority() == null) {
+            statement.setNull(index, java.sql.Types.BIGINT);
+            statement.setNull(index + 1, java.sql.Types.INTEGER);
+            statement.setNull(index + 2, java.sql.Types.BIGINT);
+            return;
+        }
+        statement.setLong(index, session.leaseExpiresAt().toEpochMilli());
+        statement.setInt(index + 1, session.reconnectCount());
+        if (session.inFlightSequence() == null) statement.setNull(index + 2, java.sql.Types.BIGINT);
+        else statement.setLong(index + 2, session.leaseAuthority().fencingToken());
     }
 
     private static String enumName(StreamFrameModality modality) {

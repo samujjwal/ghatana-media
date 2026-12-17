@@ -9616,7 +9616,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         "streamState", StreamState.OPEN.name()));
         boolean atomicOpenEvent = streamStore.supportsAtomicStreamOpenedLifecycleEvent();
         StreamSession session;
-        if (atomicOpenEvent) {
+        if (config.streamReconnectBudget() >= 0) {
+            session = streamStore.createWithLeasePolicy(opening, hash(token),
+                    atomicOpenEvent ? openedEvent : null, workspaceId, config.streamReconnectBudget());
+        } else if (atomicOpenEvent) {
             session = streamStore.createWithLifecycleIntent(opening, hash(token), openedEvent, workspaceId);
         } else if (workspaceId != null) {
             // Non-event stores still need to retain the host-derived workspace so later interactive actions
@@ -9894,6 +9897,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             });
             requireReservedStreamFrame(current, reserved, frame.sequence(), attemptId, frame.modality());
             try {
+                if (reserved.leaseAuthority() != null) streamStore.requireCurrentLeaseForDispatch(reserved);
                 future = control.provider().accept(
                         new StreamContext(reserved, control.cancellation(), java.util.Objects.requireNonNull(admission.get()),
                                 control.governance()), frame);
@@ -10003,6 +10007,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 || current.reconnectCount() != reserved.reconnectCount()
                 || !Objects.equals(current.sequenceTokenHash(), reserved.sequenceTokenHash())
                 || !Objects.equals(current.leaseExpiresAt(), reserved.leaseExpiresAt())
+                || !Objects.equals(current.leaseAuthority(), reserved.leaseAuthority())
                 || current.state() != reserved.state()
                 || current.finality() != reserved.finality()
                 || current.version() + 1 != reserved.version()

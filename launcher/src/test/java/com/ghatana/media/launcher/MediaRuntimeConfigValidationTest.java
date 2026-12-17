@@ -12,6 +12,19 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MediaRuntimeConfigValidationTest {
 
     @Test
+    void streamReconnectBudgetIsExplicitAndBounded() {
+        Map<String, String> environment = localEnvironment();
+        assertThat(MediaRuntimeConfig.fromEnvironment(environment).streamReconnectBudget()).isEqualTo(-1);
+        for (int budget : new int[] {0, 1, 1000}) {
+            environment.put("MEDIA_STREAM_RECONNECT_BUDGET", Integer.toString(budget));
+            assertThat(MediaRuntimeConfig.fromEnvironment(environment).streamReconnectBudget()).isEqualTo(budget);
+        }
+        environment.put("MEDIA_STREAM_RECONNECT_BUDGET", "1001");
+        assertThatThrownBy(() -> MediaRuntimeConfig.fromEnvironment(environment))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("MEDIA_STREAM_RECONNECT_BUDGET");
+    }
+
+    @Test
     void artifactServiceMaximumMatchesTheProductUploadBound() {
         long maximum = com.ghatana.media.runtime.MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES;
         MediaRuntimeConfig defaults = MediaRuntimeConfig.fromEnvironment(localEnvironment());

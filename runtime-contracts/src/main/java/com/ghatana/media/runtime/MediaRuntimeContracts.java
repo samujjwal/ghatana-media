@@ -3029,6 +3029,17 @@ public final class MediaRuntimeContracts {
         }
     }
 
+    /** Store-issued lease epoch and remaining reconnect allowance. Absent on legacy sessions. */
+    public record StreamLeaseAuthority(String leaseVersion, long fencingToken, int reconnectBudgetRemaining) {
+        public StreamLeaseAuthority {
+            if (leaseVersion == null || !leaseVersion.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+                    || fencingToken < 1 || fencingToken > 9_007_199_254_740_991L
+                    || reconnectBudgetRemaining < 0 || reconnectBudgetRemaining > 1_000) {
+                throw new IllegalArgumentException("Invalid stream lease authority");
+            }
+        }
+    }
+
     public record StreamSession(
             String tenantId,
             String sessionId,
@@ -3058,7 +3069,8 @@ public final class MediaRuntimeContracts {
             String sourceRef,
             long sequenceStart,
             StreamFrameModality inFlightFrameModality,
-            StreamFrameModality lastFrameModality) {
+            StreamFrameModality lastFrameModality,
+            StreamLeaseAuthority leaseAuthority) {
         public StreamSession {
             tenantId = required(tenantId, "tenantId");
             sessionId = required(sessionId, "sessionId");
@@ -3123,6 +3135,30 @@ public final class MediaRuntimeContracts {
                 throw new IllegalArgumentException("stream acknowledgement fields exceed bounds");
             }
             if (version < 1) throw new IllegalArgumentException("version must be positive");
+        }
+
+        /** Compatibility constructor for sessions without a store-issued lease authority. */
+        public StreamSession(String tenantId, String sessionId, String principalId, StreamKind streamKind,
+                String providerId, StreamState state, long lastSequence, long bufferedBytes,
+                long maximumBufferedBytes, int reconnectCount, Instant leaseExpiresAt, Instant createdAt,
+                Instant updatedAt, Instant closedAt, Map<String, Object> metadata, long version,
+                String sequenceTokenHash, long acknowledgementRevision, StreamFinality finality,
+                Long inFlightSequence, String inFlightAttemptId, String sourceVersion, Long sourceCursor,
+                SourcePresentationTime sourcePresentationTime, String clockDomainRef, String sourceRef,
+                long sequenceStart, StreamFrameModality inFlightFrameModality, StreamFrameModality lastFrameModality) {
+            this(tenantId, sessionId, principalId, streamKind, providerId, state, lastSequence, bufferedBytes,
+                    maximumBufferedBytes, reconnectCount, leaseExpiresAt, createdAt, updatedAt, closedAt, metadata,
+                    version, sequenceTokenHash, acknowledgementRevision, finality, inFlightSequence, inFlightAttemptId,
+                    sourceVersion, sourceCursor, sourcePresentationTime, clockDomainRef, sourceRef, sequenceStart,
+                    inFlightFrameModality, lastFrameModality, null);
+        }
+
+        public StreamSession withLeaseAuthority(StreamLeaseAuthority authority) {
+            return new StreamSession(tenantId, sessionId, principalId, streamKind, providerId, state, lastSequence,
+                    bufferedBytes, maximumBufferedBytes, reconnectCount, leaseExpiresAt, createdAt, updatedAt,
+                    closedAt, metadata, version, sequenceTokenHash, acknowledgementRevision, finality, inFlightSequence,
+                    inFlightAttemptId, sourceVersion, sourceCursor, sourcePresentationTime, clockDomainRef, sourceRef,
+                    sequenceStart, inFlightFrameModality, lastFrameModality, authority);
         }
 
         /** Compatibility constructor retaining the pre-modality canonical record signature. */
@@ -4401,6 +4437,15 @@ public final class MediaRuntimeContracts {
                 String workspaceId) {
             requireWorkspaceAttributionSupport(workspaceId);
             return createWithLifecycleIntent(session, connectionTokenHash, event);
+        }
+        /** Creates a session with a store-issued lease fence and an explicit finite reconnect budget. */
+        default StreamSession createWithLeasePolicy(StreamSession session, String connectionTokenHash,
+                MediaLifecycleEventIntent event, String workspaceId, int reconnectBudget) {
+            throw new UnsupportedOperationException("Durable stream lease policy is unavailable");
+        }
+        /** Rechecks the exact issued lease and reserved frame against the owning store clock. */
+        default void requireCurrentLeaseForDispatch(StreamSession expected) {
+            throw new UnsupportedOperationException("Durable stream lease fencing is unavailable");
         }
         private static void requireWorkspaceAttributionSupport(String workspaceId) {
             if (workspaceId != null) {

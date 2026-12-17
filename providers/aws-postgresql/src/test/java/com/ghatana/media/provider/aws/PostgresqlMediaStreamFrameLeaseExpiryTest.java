@@ -56,6 +56,95 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
 
     @Test
+    void issuedLeaseFenceAndReconnectBudgetSurviveRestartAndRejectStaleEffects() throws Exception {
+        String bucket = "media-stream-fence-" + UUID.randomUUID().toString().replace("-", "");
+        createBucket(bucket);
+        String tenant = "tenant-fenced", id = "stream-" + UUID.randomUUID();
+        StreamSession latest;
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var streams = new PostgresqlMediaStreamSessionStore()) {
+            Instant now = Instant.now();
+            var opening = new StreamSession(tenant, id, "owner", StreamKind.AUDIO, "provider",
+                    StreamState.OPEN, -1, 0, 1024, 0, now.plusSeconds(60), now, now, null, Map.of(), 1);
+            var opened = streams.createWithLeasePolicy(opening, TOKEN_HASH, null, null, 1);
+            assertThat(opened.leaseAuthority().fencingToken()).isEqualTo(1);
+            var connected = streams.connect(opened, TOKEN_HASH, now.plusSeconds(60));
+            assertThat(connected.leaseAuthority().fencingToken()).isEqualTo(2);
+            assertThat(connected.leaseAuthority().reconnectBudgetRemaining()).isEqualTo(1);
+            // An older binary does not write the issued bindings and must not renew or reserve.
+            try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                    POSTGRES.getUsername(), POSTGRES.getPassword())) {
+                for (String mutation : List.of("lease_expires_at=lease_expires_at+1000",
+                        "reconnect_count=reconnect_count+1", "in_flight_sequence=0,in_flight_attempt_id='legacy'")) {
+                    try (var statement = connection.prepareStatement("UPDATE media_stream_sessions SET " + mutation
+                            + " WHERE tenant_id=? AND session_id=?")) {
+                        statement.setString(1, tenant);
+                        statement.setString(2, id);
+                        assertThatThrownBy(statement::executeUpdate)
+                                .isInstanceOfSatisfying(java.sql.SQLException.class,
+                                        failure -> assertThat(failure.getSQLState()).isEqualTo("23514"));
+                    }
+                }
+            }
+            StreamSession renewed;
+            try (var workers = Executors.newFixedThreadPool(2)) {
+                var start = new CountDownLatch(1);
+                java.util.concurrent.Callable<java.util.Optional<StreamSession>> renew = () -> {
+                    start.await();
+                    try { return java.util.Optional.of(streams.renewLease(connected, TOKEN_HASH, 0, now.plusSeconds(120))); }
+                    catch (IllegalStateException stale) {
+                        assertThat(stale.getMessage()).contains("version or ownership changed");
+                        return java.util.Optional.empty();
+                    }
+                };
+                var first = workers.submit(renew);
+                var second = workers.submit(renew);
+                start.countDown();
+                var a = first.get(10, TimeUnit.SECONDS);
+                var b = second.get(10, TimeUnit.SECONDS);
+                assertThat(a.isPresent() ^ b.isPresent()).isTrue();
+                renewed = a.orElseGet(b::orElseThrow);
+            }
+            assertThat(renewed.leaseAuthority().fencingToken()).isEqualTo(3);
+            assertThat(renewed.leaseAuthority().leaseVersion()).isNotEqualTo(connected.leaseAuthority().leaseVersion());
+            assertThatThrownBy(() -> streams.renewLease(renewed.withLeaseAuthority(connected.leaseAuthority()),
+                    TOKEN_HASH, 0, now.plusSeconds(180))).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> streams.renewLease(renewed.withLeaseAuthority(null),
+                    TOKEN_HASH, 0, now.plusSeconds(180))).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> streams.beginFrame(renewed.withLeaseAuthority(null), 0, "unfenced"))
+                    .isInstanceOf(IllegalStateException.class);
+            var reserved = streams.beginFrame(renewed, 0, "frame");
+            streams.requireCurrentLeaseForDispatch(reserved);
+            assertThatThrownBy(() -> streams.requireCurrentLeaseForDispatch(
+                    reserved.withLeaseAuthority(connected.leaseAuthority())))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("fence");
+            var acknowledged = streams.recordFrame(reserved, 0, 16, false);
+            var reconnected = streams.connect(acknowledged, TOKEN_HASH, now.plusSeconds(120));
+            assertThat(reconnected.leaseAuthority().fencingToken()).isEqualTo(4);
+            assertThat(reconnected.leaseAuthority().reconnectBudgetRemaining()).isZero();
+            assertThatThrownBy(() -> streams.connect(reconnected, TOKEN_HASH, now.plusSeconds(120)))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("budget exhausted");
+            latest = reconnected;
+        }
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var recovered = new PostgresqlMediaStreamSessionStore()) {
+            var restored = recovered.find(tenant, id).orElseThrow();
+            assertThat(restored).isEqualTo(latest);
+            assertThatThrownBy(() -> recovered.connect(restored, TOKEN_HASH, Instant.now().plusSeconds(120)))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("budget exhausted");
+            var reserved = recovered.beginFrame(restored, 1, "next-frame");
+            recovered.requireCurrentLeaseForDispatch(reserved);
+            assertThatThrownBy(() -> recovered.requireCurrentLeaseForDispatch(
+                    reserved.withLeaseAuthority(new com.ghatana.media.runtime.MediaRuntimeContracts.StreamLeaseAuthority(
+                            "stale", 3, 1)))).isInstanceOf(IllegalStateException.class);
+            var legacy = recovered.create(new StreamSession(tenant, "legacy-" + UUID.randomUUID(), "owner",
+                    StreamKind.AUDIO, "provider", StreamState.OPEN, -1, 0, 1024, 0,
+                    Instant.now().plusSeconds(60), Instant.now(), Instant.now(), null, Map.of(), 1), TOKEN_HASH);
+            assertThat(recovered.find(tenant, legacy.sessionId()).orElseThrow().leaseAuthority()).isNull();
+        }
+    }
+
+    @Test
     void durableClientsKeepIndependentSourceCursorsThroughReconnectAndEosAt1_16And64() throws Exception {
         String bucket = "media-stream-clients-" + UUID.randomUUID().toString().replace("-", "");
         createBucket(bucket);

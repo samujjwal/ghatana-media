@@ -35,7 +35,8 @@ public record MediaRuntimeConfig(
         boolean eventPlaneEnabled,
         boolean isolatedDevelopmentExecution,
         Duration creativeOperationLeaseDuration,
-        long renderMaxStagingBytes) {
+        long renderMaxStagingBytes,
+        int streamReconnectBudget) {
 
     /** Default global bound on concurrently executing DEV_ONLY render and creative-output operations. */
     public static final int DEFAULT_DEV_RENDER_MAX_CONCURRENT = 4;
@@ -49,6 +50,9 @@ public record MediaRuntimeConfig(
     public static final long MAX_RENDER_MAX_STAGING_BYTES = 2L * 1024 * 1024 * 1024;
 
     public MediaRuntimeConfig {
+        if (streamReconnectBudget < -1 || streamReconnectBudget > 1000) {
+            throw new IllegalArgumentException("MEDIA_STREAM_RECONNECT_BUDGET must be between 0 and 1000, or -1 when disabled");
+        }
         profile = required(profile, "profile").toLowerCase(java.util.Locale.ROOT);
         if (!MediaDeploymentProfiles.isSupported(profile)) {
             throw new IllegalArgumentException(
@@ -116,6 +120,23 @@ public record MediaRuntimeConfig(
             throw new IllegalArgumentException(
                     "MEDIA_ARTIFACT_STORE_ID and MEDIA_JOB_STORE_ID are required for production-like profiles");
         }
+    }
+
+    /** Compatibility constructor for configurations without an explicit stream lease policy. */
+    public MediaRuntimeConfig(
+            boolean runtimeEnabled, String profile, int httpPort, int maximumBodyBytes,
+            int maximumChunkBytes, long maximumArtifactBytes, Duration jobTimeout,
+            int maximumConcurrentJobs, String artifactStoreId, String jobStoreId,
+            boolean localStoresEnabled, boolean localProviderEnabled, Path localStorageRoot,
+            int maximumConcurrentJobsPerTenant, int devRenderMaxConcurrent,
+            int devRenderMaxConcurrentPerTenant, boolean eventPlaneEnabled,
+            boolean isolatedDevelopmentExecution, Duration creativeOperationLeaseDuration,
+            long renderMaxStagingBytes) {
+        this(runtimeEnabled, profile, httpPort, maximumBodyBytes, maximumChunkBytes, maximumArtifactBytes,
+                jobTimeout, maximumConcurrentJobs, artifactStoreId, jobStoreId, localStoresEnabled,
+                localProviderEnabled, localStorageRoot, maximumConcurrentJobsPerTenant, devRenderMaxConcurrent,
+                devRenderMaxConcurrentPerTenant, eventPlaneEnabled, isolatedDevelopmentExecution,
+                creativeOperationLeaseDuration, renderMaxStagingBytes, -1);
     }
 
     /** Compatibility constructor preserving the prior canonical configuration shape. */
@@ -230,7 +251,8 @@ public record MediaRuntimeConfig(
                 bool(environment, "MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", false),
                 Duration.ofMillis(longValue(environment, "MEDIA_CREATIVE_OPERATION_LEASE_MS",
                         DEFAULT_CREATIVE_OPERATION_LEASE_DURATION.toMillis())),
-                longValue(environment, "MEDIA_RENDER_MAX_STAGING_BYTES", DEFAULT_RENDER_MAX_STAGING_BYTES));
+                longValue(environment, "MEDIA_RENDER_MAX_STAGING_BYTES", DEFAULT_RENDER_MAX_STAGING_BYTES),
+                integer(environment, "MEDIA_STREAM_RECONNECT_BUDGET", -1));
     }
 
     static boolean eventPlaneEnabled(Map<String, String> environment) {
