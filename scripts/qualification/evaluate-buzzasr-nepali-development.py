@@ -23,6 +23,7 @@ ASR = PILOT.ASR
 PROFILE = ROOT / 'config/qualification/openslr-buzzasr-nepali-development.v1.json'
 RESERVED_PROFILE = ROOT / 'config/qualification/openslr-buzzasr-nepali-reserved-development.v1.json'
 EVALUATION_PROFILE = ROOT / 'config/qualification/openslr-buzzasr-nepali-reserved-evaluation.v1.json'
+EVALUATION_RESULT = EVALUATION_PROFILE.with_name('openslr-buzzasr-nepali-reserved-evaluation-result.v1.json')
 
 
 def evaluation_selection(archive, index):
@@ -169,6 +170,45 @@ def validate_evaluation_profile(profile):
     return pilot
 
 
+def check_recorded_evaluation():
+    """Check the frozen aggregate against the selected inputs without reading audio or running inference."""
+    profile_bytes = EVALUATION_PROFILE.read_bytes()
+    profile = json.loads(profile_bytes)
+    pilot = validate_evaluation_profile(profile)
+    report = json.loads(EVALUATION_RESULT.read_text())
+    # Reproduce the evaluator's sorted JSON encoding so formatting changes are harmless.
+    # The original digest also covers the bootstrap interval, which the aggregate
+    # alone cannot reconstruct without the per-speaker predictions.
+    encoded = (json.dumps(report, sort_keys=True) + '\n').encode()
+    ASR.require(hashlib.sha256(encoded).hexdigest() == 'd1a2f4cb725ef49e19e2596ee09b3a4fdbd8a317386fa4fe3fdf6b6461b77018',
+                'recorded evaluation changed')
+    keys = ('profileId', 'scope', 'sourceProfile', 'runtime', 'torchWheelSha256', 'provisionalWerMax',
+            'pilotProfileSha256', 'pilotResultSha256', 'baselineResultSha256', 'reservedProfileSha256',
+            'reservedResultSha256', 'excludedReservedSelectionSha256', 'excludedHistoricalSelectionSha256',
+            'excludedDevelopmentSelectionSha256', 'sourceTrainingOverlap')
+    ASR.require(all(report[key] == profile[key] for key in keys)
+                and report['profileSha256'] == hashlib.sha256(profile_bytes).hexdigest()
+                and report['threads'] == profile['runtime']['threads']
+                and report['sourceRevision'] == pilot['revision']
+                and report['modelSha256'] == pilot['files']['model.safetensors']
+                and report['sources'] == {key: ASR.PINS[key]['sha256'] for key in ('ne', 'neIndex')}
+                and report['localDisjointEvaluationUsed'] is True and report['untouchedHoldoutUsed'] is False
+                and report['productionEligible'] is False, 'recorded evaluation binding mismatch')
+    result = report['results']['ne']
+    ASR.require(result['selectionSha256'] == profile['selectionSha256']
+                and result['clipCount'] == profile['clips'] and result['decoderBatchSize'] == profile['batchSize']
+                and result['decoderTimeouts'] == result['decoderProcessFailures'] == result['invalidModelOutputs'] == 0
+                and result['decoderEot'] == 'OBSERVED_FOR_SUCCESSFUL_BATCHES'
+                and result['referenceWords'] > 0 and result['referenceCodepoints'] > 0
+                and result['wer'] == result['wordErrors'] / result['referenceWords']
+                and result['cer'] == result['charErrors'] / result['referenceCodepoints']
+                and result['provisionalWerGateMet'] is (result['wer'] <= profile['provisionalWerMax']),
+                'recorded evaluation metrics mismatch')
+    return {'scope': report['scope'], 'inferenceExecuted': False, 'productionEligible': False,
+            'sourceTrainingOverlap': report['sourceTrainingOverlap'], 'provisionalWerMax': profile['provisionalWerMax'],
+            **{key: result[key] for key in ('clipCount', 'wer', 'cer', 'werConfidence95', 'provisionalWerGateMet')}}
+
+
 def decode_batch(model, runtime, wavs, work, timeout):
     env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C.UTF-8', 'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1',
            'HF_HUB_DISABLE_TELEMETRY': '1', 'HF_HOME': str(work / 'hf-cache'), 'PYTHONDONTWRITEBYTECODE': '1',
@@ -291,10 +331,21 @@ if __name__ == '__main__':
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument('--reserved', action='store_true', help='run the separately frozen reserved development sample')
         mode.add_argument('--evaluation', action='store_true', help='run the frozen locally disjoint evaluation once')
+        mode.add_argument('--check-evaluation', action='store_true',
+                          help='check only the recorded evaluation and its pins, without decoding')
         for name in ('source-dir', 'model', 'ffmpeg'):
-            parser.add_argument('--' + name, type=Path, required=True)
+            parser.add_argument('--' + name, type=Path)
         parser.add_argument('--torch-wheel', type=Path, help='pinned CPU wheel for the evaluation runtime')
-        run(parser.parse_args())
+        args = parser.parse_args()
+        inputs = (args.source_dir, args.model, args.ffmpeg)
+        if args.check_evaluation:
+            if any(inputs) or args.torch_wheel:
+                parser.error('--check-evaluation reads only the recorded result and accepts no runtime inputs')
+            print(json.dumps(check_recorded_evaluation(), sort_keys=True))
+        elif not all(inputs):
+            parser.error('decoding requires --source-dir, --model and --ffmpeg')
+        else:
+            run(args)
     except (ValueError, OSError, subprocess.SubprocessError, KeyError, ImportError) as failure:
         frame = traceback.extract_tb(failure.__traceback__)[-1]
         raise SystemExit(f'Development diagnostic failed ({type(failure).__name__} at {frame.name}:{frame.lineno}); '
