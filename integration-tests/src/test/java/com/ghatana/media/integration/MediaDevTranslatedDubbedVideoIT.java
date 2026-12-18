@@ -284,6 +284,17 @@ class MediaDevTranslatedDubbedVideoIT {
             assertThat(sha256(bytes)).isEqualTo(artifact.path("sha256").asString());
             assertThat(stream(probe(bytes, "mp4"), "subtitle").path("codec_name").asString()).isEqualTo("mov_text");
             live.measureAnimatedActivity(bytes);
+            // The v4 container has distinct source identities even though its decoded media matches v3.
+            // Exercise the diagnostic against the actual authorized v4 dub without claiming visual qualification.
+            byte[] dubBytes = s3Bytes(LOCALSTACK, live.bucket, storedArtifact(POSTGRES, live.tenant, live.owner,
+                    dubbedAudio.path("artifactId").asString()));
+            byte[] timingBytes = s3Bytes(LOCALSTACK, live.bucket, storedArtifact(POSTGRES, live.tenant, live.owner,
+                    timing.path("artifactId").asString()));
+            assertThat(sha256(dubBytes)).isEqualTo(dubbedAudio.path("sha256").asString());
+            assertThat(sha256(timingBytes)).isEqualTo(timing.path("sha256").asString());
+            Path sourceVideo = Files.write(live.work.resolve("animated-source.mp4"), source.mp4());
+            live.measureReanimatedCandidate(new Source(source.wav(), source.mp4(), sourceVideo), bytes, dubBytes,
+                    timingBytes, false);
 
             live.restart();
             assertThat(live.ownerGet("/dev/v1/dubs/animate/" + id, 200).path("video").path("lineage")).isEqualTo(lineage);
@@ -1259,6 +1270,11 @@ class MediaDevTranslatedDubbedVideoIT {
          * This candidate is never registered and does not claim phonetic or human synchronization.
          */
         void measureReanimatedCandidate(Source source, byte[] muxBytes, byte[] dubWav, byte[] timingBytes) throws Exception {
+            measureReanimatedCandidate(source, muxBytes, dubWav, timingBytes, true);
+        }
+
+        void measureReanimatedCandidate(Source source, byte[] muxBytes, byte[] dubWav, byte[] timingBytes,
+                boolean compareBaseline) throws Exception {
             Path generator = locate("scripts/qualification/reanimate-j16-authored-face.py");
             Path measurement = locate("scripts/qualification/measure-j16-reanimated-activity.py");
             assertThat(generator).isNotNull();
@@ -1280,6 +1296,7 @@ class MediaDevTranslatedDubbedVideoIT {
             assertThat(result.path("audioReadback").asString()).isEqualTo("EXACT_PCM");
             assertThat(result.path("frameClock").asString()).isEqualTo("EXACT");
             assertThat(result.path("visualSyncQualification").asString()).isEqualTo("NOT_ESTABLISHED");
+            if (!compareBaseline) return;
             JsonNode before = result.path("baseline"), after = result.path("candidate");
             assertThat(after.path("apertureEnergyCorrelation").asDouble()).isGreaterThan(0.85)
                     .isGreaterThan(before.path("apertureEnergyCorrelation").asDouble() + 0.30);

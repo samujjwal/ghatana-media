@@ -21,6 +21,10 @@ import wave
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE_VIDEO_SHA = "b6ccabfd2382b2756e9eacd35ee470751965dafdbfc365d19b65fcb649b2b774"
 SOURCE_PCM_SHA = "1ce6942625a39df70e2663907111cc661a542127fa86a67abfd55a888e7d5fbe"
+SOURCE_V4_VIDEO_SHA = "5c0dea9cb2ab1217d6714175bfaa3946933ec06ac32871da53df66a918d896a6"
+SOURCE_V4_PCM_SHA = "ba21aa680fa6aec37873c49f4a0c9ac58285e1128f321bc65bbfab124ac01fc5"
+CONTAINER_GENERATOR = ROOT / "examples/media-reference-pack/prepare-j16-animated-source-v4.py"
+CONTAINER_GENERATOR_SHA = "dbece9bf9178b838c940ae257a1f726b94a78c0ebeb3cfd301ec7a68f0d6692f"
 GENERATOR_SHA = "48049a96090192fd3f5c165ca4e883fee47d14c1e79df80e5ae8ec6e61d89ba4"
 GENERATOR = ROOT / "examples/media-reference-pack/prepare-j16-animated-source-v3.py"
 RATE, FPS, SAMPLES = 24000, 20, 156000
@@ -28,6 +32,19 @@ RATE, FPS, SAMPLES = 24000, 20, 156000
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def source_speech_sha(video_sha):
+    """Resolve only the pinned face and its container-only v4 derivative."""
+    if digest(GENERATOR.read_bytes()) != GENERATOR_SHA:
+        raise ValueError("pinned face generator changed")
+    if video_sha == SOURCE_VIDEO_SHA:
+        return SOURCE_PCM_SHA
+    if video_sha == SOURCE_V4_VIDEO_SHA:
+        if digest(CONTAINER_GENERATOR.read_bytes()) != CONTAINER_GENERATOR_SHA:
+            raise ValueError("pinned container generator changed")
+        return SOURCE_V4_PCM_SHA
+    raise ValueError("only the pinned authored J16 faces are supported")
 
 
 def apertures(wav_bytes):
@@ -54,10 +71,10 @@ def generate(source_video, dub_wav, timing_file, baseline, output_dir, ffmpeg):
     wav = dub_wav.read_bytes()
     timing_bytes = timing_file.read_bytes()
     timing = json.loads(timing_bytes)
-    if digest(source) != SOURCE_VIDEO_SHA or digest(GENERATOR.read_bytes()) != GENERATOR_SHA:
-        raise ValueError("only the pinned authored J16 face is supported")
+    source_sha = digest(source)
+    source_speech = source_speech_sha(source_sha)
     if (timing.get("phoneticTiming", {}).get("trackSha256") != digest(wav)
-            or timing.get("sourceClock", {}).get("source", {}).get("sha256") != SOURCE_PCM_SHA
+            or timing.get("sourceClock", {}).get("source", {}).get("sha256") != source_speech
             or timing.get("sourceClock", {}).get("sampleRate") != RATE
             or timing.get("sourceClock", {}).get("sampleFrames") != SAMPLES):
         raise ValueError("dub timing does not bind the exact J16 source and WAV")
@@ -87,7 +104,7 @@ def generate(source_video, dub_wav, timing_file, baseline, output_dir, ffmpeg):
         "scope": "UNREGISTERED_DEV_QUALIFICATION_CANDIDATE",
         "method": "PINNED_VECTOR_FACE_DUB_PCM_COMPRESSED_RMS_APERTURE",
         "envelopeCompressionRatio": "2:1",
-        "sourceVideoSha256": digest(source), "faceGeneratorSha256": GENERATOR_SHA,
+        "sourceVideoSha256": source_sha, "sourceSpeechSha256": source_speech, "faceGeneratorSha256": GENERATOR_SHA,
         "candidateGeneratorSha256": digest(Path(__file__).read_bytes()),
         "dubWavSha256": digest(wav), "timingSha256": digest(timing_bytes),
         "baselineSha256": digest(baseline.read_bytes()), "candidateSha256": digest(candidate.read_bytes()),
@@ -95,6 +112,8 @@ def generate(source_video, dub_wav, timing_file, baseline, output_dir, ffmpeg):
         "framesPerSecond": FPS, "sampleRate": RATE, "sampleFrames": SAMPLES,
         "visualSyncQualification": "NOT_ESTABLISHED",
     }
+    if source_sha == SOURCE_V4_VIDEO_SHA:
+        record["sourceContainerGeneratorSha256"] = CONTAINER_GENERATOR_SHA
     provenance.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n")
     return record
 

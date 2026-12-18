@@ -14,7 +14,6 @@ from pathlib import Path
 import subprocess
 import wave
 
-SOURCE_SHA = "b6ccabfd2382b2756e9eacd35ee470751965dafdbfc365d19b65fcb649b2b774"
 RATE = 24000
 MAX_REFERENCE_BYTES = 1 << 20
 MAX_VIDEO_BYTES = 64 << 20
@@ -24,6 +23,28 @@ TRANSITION_MATCH_SAMPLES = RATE // 4  # Diagnostic pairing window, not an accept
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def face_generator():
+    path = Path(__file__).with_name("reanimate-j16-authored-face.py")
+    spec = importlib.util.spec_from_file_location("j16_face_generator", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def validate_source_binding(record):
+    generator = face_generator()
+    source = record.get("sourceVideoSha256")
+    speech = generator.source_speech_sha(source)
+    if record.get("faceGeneratorSha256") != generator.GENERATOR_SHA:
+        raise ValueError("CANDIDATE_SOURCE_MISMATCH")
+    if source == generator.SOURCE_V4_VIDEO_SHA:
+        if (record.get("sourceSpeechSha256") != speech
+                or record.get("sourceContainerGeneratorSha256") != generator.CONTAINER_GENERATOR_SHA):
+            raise ValueError("CANDIDATE_SOURCE_MISMATCH")
+    elif record.get("sourceSpeechSha256", speech) != speech:
+        raise ValueError("CANDIDATE_SOURCE_MISMATCH")
 
 
 def load_json(path):
@@ -116,7 +137,8 @@ def measure(video, dub, provenance, reference, ffmpeg, ffprobe):
         raise ValueError("MEDIA_UNAVAILABLE_OR_TOO_LARGE")
     record = load_json(provenance)
     video_sha = sha(video.read_bytes())
-    if (record.get("sourceVideoSha256") != SOURCE_SHA or record.get("candidateSha256") != video_sha
+    validate_source_binding(record)
+    if (record.get("candidateSha256") != video_sha
             or record.get("dubWavSha256") != sha(dub.read_bytes())
             or record.get("method") != "PINNED_VECTOR_FACE_DUB_PCM_COMPRESSED_RMS_APERTURE"):
         raise ValueError("CANDIDATE_PROVENANCE_MISMATCH")

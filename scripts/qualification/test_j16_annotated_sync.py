@@ -18,9 +18,29 @@ class AnnotatedSyncTest(unittest.TestCase):
         spec.loader.exec_module(generator)
         source = generator.ROOT / "examples/media-reference-pack/j16-animated-stock-v3"
         manifest = json.loads((source / "manifest.json").read_text())
-        self.assertEqual(SYNC.SOURCE_SHA, generator.SOURCE_VIDEO_SHA)
-        self.assertEqual(SYNC.SOURCE_SHA, manifest["videoSha256"])
-        self.assertEqual(SYNC.SOURCE_SHA, SYNC.sha((source / "source.mp4").read_bytes()))
+        self.assertEqual(generator.SOURCE_VIDEO_SHA, manifest["videoSha256"])
+        self.assertEqual(generator.SOURCE_VIDEO_SHA, SYNC.sha((source / "source.mp4").read_bytes()))
+
+    def test_v4_source_and_container_provenance_are_exactly_bound(self):
+        generator = SYNC.face_generator()
+        source = generator.ROOT / "examples/media-reference-pack/j16-animated-stock-v4"
+        manifest = json.loads((source / "manifest.json").read_text())
+        self.assertEqual(generator.SOURCE_V4_VIDEO_SHA, SYNC.sha((source / "source.mp4").read_bytes()))
+        self.assertEqual(generator.SOURCE_V4_PCM_SHA, SYNC.sha((source / "stock-speech.wav").read_bytes()))
+        self.assertEqual(generator.CONTAINER_GENERATOR_SHA, manifest["generatorSha256"])
+        record = {"sourceVideoSha256": generator.SOURCE_V4_VIDEO_SHA,
+                  "sourceSpeechSha256": generator.SOURCE_V4_PCM_SHA,
+                  "faceGeneratorSha256": generator.GENERATOR_SHA,
+                  "sourceContainerGeneratorSha256": generator.CONTAINER_GENERATOR_SHA}
+        SYNC.validate_source_binding(record)
+        for field in record:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                SYNC.validate_source_binding({**record, field: "unbound"})
+
+    def test_legacy_source_binding_remains_readable(self):
+        generator = SYNC.face_generator()
+        SYNC.validate_source_binding({"sourceVideoSha256": generator.SOURCE_VIDEO_SHA,
+                                      "faceGeneratorSha256": generator.GENERATOR_SHA})
 
     def reference(self):
         return {"schemaVersion": "ghatana.media.j16.audio-annotations.v1", "videoSha256": "video",
