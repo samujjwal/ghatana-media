@@ -206,7 +206,33 @@ final class MediaToolJobSubmissionTest extends EventloopTestBase {
             assertThat(out).containsEntry("jobId", "job-1").containsEntry("status", "COMPLETED")
                     .containsEntry("jobType", c.jobType().name())
                     .containsEntry("sourceArtifactVersion", VERSION);
-            assertThat(out.get("result")).isEqualTo(Map.of("audioArtifactRef", "urn:out", "text", "t"));
+            assertThat(out.get("result")).isEqualTo(switch (c.jobType()) {
+                case SPEECH_TO_TEXT -> Map.of("text", "t");
+                case TEXT_TO_SPEECH -> Map.of("audioArtifactRef", "urn:out");
+                default -> Map.of();
+            });
+        }
+    }
+
+    @Test
+    void completedResultsExcludeInternalProviderDocumentsAndUnknownFields() {
+        for (Case c : jobCases()) {
+            var request = new ProcessingJobRequest("request", TENANT, AGENT, "correlation", c.sourceId(), VERSION,
+                    c.jobType(), "", Map.of());
+            var providerResult = Map.<String, Object>of(
+                    "text", "transcript", "audioArtifactId", "audio", "semanticObservations", Map.of("secret", "token"),
+                    "audioBytes", new byte[]{1, 2}, "providerDebug", "private",
+                    "cues", List.of(Map.of("text", "cue", "startMillis", 0, "endMillis", 10, "debug", "private")),
+                    "detections", List.of(Map.of("label", "person", "confidence", 0.9, "debug", "private")));
+            var result = MediaToolJobBridge.observed(envelope(c, c.input()), job(request, JobStatus.COMPLETED, providerResult, ""), Instant.now());
+            @SuppressWarnings("unchecked") var output = (Map<String, Object>) result.output();
+            var expected = switch (c.jobType()) {
+                case SPEECH_TO_TEXT -> Map.of("text", "transcript", "cues", List.of(Map.of("text", "cue", "startMillis", 0L, "endMillis", 10L)));
+                case TEXT_TO_SPEECH -> Map.of("audioArtifactId", "audio");
+                case VISION -> Map.of("detections", List.of(Map.of("label", "person", "confidence", 0.9)));
+                default -> Map.of();
+            };
+            assertThat(output.get("result")).isEqualTo(expected);
         }
     }
 

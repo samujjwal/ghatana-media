@@ -28,6 +28,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -484,7 +485,7 @@ public final class MediaToolJobBridge {
                 output.put("sourceArtifactId", job.artifactId());
                 output.put("sourceArtifactVersion", job.expectedArtifactVersion());
                 output.put("providerId", job.providerId());
-                output.put("result", job.result());
+                output.put("result", publicResult(job.jobType(), job.result()));
                 if (job.jobType() == JobType.TEXT_TO_SPEECH
                         && job.result().get("audioArtifactId") instanceof String audioId
                         && job.result().get("audioArtifactVersion") instanceof String audioVersion) {
@@ -508,6 +509,65 @@ public final class MediaToolJobBridge {
                             false, end),
                     id, end, took);
         };
+    }
+
+    /** Project only the fields used by the tool's media result. Provider diagnostics and
+     * internal authorization/receipt documents must never cross the tool boundary. */
+    private static Map<String, Object> publicResult(JobType type, Map<String, Object> result) {
+        var projected = new java.util.LinkedHashMap<String, Object>();
+        switch (type) {
+            case SPEECH_TO_TEXT -> {
+                copyStrings(result, projected, "text", "language");
+                if (result.get("cues") instanceof List<?> cues) {
+                    var safe = new java.util.ArrayList<Map<String, Object>>();
+                    for (Object item : cues) {
+                        if (!(item instanceof Map<?, ?> cue) || !(cue.get("text") instanceof String text)
+                                || !(cue.get("startMillis") instanceof Number start)
+                                || !(cue.get("endMillis") instanceof Number end)) continue;
+                        safe.add(Map.of("text", text, "startMillis", start.longValue(), "endMillis", end.longValue()));
+                    }
+                    projected.put("cues", List.copyOf(safe));
+                }
+            }
+            case TEXT_TO_SPEECH -> {
+                copyStrings(result, projected, "audioArtifactRef", "audioArtifactId", "audioArtifactVersion",
+                        "audioArtifactVersionId", "audioArtifactSha256", "audioContentType", "audioEncoding");
+                copyNumbers(result, projected, "sampleRate", "durationMillis", "sizeBytes");
+            }
+            case VISION -> {
+                copyNumbers(result, projected, "detectedObjectCount");
+                if (result.get("detections") instanceof List<?> detections) {
+                    var safe = new java.util.ArrayList<Map<String, Object>>();
+                    for (Object item : detections) {
+                        if (!(item instanceof Map<?, ?> detection) || !(detection.get("label") instanceof String label)
+                                || !(detection.get("confidence") instanceof Number confidence)
+                                || !Double.isFinite(confidence.doubleValue())) continue;
+                        var entry = new java.util.LinkedHashMap<String, Object>();
+                        entry.put("label", label);
+                        entry.put("confidence", confidence);
+                        if (detection.get("boundingBox") instanceof Map<?, ?> box) {
+                            var bounds = new java.util.LinkedHashMap<String, Object>();
+                            copyNumbers(box, bounds, "x", "y", "width", "height");
+                            if (bounds.size() == 4) entry.put("boundingBox", Map.copyOf(bounds));
+                        }
+                        safe.add(Map.copyOf(entry));
+                    }
+                    projected.put("detections", List.copyOf(safe));
+                }
+            }
+            default -> { }
+        }
+        return Map.copyOf(projected);
+    }
+
+    private static void copyStrings(Map<?, ?> from, Map<String, Object> to, String... keys) {
+        for (String key : keys) if (from.get(key) instanceof String value) to.put(key, value);
+    }
+
+    private static void copyNumbers(Map<?, ?> from, Map<String, Object> to, String... keys) {
+        for (String key : keys) if (from.get(key) instanceof Number value && Double.isFinite(value.doubleValue())) {
+            to.put(key, value);
+        }
     }
 
     private static ToolExecutionResult refusal(ToolExecutionEnvelope envelope,
