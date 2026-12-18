@@ -60,6 +60,21 @@ public final class LocalMediaAudioExtractor {
         if (container.length < 16) {
             throw new LocalSpeechException(LocalSpeechException.Code.INVALID_INPUT, "source is too small to be media");
         }
+        return extractInput(container, null, budget, cancellation, ffprobe);
+    }
+
+    /** Reuse the owner's already verified private staging file without copying it into the heap. */
+    public Extraction extractStaged(Path source, Duration budget, BoundedProcessRunner.CancellationToken cancellation,
+                                    Path ffprobe) throws LocalSpeechException {
+        if (!source.isAbsolute() || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
+            throw new LocalSpeechException(LocalSpeechException.Code.INVALID_INPUT, "an absolute staged file is required");
+        }
+        return extractInput(null, source, budget, cancellation, ffprobe);
+    }
+
+    private Extraction extractInput(byte[] container, Path staged, Duration budget,
+                                    BoundedProcessRunner.CancellationToken cancellation, Path ffprobe)
+            throws LocalSpeechException {
         if (budget.isNegative() || budget.isZero()) {
             throw new LocalSpeechException(LocalSpeechException.Code.TIMEOUT, "no time budget remains");
         }
@@ -68,9 +83,9 @@ public final class LocalMediaAudioExtractor {
         Path work = null;
         try {
             work = Files.createTempDirectory("media-audio-extract-");
-            Path in = work.resolve("in.bin");
+            Path in = staged == null ? work.resolve("in.bin") : staged;
             Path out = work.resolve("out.wav");
-            Files.write(in, container);
+            if (staged == null) Files.write(in, container);
             var environment = Map.of("PATH", "/usr/bin:/bin", "HOME", work.toString(), "LC_ALL", "C.UTF-8");
             var span = Optional.<AudioSpan>empty();
             if (ffprobe != null && ffprobe.isAbsolute() && Files.isRegularFile(ffprobe) && Files.isExecutable(ffprobe)) {
