@@ -147,6 +147,7 @@ final class MediaDevProviderCatalog {
     private final boolean detailed;
     private final Consumer<Entry> onObservation;
     private final ThreadPoolExecutor pool;
+    private final ThreadPoolExecutor hostPool;
     private final ReentrantLock refreshLock = new ReentrantLock();
     private final Duration probeDeadline;
     private final Supplier<Map<String, Object>> hostReadiness;
@@ -175,6 +176,13 @@ final class MediaDevProviderCatalog {
         this.pool = new ThreadPoolExecutor(maxConcurrentProbes, maxConcurrentProbes, 0, TimeUnit.MILLISECONDS,
                 new LinkedBlockingQueue<>(), runnable -> {
                     Thread thread = new Thread(runnable, "media-dev-provider-probe");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        // Runtime readiness and provider probes must not starve each other when one blocks.
+        this.hostPool = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+                new LinkedBlockingQueue<>(1), runnable -> {
+                    Thread thread = new Thread(runnable, "media-dev-host-readiness");
                     thread.setDaemon(true);
                     return thread;
                 });
@@ -220,11 +228,17 @@ final class MediaDevProviderCatalog {
             long started = System.nanoTime();
             long deadline = started + probeDeadline.toNanos();
             for (Probe probe : probes) futures.add(pool.submit(() -> probeOne(probe, checkedAt, deadline)));
-            if (hostReadiness != null) hostFuture = pool.submit(() -> {
-                if (System.nanoTime() - deadline >= 0) return Map.of("state", "UNAVAILABLE");
-                var result = projectHostReadiness(hostReadiness.get());
-                return System.nanoTime() - deadline >= 0 ? Map.of("state", "UNAVAILABLE") : result;
-            });
+            if (hostReadiness != null) {
+                try {
+                    hostFuture = hostPool.submit(() -> {
+                        if (System.nanoTime() - deadline >= 0) return Map.of("state", "UNAVAILABLE");
+                        var result = projectHostReadiness(hostReadiness.get());
+                        return System.nanoTime() - deadline >= 0 ? Map.of("state", "UNAVAILABLE") : result;
+                    });
+                } catch (java.util.concurrent.RejectedExecutionException busy) {
+                    // A stuck earlier host probe must not prevent provider observations.
+                }
+            }
             List<Entry> entries = new ArrayList<>();
             for (int i = 0; i < probes.size(); i++) {
                 Probe probe = probes.get(i);
@@ -279,6 +293,7 @@ final class MediaDevProviderCatalog {
             futures.forEach(future -> future.cancel(true));
             if (hostFuture != null) hostFuture.cancel(true);
             pool.purge();
+            hostPool.purge();
             refreshLock.unlock();
         }
     }
@@ -398,7 +413,10 @@ final class MediaDevProviderCatalog {
         return device;
     }
 
-    void close() { pool.shutdownNow(); }
+    void close() {
+        pool.shutdownNow();
+        hostPool.shutdownNow();
+    }
 
     // ------------------------------------------------------------------------------------------- composition
 

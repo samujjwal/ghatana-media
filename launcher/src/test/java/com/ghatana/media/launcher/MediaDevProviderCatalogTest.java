@@ -89,6 +89,43 @@ class MediaDevProviderCatalogTest {
         }
     }
 
+    @Test
+    void hostAndProviderProbesCannotStarveEachOtherAtOneProviderWorker() {
+        var never = new CountDownLatch(1);
+        var blocked = new Probe() {
+            @Override public LocalProvider provider() { return LocalProvider.QWEN; }
+            @Override public String kind() { return "FIXTURE"; }
+            @Override public Observation observe() {
+                try { never.await(); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                return Observation.of(State.READY, "FIXTURE");
+            }
+        };
+        Map<String, Object> ready = Map.of("ready", true, "coreExecutionReady", true, "fullProductReady", true);
+        var catalog = new MediaDevProviderCatalog(List.of(blocked), Duration.ZERO, 1, false, Clock.systemUTC(),
+                Duration.ofMillis(400), null, () -> ready);
+        try {
+            var view = catalog.view();
+            assertThat(view.get("hostReadiness")).isEqualTo(MediaDevProviderCatalog.projectHostReadiness(ready));
+            assertThat(byId(view).get("qwen")).containsEntry("reason", "PROBE_TIMEOUT");
+        } finally {
+            catalog.close();
+        }
+        var fine = fixed(LocalProvider.WHISPER, Observation.of(State.READY, "VERIFIED_AND_PROBED"), new AtomicInteger());
+        var hostBlocked = new MediaDevProviderCatalog(List.of(fine), Duration.ZERO, 1, false, Clock.systemUTC(),
+                Duration.ofMillis(400), null, () -> {
+                    try { never.await(); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                    return ready;
+                });
+        try {
+            var view = hostBlocked.view();
+            assertThat(view.get("hostReadiness")).isEqualTo(Map.of("state", "UNAVAILABLE"));
+            assertThat(byId(view).get("whisper")).containsEntry("state", "READY");
+        } finally {
+            hostBlocked.close();
+            never.countDown();
+        }
+    }
+
     private static Probe fixed(LocalProvider provider, Observation observation, AtomicInteger calls) {
         return new Probe() {
             @Override public LocalProvider provider() { return provider; }
