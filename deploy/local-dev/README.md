@@ -555,6 +555,12 @@ check. Missing PostgreSQL pool histograms stop the run before any temporary
 role change. Each tier still needs fresh, process-bound telemetry, and the
 launcher checks authority on every submission.
 
+The capacity override fixes HotSpot compilation at tier 1 for all three
+concurrency levels. The runner checks the configured JVM option alongside the
+effective resource limits. The ordinary launcher retains its JVM defaults.
+The private HTTPS proxy reuses connections to Shared without caching decisions
+or retrying requests. Every delegation and membership check still reaches Shared.
+
 For an expired, previously approved local profile, the existing
 `python3 deploy/local-dev/transcode_target.py --state "$MEDIA_LOCAL_DEV_HOME" --shared ../ghatana-shared renew-decision`
 workflow requires the bound DEV authorities and an idle deployment. It verifies
@@ -586,6 +592,14 @@ the original request digests, provider receipts, terminal cancellations and
 absence of outputs against the journal and database. It retains the original
 journal and result under their run identifier. A drained warmup can still fail
 the capacity criteria.
+
+For each window, `clientShedByStage` attributes missed admissions to the
+occupied lane. `afterResponse` separates the acknowledgement and journal from
+verification of the real hold. The cleanup stages separate the cancellation POST
+from any additional terminal readback and journal flush. These intervals are
+diagnostics only. Source-policy and evidence timings are per-process deltas over
+the tier, including seeding and drain. The endpoint percentiles, complete arrival
+counts and durable cancellation requirements are unchanged.
 
 ### Optional private capture peer
 

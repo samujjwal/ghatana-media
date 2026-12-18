@@ -231,6 +231,10 @@ class CapacityProfileTest(unittest.TestCase):
         job, _ = backend.submit()
         backend.read(job, 0)
         backend.cancel(job)
+        self.assertEqual(set(backend.admission_timing()), {"receiptAndJournalMs", "holdVerificationMs"})
+        self.assertEqual(set(backend.cleanup_timing()),
+                         {"beforePostMs", "postMs", "terminalProofMs", "journalAndReleaseMs"})
+        self.assertTrue(all(ms >= 0 for ms in backend.cleanup_timing().values()))
         self.assertFalse(backend.owned)
         self.assertFalse(backend.unknown)
         self.assertEqual([e["state"] for e in self.journal.events],
@@ -662,8 +666,13 @@ class CapacityProfileTest(unittest.TestCase):
 
     def test_limits_are_effective_limits_not_requested_values(self):
         result = SimpleNamespace(stdout=b"200000 100000\n4294967296\n128\nMax open files 4096 4096 files\n")
-        with patch.object(profile.stack, "_run", return_value=result):
-            self.assertEqual(profile.verify_limits("container", 1)["cpuCores"], 2)
+        with patch.object(profile.stack, "_run", return_value=result) as run:
+            limits = profile.verify_limits("container", 1)
+            self.assertEqual(limits["cpuCores"], 2)
+            self.assertIn('test "$JAVA_TOOL_OPTIONS" = "' + limits["javaToolOptions"] + '" || exit 1',
+                          run.call_args.args[0][-1])
+            self.assertIn('JAVA_TOOL_OPTIONS: "' + limits["javaToolOptions"] + '"',
+                          Path(profile.__file__).with_name("compose.capacity.yml").read_text())
         result.stdout = b"max 100000\n4294967296\n128\nMax open files 4096 4096 files\n"
         with patch.object(profile.stack, "_run", return_value=result):
             with self.assertRaises((ValueError, profile.stack.StackError)):
@@ -703,6 +712,7 @@ class CapacityProfileTest(unittest.TestCase):
         result = profile.run_window(driver, lanes, 4, 20)
         self.assertEqual(result["status"]["succeeded"], 4)
         self.assertEqual(result["admission"]["succeeded"], 4)
+        self.assertEqual(result["admission"]["clientShedByStage"], {"held": 0, "cancellation": 0, "admissionOrHold": 0})
         self.assertEqual(len(driver.cancelled), 4)
         self.assertEqual(lanes, ["new", "new"])
         self.assertEqual(result["admission"]["latencyScope"], "ENDPOINT_RESPONSE")
@@ -739,6 +749,7 @@ class CapacityProfileTest(unittest.TestCase):
               patch.object(profile, "provision", return_value={}) as provision,
               patch.object(profile.stack, "_verify_installed_dispatch", return_value={"media": "bound"}),
               patch.object(profile, "pool_snapshot"), patch.object(profile, "admission_snapshot"),
+              patch.object(profile, "metrics_snapshot", return_value=None),
               patch.object(profile, "pool_delta", return_value={"state": "MEASURED"}),
               patch.object(profile, "admission_delta", return_value={}),
               patch.object(profile, "Resources") as resources, patch.object(profile, "PostgresDiagnostics") as postgres,
@@ -847,6 +858,31 @@ class CapacityProfileTest(unittest.TestCase):
         self.assertLessEqual(driver.peak, 2)
         self.assertEqual(len(driver.active), 2)
         self.assertEqual(result["admission"]["cleanup"]["succeeded"], 4)
+
+    def test_slow_cancellation_is_counted_at_the_original_arrival_without_catch_up(self):
+        arrival = threading.Event()
+
+        class Driver:
+            halted = threading.Event()
+
+            def cancel(self, job):
+                if not arrival.wait(2):
+                    raise RuntimeError("status arrival was not scheduled independently")
+
+            def read(self, job, index, on_dispatch=None):
+                arrival.set()
+                on_dispatch()
+                return 1
+
+            def submit(self, *args, **kwargs):
+                raise AssertionError("occupied lane must not dispatch")
+
+        result = profile.run_window(Driver(), ["held"], 1, 10)
+        self.assertFalse(profile.window_complete(result, 1))
+        self.assertEqual(result["admission"]["clientShedByStage"],
+                         {"cancellation": 1, "admissionOrHold": 0, "held": 0})
+        self.assertEqual(result["admission"]["endpointInitiated"], 0)
+        self.assertEqual(result["admission"]["cleanup"]["succeeded"], 1)
 
     def test_late_dispatch_is_never_sent_or_counted_as_endpoint_latency(self):
         class Driver:
@@ -1004,16 +1040,27 @@ class AdmissionMetricsTest(unittest.TestCase):
         self.assertEqual(profile.ADMISSION_STAGES, stages)
 
     @staticmethod
-    def scrape(count=2, seconds=.02, first_bucket=1):
+    def scrape(count=2, seconds=.02, first_bucket=1, name=profile.ADMISSION_TIMER, stages=profile.ADMISSION_STAGES):
         lines = []
-        name = profile.ADMISSION_TIMER
-        for stage in profile.ADMISSION_STAGES:
+        for stage in stages:
             lines.extend((f'{name}_bucket{{stage="{stage}",le="0.01"}} {first_bucket}.0',
                           f'{name}_bucket{{le="0.1",stage="{stage}"}} {count}.0',
                           f'{name}_bucket{{stage="{stage}",le="+Inf"}} {count}.0',
                           f'{name}_count{{stage="{stage}"}} {count}.0',
                           f'{name}_sum{{stage="{stage}"}} {seconds}'))
         return "\n".join(lines) + "\n"
+
+    def test_source_timings_do_not_mix_processes_or_include_unbounded_labels(self):
+        text = self.scrape(name=profile.SOURCE_TIMER, stages=profile.SOURCE_STAGES)
+        before = ("one", profile.parse_source_metrics(text + self.scrape()))
+        after = ("one", profile.parse_source_metrics(self.scrape(6, .14, 3, profile.SOURCE_TIMER, profile.SOURCE_STAGES)))
+        result = profile.stage_delta(before, after, profile.SOURCE_STAGES)
+        self.assertEqual(set(result["stages"]), set(profile.SOURCE_STAGES))
+        self.assertAlmostEqual(result["stages"]["source_policy"]["meanMs"], 30)
+        self.assertEqual(profile.stage_delta(before, ("two", after[1]), profile.SOURCE_STAGES),
+                         {"state": "NOT_MEASURED"})
+        with self.assertRaises(ValueError):
+            profile.parse_source_metrics(text.replace('stage="issue"', 'stage="issue",tenant="secret"'))
 
     def test_stage_deltas_do_not_mix_labels_or_treat_resets_as_zero(self):
         before = ("instance", profile.parse_admission_metrics(self.scrape()))

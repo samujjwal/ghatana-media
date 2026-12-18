@@ -193,6 +193,9 @@ class Backend:
     def admission_timing(self):
         return getattr(self.local, "admission_timing", None)
 
+    def cleanup_timing(self):
+        return getattr(self.local, "cleanup_timing", None)
+
     def request_counts(self):
         with self.request_lock:
             return dict(self.requests)
@@ -217,7 +220,7 @@ class Backend:
             raise RuntimeError("job readback differs from the acknowledged submission")
 
     def submit(self, arrival=None, on_dispatch=None):
-        self.local.admission_timing = None
+        self.local.admission_timing = {}
         with self.lock:
             if self.halted.is_set() or self.sequence >= MAX_SUBMISSIONS:
                 raise RuntimeError("capacity run stopped")
@@ -242,7 +245,8 @@ class Backend:
             dispatched = True
             response = self.call(token, "/api/v2/jobs", "POST", request, (202, 422, 503))
             stage = "RECEIPT"
-            elapsed = (time.monotonic() - started) * 1000
+            received = time.monotonic()
+            elapsed = (received - started) * 1000
             timing = getattr(self.call, "server_timing", lambda: None)()
             if timing and timing["handlerMs"] <= elapsed:
                 self.local.admission_timing = {**timing, "outsideHandlerMs": elapsed - timing["handlerMs"]}
@@ -288,7 +292,11 @@ class Backend:
                 self.owned[job["jobId"]] = job
                 self.unknown.discard(request_id)
             stage = "HOLD_READBACK"
+            hold_started = time.monotonic()
             self.verify_hold(job)
+            self.local.admission_timing.update(
+                receiptAndJournalMs=(hold_started - received) * 1000,
+                holdVerificationMs=(time.monotonic() - hold_started) * 1000)
             return job, elapsed
         except Rejected:
             raise
@@ -341,6 +349,7 @@ class Backend:
             list(pool.map(self.verify_hold, lanes))
 
     def cancel(self, job):
+        self.local.cleanup_timing = None
         try:
             return self._cancel(job)
         except Exception as error:
@@ -369,6 +378,7 @@ class Backend:
             raise RuntimeError("terminal cancellation projection differs from the request")
 
     def _cancel(self, job):
+        started = time.monotonic()
         terminal_readback = None
         with self.lock:
             held = self.held_versions.get(job["jobId"])
@@ -388,8 +398,10 @@ class Backend:
             self.journal.write({"state": "CANCEL_SUBMITTING", **job, "cancellation": command})
             token = self.token()
             self.record_request("cleanupCancel")
+            dispatched = time.monotonic()
             result = self.call(token, "/api/v1/jobs/" + job["jobId"] + "/cancel", "POST", command,
                                (200, 202), headers={"Idempotency-Key": request_id})
+            received = time.monotonic()
             if (result.get("state") not in ("CANCEL_REQUESTED", "ALREADY_TERMINAL")
                     or result.get("requestId") != request_id or result.get("cancellationRequestId") != request_id
                     or result.get("jobId") != job["jobId"]):
@@ -417,11 +429,18 @@ class Backend:
                 raise RuntimeError("cancellation readback is not terminal")
             time.sleep(interval)
             interval = min(.05, interval * 2)
+        confirmed = time.monotonic()
         with self.lock:
             self.journal.write({"state": "CANCELLED", **job})
             self.owned.pop(job["jobId"], None)
             self.held_versions.pop(job["jobId"], None)
             self.cancel_pending.discard(job["jobId"])
+        self.local.cleanup_timing = {
+            "beforePostMs": (dispatched - started) * 1000,
+            "postMs": (received - dispatched) * 1000,
+            "terminalProofMs": (confirmed - received) * 1000,
+            "journalAndReleaseMs": (time.monotonic() - confirmed) * 1000,
+        }
 
     def read(self, job, index, on_dispatch=None):
         started = None
@@ -514,11 +533,14 @@ def run_window(backend, lanes, count, rate):
     samples = {name: [] for name in results}
     workflows = {name: [] for name in results}
     dispatch_lag = {name: [] for name in results}
-    admission_timings = {name: [] for name in ("handlerMs", "workspaceAuthorityMs", "gatewayDispatchMs", "outsideHandlerMs")}
+    admission_timings = {name: [] for name in ("handlerMs", "workspaceAuthorityMs", "gatewayDispatchMs",
+                                               "outsideHandlerMs", "receiptAndJournalMs", "holdVerificationMs")}
+    cleanup_timings = {name: [] for name in ("beforePostMs", "postMs", "terminalProofMs", "journalAndReleaseMs")}
+    blocked_by = dict.fromkeys(("cancellation", "admissionOrHold", "held"), 0)
     cleanup = {"started": 0, "succeeded": 0, "failed": 0, "peakInFlight": 0}
     cleanup_times = []
     lock = threading.Lock()
-    busy = [False] * len(lanes)
+    busy = [None] * len(lanes)
     wanted = [None] * len(lanes)
     status_jobs = list(lanes)
     in_flight = {"status": 0, "admission": 0}
@@ -546,7 +568,12 @@ def run_window(backend, lanes, count, rate):
             cleanup["peakInFlight"] = max(cleanup["peakInFlight"], cleaning)
         try:
             backend.cancel(job)
+            timing = getattr(backend, "cleanup_timing", lambda: None)()
             with lock:
+                if timing:
+                    for name, values in cleanup_timings.items():
+                        if name in timing:
+                            values.append(timing[name])
                 lanes[lane] = None
                 cleanup["succeeded"] += 1
         except Exception:
@@ -557,7 +584,7 @@ def run_window(backend, lanes, count, rate):
             with lock:
                 cleanup_times.append((time.monotonic() - started) * 1000)
                 cleaning -= 1
-                busy[lane] = False
+                busy[lane] = None
 
     def status_work(job, index, arrival):
         try:
@@ -606,8 +633,7 @@ def run_window(backend, lanes, count, rate):
             with lock:
                 in_flight["admission"] -= 1
                 next_job = lanes[lane] if wanted[lane] is not None else None
-                if next_job is None:
-                    busy[lane] = False
+                busy[lane] = "cancellation" if next_job is not None else None
             # A cleanup deadline may have arrived while this admission was
             # completing. Start its cancellation immediately, outside the lock.
             if next_job is not None:
@@ -636,7 +662,7 @@ def run_window(backend, lanes, count, rate):
                     job = lanes[lane]
                     if busy[lane] or job is None:
                         continue
-                    busy[lane] = True
+                    busy[lane] = "cancellation"
                 pending.append(pool.submit(clean, lane, job))
                 continue
             arrival = start + index / rate
@@ -656,9 +682,10 @@ def run_window(backend, lanes, count, rate):
                     start_status = False
                 if busy[lane] or lanes[lane] is not None:
                     results["admission"]["clientShed"] += 1
+                    blocked_by[busy[lane] or "held"] += 1
                     start_admission = False
                 else:
-                    busy[lane] = True
+                    busy[lane] = "admissionOrHold"
                     results["admission"]["startedWorkflows"] += 1
                     in_flight["admission"] += 1
                     results["admission"]["peakInFlight"] = max(results["admission"]["peakInFlight"], in_flight["admission"])
@@ -694,7 +721,11 @@ def run_window(backend, lanes, count, rate):
         "gatewayDispatchObservations": len(admission_timings["gatewayDispatchMs"]),
         "gatewayDispatchScope": "HTTP_EXECUTOR_SUBMISSION_TO_TASK_START",
     }
-    results["admission"]["cleanup"] = {**cleanup, "latency": summary(cleanup_times), "unfilledLanes": unfilled}
+    results["admission"]["clientShedByStage"] = blocked_by
+    results["admission"]["afterResponse"] = {
+        name: summary(admission_timings[name]) for name in ("receiptAndJournalMs", "holdVerificationMs")}
+    results["admission"]["cleanup"] = {**cleanup, "latency": summary(cleanup_times), "unfilledLanes": unfilled,
+                                        "stages": {name: summary(values) for name, values in cleanup_timings.items()}}
     if counts_before is not None:
         counts_after = backend.request_counts()
         results["admission"]["requestCounts"] = {
@@ -725,7 +756,8 @@ def window_complete(window, count):
 def verify_limits(container, tier):
     cpu, memory, tasks, descriptors = PROFILES[tier]
     # Check effective cgroup v2 limits and PID 1's inherited descriptor limit.
-    command = ("cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max; "
+    command = ('test "$JAVA_TOOL_OPTIONS" = "-XX:TieredStopAtLevel=1" || exit 1; '
+               "cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max; "
                "grep '^Max open files' /proc/1/limits")
     raw = stack._run(["docker", "exec", container, "sh", "-c", command], timeout=20).stdout.decode().splitlines()
     if len(raw) != 4:
@@ -735,7 +767,8 @@ def verify_limits(container, tier):
     if (quota != cpu * period or int(raw[1]) != memory * 1024 * 1024 or int(raw[2]) != tasks
             or limits[-3:-1] != [str(descriptors), str(descriptors)]):
         raise stack.StackError("effective capacity limits differ from the reference tier")
-    return {"cpuCores": cpu, "memoryMiB": memory, "tasks": tasks, "fileDescriptors": descriptors}
+    return {"cpuCores": cpu, "memoryMiB": memory, "tasks": tasks, "fileDescriptors": descriptors,
+            "javaToolOptions": "-XX:TieredStopAtLevel=1"}
 
 
 def reservation_within_limits(tier):
@@ -894,6 +927,8 @@ POOL_TIMERS = {"checkout": "media_postgresql_pool_checkout_duration_seconds",
 POOL_TIMEOUTS = "media_postgresql_pool_checkout_timeouts_total"
 POOL_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 ADMISSION_TIMER = "media_transcode_admission_duration_seconds"
+SOURCE_TIMER = "media_source_authorization_duration_seconds"
+SOURCE_STAGES = ("source_read", "source_policy", "project_policy", "issue", "evidence_read")
 ADMISSION_STAGES = ("total", "gateway_queue", "oidc_verification", "source_workspace", "workspace_authority", "auth_gateway", "auth_gateway_round_trip",
                     "profile", "source", "rights", "consent", "durable_read", "durable_write", "delegation",
                     "dispatch", "activation_queue", "activation", "effect_authority", "effect_persist")
@@ -901,12 +936,21 @@ ADMISSION_STAGES = ("total", "gateway_queue", "oidc_verification", "source_works
 
 def parse_admission_metrics(text):
     """Read only the fixed Media transcode stage histograms, without caller labels."""
-    stages = {stage: {"buckets": {}} for stage in ADMISSION_STAGES}
+    return parse_stage_metrics(text, ADMISSION_TIMER, ADMISSION_STAGES)
+
+
+def parse_source_metrics(text):
+    return parse_stage_metrics(text, SOURCE_TIMER, SOURCE_STAGES)
+
+
+def parse_stage_metrics(text, timer, names):
+    stages = {stage: {"buckets": {}} for stage in names}
+    wanted = {timer + suffix for suffix in ("_bucket", "_count", "_sum")}
     for line in text.splitlines():
         if not line or line.startswith("#"):
             continue
         name = re.split(r"[ {\t]", line, maxsplit=1)[0]
-        if name not in (ADMISSION_TIMER + "_bucket", ADMISSION_TIMER + "_count", ADMISSION_TIMER + "_sum"):
+        if name not in wanted:
             continue
         match = re.fullmatch(r"[a-zA-Z0-9_:]+\{([^{}]+)\}\s+([^\s]+)(?:\s+[0-9]+)?", line)
         if not match or not POOL_NUMBER.fullmatch(match[2]):
@@ -948,12 +992,16 @@ def parse_admission_metrics(text):
 
 
 def admission_delta(before, after):
+    return stage_delta(before, after, ADMISSION_STAGES)
+
+
+def stage_delta(before, after, names):
     """Summarize independent stage counters for the same running Media instance."""
     unavailable = {"state": "NOT_MEASURED"}
     if before is None or after is None or before[0] != after[0]:
         return unavailable
     result = {"state": "MEASURED", "stages": {}}
-    for name in ADMISSION_STAGES:
+    for name in names:
         a, b = before[1][name], after[1][name]
         count, seconds = b["count"] - a["count"], b["seconds"] - a["seconds"]
         if count < 0 or seconds < 0 or a["buckets"].keys() != b["buckets"].keys():
@@ -1625,6 +1673,7 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, p
             require_admitted_source(facts, backend.token())
             pool_before = pool_snapshot(container)
             admission_before = admission_snapshot(container)
+            source_before = metrics_snapshot(container, parse_source_metrics)
             resources = Resources(container)
             resources.start()
             postgres = PostgresDiagnostics(state, shared, target["mediaDatabase"])
@@ -1672,6 +1721,7 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, p
             require_installed_policy(state, container, policy)
             pool_readings = pool_delta(pool_before, pool_snapshot(container))
             admission_readings = admission_delta(admission_before, admission_snapshot(container))
+            source_readings = stage_delta(source_before, metrics_snapshot(container, parse_source_metrics), SOURCE_STAGES)
             if pool_readings["state"] == "MEASURED":
                 pool_tiers_measured += 1
             else:
@@ -1682,6 +1732,7 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, p
                     row["postgresql"] = database_readings
                     row["connectionPoolWait"] = pool_readings
                     row["admissionStages"] = admission_readings
+                    row["sourceAuthorizationStages"] = source_readings
             if readings.get("state") != "MEASURED" or not readings.get("withinLimits"):
                 targets_passed = False
             if database_readings.get("state") != "MEASURED":
