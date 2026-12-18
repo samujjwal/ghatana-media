@@ -21,6 +21,34 @@ class Journal:
 
 
 class CapacityProfileTest(unittest.TestCase):
+    def test_hold_waits_for_private_marker_before_canonical_readback(self):
+        backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, self.call)
+        job = {"jobId": "job-1", "requestId": "request-1", "requestFingerprint": "fingerprint"}
+        marker = self.gate / "qualification-job-1"
+        def publish(_):
+            marker.write_text("job-1\nrequest-1\n" + self.facts["sha256"] + "\n")
+        with patch.object(profile.time, "sleep", side_effect=publish), \
+                patch.object(backend, "get_job", return_value={"status": "RUNNING", "version": 7}) as read:
+            backend.verify_hold(job)
+        self.assertEqual(read.call_count, 1)
+        self.assertEqual(backend.held_versions["job-1"], ("request-1", "fingerprint", 7))
+
+    def test_cancel_uses_bounded_backoff_and_requires_terminal_readback(self):
+        job = {"jobId": "job-1", "requestId": "request-1", "requestFingerprint": "fingerprint"}
+        def cancel_response(token, path, method, body, *args, **kwargs):
+            return {"state": "CANCEL_REQUESTED", "jobId": job["jobId"], "requestId": body["requestId"],
+                    "cancellationRequestId": body["requestId"]}
+        backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, cancel_response)
+        backend.owned["job-1"] = job
+        backend.held_versions["job-1"] = ("request-1", "fingerprint", 7)
+        with patch.object(backend, "get_job", side_effect=[{"status": "RUNNING"}, {"status": "RUNNING"},
+                                                          {"status": "CANCELLED"}]), \
+                patch.object(profile.time, "sleep") as sleep:
+            backend.cancel(job)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [.005, .01])
+        self.assertFalse(backend.owned)
+        self.assertEqual(self.journal.events[-1]["state"], "CANCELLED")
+
     def test_host_capacity_rejects_insufficient_or_unknown_resources_before_images(self):
         for output in (b"12 8321720320\n", b"9 34359738368\n", b"unknown\n"):
             with self.subTest(output=output), patch.object(profile.stack, "_run",

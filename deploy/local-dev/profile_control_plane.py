@@ -301,8 +301,19 @@ class Backend:
     def verify_hold(self, job):
         deadline = time.monotonic() + 5
         marker = self.gate / ("qualification-" + job["jobId"])
+        next_probe = time.monotonic() + .25
         while time.monotonic() < deadline:
+            # The provider creates this private marker when the hold starts. Avoid
+            # repeatedly querying the API while it is absent. The marker never
+            # substitutes for the canonical job readback below.
+            now = time.monotonic()
+            if marker.is_symlink():
+                raise RuntimeError("qualification hold marker is unsafe")
+            if not marker.is_file() and now < next_probe:
+                time.sleep(.005)
+                continue
             observed = self.get_job(job)
+            next_probe = time.monotonic() + .25
             if observed.get("status") == "RUNNING" and marker.is_file() and not marker.is_symlink():
                 expected = [job["jobId"], job["requestId"], self.facts["sha256"]]
                 if marker.read_text().splitlines() != expected:
@@ -363,13 +374,15 @@ class Backend:
         else:
             raise RuntimeError("held job has unexpected finality")
         deadline = time.monotonic() + 10
+        interval = .005
         while True:
             observed = self.get_job(job, purpose="cleanupReadback")
             if observed.get("status") == "CANCELLED":
                 break
             if observed.get("status") != "RUNNING" or time.monotonic() >= deadline:
                 raise RuntimeError("cancellation readback is not terminal")
-            time.sleep(.05)
+            time.sleep(interval)
+            interval = min(.05, interval * 2)
         with self.lock:
             self.journal.write({"state": "CANCELLED", **job})
             self.owned.pop(job["jobId"], None)
