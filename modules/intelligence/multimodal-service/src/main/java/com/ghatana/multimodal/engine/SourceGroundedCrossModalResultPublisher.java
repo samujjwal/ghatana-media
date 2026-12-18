@@ -142,7 +142,11 @@ public final class SourceGroundedCrossModalResultPublisher {
             var spec = MultimodalOperationSpec.from(request);
             if (spec == null || !spec.matchesRequest(request, source) || spec.sourceClock() == null
                     || spec.sourceClock().clockId().isBlank() || spec.sourceClock().durationTicks() <= 0
-                    || !(spec.plan().get("analysisRequest") instanceof Map<?, ?>)) return false;
+                    || spec.children().stream().anyMatch(child -> child.providerHint().isBlank()
+                            || child.providerVersion().isBlank())
+                    || !validAnalysisRequest(spec.plan().get("analysisRequest"))) return false;
+            // Reject an inconsistent source clock before any child job is submitted.
+            SourceGroundedCrossModalResultMapper.requireSourceClock(source, spec.sourceClock());
             var admission = authority.resolveAdmission(request, source, providerId, providerVersion, actor).orElse(null);
             return admission != null && actor.tenantId().equals(admission.tenantId())
                     && actor.principalId().equals(admission.principalId())
@@ -156,6 +160,54 @@ public final class SourceGroundedCrossModalResultPublisher {
         }
     }
 
+    private static boolean validAnalysisRequest(Object value) {
+        if (!(value instanceof Map<?, ?> analysis)
+                || !(analysis.get("dimensions") instanceof List<?> dimensions)
+                || dimensions.size() < 2 || dimensions.size() > 32
+                || !(analysis.get("criteria") instanceof Map<?, ?> criteria)
+                || !(criteria.get("subjectRefs") instanceof List<?> subjects)
+                || subjects.isEmpty() || subjects.size() > 16
+                || !(criteria.get("configurationDigest") instanceof String digest)
+                || !digest.matches("sha256:[a-f0-9]{64}")
+                || !boundedReference(criteria.get("analysisMethodRef"), 256)
+                || !boundedReference(criteria.get("profileRef"), 384)
+                || !boundedReference(criteria.get("purposeRef"), 256)) return false;
+        var uniqueDimensions = new java.util.HashSet<String>();
+        for (Object dimension : dimensions) {
+            if (!(dimension instanceof String ref) || ref.length() > 128
+                    || !ref.matches("[A-Za-z0-9][A-Za-z0-9._:-]*")) return false;
+            uniqueDimensions.add(ref);
+        }
+        var uniqueSubjects = new java.util.HashSet<String>();
+        for (Object subject : subjects) {
+            if (!boundedReference(subject, 384) || !uniqueSubjects.add((String) subject)) return false;
+        }
+        return uniqueDimensions.size() >= 2;
+    }
+
+    private static boolean boundedReference(Object value, int limit) {
+        return value instanceof String ref && !ref.isBlank() && ref.length() <= limit
+                && ref.chars().noneMatch(Character::isISOControl);
+    }
+
+    /** The runtime's source decision must bind this exact parent and clock. */
+    private static boolean currentSourceClock(ProcessingContext context, MultimodalOperationSpec spec) {
+        var evidence = context.sourceAuthorization();
+        var source = context.artifact();
+        var request = context.request();
+        return evidence != null && evidence.currentAt(java.time.Clock.systemUTC())
+                && evidence.tenantId().equals(source.tenantId())
+                && evidence.principalId().equals(source.principalId())
+                && evidence.artifactId().equals(source.artifactId())
+                && evidence.sourceVersionId().equals(source.versionId())
+                && evidence.sourceVersion().equals(source.version())
+                && evidence.sourceSha256().equals(source.sha256())
+                && evidence.operation().equalsIgnoreCase(request.jobType().name())
+                && evidence.providerId().equals(MultimodalOperationSpec.LOCAL_DELEGATING_PROVIDER_ID)
+                && evidence.providerVersion().equals("multimodal-delegating-v1")
+                && evidence.sourceClockEvidenceRef().equals(spec.sourceClock().evidenceRef());
+    }
+
     public boolean productionEligible() {
         try { return authority.productionEligible() && !authority.capabilityProfiles().isEmpty(); }
         catch (RuntimeException unavailable) { return false; }
@@ -164,6 +216,34 @@ public final class SourceGroundedCrossModalResultPublisher {
     public List<com.ghatana.media.runtime.MediaModalityContracts.CapabilityProfile> capabilityProfiles() {
         try { return List.copyOf(authority.capabilityProfiles()); }
         catch (RuntimeException unavailable) { return List.of(); }
+    }
+
+    /**
+     * Read the exact persisted source versions and clock bindings before submitting any child.
+     * This preflight grants no rights. Each child still uses the runtime's independently
+     * authorized submission path and the publication fence rechecks the bindings.
+     */
+    public boolean canDispatch(ProcessingContext context, ProviderAttemptContext attempt) {
+        try {
+            if (context == null || attempt == null || context.cancellation().cancelled()
+                    || context.deadlineBudget().expired() || context.childDispatcher() == null) return false;
+            var request = context.request();
+            var source = context.artifact();
+            var spec = MultimodalOperationSpec.from(request);
+            var actor = context.childDispatcher().authenticatedPrincipal().orElse(null);
+            if (actor == null || !currentSourceClock(context, spec)
+                    || !admits(request, source, MultimodalOperationSpec.LOCAL_DELEGATING_PROVIDER_ID,
+                            com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider.PROVIDER_VERSION,
+                            actor, Instant.now())
+                    || owner.job(source.tenantId(), source.principalId(), attempt.jobId())
+                            .filter(job -> currentParent(job, attempt, source)).isEmpty()
+                    || owner.artifact(source.tenantId(), source.principalId(), MediaArtifactVersionReference.from(source))
+                            .filter(source::equals).filter(a -> a.expiresAt().isAfter(Instant.now())).isEmpty()) return false;
+            currentChildSources(spec, source);
+            return !context.cancellation().cancelled() && !context.deadlineBudget().expired();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
 
     /** Empty means no provable terminal result. Never retry ambiguous effects under a new key. */
@@ -182,6 +262,7 @@ public final class SourceGroundedCrossModalResultPublisher {
                     || !source.version().value().equals(request.expectedArtifactVersion())
                     || spec.sourceClock() == null
                     || spec.sourceClock().clockId().isBlank() || spec.sourceClock().durationTicks() <= 0
+                    || !currentSourceClock(context, spec)
                     || deadline.expired() || context.cancellation().cancelled()) return Optional.empty();
             children = List.copyOf(children);
             if (children.size() != spec.children().size()) return Optional.empty();
@@ -240,6 +321,7 @@ public final class SourceGroundedCrossModalResultPublisher {
             var boundChildren = children;
             Runnable check = () -> {
                 if (deadline.expired() || context.cancellation().cancelled()
+                        || !currentSourceClock(context, spec)
                         || !currentChildren(request.tenantId(), request.principalId(), boundChildren)
                         || !childSources.equals(currentChildSources(spec, source))
                         || authority.resolveGrounding(context, attempt, boundChildren, actor).filter(grounding::equals).isEmpty()
@@ -329,6 +411,7 @@ public final class SourceGroundedCrossModalResultPublisher {
                     || !child.artifactSha256().equals(artifact.sha256()) || !artifact.expiresAt().isAfter(Instant.now())) {
                 throw new IllegalArgumentException("opaque multimodal child source is stale");
             }
+            SourceGroundedCrossModalResultMapper.requireSourceClock(artifact, spec.sourceClock());
             resolved.put(child.childKey(), artifact);
         }
         return Map.copyOf(resolved);

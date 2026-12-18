@@ -266,9 +266,9 @@ class MediaRuntimeMultimodalAdmissionTest {
                     "workspace-a"), actor);
             var children = List.of(
                     new MultimodalOperationSpec.ChildOperationSpec("speech", JobType.SPEECH_TO_TEXT, source.artifactId(),
-                            source.version().value(), source.sha256(), "test-stt", sttParameters()),
+                            source.version().value(), source.sha256(), "test-stt", "v1", sttParameters()),
                     new MultimodalOperationSpec.ChildOperationSpec("vision", JobType.VISION, source.artifactId(),
-                            source.version().value(), source.sha256(), "test-vision", Map.of()));
+                            source.version().value(), source.sha256(), "test-vision", "v1", Map.of()));
             var spec = new MultimodalOperationSpec(MultimodalOperationSpec.SPEC_VERSION,
                     "media.multimodal.analyze.cross-modal", "media.operation.capability.media-multimodal-analyze-cross-modal", 1,
                     source.artifactId(), source.version().value(), source.sha256(), children,

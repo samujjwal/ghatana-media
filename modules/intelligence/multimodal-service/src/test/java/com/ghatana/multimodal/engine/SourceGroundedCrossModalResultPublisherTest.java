@@ -9,6 +9,7 @@ import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaProcessingRuntimePort;
 import com.ghatana.media.runtime.MediaProductionAdmissionBinding.ProviderQualification;
 import com.ghatana.media.runtime.MediaRuntimeContracts.*;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
@@ -62,7 +63,7 @@ class SourceGroundedCrossModalResultPublisherTest {
                     .findFirst().orElseThrow();
         });
         for (var job : children) when(dispatcher.findJob(job.jobId())).thenReturn(Optional.of(job));
-        var input = new ProcessingContext(context.request(), SOURCE, new Cancellation(), null, null, null, dispatcher);
+        var input = new ProcessingContext(context.request(), SOURCE, new Cancellation(), null, null, sourceEvidence("clock.v1"), dispatcher);
         try (var provider = new DelegatingMultimodalProvider(publisher)) {
             var submission = provider.processAttempt(input, ATTEMPT).get(5, java.util.concurrent.TimeUnit.SECONDS);
             assertThat(submission.finality()).isEqualTo(AttemptFinality.SUCCEEDED);
@@ -71,6 +72,60 @@ class SourceGroundedCrossModalResultPublisherTest {
                     .isEqualTo(List.of(MediaArtifactVersionReference.from(stored).canonicalRef()));
             assertThat(provider.productionEligible()).isFalse();
         }
+    }
+
+    @Test
+    void orchestrationRefusesMismatchedChildClockBeforeAnySubmission() throws Exception {
+        configure(JSON);
+        var original = childArtifact("vision");
+        var metadata = new java.util.HashMap<>(original.metadata());
+        metadata.put("sourceClockId", "other-clock");
+        var changed = new MediaArtifact(original.tenantId(), original.principalId(), original.artifactId(),
+                original.versionId(), original.fileName(), original.contentType(), original.sizeBytes(), original.sha256(),
+                original.objectReference(), original.classification(), original.createdAt(), original.expiresAt(), metadata);
+        when(port.artifact("tenant", "owner", MediaArtifactVersionReference.from(original)))
+                .thenReturn(Optional.of(changed));
+        try (var provider = new DelegatingMultimodalProvider(publisher)) {
+            var submission = provider.processAttempt(context, ATTEMPT).get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(submission.finality()).isEqualTo(AttemptFinality.UNKNOWN);
+        }
+        verify(dispatcher, never()).submitChild(any());
+    }
+
+    @Test
+    void publicationRequiresTheParentSourceClockDecisionBeforeRegistration() throws Exception {
+        configure(JSON);
+        for (var evidence : java.util.Arrays.asList(null, sourceEvidence("other-clock"))) {
+            var unbound = new ProcessingContext(context.request(), SOURCE, new Cancellation(), null, null, evidence, dispatcher);
+            assertThat(publisher.publish(unbound, ATTEMPT, children, unbound.deadlineBudget())).isEmpty();
+        }
+        verify(dispatcher, never()).beginCrossModalResult(any(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    void admissionRejectsUnpinnedChildrenAndMismatchedSourceClocksBeforeAuthorityResolution() {
+        var spec = MultimodalOperationSpec.from(context.request());
+        var child = spec.children().getFirst();
+        var unpinned = new MultimodalOperationSpec.ChildOperationSpec(child.childKey(), child.jobType(),
+                child.artifactId(), child.artifactVersion(), child.artifactSha256(), child.providerHint(), "",
+                child.parameters());
+        var children = new java.util.ArrayList<>(spec.children());
+        children.set(0, unpinned);
+        var invalid = new MultimodalOperationSpec(spec.specVersion(), spec.capabilityRef(), spec.operationRef(),
+                spec.operationVersion(), spec.sourceArtifactId(), spec.sourceVersion(), spec.sourceSha256(),
+                children, spec.sourceClock(), spec.plan());
+        var request = new ProcessingJobRequest("req", "tenant", "owner", "corr", "src", SOURCE.version().value(),
+                JobType.MULTIMODAL, "", Map.of(MultimodalOperationSpec.PARAMETERS_KEY, invalid.toParametersValue()),
+                MediaGovernanceContext.compatibilityDefault(), OP, 1L);
+        var changedMetadata = new java.util.HashMap<>(SOURCE.metadata());
+        changedMetadata.put("sourceClockMappingEvidenceRef", "other-clock");
+        var altered = new MediaArtifact(SOURCE.tenantId(), SOURCE.principalId(), SOURCE.artifactId(), SOURCE.versionId(),
+                SOURCE.fileName(), SOURCE.contentType(), SOURCE.sizeBytes(), SOURCE.sha256(), SOURCE.objectReference(),
+                SOURCE.classification(), SOURCE.createdAt(), SOURCE.expiresAt(), changedMetadata);
+        String provider = MultimodalOperationSpec.LOCAL_DELEGATING_PROVIDER_ID;
+        assertThat(publisher.admits(request, SOURCE, provider, "multimodal-delegating-v1", ACTOR, NOW)).isFalse();
+        assertThat(publisher.admits(context.request(), altered, provider, "multimodal-delegating-v1", ACTOR, NOW)).isFalse();
+        verify(authority, never()).resolveAdmission(any(), any(), anyString(), anyString(), any());
     }
 
     @Test
@@ -334,9 +389,9 @@ class SourceGroundedCrossModalResultPublisherTest {
         var spec = new MultimodalOperationSpec(MultimodalOperationSpec.SPEC_VERSION,
                 "media.multimodal.analyze.cross-modal", OP, 1, "src", SOURCE.version().value(), SHA,
                 List.of(new MultimodalOperationSpec.ChildOperationSpec("speech", JobType.SPEECH_TO_TEXT,
-                                "speech", "sha256:" + SHA, SHA, "", Map.of()),
+                                "speech", "sha256:" + SHA, SHA, "provider", "v1", Map.of()),
                         new MultimodalOperationSpec.ChildOperationSpec("vision", JobType.VISION,
-                                "vision", "sha256:" + SHA, SHA, "", Map.of())),
+                                "vision", "sha256:" + SHA, SHA, "provider", "v1", Map.of())),
                 new MultimodalOperationSpec.SourceClockBinding("clock.v1", 1000, 0, "clock", 1000),
                 Map.of("sourceVersionId", SOURCE.versionId(), "childVersionIds", Map.of("speech", "speech-v1", "vision", "vision-v1"),
                         "analysisRequest", Map.of("dimensions", List.copyOf(DIMENSIONS),
@@ -346,6 +401,18 @@ class SourceGroundedCrossModalResultPublisherTest {
         return new ProcessingContext(new ProcessingJobRequest("req", "tenant", "owner", "corr", "src",
                 SOURCE.version().value(), JobType.MULTIMODAL, "",
                 Map.of(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue()),
-                MediaGovernanceContext.compatibilityDefault(), OP, 1L), SOURCE, new Cancellation(), null, null, null, dispatcher);
+                MediaGovernanceContext.compatibilityDefault(), OP, 1L), SOURCE, new Cancellation(), null, null, sourceEvidence("clock.v1"), dispatcher);
+    }
+
+    private static MediaSourceAuthorizationContracts.Evidence sourceEvidence(String clockRef) {
+        return new MediaSourceAuthorizationContracts.Evidence("test-authority", "decision", "tenant", "owner", "owner",
+                SOURCE.artifactId(), SOURCE.version(), SOURCE.sha256(), "MULTIMODAL", "analysis",
+                MultimodalOperationSpec.LOCAL_DELEGATING_PROVIDER_ID, "multimodal-delegating-v1",
+                ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, Set.of("MULTIMODAL"),
+                Set.of("local"), Set.of(ProviderDataRetention.NONE), "rights", "policy", "", "policy-v1",
+                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", clockRef, 0, NOW.minusSeconds(1), NOW.plusSeconds(300), SOURCE.versionId(),
+                MediaSourceAuthorizationContracts.UseMode.PROCESSING, null, null);
     }
 }

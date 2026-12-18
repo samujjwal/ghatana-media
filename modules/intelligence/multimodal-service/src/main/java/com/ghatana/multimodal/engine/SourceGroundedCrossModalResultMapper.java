@@ -209,7 +209,7 @@ public final class SourceGroundedCrossModalResultMapper {
     }
 
     /** Every child must independently declare the same governed clock as the parent. */
-    private static void requireSourceClock(MediaArtifact artifact, MultimodalOperationSpec.SourceClockBinding clock) {
+    static void requireSourceClock(MediaArtifact artifact, MultimodalOperationSpec.SourceClockBinding clock) {
         var declared = MultimodalOperationSpec.declaredSourceClock(artifact.metadata()).orElseThrow(
                 () -> new IllegalArgumentException("unverified cross-modal source clock"));
         Object rawEpoch = artifact.metadata().get("sourceClockEpochOffsetTicks");

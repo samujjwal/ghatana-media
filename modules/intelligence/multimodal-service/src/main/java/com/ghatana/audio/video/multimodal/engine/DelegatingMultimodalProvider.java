@@ -264,6 +264,14 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
             result.complete(OperationOutcome.noEffect("SPEC_OR_DISPATCHER_NOT_ADMITTED"));
             return result;
         }
+        if (CROSS_MODAL_CAPABILITY_REF.equals(spec.capabilityRef())
+                && CROSS_MODAL_OPERATION_REF.equals(spec.operationRef())
+                && (resultPublisher == null || attempt == null || !resultPublisher.canDispatch(context, attempt))) {
+            // No child has been submitted. An unbound source, clock or provider
+            // must never start a potentially effectful fanout.
+            result.complete(OperationOutcome.unknown());
+            return result;
+        }
         // The runtime's absolute deadline is the parent budget. The provider cap can
         // shorten it, but must never extend it; establish it before the first child
         // submission so fanout itself is included in the operation budget.

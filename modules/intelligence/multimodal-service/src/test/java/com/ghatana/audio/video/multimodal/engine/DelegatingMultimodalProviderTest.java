@@ -209,7 +209,7 @@ class DelegatingMultimodalProviderTest {
     }
 
     @Test
-    void completedCrossModalChildrenRemainUnknownWithoutTypedResultArtifactReadback() throws Exception {
+    void crossModalWithoutQualifiedPublisherDoesNotDispatchChildren() throws Exception {
         var scheduler = Executors.newSingleThreadScheduledExecutor();
         try {
             var provider = DelegatingMultimodalProvider.forTesting(
@@ -223,7 +223,7 @@ class DelegatingMultimodalProviderTest {
 
             assertThat(submission.finality()).isEqualTo(AttemptFinality.UNKNOWN);
             assertThat(submission.result()).isEmpty();
-            assertThat(dispatcher.submits).hasValue(2);
+            assertThat(dispatcher.submits).hasValue(0);
         } finally {
             scheduler.shutdownNow();
         }
