@@ -79,6 +79,8 @@ class MediaDevTranslationDubbingHttpTest {
     private String revokeOnSynthesis;
     private boolean changeWeightsOnLongSegment;
     private boolean providePredictedTiming;
+    private com.ghatana.tts.local.LocalKokoroTtsProvider liveTts;
+    private com.ghatana.stt.provider.LocalWhisperCppSttProvider liveStt;
     private volatile String revokeOnTranslation;
     private volatile String revokeBeforeCommit;
     private final Set<String> purposes = ConcurrentHashMap.newKeySet();
@@ -107,6 +109,7 @@ class MediaDevTranslationDubbingHttpTest {
         @Override public String translate(String text, String source, String target) {
             translateCalls.incrementAndGet();
             if (revokeOnTranslation != null) verdicts.put(revokeOnTranslation, Verdict.REVOKED);
+            if (text.equals("The house is blue.")) return "La casa es azul.";
             // Deterministic stand-in: "hello" -> "hola", anything else keeps its length (so durations stay exact).
             return text.equals("Hello there everyone") ? "Hola a todos ustedes" : "x".repeat(text.length());
         }
@@ -137,6 +140,81 @@ class MediaDevTranslationDubbingHttpTest {
     };
 
     private final MediaDevDubTiming.TempoAdjuster tempo = new MediaDevDubTimingTest.DroppingAdjuster();
+
+    @Test
+    void realAuthorizedSpanishDubRegistersBoundWordEstimates() throws Exception {
+        String root = System.getenv("MEDIA_DEV_KOKORO_TIMING_ROOT");
+        String shared = System.getenv("MEDIA_DEV_KOKORO_SHARED_ROOT");
+        org.junit.jupiter.api.Assumptions.assumeTrue(root != null && shared != null,
+                "isolated current-worker manifest and shared Whisper installation not configured");
+        Path repo = Path.of("").toAbsolutePath();
+        while (repo != null && !Files.isRegularFile(repo.resolve("tools/model-runtimes/kokoro_worker.py"))) repo = repo.getParent();
+        assertThat(repo).isNotNull();
+        Path model = Path.of(root), sharedRoot = Path.of(shared);
+        liveTts = com.ghatana.tts.local.LocalKokoroTtsProvider.fromEnvironment(Map.of(
+                "MEDIA_LOCAL_MODEL_ROOT", model.toString(),
+                "MEDIA_KOKORO_PYTHON", model.resolve("runtimes/kokoro-venv/bin/python").toString(),
+                "MEDIA_KOKORO_SCRIPT", repo.resolve("tools/model-runtimes/kokoro_synth.py").toString(),
+                "MEDIA_KOKORO_WORKER_SCRIPT", repo.resolve("tools/model-runtimes/kokoro_worker.py").toString(),
+                "MEDIA_KOKORO_WORKER", "true"));
+        liveStt = com.ghatana.stt.provider.LocalWhisperCppSttProvider.fromEnvironment(Map.of(
+                "MEDIA_WHISPER_MODEL_ROOT", sharedRoot.toString(),
+                "MEDIA_WHISPER_CPP_BIN", sharedRoot.resolve("runtimes/whisper.cpp-src/build-vulkan/bin/whisper-cli").toString(),
+                "MEDIA_WHISPER_CPP_THREADS", "8"));
+        assertThat(liveTts.ready()).isTrue();
+        assertThat(liveStt.ready()).isTrue();
+        var worker = liveTts.synthesizer().worker();
+        Path rootDir = Files.createTempDirectory("media-dev-real-dub-http-");
+        MediaRuntime runtime = runtime(rootDir, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
+        HttpServer server = null;
+        try {
+            // Fresh stock speech and a deterministic translation fixture, outside the quality holdout.
+            var sourceSpeech = liveTts.synthesizer().synthesize("The house is blue.", "af_heart", 1.0,
+                    Duration.ofMinutes(2), () -> false);
+            short[] source = MediaDevDubTiming.decodeWav(sourceSpeech.wav());
+            assertThat(source.length).isLessThan(120_000);
+            byte[] sourceWav = MediaDevDubTiming.encodeWav(java.util.Arrays.copyOf(source, 120_000));
+            server = server(runtime);
+            Fixture fixture = fixture(runtime, List.of(new Cue(0, 5000, "The house is blue.")), "live-spanish", sourceWav);
+            verdicts.put(fixture.transcript.artifactId(), Verdict.ADMITTED);
+            verdicts.put(fixture.source.artifactId(), Verdict.ADMITTED);
+            String base = base(server);
+            var translated = translate(base, "live-tr", fixture.transcript, "en", "es");
+            assertThat(translated.statusCode()).as(translated.body()).isEqualTo(201);
+            var translation = object(object(read(translated.body()).get("translation")).get("artifact"));
+            var created = dub(base, "live-dub", (String) translation.get("artifactId"),
+                    (String) translation.get("artifactVersionId"), "ef_dora", null);
+            assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+            var body = read(created.body());
+            var timing = object(body.get("timing"));
+            var words = object(timing.get("wordTiming"));
+            assertThat(words).containsEntry("status", "ASR_ESTIMATED_EXACT_TEXT_MATCH")
+                    .containsEntry("timingBasis", "WHISPER_WORD_SPLIT_SEGMENTS");
+            assertThat((String) words.get("rightsEvidence")).startsWith("rights-attestation:att-");
+            assertThat(purposes).contains("transcription");
+            var outputs = object(body.get("outputs"));
+            var audio = object(object(outputs.get("audio")).get("artifact"));
+            assertThat(object(words.get("audio"))).containsEntry("artifactId", audio.get("artifactId"))
+                    .containsEntry("artifactVersionId", audio.get("artifactVersionId"));
+            byte[] wav = content(runtime, (String) audio.get("artifactId"));
+            assertThat(words).containsEntry("asrInputWavSha256", com.ghatana.stt.local.WhisperWordAlignment.sha256(
+                    com.ghatana.stt.local.PcmWav.toMono16k(wav)));
+            assertThat((List<?>) object(((List<?>) words.get("segments")).get(0)).get("words")).hasSize(4);
+            String timingId = (String) object(object(outputs.get("timing")).get("artifact")).get("artifactId");
+            assertThat(read(new String(content(runtime, timingId), StandardCharsets.UTF_8)).get("wordTiming"))
+                    .isEqualTo(words);
+        } finally {
+            if (server != null) server.stop(0);
+            runtime.close();
+            worker.close();
+            liveTts.close();
+            liveStt.close();
+            try (var paths = Files.walk(rootDir)) {
+                paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
+            }
+        }
+    }
 
     @Test
     void translationKeepsSegmentIdsAndTimesAndIsIdempotentAndRightsBound() throws Exception {
@@ -829,8 +907,7 @@ class MediaDevTranslationDubbingHttpTest {
                 var registered = canonical.register(context, request, key, bytes);
                 if (!registered.replayed()) {
                     registrations.incrementAndGet();
-                    overrides.put(registered.artifact().artifactId(),
-                            new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION), List.of(), "test-resolver"));
+                    recordRegistration(registered.artifact());
                 }
                 return registered;
             }
@@ -844,8 +921,7 @@ class MediaDevTranslationDubbingHttpTest {
                 });
                 if (!registered.replayed()) {
                     registrations.incrementAndGet();
-                    overrides.put(registered.artifact().artifactId(),
-                            new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION), List.of(), "test-resolver"));
+                    recordRegistration(registered.artifact());
                 }
                 return registered;
             }
@@ -854,10 +930,12 @@ class MediaDevTranslationDubbingHttpTest {
         MediaDevTranslationRuntime translations = new MediaDevTranslationRuntime(runtime, support, engine,
                 () -> Set.of("en", "es"), ledger);
         MediaDevSpeechRuntime speech = new MediaDevSpeechRuntime(runtime,
-                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), null, null,
-                MediaDevSpeechRuntime.SpeechRightsGate.unavailable(), MediaDevSpeechRuntime.SpeechRightsGate.unavailable());
-        MediaDevDubbingRuntime dubbing = new MediaDevDubbingRuntime(runtime, support, translations, speech, synthesizer, tempo,
-                StockVoiceInstallFixture.gate(), ledger);
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), liveStt, liveTts,
+                MediaDevSpeechRuntime.resolverGate(resolver), MediaDevSpeechRuntime.SpeechRightsGate.unavailable());
+        var dubSynth = liveTts == null ? synthesizer : MediaDevDubbingRuntime.localSynthesizer(liveTts);
+        var stockGate = liveTts == null ? StockVoiceInstallFixture.gate() : MediaDevSpeechRuntime.canonicalJobLaneTtsGate(runtime);
+        MediaDevDubbingRuntime dubbing = new MediaDevDubbingRuntime(runtime, support, translations, speech, dubSynth, tempo,
+                stockGate, ledger);
         MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, projects)
                 .withDevDub(new MediaDevDubRoutes(translations, dubbing, runtime).withVideoRuntime(
                         new MediaDevDubVideoRuntime(runtime, support, dubbing, ledger, muxer)));
@@ -865,6 +943,16 @@ class MediaDevTranslationDubbingHttpTest {
                 "MEDIA_DEV_JWT_HMAC_SECRET", "test-only-dev-project-secret-at-least-32-bytes"),
                 java.time.Clock.fixed(java.time.Instant.parse("2026-11-13T20:00:00Z"), java.time.ZoneOffset.UTC)));
         return server;
+    }
+
+    private void recordRegistration(MediaArtifact artifact) {
+        // Only the opt-in live fixture admits its newly registered exact dub for ASR.
+        if (liveStt != null && MediaDevDubbingRuntime.KIND_AUDIO.equals(artifact.metadata().get("kind"))) {
+            verdicts.put(artifact.artifactId(), Verdict.ADMITTED);
+        } else {
+            overrides.put(artifact.artifactId(), new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION),
+                    List.of(), "test-resolver"));
+        }
     }
 
     private Fixture fixture(MediaRuntime runtime, List<Cue> cues) throws Exception {

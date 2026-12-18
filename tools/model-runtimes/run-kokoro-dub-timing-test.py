@@ -17,6 +17,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shared-root", type=Path, default=Path.home() / ".local/share/ghatana-media")
     parser.add_argument("--alignment-only", action="store_true", help="run only the real Spanish Whisper alignment test")
+    parser.add_argument("--authorized-dub-only", action="store_true", help="run the real authorized Spanish dub HTTP integration test")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[2]
     shared = args.shared_root.resolve()
@@ -57,7 +58,8 @@ def main():
             if generated.get(key) != manifest.get(key):
                 raise ValueError("isolated manifest differs from installed " + key)
         environment = dict(os.environ, MEDIA_DEV_KOKORO_TIMING_ROOT=str(root), MEDIA_DEV_KOKORO_SHARED_ROOT=str(shared))
-        tasks = ([":services:media:modules:speech:stt-service:test", "--tests", "com.ghatana.stt.local.WhisperWordAlignmentTest",
+        tasks = ([":services:media:launcher:test", "--tests", "com.ghatana.media.launcher.MediaDevTranslationDubbingHttpTest.realAuthorizedSpanishDubRegistersBoundWordEstimates"]
+                 if args.authorized_dub_only else [":services:media:modules:speech:stt-service:test", "--tests", "com.ghatana.stt.local.WhisperWordAlignmentTest",
                   ":services:media:launcher:test", "--tests", "com.ghatana.media.launcher.MediaDevKokoroDubTimingLiveTest.realSpanishWordSegmentsBindExactStockAudioAndItsResampling",
                   "--tests", "com.ghatana.media.launcher.MediaDevDubWordTimingTest"]
                  if args.alignment_only else [":services:media:launcher:test", "--tests", "com.ghatana.media.launcher.MediaDevKokoroDubTimingLiveTest.realWorkerProjectsEnglishWordsAndRendersSpanishPredictedMouths",
