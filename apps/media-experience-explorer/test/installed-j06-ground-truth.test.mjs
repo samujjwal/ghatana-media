@@ -18,3 +18,17 @@ test('fixture claims are checked against the cited scene and speech intervals', 
   assert.throws(() => checkGeneratedGroundTruth(document('Green triangle', speech), manifest, digest));
   assert.throws(() => checkGeneratedGroundTruth(document('Blue square', frame), manifest, 'wrong-digest'));
 });
+
+test('cited object geometry must match the authored box at the cited frame', () => {
+  const frameNumber = 20;
+  const [x, y, right, bottom] = manifest.scenes[0].frameBoxesXyxy[frameNumber];
+  const box = { x, y, width: right - x, height: bottom - y };
+  const item = { evidenceId: 'O0', kind: 'FRAME_OBJECT', text: 'blue square', frame: { frameNumber }, box };
+  const check = object => checkGeneratedGroundTruth(document('Blue square', object), manifest, digest);
+  check(item);
+  check({ ...item, box: { ...box, width: box.width / 2 } });
+  assert.throws(() => check({ ...item, box: { ...box, x: x + box.width } }), /IoU/);
+  assert.throws(() => check({ ...item, box: { ...box, width: NaN } }), /finite positive box/);
+  assert.throws(() => check({ ...item, text: 'red circle' }), /label must match/);
+  assert.throws(() => check({ ...item, frame: { frameNumber: 360 } }), /authored scene/);
+});
