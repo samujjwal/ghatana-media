@@ -21,6 +21,7 @@ final class MediaGrpcCapture implements AutoCloseable {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(MediaGrpcCapture.class);
     private final CaptureGrpcClient client;
     private final int audioBatchFrames;
+    private final int videoBatchFrames;
     private final Source audio;
     private final Source video;
     private final Source mixed;
@@ -33,9 +34,10 @@ final class MediaGrpcCapture implements AutoCloseable {
         }
     }
 
-    MediaGrpcCapture(CaptureGrpcClient client, Source audio, Source video, Source mixed, int audioBatchFrames) {
+    MediaGrpcCapture(CaptureGrpcClient client, Source audio, Source video, Source mixed, int audioBatchFrames, int videoBatchFrames) {
         this.client = client;
         this.audioBatchFrames = audioBatchFrames;
+        this.videoBatchFrames = videoBatchFrames;
         this.audio = audio;
         this.video = video;
         this.mixed = mixed;
@@ -63,6 +65,7 @@ final class MediaGrpcCapture implements AutoCloseable {
         String host = required(env, "HOST");
         int port = Integer.parseInt(required(env, "PORT"));
         int audioBatchFrames = audioBatchFrames(env);
+        int videoBatchFrames = videoBatchFrames(env);
         long millis = Long.parseLong(env.getOrDefault(PREFIX + "TIMEOUT_MS", "5000"));
         if (port < 1 || port > 65535 || millis < 1 || millis > 30000 || host.contains("/") || host.contains("@")) {
             throw new IllegalArgumentException("Invalid capture endpoint or deadline");
@@ -70,7 +73,7 @@ final class MediaGrpcCapture implements AutoCloseable {
         try {
             var client = CaptureGrpcClient.connect(host, port, pem(env, "TRUST_ROOTS"), pem(env, "CLIENT_CERT"),
                     pem(env, "CLIENT_KEY"), Duration.ofMillis(millis));
-            return Optional.of(new MediaGrpcCapture(client, audio, video, mixed, audioBatchFrames));
+            return Optional.of(new MediaGrpcCapture(client, audio, video, mixed, audioBatchFrames, videoBatchFrames));
         } catch (IOException invalid) {
             throw new IllegalStateException("Failed to initialize capture mTLS credentials", invalid);
         }
@@ -87,6 +90,21 @@ final class MediaGrpcCapture implements AutoCloseable {
         }
         if (frames < 1 || frames > GrpcAudioSourceCapture.MAX_BATCH_FRAMES) {
             throw new IllegalArgumentException("Invalid capture audio batch frame limit");
+        }
+        return frames;
+    }
+
+    /** A deployment may lower video admission per pull without exceeding the protocol bound. */
+    static int videoBatchFrames(Map<String, String> env) {
+        String value = env.getOrDefault(PREFIX + "BATCH_VIDEO_FRAMES", Integer.toString(GrpcVideoSourceCapture.MAX_BATCH_FRAMES));
+        final int frames;
+        try {
+            frames = Integer.parseInt(value);
+        } catch (NumberFormatException invalid) {
+            throw new IllegalArgumentException("Invalid capture video batch frame limit", invalid);
+        }
+        if (frames < 1 || frames > GrpcVideoSourceCapture.MAX_BATCH_FRAMES) {
+            throw new IllegalArgumentException("Invalid capture video batch frame limit");
         }
         return frames;
     }
@@ -236,7 +254,7 @@ final class MediaGrpcCapture implements AutoCloseable {
             }
             return new BatchView(result.disposition().name(), result.acknowledgedFrames(), Long.toString(result.lastSourceCursor()));
         }
-        var result = runtime.captureVideoSource(tenant, owner, id, token, version, client.video(workspace, expectedSequence));
+        var result = runtime.captureVideoSource(tenant, owner, id, token, version, client.video(workspace, expectedSequence, videoBatchFrames));
         return new BatchView(result.disposition().name(), result.acknowledgedFrames(), Long.toString(result.lastSourceCursor()));
     }
 

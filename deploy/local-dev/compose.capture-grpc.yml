@@ -5,6 +5,7 @@ services:
       MEDIA_CAPTURE_GRPC_PORT: "${MEDIA_CAPTURE_GRPC_PORT:?}"
       MEDIA_CAPTURE_GRPC_TIMEOUT_MS: "${MEDIA_CAPTURE_GRPC_TIMEOUT_MS:-5000}"
       MEDIA_CAPTURE_GRPC_BATCH_FRAMES: "${MEDIA_CAPTURE_GRPC_BATCH_FRAMES:-128}"
+      MEDIA_CAPTURE_GRPC_BATCH_VIDEO_FRAMES: "${MEDIA_CAPTURE_GRPC_BATCH_VIDEO_FRAMES:-128}"
       MEDIA_CAPTURE_GRPC_TRUST_ROOTS: /run/secrets/media-capture-grpc-trust-roots.pem
       MEDIA_CAPTURE_GRPC_CLIENT_CERT: /run/secrets/media-capture-grpc-client-cert.pem
       MEDIA_CAPTURE_GRPC_CLIENT_KEY: /run/secrets/media-capture-grpc-client-key.pem

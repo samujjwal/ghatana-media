@@ -278,6 +278,13 @@ public final class CaptureGrpcClient implements AutoCloseable {
     }
 
     GrpcVideoSourceCapture.AuthenticatedGrpcSource video(String workspace, Long expectedSequence) {
+        return video(workspace, expectedSequence, GrpcVideoSourceCapture.MAX_BATCH_FRAMES);
+    }
+
+    GrpcVideoSourceCapture.AuthenticatedGrpcSource video(String workspace, Long expectedSequence, int batchFrames) {
+        if (batchFrames < 1 || batchFrames > GrpcVideoSourceCapture.MAX_BATCH_FRAMES) {
+            throw new IllegalArgumentException("Invalid capture video batch frame limit");
+        }
         return new GrpcVideoSourceCapture.AuthenticatedGrpcSource() {
             private final Proofs proofs = new Proofs();
             private Scope scope(GrpcVideoSourceCapture.Request r) {
@@ -309,7 +316,7 @@ public final class CaptureGrpcClient implements AutoCloseable {
                 var start = position(scope(r), admitted.sourceCursor(), admitted.mediaSequence());
                 var frames = new ArrayList<GrpcVideoSourceCapture.SourceFrame>();
                 proofs.begin();
-                boolean eos = read(start, maxFrames, maxBytes, f -> {
+                boolean eos = read(start, Math.min(maxFrames, batchFrames), maxBytes, f -> {
                     proofs.frame(f);
                     var p = f.getPosition();
                     var v = f.getVideo();

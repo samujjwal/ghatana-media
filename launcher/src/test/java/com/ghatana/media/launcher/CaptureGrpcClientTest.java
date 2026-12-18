@@ -23,6 +23,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.AfterEach;
@@ -84,6 +86,25 @@ class CaptureGrpcClientTest {
         assertThat(reader.batch.getMaxBytes()).isEqualTo(2);
         assertThat(audio.readback(AUDIO, 18, 6).sourceCursor()).isEqualTo(18);
         assertThat(reader.request.hasCursor()).isTrue();
+    }
+
+    @Test void videoPullHonorsTheDeploymentFrameLimit() {
+        assertThat(MediaGrpcCapture.videoBatchFrames(Map.of())).isEqualTo(128);
+        assertThat(MediaGrpcCapture.videoBatchFrames(Map.of("MEDIA_CAPTURE_GRPC_BATCH_VIDEO_FRAMES", "2"))).isEqualTo(2);
+        for (String invalid : List.of("0", "-1", "129", "not-a-number", "")) {
+            assertThatThrownBy(() -> MediaGrpcCapture.videoBatchFrames(
+                    Map.of("MEDIA_CAPTURE_GRPC_BATCH_VIDEO_FRAMES", invalid))).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() -> client.video("workspace", 5L, 0)).isInstanceOf(IllegalArgumentException.class);
+        var video = client.video("workspace", 5L, 2);
+        var request = new GrpcVideoSourceCapture.Request(
+                "tenant", "session", "owner", "purpose", "v1", "source@1", 5, "clock-epoch");
+        var admitted = video.readback(request, 17, 5);
+        video.readBatch(request, admitted, 128, 2);
+        assertThat(reader.batch.getMaxFrames()).isEqualTo(2);
+        assertThatThrownBy(() -> video.readBatch(request, new GrpcVideoSourceCapture.Readback(
+                GrpcVideoSourceCapture.Authorization.AUTHORIZED, "v1", 18, 6), 128, 2))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     @Test void videoRequiresNativeRationalTimeAndExactBatchCompletion() {

@@ -3637,7 +3637,7 @@ def _capture_grpc_overrides(state: pathlib.Path, env: dict[str, str]) -> list[st
     if not valid_host:
         raise StackError("invalid capture peer host")
     for name, default, maximum in (("PORT", "", 65535), ("TIMEOUT_MS", "5000", 30000),
-                                   ("BATCH_FRAMES", "128", 128)):
+                                   ("BATCH_FRAMES", "128", 128), ("BATCH_VIDEO_FRAMES", "128", 128)):
         value = settings.pop(name, default)
         if not re.fullmatch(r"[1-9][0-9]{0,4}", value) or int(value) > maximum:
             raise StackError("invalid capture peer " + name)

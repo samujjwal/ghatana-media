@@ -40,7 +40,7 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
                 "MEDIA_CAPTURE_GRPC_AUDIO_CLOCK_EPOCH", "device-clock-v2",
                 "MEDIA_CAPTURE_GRPC_AUDIO_SEQUENCE_START", "8");
         var source = MediaGrpcCapture.Source.read(env, "AUDIO_");
-        var capture = new MediaGrpcCapture(null, source, null, null, 128);
+        var capture = new MediaGrpcCapture(null, source, null, null, 128, 128);
         var request = new StreamSessionRequest("tenant", "principal", "correlation", StreamKind.AUDIO,
                 "", 1024, Duration.ofMinutes(1), Map.of());
         var opened = capture.openRequest(request);
