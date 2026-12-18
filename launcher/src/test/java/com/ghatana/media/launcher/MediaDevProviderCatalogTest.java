@@ -551,12 +551,34 @@ class MediaDevProviderCatalogTest {
 
     @Test
     void ffmpegLicenceIsDerivedFromTheBinaryConfigurationLine() {
+        assertThat(MediaDevProviderCatalog.FfmpegProbe.spdxFromConfiguration("")).isEqualTo("NOASSERTION");
+        assertThat(MediaDevProviderCatalog.FfmpegProbe.spdxFromConfiguration("configuration:"))
+                .isEqualTo("NOASSERTION");
         assertThat(MediaDevProviderCatalog.FfmpegProbe.spdxFromConfiguration("configuration: --enable-gpl"))
                 .isEqualTo("GPL-2.0-or-later");
         assertThat(MediaDevProviderCatalog.FfmpegProbe.spdxFromConfiguration("configuration: --enable-gpl --enable-nonfree"))
                 .isEqualTo("LicenseRef-FFmpeg-nonfree");
         assertThat(MediaDevProviderCatalog.FfmpegProbe.spdxFromConfiguration("configuration: --enable-shared"))
                 .isEqualTo("LGPL-2.1-or-later");
+    }
+
+    @Test
+    void workerDiagnosticsCannotExposePathsOrClaimAnUnknownDevice() {
+        var identity = new Observation.Builder();
+        identity.voices = Set.of("af_heart");
+        var ready = MediaDevProviderCatalog.KokoroProbe.observeHealth(identity, """
+                {"status":"UP","verified":true,"voices":["af_heart"],"device":"cuda-invalid",
+                 "cudaDevice":"/private/token","torch":"https://private.example/token",
+                 "deviceNote":"/private/secret"}
+                """, 1, Set.of("af_heart"));
+        assertThat(ready.device()).containsEntry("kind", "UNREPORTED").containsEntry("reported", false);
+        assertThat(ready.extras().toString()).doesNotContain("/private", "https://");
+        var refused = MediaDevProviderCatalog.KokoroProbe.observeHealth(new Observation.Builder(), """
+                {"status":"REFUSED","reason":"/private/secret"}
+                """, 1, Set.of("af_heart"));
+        assertThat(refused.detail()).isEmpty();
+        assertThat(MediaDevProviderCatalog.device("GPU", "/private/secret", "https://private.example"))
+                .containsEntry("name", "").containsEntry("runtimeVersion", "");
     }
 
     // --------------------------------------------------------------------------------------- vision probe

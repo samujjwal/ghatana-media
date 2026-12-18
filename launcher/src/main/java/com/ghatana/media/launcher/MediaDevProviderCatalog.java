@@ -405,12 +405,29 @@ final class MediaDevProviderCatalog {
     }
 
     static Map<String, Object> device(String kind, String name, String runtimeVersion) {
+        if (!Set.of("CPU", "GPU").contains(kind)) {
+            return unreportedDevice("the provider did not report a recognized device");
+        }
         Map<String, Object> device = new LinkedHashMap<>();
         device.put("kind", kind);
         device.put("reported", true);
-        device.put("name", name == null ? "" : name);
-        device.put("runtimeVersion", runtimeVersion == null ? "" : runtimeVersion);
+        device.put("name", safeDeviceLabel(name));
+        device.put("runtimeVersion", safeDeviceLabel(runtimeVersion));
         return device;
+    }
+
+    // Health responses must not expose filesystem paths, endpoints, or arbitrary diagnostic text.
+    private static String safeDeviceLabel(String value) {
+        return value != null && value.matches("[\\p{L}\\p{N} ._+()-]{1,128}") ? value : "";
+    }
+
+    private static Map<String, Object> observedDevice(Object value) {
+        if (!(value instanceof Map<?, ?> info) || !(info.get("kind") instanceof String kind)
+                || !Set.of("CPU", "GPU").contains(kind)) {
+            return unreportedDevice("the sidecar did not report a recognized device");
+        }
+        return device(kind, info.get("name") instanceof String name ? name : "",
+                info.get("torch") instanceof String version ? version : "");
     }
 
     void close() {
@@ -723,7 +740,8 @@ final class MediaDevProviderCatalog {
             String status = String.valueOf(body.get("status"));
             if (!"UP".equals(status)) {
                 clearVoiceOfferings(identity);
-                return identity.build(State.WITHDRAWN, "WORKER_REFUSED", String.valueOf(body.getOrDefault("reason", "")));
+                return identity.build(State.WITHDRAWN, "WORKER_REFUSED",
+                        "FILES_CHANGED".equals(body.get("reason")) ? "FILES_CHANGED" : "");
             }
             if (!Boolean.TRUE.equals(body.get("verified")) || identity.voices.isEmpty()
                     || !workerInventory.containsAll(identity.voices)
@@ -731,12 +749,14 @@ final class MediaDevProviderCatalog {
                 clearVoiceOfferings(identity);
                 return identity.build(State.NOT_ADMITTED, "WORKER_INVENTORY_NOT_VERIFIED", "");
             }
-            String reported = String.valueOf(body.getOrDefault("device", "unknown"));
-            String name = String.valueOf(body.getOrDefault("cudaDevice", ""));
-            identity.device = device(reported.startsWith("cuda") ? "GPU" : "cpu".equals(reported) ? "CPU" : "UNKNOWN",
-                    "null".equals(name) || name.isBlank() ? reported : name,
-                    String.valueOf(body.getOrDefault("torch", "")));
-            if (body.get("deviceNote") != null) identity.extras.put("deviceNote", String.valueOf(body.get("deviceNote")));
+            String reported = body.get("device") instanceof String value ? value : "";
+            String name = body.get("cudaDevice") instanceof String value && !value.isBlank() ? value : reported;
+            identity.device = device(reported.matches("cuda(?::[0-9]+)?") ? "GPU"
+                    : "cpu".equals(reported) ? "CPU" : "UNKNOWN", name,
+                    body.get("torch") instanceof String value ? value : "");
+            if (body.get("deviceNote") instanceof String note && !note.isBlank()) {
+                identity.extras.put("deviceNote", "The worker reported a device fallback or limitation");
+            }
             return identity.build(elapsed > SLOW_PROBE.toMillis() ? State.DEGRADED : State.READY,
                     elapsed > SLOW_PROBE.toMillis() ? "PROBE_SLOW" : "VERIFIED_AND_PROBED", "");
         }
@@ -819,13 +839,7 @@ final class MediaDevProviderCatalog {
                     if (!(body.get(qwen ? "qwenLoaded" : "floren2Loaded") instanceof Boolean loaded)) {
                         yield identity.build(State.UNAVAILABLE, "SIDECAR_HEALTH_MALFORMED", "");
                     }
-                    Object info = body.get("deviceInfo");
-                    if (info instanceof Map<?, ?> map) {
-                        identity.device = device(String.valueOf(map.get("kind")),
-                                String.valueOf(map.get("name")), String.valueOf(map.get("torch")));
-                    } else {
-                        identity.device = unreportedDevice("the sidecar did not report a device");
-                    }
+                    identity.device = observedDevice(body.get("deviceInfo"));
                     identity.extras.put("modelLoaded", loaded);
                     if (!loaded) {
                         yield identity.build(State.DEGRADED, "MODEL_NOT_LOADED", "");
@@ -937,6 +951,9 @@ final class MediaDevProviderCatalog {
             identity.revision = ffmpegVersion.group(2);
             String configuration = ffmpegText.lines().filter(line -> line.startsWith("configuration:")).findFirst().orElse("");
             identity.licenseSpdx = spdxFromConfiguration(configuration);
+            if ("NOASSERTION".equals(identity.licenseSpdx)) {
+                return identity.build(State.NOT_ADMITTED, "TOOL_LICENSE_UNREPORTED", "");
+            }
             identity.noticeRequired = true;
             identity.notice = "FFmpeg is used as a separate external process and its SPDX identifier is derived from the "
                     + "binary's own configuration line. A GPL-configured build must not be redistributed with this "
@@ -954,7 +971,7 @@ final class MediaDevProviderCatalog {
                     return identity.build(State.UNAVAILABLE, "ENCODER_UNAVAILABLE", encoder);
                 }
             }
-            identity.device = device("CPU", "software encoders libx264/aac", ffmpegVersion.group(2));
+            identity.device = device("CPU", "software encoders libx264 and aac", ffmpegVersion.group(2));
             return identity.build(elapsed > SLOW_PROBE.toMillis() ? State.DEGRADED : State.READY,
                     elapsed > SLOW_PROBE.toMillis() ? "PROBE_SLOW" : "VERIFIED_AND_PROBED", "");
         }
@@ -974,6 +991,8 @@ final class MediaDevProviderCatalog {
         }
 
         static String spdxFromConfiguration(String configuration) {
+            if (configuration == null || !configuration.startsWith("configuration:")
+                    || configuration.substring("configuration:".length()).isBlank()) return "NOASSERTION";
             if (configuration.contains("--enable-nonfree")) return "LicenseRef-FFmpeg-nonfree";
             boolean v3 = configuration.contains("--enable-version3");
             if (configuration.contains("--enable-gpl")) return v3 ? "GPL-3.0-or-later" : "GPL-2.0-or-later";
