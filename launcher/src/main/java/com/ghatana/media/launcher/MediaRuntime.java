@@ -9339,6 +9339,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private JobCancellationResponse cancellationResponse(
             ProcessingJob job, String requestId, JobCancellationState state,
             boolean replayed, Instant observedAt) {
+        // Unknown execution is closed to automatic mutation, but is not proven terminal cancellation.
+        if (job.status() == JobStatus.OUTCOME_UNKNOWN) state = JobCancellationState.UNKNOWN_OUTCOME;
         List<String> attemptStates = jobStore.latestAttempt(job.tenantId(), job.jobId())
                 .map(attempt -> List.of(attempt.status().name())).orElseGet(List::of);
         return new JobCancellationResponse(JOB_CANCELLATION_OPERATION, requestId, requestId,
@@ -9390,6 +9392,32 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     private static boolean hasCanonicalCancellation(ProcessingJob job) {
         return canonicalCancellationRequest(job.result()) != null;
+    }
+
+    /**
+     * Recording an already proven stop does not dispatch or disclose a submit-operation effect.
+     * The separately authorized cancel request must already be durable. The terminal store still
+     * checks the exact attempt, lease, receipt and job revision atomically.
+     */
+    static boolean provenTranscodeCancellation(ProcessingJob job, ProcessingAttempt attempt,
+            ProviderSubmission submission, boolean matchingProvider, boolean signalled) {
+        if (!matchingProvider || !signalled || job == null || attempt == null || submission == null
+                || job.jobType() != JobType.TRANSCODE || job.status() != JobStatus.RUNNING
+                || attempt.executionKind() != com.ghatana.media.runtime.MediaRuntimeContracts.AttemptExecutionKind.PROVIDER
+                || !job.tenantId().equals(attempt.tenantId()) || !job.jobId().equals(attempt.jobId())
+                || !job.requestId().equals(attempt.requestId()) || !job.providerId().equals(attempt.providerId())
+                || !job.requestFingerprint().equals(attempt.requestFingerprint())
+                || submission.finality() != AttemptFinality.NO_EFFECT_PROVEN || !submission.result().isEmpty()
+                || attempt.providerOperationId().isBlank() || attempt.providerReceiptId().isBlank()
+                || !attempt.providerOperationId().equals(submission.providerOperationId())
+                || !attempt.providerReceiptId().equals(submission.providerReceiptId())) return false;
+        Map<String, Object> request = canonicalCancellationRequest(job.result());
+        return request != null && JOB_CANCELLATION_OPERATION.equals(request.get("operationRef"))
+                && "CANCEL_REQUESTED".equals(request.get("state"))
+                && request.get("requestId") instanceof String id
+                && id.matches("[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}")
+                && request.get("requestFingerprint") instanceof String fingerprint
+                && fingerprint.matches("[0-9a-f]{64}");
     }
 
     private static String cancellationReason(String reason) {
@@ -12141,7 +12169,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                                             ? "MEDIA_CAPABILITY_NOT_ADMITTED"
                                             : "PROCESSING_BLOCKED_BEFORE_PROVIDER");
                 }
-            } else if (!workloadDelegationCurrent(value, dispatchAttempt)) {
+            } else if (!provenTranscodeCancellation(value, dispatchAttempt,
+                    outcome == null ? null : outcome.submission(),
+                    outcome != null && outcome.provider() == providers.getFirst(), cancellation.cancelled())
+                    && !workloadDelegationCurrent(value, dispatchAttempt)) {
                 terminal = transition(value, JobStatus.OUTCOME_UNKNOWN,
                         Map.of("providerOutcome", "UNKNOWN", "workloadAuthorization", "UNAVAILABLE_OR_REVOKED"),
                         "WORKLOAD_DELEGATION_NO_LONGER_CURRENT");

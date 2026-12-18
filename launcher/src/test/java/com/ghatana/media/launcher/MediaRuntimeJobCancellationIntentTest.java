@@ -64,7 +64,7 @@ class MediaRuntimeJobCancellationIntentTest {
         try {
             var result = runtime.requestJobCancellation(job.tenantId(), job.principalId(), job.jobId(),
                     "cancel-unknown", job.version(), "USER_REQUEST");
-            assertThat(result.state()).isEqualTo(MediaRuntime.JobCancellationState.ALREADY_TERMINAL);
+            assertThat(result.state()).isEqualTo(MediaRuntime.JobCancellationState.UNKNOWN_OUTCOME);
             assertThat(result.currentJobState()).isEqualTo("OUTCOME_UNKNOWN");
             assertThat(result.job().failureCode()).isEqualTo("PROCESSING_OUTCOME_UNKNOWN");
             assertThat(backingStore.find(job.tenantId(), job.jobId()).orElseThrow()).isEqualTo(job);

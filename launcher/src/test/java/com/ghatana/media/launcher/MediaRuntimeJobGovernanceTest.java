@@ -879,7 +879,8 @@ class MediaRuntimeJobGovernanceTest {
                     .get("providerOutcome")).isEqualTo("CONFIRMED");
             var replay = runtime.requestJobCancellation("tenant-a", "principal-a", accepted.jobId(),
                     "cancel-port-confirmed", beforeCancellation.version(), "USER_REQUEST");
-            assertThat(replay.state()).isEqualTo(MediaRuntime.JobCancellationState.CANCEL_REQUESTED);
+            assertThat(replay.state()).isEqualTo(MediaRuntime.JobCancellationState.UNKNOWN_OUTCOME);
+            assertThat(replay.currentJobState()).isEqualTo(JobStatus.OUTCOME_UNKNOWN.name());
             assertThat(replay.replayed()).isTrue();
         } finally {
             runtime.close();
