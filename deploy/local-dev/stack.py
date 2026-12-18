@@ -374,6 +374,27 @@ def _load_json(path: pathlib.Path) -> dict:
     return value
 
 
+def _docker_failure_category(stderr: bytes) -> str | None:
+    # Compose diagnostics may contain interpolated credentials. Return only fixed labels.
+    message = stderr.lower()
+    categories = (
+        (b"no space left on device", "disk capacity exhausted"),
+        (b"port is already allocated", "published port already allocated"),
+        (b"address already in use", "address already in use"),
+        (b"bind source path does not exist", "bind source missing"),
+        (b"mounts denied", "host mount denied"),
+        (b"permission denied", "permission denied"),
+        (b"manifest unknown", "image manifest unavailable"),
+        (b"pull access denied", "image pull denied"),
+        (b"context deadline exceeded", "daemon deadline exceeded"),
+        (b"i/o timeout", "I/O timeout"),
+        (b"connection refused", "connection refused"),
+        (b"failed to create shim task", "container runtime task creation failed"),
+        (b"failed to start", "container startup failed"),
+    )
+    return next((label for marker, label in categories if marker in message), None)
+
+
 def _run(args: list[str], *, cwd: pathlib.Path | None = None, env: dict | None = None,
          input_bytes: bytes | None = None, timeout: int = 120, check: bool = True,
          capture: bool = True) -> subprocess.CompletedProcess:
@@ -388,7 +409,10 @@ def _run(args: list[str], *, cwd: pathlib.Path | None = None, env: dict | None =
         raise StackError(f"command unavailable or timed out: {pathlib.Path(args[0]).name}") from exc
     if check and result.returncode != 0:
         # External diagnostics can contain host paths or secret-bearing Compose values.
-        raise StackError(f"{pathlib.Path(args[0]).name} failed with exit {result.returncode}")
+        command = pathlib.Path(args[0]).name
+        category = _docker_failure_category(result.stderr or b"") if command == "docker" else None
+        detail = f" ({category})" if category else ""
+        raise StackError(f"{command} failed with exit {result.returncode}{detail}")
     return result
 
 

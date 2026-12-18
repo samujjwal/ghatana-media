@@ -25,6 +25,24 @@ SPEC.loader.exec_module(stack)
 
 
 class LocalStackTest(unittest.TestCase):
+    def test_docker_failures_report_only_fixed_categories(self):
+        secret = b"credential=do-not-print /private/target"
+        for diagnostic, expected in ((b"permission denied", "permission denied"),
+                                     (b"no space left on device", "disk capacity exhausted"),
+                                     (b"failed to create shim task", "container runtime task creation failed"),
+                                     (b"unrecognized failure", None)):
+            with self.subTest(diagnostic=diagnostic):
+                stderr = secret + b" " + diagnostic
+                self.assertEqual(stack._docker_failure_category(stderr), expected)
+                failure = subprocess.CompletedProcess(["docker"], 1, b"", stderr)
+                with mock.patch.object(stack.subprocess, "run", return_value=failure):
+                    with self.assertRaises(stack.StackError) as caught:
+                        stack._run(["docker", "compose", "up"])
+                self.assertNotIn("do-not-print", str(caught.exception))
+                self.assertNotIn("/private/target", str(caught.exception))
+                if expected:
+                    self.assertIn(expected, str(caught.exception))
+
     def test_speech_grpc_uses_only_private_target_tls_files(self):
         with tempfile.TemporaryDirectory() as temp:
             state = pathlib.Path(temp)
