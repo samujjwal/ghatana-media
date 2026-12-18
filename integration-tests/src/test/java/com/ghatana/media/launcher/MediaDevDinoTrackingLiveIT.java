@@ -63,27 +63,38 @@ class MediaDevDinoTrackingLiveIT {
         Path sidecarScript = repo.resolve("tools/model-runtimes/vision/grounding_dino_sidecar.py");
         Path gate = work.resolve("hold-dino-inference");
         Path entered = work.resolve("dino-inference-entered");
+        Path operation = work.resolve("dino-operation-id");
         Path instrumented = work.resolve("dino-sidecar-test.py");
-        // Run the pinned real worker, pausing only its first inference while the test
-        // deliberately terminates the owned process. Health and image decoding remain real.
+        // Run the pinned real worker. The gate holds an actual inference so cancellation
+        // and process loss can be tested without substituting a detector.
         Files.writeString(instrumented, """
                 import runpy, time
                 from pathlib import Path
                 worker = runpy.run_path(%s, run_name="media_dino_test_worker")
                 from grounding_dino_capped import CappedGroundingDino
+                from vision_sidecar import ActiveOperations
                 predict = CappedGroundingDino.predict
+                begin = ActiveOperations.begin
                 gate = Path(%s)
                 entered = Path(%s)
+                operation_file = Path(%s)
+                def observed_begin(self, operation):
+                    event = begin(self, operation)
+                    if gate.exists():
+                        operation_file.write_text(operation, encoding="ascii")
+                    return event
                 def held_predict(self, image, label):
                     if gate.exists():
                         entered.write_text("entered", encoding="ascii")
                         while gate.exists():
                             time.sleep(0.05)
                     return predict(self, image, label)
+                ActiveOperations.begin = observed_begin
                 CappedGroundingDino.predict = held_predict
                 worker["main"]()
                 """.formatted(JSON.writeValueAsString(sidecarScript.toString()),
-                JSON.writeValueAsString(gate.toString()), JSON.writeValueAsString(entered.toString())));
+                JSON.writeValueAsString(gate.toString()), JSON.writeValueAsString(entered.toString()),
+                JSON.writeValueAsString(operation.toString())));
         Path pack = repo.resolve("examples/media-reference-pack/open-images-dog-tracking-dev-v1");
         assertThat(sha256(Files.readAllBytes(pack.resolve("manifest.json"))))
                 .isEqualTo("8fbfc2b0c0213e89049259bcb6a3087f7cc5cd207adff8ab714889d07304e6d9");
@@ -186,6 +197,50 @@ class MediaDevDinoTrackingLiveIT {
                 assertThat(denied.statusCode()).as(new String(denied.body())).isEqualTo(503);
                 assertThat(new String(denied.body())).contains("RIGHTS_AUTHORITY_UNAVAILABLE");
                 sourceRef.set(source);
+                var cancelBody = new HashMap<>(body);
+                cancelBody.put("requestId", "dev-dino-cancelled");
+                Set<Path> beforeCancel = storeFiles(work.resolve("store"));
+                Files.writeString(gate, "hold");
+                var cancelledFlight = CompletableFuture.supplyAsync(() -> {
+                    try { return post(server, "/dev/v1/vision/tracks", PRINCIPAL, ALL, cancelBody); }
+                    catch (Exception failure) { throw new IllegalStateException(failure); }
+                });
+                try {
+                    long cancelDeadline = System.nanoTime() + Duration.ofSeconds(90).toNanos();
+                    while (!Files.exists(entered) && !cancelledFlight.isDone() && System.nanoTime() < cancelDeadline) {
+                        Thread.sleep(50);
+                    }
+                    assertThat(Files.exists(entered)).as("real DINO worker entered cancellable inference").isTrue();
+                    String operationId = Files.readString(operation, StandardCharsets.US_ASCII);
+                    assertThat(java.util.UUID.fromString(operationId).toString()).isEqualTo(operationId);
+                    URI cancelUri = sidecar.baseUri().resolve("/v1/operations/" + operationId);
+                    var client = HttpClient.newHttpClient();
+                    var unauthorized = client.send(HttpRequest.newBuilder(cancelUri).timeout(Duration.ofSeconds(10))
+                            .DELETE().build(), HttpResponse.BodyHandlers.ofByteArray());
+                    assertThat(unauthorized.statusCode()).isEqualTo(401);
+                    var cancellation = client.send(HttpRequest.newBuilder(cancelUri).timeout(Duration.ofSeconds(10))
+                            .header("Authorization", "Bearer " + sidecar.token()).DELETE().build(),
+                            HttpResponse.BodyHandlers.ofByteArray());
+                    assertThat(cancellation.statusCode()).isEqualTo(200);
+                    assertThat(map(cancellation)).containsEntry("cancelRequested", true);
+                    // Native inference cannot be interrupted. The worker must discard its result
+                    // once the model call returns, and Media must not persist a track.
+                    Files.delete(gate);
+                    var unknown = cancelledFlight.get(300, TimeUnit.SECONDS);
+                    assertThat(unknown.statusCode()).as(new String(unknown.body())).isEqualTo(503);
+                    assertThat(new String(unknown.body())).contains("VISION_OUTCOME_UNKNOWN", "\"outcome\":\"UNKNOWN\"");
+                    assertThat(storeFiles(work.resolve("store"))).isEqualTo(beforeCancel);
+                    var retried = post(server, "/dev/v1/vision/tracks", PRINCIPAL, ALL, cancelBody);
+                    assertThat(retried.statusCode()).as(new String(retried.body())).isEqualTo(201);
+                    var replayed = post(server, "/dev/v1/vision/tracks", PRINCIPAL, ALL, cancelBody);
+                    assertThat(replayed.statusCode()).isEqualTo(200);
+                    assertThat(map(replayed)).containsEntry("outputId", map(retried).get("outputId"))
+                            .containsEntry("replayed", true);
+                } finally {
+                    Files.deleteIfExists(gate);
+                    Files.deleteIfExists(entered);
+                    Files.deleteIfExists(operation);
+                }
                 var killBody = new HashMap<>(body);
                 killBody.put("requestId", "dev-dino-interrupted");
                 Set<Path> before = storeFiles(work.resolve("store"));
