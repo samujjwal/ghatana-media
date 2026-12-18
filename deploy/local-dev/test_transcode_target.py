@@ -1,5 +1,7 @@
 import pathlib
 import datetime as dt
+import json
+from contextlib import ExitStack
 import base64
 import hashlib
 import shutil
@@ -13,6 +15,49 @@ import transcode_reconciliation_policy as reconciliation
 
 
 class TranscodeTargetTest(unittest.TestCase):
+    def test_expired_decision_renews_only_after_fresh_evidence_and_readback(self):
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as patches:
+            state = pathlib.Path(temp)
+            (state / "secrets").mkdir()
+            binding = "sha256:" + "a" * 64
+            schema = "sha256:" + "b" * 64
+            config = "sha256:" + "c" * 64
+            image = "sha256:" + "d" * 64
+            report = {"targetBindingRef": binding, "configurationDigest": config,
+                      "configuration": {"image": image, "schema": schema}}
+            old, fresh = {"artifactId": "old"}, {"artifactId": "fresh"}
+            roles = {p: "media_pxd291_" + p[:1] + "_" + binding[7:19]
+                     for p in ("qualification", "destination", "profile")}
+            proposal_id = target.digest(target.canonical({"target": binding, "configuration": config, "destination": old}))
+            expiry = "2020-01-01T00:00:00+00:00"
+            files = {"target.json": {"targetBindingRef": binding, "mediaDatabase": "db"},
+                     "transcode-qualification.json": report, "transcode-destination.json": old,
+                     "secrets/transcode-decision-proposal.json": {"id": proposal_id, "configurationDigest": config,
+                         "schemaDigest": schema, "destinationDigest": target.digest(target.canonical(old)), "validUntil": expiry},
+                     "secrets/transcode-decision-logins.json": {"targetBindingRef": binding, "roles": roles}}
+            for name, data in files.items():
+                target.stack._write_private(state / name, target.canonical(data), 0o400)
+            row = {"configuration": config, "schema": schema, "profile": "media.dev.transcode.flac-8khz-mono",
+                   "version": "1", "destination": "delivery-destination:media.dev.private-artifact-registration:1",
+                   "provider": "local-ffmpeg-transcode", "providerVersion": "local-ffmpeg-transcode-v1",
+                   "profileVersionRef": "media.dev.transcode.flac-8khz-mono:1", "issuer": roles["profile"],
+                   "classification": "PRIVATE_MEDIA_IMMUTABLE_ARTIFACT_REGISTRATION", "limits": [1048576, 1048576, 1, 1, 20000],
+                   "until": expiry, "revoked": False}
+            for obj, name, value in ((target.stack, "_check_execution_target", None),
+                                     (target.stack, "_verify_installed_dispatch", {"media": "container"}),
+                                     (target.stack, "_run", subprocess.CompletedProcess([], 0, stdout=image.encode())),
+                                     (target, "target_schema", schema), (target, "qualify_image", {k: v for k, v in report.items() if k != "targetBindingRef"}),
+                                     (target, "verify_destination", fresh), (target, "reread_destination", None),
+                                     (target, "provision_decisions", "decision")):
+                patches.enter_context(patch.object(obj, name, return_value=value))
+            sql = patches.enter_context(patch.object(target.stack, "_psql", side_effect=[b"0", json.dumps(row).encode()]))
+            self.assertEqual(target.renew_decisions(state, state), "decision")
+            self.assertEqual(target.stack._load_json(state / "transcode-destination.json"), fresh)
+            journal = target.stack._load_json(state / ("transcode-decision-renewal-" + proposal_id[7:] + ".json"))
+            self.assertEqual(journal["previousDestination"], old)
+            self.assertEqual(journal["destination"], fresh)
+            self.assertEqual(sql.call_count, 2)
+
     def test_membership_renews_only_exact_expired_grant_and_preserves_history(self):
         with tempfile.TemporaryDirectory() as temp:
             state = pathlib.Path(temp)

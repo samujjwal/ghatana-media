@@ -348,7 +348,7 @@ def media_call(token, path, method="GET", body=None, expected=200, headers=None,
     return data if raw else (json.loads(data) if data else None)
 
 
-def verify_destination(state, shared, report, *, existing_filename=None):
+def verify_destination(state, shared, report, *, existing_filename=None, renewal_of=None):
     """Register actual codec output and verify exact private version bytes through Media."""
     binding, token = destination_identity(state, shared)
     media_call(token, "/api/v1/workspace-context", "PUT", {"workspaceId": binding["workspaceId"]}, 204)
@@ -358,6 +358,10 @@ def verify_destination(state, shared, report, *, existing_filename=None):
     key = "transcode-qualification-" + report["configurationDigest"][7:39]
     if existing_filename is not None:
         key += "-requalification"
+    if renewal_of is not None:
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", renewal_of):
+            raise stack.StackError("invalid destination renewal binding")
+        key += "-renew-" + renewal_of[7:23]
     project = media_call(token, "/dev/v1/projects", "POST", {
         "selectedAuthorizedWorkspaceId": binding["workspaceId"], "title": "Transcode qualification",
         "requestId": key}, (200, 201))["project"]
@@ -990,6 +994,91 @@ def provision_decisions(state, shared, report, destination):
         if result not in (purpose + " recorded", ref):
             raise stack.StackError("transcode decision was not confirmed")
     return ref
+
+
+def renew_decisions(state, shared):
+    """Renew an expired DEV decision using freshly verified private output."""
+    stack._check_execution_target(state, shared)
+    target = stack._load_json(state / "target.json")
+    containers = stack._verify_installed_dispatch(state, shared)
+    report = stack._load_json(state / "transcode-qualification.json")
+    destination_path = state / "transcode-destination.json"
+    destination = stack._load_json(destination_path)
+    image = stack._run(["docker", "inspect", "--format", "{{.Image}}", containers["media"]]).stdout.decode().strip()
+    if (report.get("targetBindingRef") != target.get("targetBindingRef")
+            or report.get("configuration", {}).get("image") != image
+            or report.get("configuration", {}).get("schema") != target_schema()):
+        raise stack.StackError("renewal does not bind the installed DEV image")
+    active = stack._psql(state, shared, target["mediaDatabase"],
+                         "SELECT count(*) FROM media_processing_jobs WHERE status IN ('ACCEPTED','RUNNING');")
+    if active.decode().strip() != "0":
+        raise stack.StackError("cannot renew transcode decisions with active jobs")
+    verified = qualify_image(image)
+    if verified != {k: v for k, v in report.items() if k != "targetBindingRef"}:
+        raise stack.StackError("renewal codec evidence differs from the pinned qualification")
+    binding = {"target": target["targetBindingRef"], "configuration": report["configurationDigest"],
+               "destination": destination}
+    proposal_id = digest(canonical(binding))
+    proposal = stack._load_json(state / "secrets/transcode-decision-proposal.json")
+    if proposal.get("id") != proposal_id:
+        proposal = stack._load_json(state / ("secrets/transcode-decision-" + proposal_id[7:] + ".json"))
+    if (proposal.get("id") != proposal_id or proposal.get("configurationDigest") != report["configurationDigest"]
+            or proposal.get("schemaDigest") != report["configuration"]["schema"]
+            or proposal.get("destinationDigest") != digest(canonical(destination))):
+        raise stack.StackError("previous DEV decision evidence differs")
+    credentials = stack._load_json(state / "secrets/transcode-decision-logins.json")
+    expected_roles = {purpose: "media_pxd291_" + purpose[:1] + "_" + target["targetBindingRef"][7:19]
+                      for purpose in ("qualification", "destination", "profile")}
+    if credentials.get("targetBindingRef") != target["targetBindingRef"] or credentials.get("roles") != expected_roles:
+        raise stack.StackError("previous DEV decision authority binding differs")
+    ref = "media-dev-transcode:" + proposal_id[7:]
+    query = ("SELECT json_build_object('configuration',configuration_digest,'schema',target_schema_digest,"
+             "'profile',profile_id,'version',profile_version,'destination',destination_ref,"
+             "'provider',provider_profile_ref,'providerVersion',provider_profile_version,"
+             "'profileVersionRef',profile_version_ref,'issuer',approved_by_principal_id,"
+             "'classification',destination_classification,'limits',json_build_array(maximum_input_bytes,"
+             "maximum_output_bytes,maximum_attempts,maximum_cost_units,maximum_duration_ms),"
+             "'until',valid_until,'revoked',EXISTS(SELECT FROM media_transcode_profile_approval_events e "
+             "WHERE e.decision_ref=a.decision_ref AND e.event_kind='REVOKED')) FROM media_transcode_profile_approvals a "
+             "WHERE decision_ref=" + sql_text(ref) + " AND approval_state='APPROVED' "
+             "AND qualification_state='QUALIFIED' AND destination_state='APPROVED';")
+    try:
+        row = json.loads(stack._psql(state, shared, target["mediaDatabase"], query))
+        until = dt.datetime.fromisoformat(row["until"].replace("Z", "+00:00"))
+        proposed_until = dt.datetime.fromisoformat(proposal["validUntil"].replace("Z", "+00:00"))
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise stack.StackError("previous DEV approval could not be read back") from exc
+    if (row.get("configuration") != report["configurationDigest"] or row.get("schema") != report["configuration"]["schema"]
+            or row.get("profile") != "media.dev.transcode.flac-8khz-mono" or row.get("version") != "1"
+            or row.get("destination") != "delivery-destination:media.dev.private-artifact-registration:1"
+            or row.get("provider") != "local-ffmpeg-transcode" or row.get("providerVersion") != "local-ffmpeg-transcode-v1"
+            or row.get("profileVersionRef") != "media.dev.transcode.flac-8khz-mono:1"
+            or row.get("issuer") != expected_roles["profile"]
+            or row.get("classification") != "PRIVATE_MEDIA_IMMUTABLE_ARTIFACT_REGISTRATION"
+            or row.get("limits") != [1048576, 1048576, 1, 1, 20000]
+            or row.get("revoked") is not False or until != proposed_until):
+        raise stack.StackError("previous DEV approval differs or was withdrawn")
+    if until > dt.datetime.now(dt.timezone.utc):
+        reread_destination(state, shared, report, destination)
+        return provision_decisions(state, shared, report, destination)
+    journal = state / ("transcode-decision-renewal-" + proposal_id[7:] + ".json")
+    if journal.exists():
+        saved = stack._load_json(journal)
+        if (saved.get("targetBindingRef") != target["targetBindingRef"] or saved.get("previousDecision") != ref
+                or saved.get("report") != report or saved.get("previousDestination") != destination):
+            raise stack.StackError("DEV decision renewal history differs")
+        fresh = saved["destination"]
+    else:
+        fresh = verify_destination(state, shared, report, renewal_of=proposal_id)
+        saved = {"targetBindingRef": target["targetBindingRef"], "previousDecision": ref, "report": report,
+                 "previousDestination": destination, "destination": fresh}
+        stack._write_private(journal, json.dumps(saved, sort_keys=True) + "\n", 0o400, exclusive=True)
+    if fresh.get("artifactId") == destination.get("artifactId"):
+        raise stack.StackError("renewed destination is not a fresh private artifact")
+    reread_destination(state, shared, report, fresh)
+    renewed = provision_decisions(state, shared, report, fresh)
+    stack._write_private(destination_path, json.dumps(fresh, sort_keys=True, indent=2) + "\n")
+    return renewed
 
 
 def promotion_container(state, shared, previous_image, next_image):
