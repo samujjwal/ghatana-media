@@ -310,7 +310,7 @@ class SourceGroundedCrossModalResultPublisherTest {
 
     private static MediaArtifact childArtifact(String key) {
         return new MediaArtifact("tenant", "owner", key, key + "-v1", key, "application/octet-stream", 4, SHA,
-                "store-" + key, "CONFIDENTIAL", NOW, NOW.plusSeconds(3600), Map.of());
+                "store-" + key, "CONFIDENTIAL", NOW, NOW.plusSeconds(3600), SOURCE.metadata());
     }
 
     private UploadSession session(UploadStatus status) {

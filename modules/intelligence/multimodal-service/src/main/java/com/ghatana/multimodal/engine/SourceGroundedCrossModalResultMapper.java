@@ -81,20 +81,7 @@ public final class SourceGroundedCrossModalResultMapper {
         require(source != null && source.artifactId().equals(spec.sourceArtifactId())
                 && source.version().value().equals(spec.sourceVersion()) && source.sha256().equals(spec.sourceSha256())
                 && source.versionId().equals(spec.plan().get("sourceVersionId")), "opaque source version");
-        var declaredClock = MultimodalOperationSpec.declaredSourceClock(source.metadata()).orElseThrow(
-                () -> new IllegalArgumentException("unverified cross-modal source clock"));
-        Object rawEpoch = source.metadata().get("sourceClockEpochOffsetTicks");
-        require(rawEpoch == null || rawEpoch instanceof Number, "source clock epoch");
-        long epoch;
-        try { epoch = rawEpoch == null ? 0 : new java.math.BigDecimal(rawEpoch.toString()).longValueExact(); }
-        catch (ArithmeticException | NumberFormatException invalid) {
-            throw new IllegalArgumentException("unverified cross-modal source clock epoch", invalid);
-        }
-        require(declaredClock.clockId().equals(spec.sourceClock().clockId())
-                && declaredClock.mappingEvidenceRef().equals(spec.sourceClock().evidenceRef())
-                && declaredClock.ticksPerSecond() == spec.sourceClock().ticksPerSecond()
-                && declaredClock.durationTicks() == spec.sourceClock().durationTicks()
-                && epoch == spec.sourceClock().epochOffsetTicks(), "source clock declaration");
+        requireSourceClock(source, spec.sourceClock());
         String sourceRef = MediaArtifactVersionReference.from(source).canonicalRef();
         require(sourceRef.equals(grounding.sourceRef()), "source");
         require(spec.plan().get("childVersionIds") instanceof Map<?, ?>, "opaque child versions");
@@ -135,6 +122,7 @@ public final class SourceGroundedCrossModalResultMapper {
                     && childSource.artifactId().equals(selected.artifactId())
                     && childSource.sha256().equals(selected.artifactSha256())
                     && childSource.versionId().equals(versions.get(selected.childKey())), "opaque child source");
+            requireSourceClock(childSource, spec.sourceClock());
             jobs.put(selected.childKey(), child);
             digests.put(selected.childKey(), (String) entry.get("childResultDigest"));
             timing.put(selected.childKey(), (Map<?, ?>) entry.get("timing"));
@@ -213,6 +201,22 @@ public final class SourceGroundedCrossModalResultMapper {
                 "sourceRefs", List.copyOf(sourceList), "claims", List.copyOf(claims), "reasonRefs", grounding.reasonRefs());
         SourceGroundedCrossModalResultValidator.validateContent(content, Set.copyOf(grounding.dimensions().keySet()));
         return content;
+    }
+
+    /** Every child must independently declare the same governed clock as the parent. */
+    private static void requireSourceClock(MediaArtifact artifact, MultimodalOperationSpec.SourceClockBinding clock) {
+        var declared = MultimodalOperationSpec.declaredSourceClock(artifact.metadata()).orElseThrow(
+                () -> new IllegalArgumentException("unverified cross-modal source clock"));
+        Object rawEpoch = artifact.metadata().get("sourceClockEpochOffsetTicks");
+        require(rawEpoch == null || rawEpoch instanceof Number, "source clock epoch");
+        long epoch;
+        try { epoch = rawEpoch == null ? 0 : new java.math.BigDecimal(rawEpoch.toString()).longValueExact(); }
+        catch (ArithmeticException | NumberFormatException invalid) {
+            throw new IllegalArgumentException("unverified cross-modal source clock epoch", invalid);
+        }
+        require(declared.clockId().equals(clock.clockId()) && declared.mappingEvidenceRef().equals(clock.evidenceRef())
+                && declared.ticksPerSecond() == clock.ticksPerSecond() && declared.durationTicks() == clock.durationTicks()
+                && epoch == clock.epochOffsetTicks(), "source clock declaration");
     }
 
     private static Object resolvePointer(Object root, String pointer) {

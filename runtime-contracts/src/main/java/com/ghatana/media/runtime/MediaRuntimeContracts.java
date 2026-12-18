@@ -1355,7 +1355,8 @@ public final class MediaRuntimeContracts {
             } else if (!declaredClockId.equals(binding.clockId())
                     || declaredTps == null || declaredTps != binding.ticksPerSecond()) {
                 reason = "SOURCE_CLOCK_MISMATCH";
-            } else if (binding.durationTicks() > 0 && endTick > binding.durationTicks()) {
+            } else if (startTick < binding.epochOffsetTicks()
+                    || binding.durationTicks() > 0 && endTick - binding.epochOffsetTicks() > binding.durationTicks()) {
                 reason = "SOURCE_TICKS_OUT_OF_DURATION";
             }
             if (boundedLabel != null) entry.put("label", boundedLabel);

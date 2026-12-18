@@ -514,6 +514,30 @@ class MultimodalOperationSpecTest {
     }
 
     @Test
+    void sourceClockEpochBoundsAreAppliedBeforeAlignment() {
+        var binding = new MultimodalOperationSpec.SourceClockBinding("ev-1", 1_000, 5_000, "src-clock", 2_000);
+        var spec = clockedSpec(binding);
+        for (long[] span : List.of(new long[] {4_999, 5_001}, new long[] {6_999, 7_001})) {
+            var child = completedChild("job-outside", JobType.VISION, Map.of("timedObservations", List.of(
+                    MultimodalOperationSpec.timedObservation("frame", span[0], span[1], "src-clock", 1_000))));
+            var fused = MultimodalOperationSpec.fusedResult(spec, List.of(child));
+            var observation = (Map<?, ?>) ((List<?>) fused.get("observations")).getFirst();
+            var timing = (Map<?, ?>) observation.get("timing");
+            assertThat(timing.get("status")).isEqualTo("SYNC_UNDETERMINED");
+            assertThat(timing.get("reason")).isEqualTo("SOURCE_TICKS_OUT_OF_DURATION");
+        }
+        var child = completedChild("job-boundary", JobType.VISION, Map.of("timedObservations", List.of(
+                MultimodalOperationSpec.timedObservation("frame", 5_000, 7_000, "src-clock", 1_000))));
+        var fused = MultimodalOperationSpec.fusedResult(spec, List.of(child));
+        var observation = (Map<?, ?>) ((List<?>) fused.get("observations")).getFirst();
+        var timing = (Map<?, ?>) observation.get("timing");
+        assertThat(timing.get("status")).isEqualTo("TIMESTAMP_ALIGNED");
+        var entry = (Map<?, ?>) ((List<?>) timing.get("entries")).getFirst();
+        assertThat(entry.get("mediaStartTick")).isEqualTo(0L);
+        assertThat(entry.get("mediaEndTick")).isEqualTo(2_000L);
+    }
+
+    @Test
     void fractionalAndOverflowingChildTicksCannotEstablishClockAlignment() {
         var binding = new MultimodalOperationSpec.SourceClockBinding("ev-1", 48_000, 0, "src-clock", 96_000);
         var spec = clockedSpec(binding);

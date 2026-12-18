@@ -75,6 +75,20 @@ class SourceGroundedCrossModalResultMapperTest {
         });
     }
 
+    @Test void rejectsChildWithoutTheExactGovernedClockDeclaration() {
+        for (var metadata : List.of(Map.<String, Object>of(),
+                Map.<String, Object>of("sourceClockId", "other", "sourceClockMappingEvidenceRef", "clock-map.v1",
+                        "sourceClockTicksPerSecond", 1000, "sourceDurationTicks", 2000),
+                Map.<String, Object>of("sourceClockId", "source-clock", "sourceClockMappingEvidenceRef", "clock-map.v1",
+                        "sourceClockTicksPerSecond", 1000, "sourceDurationTicks", 2000,
+                        "sourceClockEpochOffsetTicks", 1))) {
+            var invalid = artifact("frame", metadata);
+            assertThatThrownBy(() -> SourceGroundedCrossModalResultMapper.map(spec, artifact("source"),
+                    Map.of("speech", artifact("audio"), "vision", invalid), children, grounding()))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
     @Test void rejectsDifferentProfileClockSourceDigestAndMissingEvidence() {
         var valid = grounding();
         var speech = valid.dimensions().get("speech");
@@ -144,11 +158,14 @@ class SourceGroundedCrossModalResultMapperTest {
     }
 
     private static MediaArtifact artifact(String id) {
+        return artifact(id, Map.of("sourceClockId", "source-clock", "sourceClockMappingEvidenceRef", "clock-map.v1",
+                "sourceClockTicksPerSecond", 1000, "sourceDurationTicks", 2000));
+    }
+
+    private static MediaArtifact artifact(String id, Map<String, Object> metadata) {
         Instant now = Instant.now();
         return new MediaArtifact("tenant", "owner", id, "av1_" + id, id, "application/octet-stream",
-                1, SHA, "store-" + id, "INTERNAL", now, now.plusSeconds(3600), id.equals("source")
-                        ? Map.of("sourceClockId", "source-clock", "sourceClockMappingEvidenceRef", "clock-map.v1",
-                                "sourceClockTicksPerSecond", 1000, "sourceDurationTicks", 2000) : Map.of());
+                1, SHA, "store-" + id, "INTERNAL", now, now.plusSeconds(3600), metadata);
     }
 
     private static String ref(String id) { return new MediaArtifactVersionReference(id, "av1_" + id).canonicalRef(); }
