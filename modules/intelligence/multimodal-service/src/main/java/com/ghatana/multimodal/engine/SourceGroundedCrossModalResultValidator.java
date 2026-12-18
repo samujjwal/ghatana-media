@@ -55,7 +55,11 @@ public final class SourceGroundedCrossModalResultValidator {
 
     static ValidatedArtifact validate(ArtifactPointer pointer, Map<?, ?> content, Set<String> requestedDimensions) {
         Set<String> dimensions = copyRequestedDimensions(requestedDimensions);
-        return new ValidatedArtifact(pointer, validateContent(content, dimensions), dimensions);
+        ResultContent result = validateContent(content, dimensions);
+        if (pointer.sourceRef().filter(source -> !result.sourceRefs().contains(source)).isPresent()) {
+            throw invalid("artifact.payload.sourceRef", "must reference a declared result source");
+        }
+        return new ValidatedArtifact(pointer, result, dimensions);
     }
 
     /** Validate bytes before registration without fabricating a not-yet-issued output pointer. */

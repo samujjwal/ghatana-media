@@ -44,11 +44,26 @@ class SourceGroundedCrossModalResultReaderTest {
         var read = reader.read(ACTOR, pointer(owned.versionId(), bytes.length), DIMENSIONS).orElseThrow();
 
         assertThat(read.pointer().versionId()).isEqualTo(owned.versionId());
-        assertThat(read.pointer().sourceRef()).contains("opaque-owner-source@edition-3");
+        assertThat(read.pointer().sourceRef()).contains("source-version-1");
         assertThat(read.content().sourceRefs()).containsExactly("source-version-1");
         assertThat(read.content().reasonRefs()).containsExactly("reason.unresolved");
         verify(port).copyArtifactContent(eq(ACTOR.tenantId()), eq(ACTOR.principalId()), eq(owned.artifactId()),
                 eq(owned.version()), any(OutputStream.class), eq((long) bytes.length));
+    }
+
+    @Test
+    void withholdsReadbackWhenPointerAndStoredSourceDisagree() throws Exception {
+        byte[] bytes = RESULT.getBytes(StandardCharsets.UTF_8);
+        var owned = artifact("owner", "result-version-7", bytes);
+        var port = mock(MediaProcessingRuntimePort.class);
+        when(port.artifact(ACTOR.tenantId(), ACTOR.principalId(), MediaArtifactVersionReference.from(owned)))
+                .thenReturn(Optional.of(owned));
+        copy(port, owned, bytes);
+        var pointer = new java.util.HashMap<>(pointer(owned.versionId(), bytes.length));
+        var payload = new java.util.HashMap<Object, Object>((Map<?, ?>) pointer.get("payload"));
+        payload.put("sourceRef", "foreign-source-version");
+        pointer.put("payload", payload);
+        assertThat(new SourceGroundedCrossModalResultReader(port, 1024).read(ACTOR, pointer, DIMENSIONS)).isEmpty();
     }
 
     @Test
@@ -116,7 +131,7 @@ class SourceGroundedCrossModalResultReaderTest {
         return Map.of("artifactType", SourceGroundedCrossModalResultValidator.ARTIFACT_TYPE,
                 "payload", Map.of("artifactId", "result-artifact", "versionId", version,
                         "contentSchemaRef", SourceGroundedCrossModalResultValidator.CONTENT_SCHEMA_REF,
-                        "sourceRef", "opaque-owner-source@edition-3", "declaredMediaType", "application/json",
+                        "sourceRef", "source-version-1", "declaredMediaType", "application/json",
                         "declaredByteLength", size));
     }
 }

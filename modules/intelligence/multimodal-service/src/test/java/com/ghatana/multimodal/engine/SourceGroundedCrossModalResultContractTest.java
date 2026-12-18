@@ -96,6 +96,20 @@ class SourceGroundedCrossModalResultContractTest {
     }
 
     @Test
+    void rejectsPointerSourceNotDeclaredByContent() {
+        Map<String, Object> pointer = validPointer();
+        ((Map<String, Object>) pointer.get("payload")).put("sourceRef", "different-source-version");
+        assertThatThrownBy(() -> SourceGroundedCrossModalResultValidator.validate(
+                pointer, reportedContent(), REQUESTED_DIMENSIONS))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("artifact.payload.sourceRef");
+
+        ((Map<String, Object>) pointer.get("payload")).remove("sourceRef");
+        assertThat(SourceGroundedCrossModalResultValidator.validate(pointer, reportedContent(), REQUESTED_DIMENSIONS)
+                .pointer().sourceRef()).isEmpty();
+    }
+
+    @Test
     void rejectsUnknownContentFieldsEnumsAndDuplicateSourceReferences() {
         Map<String, Object> extraField = reportedContent();
         extraField.put("summary", "not part of the typed result");
@@ -286,8 +300,10 @@ class SourceGroundedCrossModalResultContractTest {
         ((List<String>) validNonEcmaWhitespace.get("sourceRefs")).set(0, "source\u0085ref");
         dimensionEvidence(firstClaim(validNonEcmaWhitespace), DIMENSION_A).put("sourceRef", "source\u0085ref");
         dimensionEvidence(firstClaim(validNonEcmaWhitespace), DIMENSION_B).put("sourceRef", "source\u0085ref");
+        Map<String, Object> nonEcmaPointer = validPointer();
+        ((Map<String, Object>) nonEcmaPointer.get("payload")).put("sourceRef", "source\u0085ref");
         assertThat(SourceGroundedCrossModalResultValidator.validate(
-                validPointer(), validNonEcmaWhitespace, REQUESTED_DIMENSIONS).content().sourceRefs())
+                nonEcmaPointer, validNonEcmaWhitespace, REQUESTED_DIMENSIONS).content().sourceRefs())
                 .containsExactly("source\u0085ref");
     }
 
