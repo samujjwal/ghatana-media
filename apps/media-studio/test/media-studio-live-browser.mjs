@@ -15,7 +15,6 @@ import {
 } from "./media-studio-visual-mask.mjs";
 import { comparePngBuffers } from "../../media-experience-explorer/test/png-visual-diff.mjs";
 import { saveCompletedUploadFailure } from "./media-studio-visual-failure.mjs";
-import { alignCompletedUploadCapture } from "./media-studio-visual-origin.mjs";
 import { assertStudioKeyboardAction } from "./studio-keyboard-check.mjs";
 
 const studioRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -212,12 +211,7 @@ async function checkVisualRegionBaseline(page, name, region, masks = [], prepare
     image = await page.screenshot({ ...screenshotOptions,
       clip: { x: left, y: top, width: right - left, height: bottom - top } });
   } else {
-    const restoreOrigin = name === "completed-upload.png" ? await alignCompletedUploadCapture(region) : null;
-    try {
-      image = await region.screenshot(screenshotOptions);
-    } finally {
-      if (restoreOrigin) await restoreOrigin();
-    }
+    image = await region.screenshot(screenshotOptions);
   }
   try {
     await compareVisualBaseline(name, image);
