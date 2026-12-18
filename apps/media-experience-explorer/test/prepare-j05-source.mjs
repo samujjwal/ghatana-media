@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { client, issuer, mediaOrigin, signIn } from './installed-owner-pkce.mjs';
+import { assertJ05SourceLicense } from './j05-source-license.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const digest = '6cd1f1a3b2cc861e15d644c8461bbbd178797f776a61c7fc1146937f24ed9538';
@@ -70,6 +71,10 @@ async function run() {
   const actual = await call('/dev/v1/artifacts/' + encodeURIComponent(artifactId) + '/content?' + query,
     'GET', undefined, 206, { Range: 'bytes=0-' + (bytes.length - 1) });
   assert.equal(sha(actual), digest);
+  const rightsPath = '/dev/v1/rights/artifacts/' + encodeURIComponent(artifactId) + '/versions/'
+    + encodeURIComponent(artifactVersionId) + '/attestations';
+  const binding = { artifactId, artifactVersionId, sha256: digest, catalogId,
+    principalId: process.env.MEDIA_J05_PRINCIPAL, workspaceId: process.env.MEDIA_J05_WORKSPACE };
   if (process.argv[2] === '--revoke') {
     // Upload completion registers the license through the product registrar.
     // Its separate credential is used only to revoke that exact product-owned grant.
@@ -84,35 +89,20 @@ async function run() {
     assert.equal(auth.status, 200, 'scoped registrar authentication');
     const registrar = (await auth.json()).access_token;
     assert.ok(typeof registrar === 'string' && registrar.length > 16);
-    const rightsPath = '/dev/v1/rights/artifacts/' + encodeURIComponent(artifactId) + '/versions/'
-      + encodeURIComponent(artifactVersionId) + '/attestations';
     const rights = await call(rightsPath);
-    assert.equal(rights.processingAdmissionByPurpose['vision.track'].verdict, 'ADMITTED');
-    const matches = rights.attestations.filter(a => a.origin === 'VERIFIED_LICENSE'
-      && a.artifactId === artifactId && a.artifactVersionId === artifactVersionId
-      && a.contentSha256 === digest && a.licenseProvenance?.catalogEntryId === catalogId);
-    assert.equal(matches.length, 1, 'one exact J-05 license is required');
-    assert.equal(matches[0].revocation, null);
-    assert.deepEqual(rights.processingAdmissionByPurpose['vision.track'].attestationIds,
-      [matches[0].attestationId], 'only the dedicated license may admit this source');
+    const license = assertJ05SourceLicense(rights, binding);
     const revoked = await call('/api/v1/rights/verified-license-registrations/'
-      + encodeURIComponent(matches[0].attestationId) + '/revoke', 'POST',
+      + encodeURIComponent(license.attestationId) + '/revoke', 'POST',
       { catalogEntryId: catalogId, artifactId, artifactVersionId,
         reason: 'J-05 installed DEV tracking rights-revocation verification' }, 200,
       { Authorization: 'Bearer ' + registrar });
-    assert.equal(revoked.attestationId, matches[0].attestationId);
+    assert.equal(revoked.attestationId, license.attestationId);
     assert.equal(revoked.status, 'REVOKED');
     const after = await call(rightsPath);
     assert.equal(after.processingAdmissionByPurpose['vision.track'].verdict, 'REVOKED');
   }
   if (process.argv[2] === '--verify') {
-    const rights = await call('/dev/v1/rights/artifacts/' + encodeURIComponent(artifactId) + '/versions/'
-      + encodeURIComponent(artifactVersionId) + '/attestations');
-    for (const purpose of ['vision.track']) {
-      assert.equal(rights.processingAdmissionByPurpose[purpose].verdict, 'ADMITTED', purpose);
-    }
-    assert.ok(rights.attestations.some(a => a.origin === 'VERIFIED_LICENSE' && a.contentSha256 === digest
-      && a.licenseProvenance.catalogEntryId === catalogId));
+    assertJ05SourceLicense(await call(rightsPath), binding);
   }
   console.log(JSON.stringify({ artifactId, artifactVersionId, sha256: digest }));
 }
