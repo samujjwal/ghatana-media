@@ -6620,7 +6620,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 job.tenantId(), job.principalId(), workspaceId,
                 operation.operationRef(), operation.operationVersion(),
                 operation.operationScope(), job.jobId(), 1, expiresAt);
-        Optional<WorkloadDelegationGateway.Outcome> result = workloadDelegation.create(create, userBearerToken);
+        Optional<WorkloadDelegationGateway.Outcome> result = measureTranscodeDelegation(job,
+                MediaTranscodeAdmissionMetrics.Stage.DELEGATION_CREATE,
+                () -> workloadDelegation.create(create, userBearerToken));
         if (result.isEmpty()) throw new WorkloadDelegationUnavailableException();
         WorkloadDelegationGateway.Outcome outcome = result.orElseThrow();
         if (outcome.decision() == WorkloadDelegationGateway.Decision.DENIED) {
@@ -6631,8 +6633,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             markWorkloadDelegationNoEffect(job, "WORKLOAD_DELEGATION_" + outcome.decision().name());
             throw new WorkloadDelegationConflictException();
         }
-        jobStore.persistWorkloadDelegationReference(
-                job.tenantId(), job.jobId(), 1, outcome.delegationRef());
+        measureTranscodeDelegation(job, MediaTranscodeAdmissionMetrics.Stage.DELEGATION_PERSIST, () -> {
+            jobStore.persistWorkloadDelegationReference(job.tenantId(), job.jobId(), 1, outcome.delegationRef());
+            return null;
+        });
         // The following currentness check reads the persisted reference and workspace together.
         // Carry the expected binding into that check so it also verifies the write's readback.
         return new MediaJobStore.WorkloadDelegationBinding(outcome.delegationRef(), workspaceId);
@@ -6677,19 +6681,24 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         if (attempt < 1 || !jobStore.supportsWorkloadDelegationReferences()) {
             throw new WorkloadDelegationUnavailableException();
         }
-        var binding = jobStore.workloadDelegationBinding(job.tenantId(), job.jobId(), attempt)
+        var binding = expected == null ? jobStore.workloadDelegationBinding(job.tenantId(), job.jobId(), attempt)
+                : measureTranscodeDelegation(job, MediaTranscodeAdmissionMetrics.Stage.DELEGATION_BINDING,
+                        () -> jobStore.workloadDelegationBinding(job.tenantId(), job.jobId(), attempt));
+        var verifiedBinding = binding
                 .orElseThrow(WorkloadDelegationUnavailableException::new);
-        if (expected != null && !expected.equals(binding)) {
+        if (expected != null && !expected.equals(verifiedBinding)) {
             throw new WorkloadDelegationUnavailableException();
         }
-        String ref = binding.delegationRef();
-        String workspaceId = binding.workspaceId();
+        String ref = verifiedBinding.delegationRef();
+        String workspaceId = verifiedBinding.workspaceId();
         WorkloadDelegationOperation operation = workloadDelegationOperation(job);
         WorkloadDelegationGateway.ResolveRequest request = new WorkloadDelegationGateway.ResolveRequest(
                 job.tenantId(), job.principalId(), workspaceId,
                 ref, job.jobId(), attempt, operation.operationRef(),
                 operation.operationVersion(), operation.operationScope());
-        Optional<WorkloadDelegationGateway.Outcome> result = workloadDelegation.resolve(request);
+        Optional<WorkloadDelegationGateway.Outcome> result = expected == null ? workloadDelegation.resolve(request)
+                : measureTranscodeDelegation(job, MediaTranscodeAdmissionMetrics.Stage.DELEGATION_RESOLVE,
+                        () -> workloadDelegation.resolve(request));
         if (result.isEmpty()) throw new WorkloadDelegationUnavailableException();
         WorkloadDelegationGateway.Outcome outcome = result.orElseThrow();
         if (outcome.decision() == WorkloadDelegationGateway.Decision.DENIED) {
@@ -6699,6 +6708,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             throw new WorkloadDelegationConflictException();
         }
         return outcome;
+    }
+
+    private <T> T measureTranscodeDelegation(ProcessingJob job, MediaTranscodeAdmissionMetrics.Stage stage,
+                                              java.util.function.Supplier<T> operation) {
+        return job.jobType() == JobType.TRANSCODE ? transcodeAdmissionMetrics.measure(stage, operation) : operation.get();
     }
 
     private record WorkloadDelegationOperation(String operationRef, int operationVersion, String operationScope) { }
@@ -11915,9 +11929,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             CanonicalTranscodeExecution execution, ActivatedTranscode activated,
             ProcessingContext.MonotonicDeadline jobBudget, Cancellation cancellation) {
         Instant checkedAt = clock.instant();
-        if (workloadDelegation != null) {
-            requireCurrentWorkloadDelegation(running, activated.activation().attempt().attemptNumber());
-        }
+        WorkloadDelegationGateway.Outcome delegation = workloadDelegation == null ? null
+                : requireCurrentWorkloadDelegation(running, activated.activation().attempt().attemptNumber());
         if (cancellation.cancelled() || jobBudget.expired() || closed.get()) {
             throw new CancellationException("transcode stopped before effect authorization");
         }
@@ -11968,6 +11981,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             }
             Evidence rights = sourceAuthority.rights();
             Instant validUntil = min(currentProfile.validUntil(), rights.expiresAt(), sourceAuthority.source().expiresAt());
+            if (delegation != null) {
+                Instant delegationFreshUntil = delegation.checkedAt().plus(MediaJobWorkloadDelegation.MAX_RECHECK_AGE)
+                        .plus(MediaJobWorkloadDelegation.CLOCK_SKEW);
+                validUntil = min(validUntil, delegation.expiresAt(), delegationFreshUntil);
+            }
             if (!validUntil.isAfter(clock.instant())) {
                 throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
                         "TRANSCODE_AUTHORITY", "profile, rights, or source expired before provider effect");
@@ -12288,7 +12306,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         "PROCESSING_OUTCOME_UNKNOWN");
             } else if ((cancellation.cancelled()
                     || cause instanceof java.util.concurrent.CancellationException)
-                    && !hasDefinitiveProviderOutcome(outcome)) {
+                    && !hasDefinitiveProviderOutcome(outcome) && !preDispatchNoEffect) {
                 if (closed.get()) {
                     audit.warn("MEDIA_JOB_LOCAL_CANCELLATION_UNCONFIRMED tenantId={} jobId={} status={}",
                             value.tenantId(), value.jobId(), value.status());
@@ -13445,6 +13463,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 requireCurrentWorkloadDelegation(jobForWorkloadAttempt(attempt), attempt.attemptNumber());
             }
             requireCurrentSttLanguageQualification(request, provider);
+            requireProviderHandoffOpen(cancellation, jobBudget, closed.get());
             providerHandoffStarted = true;
             if (attempt == null) {
                 raw = java.util.Objects.requireNonNull(provider.process(context),
@@ -14865,8 +14884,16 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return failure instanceof MediaAuthorizationDeniedException
                 || failure instanceof MediaCapabilityNotAdmittedException
                 || failure instanceof PreDispatchDeadlineExceededException
+                || failure instanceof CancellationException
                 || failure instanceof WorkloadDelegationDeniedException
                 || failure instanceof WorkloadDelegationConflictException;
+    }
+
+    static void requireProviderHandoffOpen(Cancellation cancellation, ProcessingContext.MonotonicDeadline budget,
+                                           boolean runtimeClosed) {
+        cancellation.throwIfCancelled();
+        if (runtimeClosed) throw new CancellationException("Media runtime closed before provider handoff");
+        if (budget.expired()) throw new PreDispatchDeadlineExceededException();
     }
 
     private static boolean isExplicitRenderCancellation(Throwable failure) {

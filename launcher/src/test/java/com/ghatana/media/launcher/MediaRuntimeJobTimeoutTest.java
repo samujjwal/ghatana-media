@@ -36,9 +36,27 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Verifies timed-out local jobs cancel provider work and cannot complete after terminal persistence. */
 class MediaRuntimeJobTimeoutTest {
+
+    @Test
+    void providerHandoffRechecksCancellationAndDeadlineAfterAuthorityWaits() {
+        var nanos = new java.util.concurrent.atomic.AtomicLong();
+        var budget = ProcessingContext.MonotonicDeadline.after(Duration.ofMillis(10), nanos::get);
+        var cancellation = new Cancellation();
+        MediaRuntime.requireProviderHandoffOpen(cancellation, budget, false);
+        nanos.set(TimeUnit.MILLISECONDS.toNanos(10));
+        assertThatThrownBy(() -> MediaRuntime.requireProviderHandoffOpen(cancellation, budget, false))
+                .hasMessage("Media job deadline expired before provider handoff");
+        var liveBudget = ProcessingContext.MonotonicDeadline.after(Duration.ofSeconds(1), nanos::get);
+        assertThatThrownBy(() -> MediaRuntime.requireProviderHandoffOpen(cancellation, liveBudget, true))
+                .isInstanceOf(java.util.concurrent.CancellationException.class);
+        cancellation.cancel();
+        assertThatThrownBy(() -> MediaRuntime.requireProviderHandoffOpen(cancellation, liveBudget, false))
+                .isInstanceOf(java.util.concurrent.CancellationException.class);
+    }
 
     @Test
     void preflightDeadlineExpiryProvesNoProviderEffectAndFinalizesAttempt() throws Exception {

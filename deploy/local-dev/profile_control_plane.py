@@ -992,7 +992,8 @@ SOURCE_TIMER = "media_source_authorization_duration_seconds"
 SOURCE_STAGES = ("source_read", "source_policy", "project_policy", "issue", "evidence_read")
 ADMISSION_STAGES = ("total", "gateway_queue", "oidc_verification", "source_workspace", "workspace_authority", "auth_gateway", "auth_gateway_round_trip",
                     "profile", "source", "rights", "consent", "durable_read", "durable_write", "delegation",
-                    "dispatch", "activation_queue", "activation", "effect_authority", "effect_persist")
+                    "dispatch", "activation_queue", "activation", "effect_authority", "effect_persist",
+                    "delegation_create", "delegation_persist", "delegation_binding", "delegation_resolve")
 
 
 def parse_admission_metrics(text):

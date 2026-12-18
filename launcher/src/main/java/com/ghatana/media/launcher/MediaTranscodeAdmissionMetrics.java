@@ -10,7 +10,8 @@ import java.util.function.Supplier;
 /** Bounded observations of the actual canonical transcode admission path. */
 final class MediaTranscodeAdmissionMetrics {
     enum Stage { TOTAL, GATEWAY_QUEUE, OIDC_VERIFICATION, SOURCE_WORKSPACE, WORKSPACE_AUTHORITY, AUTH_GATEWAY, AUTH_GATEWAY_ROUND_TRIP, PROFILE, SOURCE, RIGHTS, CONSENT, DURABLE_READ, DURABLE_WRITE, DELEGATION, DISPATCH,
-        ACTIVATION_QUEUE, ACTIVATION, EFFECT_AUTHORITY, EFFECT_PERSIST }
+        ACTIVATION_QUEUE, ACTIVATION, EFFECT_AUTHORITY, EFFECT_PERSIST,
+        DELEGATION_CREATE, DELEGATION_PERSIST, DELEGATION_BINDING, DELEGATION_RESOLVE }
 
     private final EnumMap<Stage, Timer> timers = new EnumMap<>(Stage.class);
 
