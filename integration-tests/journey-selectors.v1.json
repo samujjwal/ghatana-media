@@ -835,7 +835,7 @@
     {
       "id": "J-05",
       "taskId": "media.dev.outcome-vision-detection-and-tracking",
-      "taskState": "OPEN",
+      "taskState": "VERIFIED",
       "runnable": true,
       "selectorCount": 1,
       "classes": [
@@ -846,7 +846,13 @@
       "needsChromium": true,
       "needsNode": true,
       "needsFfmpeg": true,
-      "faultKinds": [],
+      "faultKinds": [
+        "denial",
+        "revocation",
+        "unknownAmbiguity",
+        "restartKill",
+        "cancellation"
+      ],
       "evidenceEmpty": false,
       "evidenceNamesNotInIntegrationTree": [],
       "evidenceNamesExcluded": [],
