@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("capture_video_target", HERE / "capture-video-target.py")
@@ -20,6 +22,8 @@ class CaptureVideoTargetTest(unittest.TestCase):
         self.record = {"tenant": "media-local", "artifact": "asset", "version": "version",
                        "sha256": "a" * 64, "principal": "owner", "sourceOwner": "owner",
                        "workspace": "workspace", "artifactPrincipal": "owner", "contentType": "video/mp4",
+                       "artifactWorkspace": "workspace", "artifactCurrent": True,
+                       "operations": "stream:video", "purposes": "vision.track",
                        "revoked": False, "kind": "ORIGINAL_NONHUMAN", "consent": "NOT_APPLICABLE_HUMAN_CONSENT",
                        "consentId": "", "regions": "local", "retention": "NONE",
                        "pairs": "PAIR_V1:stream:video=vision.track", "provenance": "owner-record",
@@ -29,12 +33,53 @@ class CaptureVideoTargetTest(unittest.TestCase):
     def test_rejects_stale_foreign_or_unbound_records(self):
         target.validate_record(self.record, self.owner, "asset", "version", "vision.track", self.measured)
         for key, value in {"revoked": True, "sourceOwner": "other", "workspace": "other",
+                           "artifactWorkspace": "other", "artifactCurrent": False,
+                           "operations": "stream:audio", "purposes": "capture",
                            "kind": "LICENSED_NONHUMAN", "consentId": "invented", "regions": "remote",
                            "retention": "TRANSIENT", "pairs": "PAIR_V1:vision=vision.track",
                            "clockEvidence": "sha256:" + "c" * 64,
                            "provenance": "fixture:test", "metadata": {"scope": "DEV_ONLY"}}.items():
             with self.subTest(key=key), self.assertRaises(target.stack.StackError):
                 target.validate_record({**self.record, key: value}, self.owner, "asset", "version",
+                                       "vision.track", self.measured)
+
+    def test_capture_install_pins_single_frame_and_rechecks_rights_before_publication(self):
+        for purpose, revoked in (("capture", False), ("capture", True), ("vision.track", False)):
+            with self.subTest(purpose=purpose, revoked=revoked), tempfile.TemporaryDirectory() as tmp:
+                state = Path(tmp)
+                (state / "secrets").mkdir()
+                record = {**self.record, "purposes": purpose, "pairs": "PAIR_V1:stream:video=" + purpose}
+                def index(*args, **kwargs):
+                    (state / "capture-source").mkdir()
+                    return SimpleNamespace(stdout=b'{"indexSha256":"digest","peerSha256":"peer"}')
+                with (patch.object(target, "verify_owner_target"),
+                      patch.object(target, "require_tls", return_value={"grpc-client-cert": state / "cert"}),
+                      patch.object(target, "owner_environment", return_value=(self.owner, {})),
+                      patch.object(target, "node", return_value=self.measured),
+                      patch.object(target, "read_record", side_effect=[record, {**record, "revoked": revoked}]),
+                      patch.object(target.stack, "_run", side_effect=index),
+                      patch.object(target.stack, "_env_values", return_value={}),
+                      patch.object(target.stack, "_capture_source_overrides"),
+                      patch.object(target.stack, "_capture_grpc_overrides"),
+                      patch.object(target.stack, "_save_env") as save):
+                    args = (state, state, "owner", "asset", "version", purpose, state / "file.mp4",
+                            Path("/usr/bin/ffprobe"), 19451, True)
+                    if revoked:
+                        with self.assertRaisesRegex(target.stack.StackError, "video rights"):
+                            target.install(*args)
+                        save.assert_not_called()
+                        self.assertFalse((state / "capture-source").exists())
+                    else:
+                        target.install(*args)
+                        values = save.call_args.args[1]
+                        self.assertEqual(values["MEDIA_CAPTURE_GRPC_PORT"], values["MEDIA_CAPTURE_SOURCE_PORT"])
+                        self.assertEqual(values.get("MEDIA_CAPTURE_GRPC_BATCH_VIDEO_FRAMES"),
+                                         "1" if purpose == "capture" else None)
+
+    def test_unversioned_or_crossed_purpose_binding_is_refused(self):
+        for pairs in (None, "stream:video=vision.track", "PAIR_V1:stream:video=capture,stream:audio=vision.track"):
+            with self.subTest(pairs=pairs), self.assertRaises(target.stack.StackError):
+                target.validate_record({**self.record, "pairs": pairs}, self.owner, "asset", "version",
                                        "vision.track", self.measured)
 
     @unittest.skipUnless(Path("/usr/bin/ffmpeg").exists() and Path("/usr/bin/ffprobe").exists(), "FFmpeg required")

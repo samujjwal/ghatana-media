@@ -788,6 +788,13 @@ bound target configuration. The source rights and consent must be established
 through their respective authorized workflows. This runner recreates only the
 bound Media service and revokes the supplied dedicated consent.
 
+For this journey, use the exact `stream:video=capture` grant and `capture`
+installation purpose. The `vision.track` example above authorizes no capture
+session. With `--loopback-client`, the installer pins one video frame per pull
+for `capture` and rechecks the artifact workspace, expiry, source clock and
+operation-purpose binding after packet indexing. Recovery checks that the client
+targets the staged listener at `127.0.0.1` on the same port before each sign-in.
+
 Use an expiring, local-only capture grant with external and biometric processing
 disabled. The runner verifies the owner, both listeners, index digest, source
 version and clock on both sides of the restart. The policy must permit reading

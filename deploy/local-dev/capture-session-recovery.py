@@ -22,10 +22,13 @@ def container_id(state, shared):
 def capture_pins(state):
     values = stack._env_values(state)
     if (not stack._capture_grpc_overrides(state, values) or not stack._capture_source_overrides(state, values)
+            or values.get("MEDIA_CAPTURE_GRPC_HOST") != "127.0.0.1"
+            or not values.get("MEDIA_CAPTURE_SOURCE_PORT")
+            or values.get("MEDIA_CAPTURE_GRPC_PORT") != values["MEDIA_CAPTURE_SOURCE_PORT"]
             or values.get("MEDIA_CAPTURE_GRPC_BATCH_VIDEO_FRAMES") != "1"
             or not values.get("MEDIA_CAPTURE_GRPC_VIDEO_SOURCE_REF")
             or values.get("MEDIA_CAPTURE_GRPC_VIDEO_SEQUENCE_START", "0") != "0"):
-        raise stack.StackError("the bound target requires staged video from sequence zero with BATCH_VIDEO_FRAMES=1")
+        raise stack.StackError("the bound target requires staged video on its loopback source port from sequence zero with BATCH_VIDEO_FRAMES=1")
     return {k: v for k, v in values.items() if k.startswith(("MEDIA_CAPTURE_GRPC_", "MEDIA_CAPTURE_SOURCE_"))}
 
 

@@ -17,6 +17,8 @@ class CaptureRecoveryTargetTest(unittest.TestCase):
         for grpc, source, start in (([], ["source"], "0"), (["grpc"], [], "0"), (["grpc"], ["source"], "1")):
             installer = {"verify_owner_target": Mock(), "owner_environment": Mock()}
             settings = {"MEDIA_CAPTURE_GRPC_BATCH_VIDEO_FRAMES": "1", "MEDIA_CAPTURE_GRPC_VIDEO_SOURCE_REF": "asset",
+                        "MEDIA_CAPTURE_GRPC_HOST": "127.0.0.1", "MEDIA_CAPTURE_GRPC_PORT": "19451",
+                        "MEDIA_CAPTURE_SOURCE_PORT": "19451",
                         "MEDIA_CAPTURE_GRPC_VIDEO_SEQUENCE_START": start}
             with (self.subTest(grpc=grpc, source=source, start=start),
                   patch.object(RECOVERY.runpy, "run_path", return_value=installer),
@@ -26,6 +28,19 @@ class CaptureRecoveryTargetTest(unittest.TestCase):
                 with self.assertRaisesRegex(RECOVERY.stack.StackError, "staged video"):
                     RECOVERY.run(state, shared, "owner", "consent")
                 installer["owner_environment"].assert_not_called()
+
+    def test_recovery_client_must_use_the_staged_listener(self):
+        pins = {"MEDIA_CAPTURE_GRPC_BATCH_VIDEO_FRAMES": "1", "MEDIA_CAPTURE_GRPC_VIDEO_SOURCE_REF": "asset",
+                "MEDIA_CAPTURE_GRPC_HOST": "127.0.0.1", "MEDIA_CAPTURE_GRPC_PORT": "19451",
+                "MEDIA_CAPTURE_SOURCE_PORT": "19451"}
+        with (patch.object(RECOVERY.stack, "_env_values", return_value=pins) as settings,
+              patch.object(RECOVERY.stack, "_capture_grpc_overrides", return_value=["grpc"]),
+              patch.object(RECOVERY.stack, "_capture_source_overrides", return_value=["source"])):
+            self.assertEqual(RECOVERY.capture_pins(Path("/private/state")), pins)
+            for field, value in (("HOST", "other.local"), ("PORT", "19452"), ("BATCH_VIDEO_FRAMES", "128")):
+                settings.return_value = {**pins, "MEDIA_CAPTURE_GRPC_" + field: value}
+                with self.subTest(field=field), self.assertRaisesRegex(RECOVERY.stack.StackError, "loopback"):
+                    RECOVERY.capture_pins(Path("/private/state"))
 
     def test_rechecks_listener_and_capture_binding_after_restart_before_second_sign_in(self):
         for failure in ("listener", "pins", "unchanged", None):

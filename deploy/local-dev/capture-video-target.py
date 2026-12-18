@@ -26,15 +26,23 @@ def identity(value):
 
 def validate_record(record, owner, artifact, version, purpose, measured):
     """Check the current source-holder record and stored clock before routing any bytes."""
+    def includes(key, value):
+        field = record.get(key)
+        return isinstance(field, str) and value in field.split(",")
+
+    pairs = record.get("pairs") if isinstance(record, dict) else None
     if not isinstance(record, dict) or record.get("tenant") != "media-local" \
             or record.get("artifact") != artifact or record.get("version") != version \
             or record.get("sha256") != measured["sha256"] or record.get("principal") != owner["principalId"] \
             or record.get("sourceOwner") != owner["principalId"] or record.get("workspace") != owner["workspaceId"] \
             or record.get("artifactPrincipal") != owner["principalId"] or record.get("contentType") != "video/mp4" \
+            or record.get("artifactWorkspace") != owner["workspaceId"] or record.get("artifactCurrent") is not True \
             or record.get("revoked") is not False or record.get("kind") != "ORIGINAL_NONHUMAN" \
             or record.get("consent") != "NOT_APPLICABLE_HUMAN_CONSENT" or record.get("consentId") != "" \
             or record.get("regions") != "local" or record.get("retention") != "NONE" \
-            or "stream:video=" + purpose not in record.get("pairs", "").removeprefix("PAIR_V1:").split(",") \
+            or not includes("operations", "stream:video") or not includes("purposes", purpose) \
+            or not isinstance(pairs, str) or not pairs.startswith("PAIR_V1:") \
+            or "stream:video=" + purpose not in pairs.removeprefix("PAIR_V1:").split(",") \
             or record.get("clockEvidence") != measured["metadata"].get("sourceClockEvidenceRef") \
             or not record.get("provenance") or record["provenance"].startswith("fixture:"):
         raise stack.StackError("current exact source-holder video rights do not match")
@@ -52,10 +60,13 @@ def read_record(state, shared, artifact, version):
       'principal',s.principal_id,'sourceOwner',s.source_owner_id,'workspace',s.source_workspace_id,
       'kind',s.source_kind,'consent',s.human_consent_disposition,'consentId',s.consent_decision_id,
       'clockEvidence',s.source_clock_evidence_ref,
+      'operations',s.allowed_operations_csv,'purposes',s.allowed_purposes_csv,
       'pairs',s.allowed_operation_purpose_pairs_csv,'regions',s.allowed_regions_csv,
       'retention',s.allowed_provider_retentions_csv,'provenance',s.provenance_ref,
       'revoked',(s.revoked_at IS NOT NULL OR s.expires_at <= (extract(epoch FROM now())*1000)::bigint),
-      'artifactPrincipal',a.principal_id,'contentType',a.content_type,'metadata',a.metadata_json::json)
+      'artifactPrincipal',a.principal_id,'artifactWorkspace',a.workspace_id,
+      'artifactCurrent',(a.expires_at > (extract(epoch FROM now())*1000)::bigint),
+      'contentType',a.content_type,'metadata',a.metadata_json::json)
       FROM media_source_records s JOIN media_artifacts a ON a.tenant_id=s.tenant_id
         AND a.artifact_id=s.artifact_id AND a.version_id=s.source_version AND a.sha256=s.source_sha256
       WHERE s.tenant_id='media-local' AND s.artifact_id='{artifact}' AND s.source_version='{version}'"""
@@ -124,7 +135,6 @@ def install(state, shared, username, artifact, version, purpose, file, ffprobe, 
     identity(artifact)
     identity(version)
     verify_owner_target(state, shared)
-    owner, env = owner_environment(state, username)
     current = stack._env_values(state)
     if any(k.startswith("MEDIA_CAPTURE_SOURCE_") for k in current):
         raise stack.StackError("capture source is already configured; preserve or remove it explicitly")
@@ -133,6 +143,7 @@ def install(state, shared, username, artifact, version, purpose, file, ffprobe, 
     if (state / "capture-source").exists() or (state / "capture-source").is_symlink():
         raise stack.StackError("capture source directory already exists")
     paths = require_tls(state)
+    owner, env = owner_environment(state, username)
     measured = node("capture-video-owner.mjs", ["inspect", file, ffprobe, artifact, version, purpose], env)
     validate_record(read_record(state, shared, artifact, version), owner, artifact, version, purpose, measured)
     descriptor = {"kind": "VIDEO", "tenant": "media-local", "principal": owner["principalId"],
@@ -154,6 +165,9 @@ def install(state, shared, username, artifact, version, purpose, file, ffprobe, 
                           MEDIA_CAPTURE_GRPC_VIDEO_SOURCE_REF=artifact, MEDIA_CAPTURE_GRPC_VIDEO_SOURCE_VERSION=version,
                           MEDIA_CAPTURE_GRPC_VIDEO_CLOCK_EPOCH=descriptor["clockEpoch"],
                           MEDIA_CAPTURE_GRPC_VIDEO_SEQUENCE_START="0")
+            if purpose == "capture":
+                # J29 must observe a durable prefix before the sealed terminal frame.
+                values["MEDIA_CAPTURE_GRPC_BATCH_VIDEO_FRAMES"] = "1"
         stack._capture_source_overrides(state, values)
         if loopback_client:
             stack._capture_grpc_overrides(state, values)
@@ -164,6 +178,9 @@ def install(state, shared, username, artifact, version, purpose, file, ffprobe, 
             fcntl.flock(lock, fcntl.LOCK_EX)
             if stack._env_values(state) != current:
                 raise stack.StackError("target configuration changed during capture staging")
+            # Native packet inspection may outlive a grant. Recheck the registered
+            # version before publishing the staged pins, without minting any rights.
+            validate_record(read_record(state, shared, artifact, version), owner, artifact, version, purpose, measured)
             stack._save_env(state, values)
     except BaseException:
         shutil.rmtree(directory)
