@@ -616,6 +616,27 @@ class MediaResourceProfileHarnessTest {
         assertThat(report.completedOperations()).isZero();
         assertThat(report.failedOperations()).isZero();
         assertThat(report.incompleteOperations()).isEqualTo(1);
+        assertThat(report.p50Millis()).isNaN();
+        assertThat(report.p95Millis()).isNaN();
+        assertThat(report.p99Millis()).isNaN();
         assertThat(report.toTsv()).contains("ABORTED");
+    }
+
+    @Test
+    void partialProfileCannotPresentCompletedOrCancelledLatencyAsAFullBaseline() throws Exception {
+        MediaResourceProfileHarness.Report report = MediaResourceProfileHarness.measure(
+                1, 2, Duration.ofSeconds(1), index -> {
+                    if (index == 1) TimeUnit.SECONDS.sleep(10);
+                });
+
+        assertThat(report.outcome()).isEqualTo(MediaResourceProfileHarness.Outcome.ABORTED);
+        assertThat(report.completedOperations()).isEqualTo(1);
+        assertThat(report.incompleteOperations()).isEqualTo(1);
+        assertThat(report.p95Millis()).isNaN();
+        assertThatIllegalArgumentException().isThrownBy(() -> new MediaResourceProfileHarness.Report(
+                report.concurrency(), report.requestedOperations(), report.completedOperations(), report.failedOperations(),
+                report.incompleteOperations(), report.outcome(), report.workerPoolTerminated(), report.budgetNanos(),
+                report.elapsedNanos(), report.throughputOperationsPerSecond(), 1, 1, 1,
+                report.environment(), report.resources()));
     }
 }

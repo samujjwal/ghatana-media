@@ -306,6 +306,9 @@ public final class MediaResourceProfileHarness {
                 throw new IllegalArgumentException("report counts and measurements must be within harness bounds");
             }
             validateLatencyPercentiles(p50Millis, p95Millis, p99Millis);
+            if (outcome == Outcome.ABORTED && !Double.isNaN(p50Millis)) {
+                throw new IllegalArgumentException("aborted profiles cannot report latency percentiles");
+            }
             if (outcome == Outcome.COMPLETED && (failedOperations != 0 || incompleteOperations != 0)
                     || outcome == Outcome.FAILED && (failedOperations == 0 || incompleteOperations != 0)) {
                 throw new IllegalArgumentException("outcome must match completed, failed, and incomplete counts");
@@ -601,15 +604,17 @@ public final class MediaResourceProfileHarness {
         int completedCount = completed.get();
         int failedCount = Math.min(failures.get(), completedCount);
         int incompleteCount = Math.max(0, operations - completedCount);
+        boolean incompleteProfile = aborted || !terminated || incompleteCount != 0;
         double throughput = Report.successfulThroughputUpperBound(completedCount, failedCount, elapsed);
         Map<Resource, Reading> resources = summarizeResources(before, after, snapshots, processSamples,
                 readProcessFileDescriptorLimit());
 
         return new Report(concurrency, operations, completedCount, failedCount, incompleteCount,
-                aborted ? Outcome.ABORTED : failedCount > 0 ? Outcome.FAILED : Outcome.COMPLETED,
+                incompleteProfile ? Outcome.ABORTED : failedCount > 0 ? Outcome.FAILED : Outcome.COMPLETED,
                 terminated, budget.toNanos(), elapsed, throughput,
-                percentileMillis(orderedLatencies, 0.50), percentileMillis(orderedLatencies, 0.95),
-                percentileMillis(orderedLatencies, 0.99), environment(), resources);
+                incompleteProfile ? Double.NaN : percentileMillis(orderedLatencies, 0.50),
+                incompleteProfile ? Double.NaN : percentileMillis(orderedLatencies, 0.95),
+                incompleteProfile ? Double.NaN : percentileMillis(orderedLatencies, 0.99), environment(), resources);
     }
 
     private static Map<Resource, Reading> summarizeResources(
