@@ -2407,6 +2407,9 @@ public final class MediaHttpHandler implements HttpHandler {
             throw new SecurityException("Upload principal does not match authenticated principal");
         }
         Map<String, Object> sanitizedMetadata = MediaMetadataSanitizer.sanitize(request.metadata());
+        if (MediaDevProjectRenderRuntime.RENDER_SCHEMA.equals(sanitizedMetadata.get("renderSchema"))) {
+            throw new IllegalArgumentException("project render metadata is server-owned");
+        }
         if (sanitizedMetadata.containsKey(MediaDevSpeechRuntime.SCHEMA_FIELD)) {
             throw new IllegalArgumentException("speechSchema metadata is server-owned");
         }
@@ -2421,6 +2424,9 @@ public final class MediaHttpHandler implements HttpHandler {
                 request.retention(),
                 sanitizedMetadata);
         String idempotencyKey = requiredHeader(exchange, "Idempotency-Key");
+        if (idempotencyKey.strip().startsWith("dev-render:")) {
+            throw new IllegalArgumentException("project render idempotency keys are server-owned");
+        }
         String originCorrelationId = optionalCorrelationHeader(exchange);
         String workspaceId = requireSelectedWorkspaceProducerAuthority(
                 exchange, tenantId, principalId, MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);

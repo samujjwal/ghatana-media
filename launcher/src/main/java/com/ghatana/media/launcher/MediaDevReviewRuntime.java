@@ -391,7 +391,7 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
         ProducingProjectRevision producing = payload instanceof DecisionRecord
                 ? producingProjectRevisionForDecision(tenantId, resolved.ownerPrincipalId(), reviewCase)
                 : null;
-        if (payload instanceof DecisionRecord && isCanonicalRecorderOutput(tenantId, resolved.ownerPrincipalId(), reviewCase)
+        if (payload instanceof DecisionRecord && isProjectBackedOutput(tenantId, resolved.ownerPrincipalId(), reviewCase)
                 && producing == null) {
             throw new ReviewUnavailableException();
         }
@@ -451,7 +451,7 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
                     .orElseThrow(SubjectNotFoundException::new);
             ExactVersionRef own = new ExactVersionRef(SubjectKind.ARTIFACT_VERSION, artifact.artifactId(),
                     artifact.versionId());
-            if (MediaRuntime.isRecorderOutput(artifact)) {
+            if (MediaRuntime.isRecorderOutput(artifact) || isProjectRender(artifact)) {
                 ProducingProjectRevision producing = producingProjectRevision(tenantId, principalId, artifact)
                         .orElse(null);
                 if (producing == null) return null;
@@ -482,10 +482,15 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
         }
     }
 
-    private boolean isCanonicalRecorderOutput(String tenantId, String ownerPrincipalId, ReviewCaseRef reviewCase) {
+    private static boolean isProjectRender(MediaArtifact artifact) {
+        return MediaDevProjectRenderRuntime.RENDER_SCHEMA.equals(artifact.metadata().get("renderSchema"));
+    }
+
+    private boolean isProjectBackedOutput(String tenantId, String ownerPrincipalId, ReviewCaseRef reviewCase) {
         ExactVersionRef subject = reviewCase.reviewSubjectRef();
         if (subject.kind() != SubjectKind.ARTIFACT_VERSION) return false;
-        return exactArtifact(tenantId, ownerPrincipalId, subject).filter(MediaRuntime::isRecorderOutput).isPresent();
+        return exactArtifact(tenantId, ownerPrincipalId, subject)
+                .filter(artifact -> MediaRuntime.isRecorderOutput(artifact) || isProjectRender(artifact)).isPresent();
     }
 
     private ProducingProjectRevision producingProjectRevisionForDecision(
@@ -493,7 +498,7 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
         ExactVersionRef subject = reviewCase.reviewSubjectRef();
         if (subject.kind() != SubjectKind.ARTIFACT_VERSION) return null;
         MediaArtifact artifact = exactArtifact(tenantId, ownerPrincipalId, subject).orElse(null);
-        if (artifact == null || !MediaRuntime.isRecorderOutput(artifact)) return null;
+        if (artifact == null || !(MediaRuntime.isRecorderOutput(artifact) || isProjectRender(artifact))) return null;
         return producingProjectRevision(tenantId, ownerPrincipalId, artifact).orElse(null);
     }
 
@@ -505,6 +510,26 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
     private Optional<ProducingProjectRevision> producingProjectRevision(
             String tenantId, String ownerPrincipalId, MediaArtifact artifact) {
         try {
+            if (isProjectRender(artifact)) {
+                // The scoped completed registration receipt, including the server-derived key, binds
+                // the metadata to this exact output. An uploaded lookalike cannot establish lineage.
+                Object project = artifact.metadata().get("projectId");
+                Object revision = artifact.metadata().get("revisionId");
+                Object request = artifact.metadata().get("requestId");
+                if (!(project instanceof String projectId) || !(revision instanceof String revisionId)
+                        || !(request instanceof String requestId)) return Optional.empty();
+                String workspace = projects.workspaceId(tenantId, ownerPrincipalId);
+                String key = "dev-render:" + MediaDevProjectRenderRuntime.sha256Hex(
+                        tenantId + "\u0000" + ownerPrincipalId + "\u0000" + projectId + "\u0000" + requestId);
+                var receipt = runtime.creativeUploadReceipt(tenantId, ownerPrincipalId, workspace, key)
+                        .flatMap(com.ghatana.media.runtime.MediaRuntimeContracts.UploadReceipt::artifact);
+                if (receipt.isEmpty() || !receipt.get().artifactId().equals(artifact.artifactId())
+                        || !receipt.get().versionId().equals(artifact.versionId())) return Optional.empty();
+                projects.revision(tenantId, ownerPrincipalId, projectId, revisionId);
+                return Optional.of(new ProducingProjectRevision(tenantId,
+                        new ExactVersionRef(SubjectKind.ARTIFACT_VERSION, artifact.artifactId(), artifact.versionId()),
+                        projectId, revisionId));
+            }
             var owner = new AuthenticatedPrincipal(tenantId, ownerPrincipalId, clock.instant());
             var output = MediaArtifactVersionReference.from(artifact);
             return runtime.readRecorderOutputProducingRevision(output, owner)

@@ -106,6 +106,71 @@ class MediaDevReviewProjectBackedTest {
         }
     }
 
+    @Test
+    void projectRenderDecisionUsesVerifiedReceiptAndFencesChangedHead() {
+        var projectStore = new InMemoryManagedTimelineStore();
+        var projects = new MediaDevProjectTimelineRuntime(projectStore);
+        var project = projects.createProject(TENANT, OWNER, projects.workspaceId(TENANT, OWNER),
+                "Review project", "create-review-project");
+        Revision initial = projects.createTimeline(TENANT, OWNER, project.project().projectId(),
+                project.initialRevision().revisionId(), "timeline-main");
+        String producingRevision = initial.revisionId();
+
+        var currentProjectHead = new AtomicReference<>(producingRevision);
+        var reviewStore = new ProjectBoundReviewStore(currentProjectHead);
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        var outputRef = new MediaArtifactVersionReference(ARTIFACT, VERSION);
+        MediaArtifact output = new MediaArtifact(TENANT, OWNER, ARTIFACT, VERSION, "final.mp4", "video/mp4", 100,
+                "a".repeat(64), "object-ref", "INTERNAL", CLOCK.instant().minusSeconds(1),
+                CLOCK.instant().plusSeconds(3600), Map.of(
+                        "renderSchema", MediaDevProjectRenderRuntime.RENDER_SCHEMA,
+                        "requestId", "render-request", "projectId", project.project().projectId(), "revisionId", producingRevision));
+        when(runtime.artifact(TENANT, OWNER, ARTIFACT)).thenReturn(Optional.of(output));
+        when(runtime.artifact(TENANT, OWNER, outputRef)).thenReturn(Optional.of(output));
+        var receipt = mock(com.ghatana.media.runtime.MediaRuntimeContracts.UploadReceipt.class);
+        when(receipt.artifact()).thenReturn(Optional.of(output));
+        when(runtime.creativeUploadReceipt(eq(TENANT), eq(OWNER), eq(projects.workspaceId(TENANT, OWNER)), any()))
+                .thenReturn(Optional.empty(), Optional.of(receipt));
+
+        try (projects; var reviews = new MediaDevReviewRuntime(reviewStore, runtime, projects, CLOCK)) {
+            assertThatThrownBy(() -> reviews.open(TENANT, OWNER, SubjectKind.ARTIFACT_VERSION, ARTIFACT, VERSION))
+                    .isInstanceOf(ReviewContracts.ReviewUnavailableException.class);
+            var opened = reviews.open(TENANT, OWNER, SubjectKind.ARTIFACT_VERSION, ARTIFACT, VERSION);
+            var reviewCase = opened.reviewCase();
+            reviews.assign(TENANT, OWNER, reviewCase, 0, "assign-reviewer", REVIEWER,
+                    Set.of(ReviewAssignmentStore.ReviewScope.APPROVAL), CLOCK.instant().plusSeconds(600));
+            var decision = new DecisionRecord(Decision.ACCEPT, "Exact canonical output reviewed");
+            var accepted = reviews.decide(TENANT, REVIEWER, reviewCase, 0, "decision-1", decision,
+                    ReviewAssignmentStore.ReviewScope.APPROVAL, true);
+
+            assertThat(accepted.receipt().currentness()).isEqualTo(Currentness.CURRENT);
+            assertThat(accepted.receipt().establishesApproval()).isFalse();
+            assertThat(reviewStore.projectBackedAppendCount).isEqualTo(1);
+            assertThat(reviewStore.lastProducingRevision).isEqualTo(producingRevision);
+
+            Revision edited = projects.editTimeline(TENANT, OWNER, project.project().projectId(), "timeline-main",
+                    producingRevision, List.of(new AddScene(new Scene("new-scene", 0))), "edit-project-after-render");
+            currentProjectHead.set(edited.revisionId());
+
+            ReviewSnapshot snapshot = reviews.inspect(TENANT, REVIEWER, reviewCase);
+            assertThat(snapshot.currentness()).isEqualTo(Currentness.STALE);
+            assertThat(snapshot.records()).singleElement().satisfies(record ->
+                    assertThat(record.currentness()).isEqualTo(Currentness.STALE));
+
+            var replay = reviews.decide(TENANT, REVIEWER, reviewCase, 0, "decision-1", decision,
+                    ReviewAssignmentStore.ReviewScope.APPROVAL, true);
+            assertThat(replay.replayed()).isTrue();
+            assertThat(replay.receipt().currentness()).isEqualTo(Currentness.STALE);
+            assertThat(replay.receipt().appendRecordId()).isEqualTo(accepted.receipt().appendRecordId());
+
+            assertThatThrownBy(() -> reviews.decide(TENANT, REVIEWER, reviewCase, 1, "decision-2",
+                    new DecisionRecord(Decision.ACCEPT, "A fresh stale decision"),
+                    ReviewAssignmentStore.ReviewScope.APPROVAL, true))
+                    .isInstanceOf(ReviewContracts.StaleReviewException.class);
+            assertThat(reviewStore.projectBackedAppendCount).isEqualTo(1);
+        }
+    }
+
     private static final class ProjectBoundReviewStore implements ManagedReviewStore, ReviewAssignmentStore {
         private final InMemoryReviewStore delegate = new InMemoryReviewStore(List.of());
         private final AtomicReference<String> projectHead;
