@@ -85,9 +85,21 @@ describe("parseDevProviderCatalog", () => {
 
   it("explains known reasons and tolerates unknown ones", () => {
     expect(describeDevProviderReason("SIDECAR_UNREACHABLE")).toMatch(/port is closed/u);
+    expect(describeDevProviderReason("BROKER_PREFLIGHT_ONLY")).toMatch(/did not observe worker execution/u);
+    expect(describeDevProviderReason("SIDECAR_MODEL_IDENTITY_MISMATCH")).toMatch(/different model identity/u);
     expect(describeDevProviderReason("SOMETHING_NEW")).toBe("See the reason code.");
     expect(shortDigest("a".repeat(64))).toBe(`${"a".repeat(12)}…`);
     expect(describeDevProviderFailure(new DevProviderCatalogHostError("INVALID_RESPONSE", 200, "x")).text).toMatch(/nothing is shown as ready/u);
+  });
+
+  it("reads the bounded configured detection target without inferring qualification", () => {
+    const detector = row({ providerId: "grounding-dino", kind: "OBJECT_DETECTION", state: "DEGRADED",
+      reason: "BROKER_PREFLIGHT_ONLY", runtime: { targetClass: "dog", qualityQualification: "NOT_QUALIFIED" } });
+    expect(parseDevProviderEntry(detector)).toMatchObject({ targetClass: "dog", qualityQualification: "NOT_QUALIFIED",
+      productionEligible: false });
+    expect(parseDevProviderEntry(row()).targetClass).toBeNull();
+    expect(() => parseDevProviderEntry(row({ runtime: { targetClass: "x".repeat(65) } }))).toThrow(/targetClass/u);
+    expect(() => parseDevProviderEntry(row({ runtime: { targetClass: 42 } }))).toThrow(/targetClass/u);
   });
 
   it("keeps artifact admission, quality and model load separate from runtime readiness", () => {
@@ -127,6 +139,21 @@ describe("parseDevProviderCatalog", () => {
 });
 
 describe("DevProviderStatusPanel", () => {
+  it("shows the configured detection target and marks it unknown when the observation fails", async () => {
+    const detector = row({ providerId: "grounding-dino", kind: "OBJECT_DETECTION", state: "DEGRADED",
+      reason: "BROKER_PREFLIGHT_ONLY", runtime: { targetClass: "dog", qualityQualification: "NOT_QUALIFIED" } });
+    const get = vi.fn<DevProviderCatalogPort["get"]>().mockResolvedValueOnce({ status: 200, body: catalog([detector]) })
+      .mockRejectedValueOnce(new Error("host unavailable"));
+    render(React.createElement(DevProviderStatusPanel, { catalog: port(get), live: false }));
+    await screen.findByText("Configured detection target");
+    expect(screen.getByText("dog")).toBeTruthy();
+    expect(screen.getByText(/did not observe worker execution/u)).toBeTruthy();
+    expect(screen.getAllByText(/Grounding DINO object detection/u).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh now" }));
+    await screen.findByRole("alert");
+    const target = screen.getByText("Configured detection target").nextElementSibling;
+    expect(target?.textContent).toBe("Unknown · refresh required");
+  });
   it("shows the canonical runtime decision separately and hides it after an outage", async () => {
     const get = vi.fn<DevProviderCatalogPort["get"]>().mockResolvedValueOnce({ status: 200, body: {
       ...(catalog() as object), hostReadiness: { state: "OBSERVED", startupReady: true,

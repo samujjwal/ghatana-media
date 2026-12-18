@@ -39,6 +39,7 @@ export interface DevProviderEntry {
   readonly deviceName: string;
   readonly deviceReported: boolean;
   readonly artifactAdmission: string | null;
+  readonly targetClass: string | null;
   readonly qualityQualification: string | null;
   readonly qualifiedLanguageTags: readonly string[];
   readonly autoLanguageQualified: boolean | null;
@@ -135,6 +136,7 @@ export function parseDevProviderEntry(raw: unknown): DevProviderEntry {
     deviceName: typeof device.name === "string" ? device.name : "",
     deviceReported: device.reported === true,
     artifactAdmission: optionalText(runtime.artifactAdmission, "runtime.artifactAdmission", 128),
+    targetClass: optionalText(runtime.targetClass, "runtime.targetClass", 64),
     qualityQualification,
     qualifiedLanguageTags,
     autoLanguageQualified,
@@ -199,6 +201,7 @@ export const DEV_PROVIDER_LABELS: Readonly<Record<string, string>> = {
   kokoro: "Kokoro text-to-speech",
   florence: "Florence-2 vision",
   qwen: "Qwen2.5-VL multimodal",
+  "grounding-dino": "Grounding DINO object detection",
   ffmpeg: "FFmpeg render and encode",
 };
 
@@ -234,7 +237,10 @@ const REASON_TEXT: Readonly<Record<string, string>> = {
   ENCODER_UNAVAILABLE: "A required encoder is missing from the build.",
   WORKER_NOT_RUNNING: "The persistent worker process is not running.",
   WORKER_HEALTH_UNREACHABLE: "The worker is running but did not answer its health check.",
-  WORKER_REFUSED: "The worker refuses to serve (its files changed).",
+  WORKER_REFUSED: "The worker refuses to serve; the detail identifies the cause when available.",
+  WORKER_CHANGED_DURING_PROBE: "The worker restarted during the probe, so its response is no longer current.",
+  WORKER_HEALTH_MALFORMED: "The worker returned an invalid health response.",
+  WORKER_INVENTORY_NOT_VERIFIED: "The worker's verified voice inventory did not match the expected inventory.",
   SIDECAR_UNREACHABLE: "The sidecar port is closed; nothing is listening.",
   SIDECAR_HEALTH_TIMEOUT: "The sidecar accepted the connection but did not answer in time.",
   SIDECAR_REJECTED: "The sidecar rejected the health probe.",
@@ -243,9 +249,16 @@ const REASON_TEXT: Readonly<Record<string, string>> = {
   PROBE_FAILED: "The probe itself failed.",
   OBSERVATION_EXPIRED: "The observation expired before all probes finished.",
   SIDECAR_HEALTH_MALFORMED: "The sidecar did not report the model load state.",
+  SIDECAR_MODEL_IDENTITY_MISSING: "The sidecar did not report the required model identity.",
+  SIDECAR_MODEL_IDENTITY_MISMATCH: "The sidecar reported a different model identity.",
+  BROKER_PREFLIGHT_ONLY: "The broker verified configuration and image; this probe did not observe worker execution.",
   MODEL_NOT_LOADED: "The sidecar answered, but this model is not loaded.",
   RUNTIME_NOT_CONFIGURED: "The runtime executable is not configured.",
   RUNTIME_NOT_READY: "The verified runtime is not ready.",
+  BINARY_UNREADABLE: "The runtime binary cannot be read.",
+  TOOL_PROBE_FAILED: "The tool's version probe failed.",
+  TOOL_OUTPUT_UNRECOGNIZED: "The tool returned an unrecognized version response.",
+  TOOL_LICENSE_UNREPORTED: "The tool did not report the required licence information.",
   NO_PERSISTENT_WORKER_TO_PROBE: "There is no persistent worker, so nothing can be probed.",
 };
 

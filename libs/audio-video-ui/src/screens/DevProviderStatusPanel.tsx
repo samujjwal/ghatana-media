@@ -158,6 +158,8 @@ function ProviderStatusObservation({ catalog, refreshIntervalMs = 5000, live: in
       <summary>{label(provider)}: model, licence notice, digests and languages</summary>
       <dl>
         <dt>Model</dt><dd>{provider.modelId ?? "none"}{provider.revision ? ` @ ${provider.revision}` : ""}</dd>
+        {provider.targetClass !== null && <><dt>Configured detection target</dt>
+          <dd>{stale ? "Unknown · refresh required" : provider.targetClass}</dd></>}
         <dt>Artifact admission</dt><dd>{provider.artifactAdmission ?? "not reported"}</dd>
         <dt>Quality qualification</dt><dd>{stale ? "Unknown · refresh required" : provider.qualityQualification ?? "not reported"}</dd>
         {provider.autoLanguageQualified !== null && <>
