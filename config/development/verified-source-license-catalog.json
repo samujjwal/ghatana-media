@@ -1420,6 +1420,31 @@
       "verificationEvidenceSha256": "71b5a612931d9739ae190e2b0c73e86ee0aad13171a6a234235880fa6631241a",
       "preparationManifestRef": "repo:examples/media-reference-pack/j16-animated-stock-v4/manifest.json",
       "preparationManifestSha256": "59ec2dd447db52a220e020d7d48f33910dec684fb8ec644c207593b843f39234"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "vision.track"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "open-images-dog-tracking-268f2cec5f170637-v1",
+      "requiresHumanConsent": false,
+      "licenseId": "CC-BY-2.0",
+      "licenseVersion": "2.0",
+      "preparedArtifactSha256": "6cd1f1a3b2cc861e15d644c8461bbbd178797f776a61c7fc1146937f24ed9538",
+      "publisher": "Flickr / Open Images CVDF distribution",
+      "requiredAttribution": "0061 by Otwarte Klatki, https://www.flickr.com/photos/otwarteklatki/8194860560; CC BY 2.0 https://creativecommons.org/licenses/by/2.0/. Resized and translated on a dark canvas and encoded as H.264 video. Gold annotations: Google LLC, Open Images V7, CC BY 4.0 https://creativecommons.org/licenses/by/4.0/.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Otwarte Klatki",
+      "sourceUrl": "https://www.flickr.com/photos/otwarteklatki/8194860560",
+      "upstreamAssetSha256": "892b43556500eef2b71e0ec98f369382eee93b77e4350e21534021d0ab7e5c81",
+      "upstreamFileSha256s": [
+        "892b43556500eef2b71e0ec98f369382eee93b77e4350e21534021d0ab7e5c81"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/open-images-vision-development-v1/license-admission.json",
+      "verificationEvidenceSha256": "cac2f1137aec8e83ddbfe090a8ecb573c6a33661632a665e7ed30479e7598980",
+      "preparationManifestRef": "repo:examples/media-reference-pack/open-images-dog-tracking-dev-v1/manifest.json",
+      "preparationManifestSha256": "8fbfc2b0c0213e89049259bcb6a3087f7cc5cd207adff8ab714889d07304e6d9"
     }
   ],
   "schemaVersion": 2

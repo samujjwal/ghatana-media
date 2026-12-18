@@ -1,0 +1,61 @@
+{
+  "schemaVersion": "ghatana.media.open-images-dog-tracking-dev.v1",
+  "scope": "LOCAL_VISION_TRACKING_DEVELOPMENT_ONLY",
+  "source": {
+    "imageId": "268f2cec5f170637",
+    "title": "0061",
+    "author": "Otwarte Klatki",
+    "sourceUrl": "https://www.flickr.com/photos/otwarteklatki/8194860560",
+    "license": "CC-BY-2.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+    "imageSha256": "892b43556500eef2b71e0ec98f369382eee93b77e4350e21534021d0ab7e5c81",
+    "sourceManifestSha256": "3051f22bfaa647a04db13f1635c2e79cbcd5a97158180eeeaa949cb2ce7a3243",
+    "publisherEvidenceSha256": "cac2f1137aec8e83ddbfe090a8ecb573c6a33661632a665e7ed30479e7598980"
+  },
+  "annotationAttribution": "Google LLC, Open Images V7, CC BY 4.0 https://creativecommons.org/licenses/by/4.0/",
+  "transformation": "The licensed JPEG was resized, translated across four dark-canvas frames, and encoded as H.264 video. Gold boxes are transformed Open Images annotations.",
+  "rebuild": {
+    "script": "scripts/qualification/prepare-open-images-dog-tracking-dev.py",
+    "scriptSha256": "2540a18e65b4f7b3489282d96771fbe3473298bea8990a15f6ad8b9d76e6a2a8",
+    "ffmpegSha256": "bdf6aabffdba7411edff8d36c389d695257fcdf823d196020176e117612862f6",
+    "pillowVersion": "12.1.1"
+  },
+  "files": {
+    "video.mp4": "6cd1f1a3b2cc861e15d644c8461bbbd178797f776a61c7fc1146937f24ed9538",
+    "gold.json": "39e86628d413e7e492d30396ba7cad1287f894a262fe2aa380e17c3a8ba4ddad"
+  },
+  "geometry": {
+    "width": 640,
+    "height": 480,
+    "framePtsMs": [
+      0,
+      40,
+      160,
+      240
+    ],
+    "timeBase": "1/1000",
+    "sourceWidth": 1024,
+    "sourceHeight": 681,
+    "scaledWidth": 600,
+    "scaledHeight": 399,
+    "translationsPx": [
+      [
+        12,
+        20
+      ],
+      [
+        18,
+        22
+      ],
+      [
+        24,
+        24
+      ],
+      [
+        30,
+        26
+      ]
+    ],
+    "goldTransform": "[x + left * scaledWidth, y + top * scaledHeight, x + right * scaledWidth, y + bottom * scaledHeight] from normalized Open Images xyxy"
+  }
+}

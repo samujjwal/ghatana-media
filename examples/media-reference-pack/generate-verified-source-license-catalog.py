@@ -727,6 +727,31 @@ def j16_generated_entries() -> list[dict[str, object]]:
     return [*result, *project_entries]
 
 
+def j13_generated_entries() -> list[dict[str, object]]:
+    directory = ROOT / 'j13-generated-rig-v1'
+    manifest_path, evidence = directory / 'manifest.json', directory / 'LICENSE.txt'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    if (manifest['schemaVersion'] != 'ghatana.media.j13-generated-rig.v1'
+            or manifest['license'] != 'CC0-1.0' or manifest['thirdPartyContent'] != 'NONE'):
+        raise ValueError('unexpected J13 generated source provenance')
+    verify_digest(directory / 'generate.py', manifest['generatorSha256'])
+    verify_digest(evidence, manifest['licenseSha256'])
+    for item in manifest['files']:
+        verify_digest(directory / item['path'], item['sha256'])
+    files = [item['sha256'] for item in manifest['files']]
+    return [entry(
+        preparation_manifest=manifest_path, entry_id=f'media-verified-generated-j13-{role}-v1',
+        source_owner='Ghatana Media development generator', publisher='Ghatana Media',
+        license_id='CC0-1.0', license_version='1.0',
+        source_url='https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j13-generated-rig-v1/manifest.json',
+        source_asset_sha=sha256(manifest_path), source_file_shas=files, archive_sha='', prepared_sha=item['sha256'],
+        evidence_ref='repo:' + evidence.relative_to(REPO).as_posix(), evidence_sha=sha256(evidence),
+        purposes=['media.project.source-asset.attach', 'media.project.render', 'media.spatial.export'],
+        requires_human_consent=False,
+        required_attribution='Original programmatic geometry and tile generated for Ghatana Media development. See the preparation manifest.',
+    ) for role, item in zip(('rig', 'tile'), manifest['files'], strict=True)]
+
+
 def j16_animated_entries() -> list[dict[str, object]]:
     # The separately authored face and stock speech have explicit CC0 dedications. New catalog identities
     # authorize the additional local transformation without altering any existing license record.
@@ -804,11 +829,55 @@ def open_images_entries() -> list[dict[str, object]]:
     return result
 
 
+def open_images_tracking_entry() -> dict[str, object]:
+    sys.path.insert(0, str(REPO / 'scripts/qualification'))
+    import open_images_license
+    source_pack = ROOT / 'open-images-vision-development-v1'
+    evidence_path = source_pack / 'license-admission.json'
+    evidence = open_images_license.verify_local(source_pack)
+    image = next(record for record in evidence['records'] if record['imageId'] == '268f2cec5f170637')
+    pack = ROOT / 'open-images-dog-tracking-dev-v1'
+    manifest_path = pack / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    source = manifest['source']
+    if (manifest['schemaVersion'] != 'ghatana.media.open-images-dog-tracking-dev.v1'
+            or manifest['scope'] != 'LOCAL_VISION_TRACKING_DEVELOPMENT_ONLY'
+            or source['imageId'] != image['imageId'] or source['title'] != image['title']
+            or source['author'] != image['author'] or source['sourceUrl'] != image['originalPage']
+            or source['license'] != image['license'] or source['licenseUrl'] != open_images_license.LICENSE
+            or source['imageSha256'] != image['sha256']
+            or source['sourceManifestSha256'] != sha256(source_pack / 'manifest.json')
+            or source['publisherEvidenceSha256'] != sha256(evidence_path)):
+        raise ValueError('Open Images tracking source binding mismatch')
+    rebuild = manifest['rebuild']
+    if (rebuild['script'] != 'scripts/qualification/prepare-open-images-dog-tracking-dev.py'
+            or rebuild['scriptSha256'] != sha256(REPO / rebuild['script'])
+            or set(manifest['files']) != {'video.mp4', 'gold.json'}):
+        raise ValueError('Open Images tracking rebuild binding mismatch')
+    for name, digest in manifest['files'].items():
+        verify_digest(pack / name, digest)
+    return entry(
+        preparation_manifest=manifest_path, entry_id='open-images-dog-tracking-268f2cec5f170637-v1',
+        source_owner=image['author'], publisher='Flickr / Open Images CVDF distribution',
+        license_id='CC-BY-2.0', license_version='2.0', source_url=image['originalPage'],
+        source_asset_sha=image['sha256'], source_file_shas=[image['sha256']], archive_sha='',
+        prepared_sha=manifest['files']['video.mp4'],
+        evidence_ref='repo:' + evidence_path.relative_to(REPO).as_posix(), evidence_sha=sha256(evidence_path),
+        purposes=['vision.track'], requires_human_consent=False,
+        required_attribution=(f"{image['title']} by {image['author']}, {image['originalPage']}; "
+            'CC BY 2.0 https://creativecommons.org/licenses/by/2.0/. '
+            'Resized and translated on a dark canvas and encoded as H.264 video. '
+            'Gold annotations: Google LLC, Open Images V7, CC BY 4.0 '
+            'https://creativecommons.org/licenses/by/4.0/.'),
+    )
+
+
 def main() -> None:
+    animated = j16_animated_entries()
     entries = [*j07_entries(), *j17_entries(), *j18_entries(), *j19_entries(), *j08_entries(),
                *frame_entries(), *j06_entries(), *j06_generated_entries(), *j06_recorder_entries(), *j11_generated_entries(), *j11_project_entries(), *j28_generated_entries(),
                *j18_generated_entries(), *j03_generated_entry(), *j16_generated_entries(), *open_images_entries(),
-               *j16_animated_entries()]
+               animated[0], *j13_generated_entries(), *animated[1:], open_images_tracking_entry()]
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(json.dumps({"entries": entries, "schemaVersion": 2}, indent=2, ensure_ascii=False) + "\n",
                       encoding="utf-8")
