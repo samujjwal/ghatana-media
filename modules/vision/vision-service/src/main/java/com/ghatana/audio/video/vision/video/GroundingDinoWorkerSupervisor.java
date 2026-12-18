@@ -152,7 +152,7 @@ final class GroundingDinoWorkerSupervisor implements AutoCloseable {
                 "--label", LABEL + "=true", "--label", INSTANCE + "=" + instance, "--label", OWNER + "=" + invocation,
                 "--memory=" + MEMORY, "--memory-swap=" + MEMORY, "--cpus=2", "--pids-limit=64",
                 "--ulimit=nofile=128:128", "--ulimit=core=0:0", "--ulimit=fsize=134217728:134217728",
-                "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
+                "--network=none", "--ipc=private", "--cgroupns=private", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
                 "--init", "--stop-timeout=2", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=128m,nr_inodes=4096",
                 "--user=" + uid + ":" + gid, "--workdir=/tmp", "--env=HOME=/tmp", "--env=HF_HUB_OFFLINE=1",
                 "--env=TRANSFORMERS_OFFLINE=1", "--env=OMP_NUM_THREADS=2", "--env=MKL_NUM_THREADS=2",
@@ -173,11 +173,18 @@ final class GroundingDinoWorkerSupervisor implements AutoCloseable {
                 || !invocation.equals(cfg.path("Labels").path(OWNER).asString())
                 || !"true".equals(cfg.path("Labels").path(LABEL).asString())
                 || !"none".equals(host.path("NetworkMode").asString()) || !host.path("ReadonlyRootfs").asBoolean()
+                || !"private".equals(host.path("IpcMode").asString())
+                || !"private".equals(host.path("CgroupnsMode").asString())
+                || !"".equals(host.path("PidMode").asString()) || !"".equals(host.path("UTSMode").asString())
+                || !"".equals(host.path("UsernsMode").asString())
                 || host.path("Privileged").asBoolean() || !host.path("Init").asBoolean()
                 || host.path("Memory").asLong() != MEMORY || host.path("MemorySwap").asLong() != MEMORY
                 || host.path("NanoCpus").asLong() != 2_000_000_000L || host.path("PidsLimit").asLong() != 64
-                || !contains(host.path("CapDrop"), "ALL") || !contains(host.path("SecurityOpt"), "no-new-privileges:true")
+                || !only(host.path("CapDrop"), "ALL") || !only(host.path("SecurityOpt"), "no-new-privileges:true")
                 || host.path("CapAdd").size() != 0 || host.path("Devices").size() != 0
+                || host.path("DeviceRequests").size() != 0 || host.path("Binds").size() != 0
+                || host.path("VolumesFrom").size() != 0 || host.path("ExtraHosts").size() != 0
+                || host.path("GroupAdd").size() != 0
                 || !"rw,nosuid,nodev,noexec,size=128m,nr_inodes=4096".equals(host.path("Tmpfs").path("/tmp").asString())
                 || !limitsMatch(host.path("Ulimits")) || !mounts.isArray() || mounts.size() != 2) return false;
         Map<String, String> expected = Map.of("/app", config.appRoot().toString(), "/model", config.modelRoot().toString());
@@ -198,9 +205,8 @@ final class GroundingDinoWorkerSupervisor implements AutoCloseable {
                 && "134217728:134217728".equals(found.get("fsize"));
     }
 
-    private static boolean contains(JsonNode array, String value) {
-        for (JsonNode item : array) if (value.equals(item.asString())) return true;
-        return false;
+    private static boolean only(JsonNode array, String value) {
+        return array.isArray() && array.size() == 1 && value.equals(array.get(0).asString());
     }
 
     private boolean removeOwnedName(String name, String invocation) {

@@ -85,7 +85,9 @@ public final class GreedyIouTracker {
         if (frameIndex <= lastFrameIndex) {
             throw new IllegalArgumentException("frames must be fed in strictly increasing source frame index order");
         }
-        if (pts <= lastPts) throw new IllegalArgumentException("frames must be fed in strictly increasing PTS order");
+        if (lastFrameIndex >= 0 && pts <= lastPts) {
+            throw new IllegalArgumentException("frames must be fed in strictly increasing PTS order");
+        }
         lastPts = pts;
         lastFrameIndex = frameIndex;
         ordinal++;
@@ -137,11 +139,20 @@ public final class GreedyIouTracker {
         if (n < 2) return null;
         Observation a = track.observations.get(n - 2);
         Observation b = track.observations.get(n - 1);
-        long before = b.pts() - a.pts();
+        double before = distance(b.pts(), a.pts());
         if (before <= 0) return null;
-        double ratio = (pts - b.pts()) / (double) before;
+        double ratio = distance(pts, b.pts()) / before;
         return new SourceBox(b.box().x() + (b.box().x() - a.box().x()) * ratio,
                 b.box().y() + (b.box().y() - a.box().y()) * ratio, b.box().width(), b.box().height());
+    }
+
+    /** Preserve small differences near long boundaries and avoid overflow across zero. */
+    private static double distance(long later, long earlier) {
+        try {
+            return Math.subtractExact(later, earlier);
+        } catch (ArithmeticException overflow) {
+            return (double) later - (double) earlier;
+        }
     }
 
     /** All tracks in id order (including single-observation tracks). */

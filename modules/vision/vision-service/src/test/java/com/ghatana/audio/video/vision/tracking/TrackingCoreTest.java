@@ -151,6 +151,19 @@ class TrackingCoreTest {
     }
 
     @Test
+    void trackerAcceptsMinimumSourcePtsAndPredictsUsingUnevenIntervals() {
+        var tracker = new GreedyIouTracker(0.3, 0);
+        tracker.update(0, Long.MIN_VALUE, List.of(det("car", 0, 0, 10, 10)));
+        tracker.update(1, Long.MIN_VALUE + 10, List.of(det("car", 4, 0, 10, 10)));
+        tracker.update(2, Long.MIN_VALUE + 30, List.of(det("car", 12, 0, 10, 10)));
+        assertThat(tracker.tracks()).hasSize(1);
+        assertThat(tracker.tracks().getFirst().observations()).extracting(GreedyIouTracker.Observation::pts)
+                .containsExactly(Long.MIN_VALUE, Long.MIN_VALUE + 10, Long.MIN_VALUE + 30);
+        assertThatThrownBy(() -> tracker.update(3, Long.MIN_VALUE + 30, List.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void trackerRefusesNonMonotonicPtsAndBadParameters() {
         GreedyIouTracker tracker = new GreedyIouTracker(0.3, 1);
         tracker.update(0, 100, List.of());

@@ -68,7 +68,8 @@ def create_command(image, name, owner, app, model, uid, gid):
     return ["docker", "create", "--name", name, "--interactive", "--pull=never", "--platform=linux/amd64",
             "--label", LABEL + "=" + owner, "--memory=" + str(MEMORY), "--memory-swap=" + str(MEMORY),
             "--cpus=2", "--pids-limit=" + str(PIDS), "--ulimit=nofile=" + str(FDS) + ":" + str(FDS),
-            "--ulimit=core=0:0", "--ulimit=fsize=134217728:134217728", "--network=none", "--read-only", "--cap-drop=ALL",
+            "--ulimit=core=0:0", "--ulimit=fsize=134217728:134217728", "--network=none", "--ipc=private",
+            "--cgroupns=private", "--read-only", "--cap-drop=ALL",
             "--security-opt=no-new-privileges:true", "--init", "--stop-timeout=2",
             "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=128m,nr_inodes=4096", "--user=" + str(uid) + ":" + str(gid),
             "--workdir=/tmp", "--env=HOME=/tmp", "--env=HF_HUB_OFFLINE=1", "--env=TRANSFORMERS_OFFLINE=1",
@@ -91,9 +92,11 @@ def effective_limits_match(info, image, owner, app, model, uid, gid):
             and host["NetworkMode"] == "none" and host["ReadonlyRootfs"] is True
             and host["Memory"] == MEMORY and host["MemorySwap"] == MEMORY and host["NanoCpus"] == 2_000_000_000
             and host["PidsLimit"] == PIDS and host.get("Init") is True and not host.get("Privileged")
-            and not host.get("Devices") and not host.get("Binds")
-            and "ALL" in (host.get("CapDrop") or []) and not host.get("CapAdd")
-            and "no-new-privileges:true" in (host.get("SecurityOpt") or [])
+            and host.get("IpcMode") == "private" and host.get("CgroupnsMode") == "private"
+            and host.get("PidMode") == "" and host.get("UTSMode") == "" and host.get("UsernsMode") == ""
+            and not any(host.get(k) for k in ("Devices", "DeviceRequests", "Binds", "VolumesFrom", "ExtraHosts", "GroupAdd"))
+            and host.get("CapDrop") == ["ALL"] and not host.get("CapAdd")
+            and host.get("SecurityOpt") == ["no-new-privileges:true"]
             and len(nofile) == 1 and nofile[0]["Soft"] == FDS and nofile[0]["Hard"] == FDS
             and limits.get("core") == (0, 0) and limits.get("fsize") == (134217728, 134217728)
             and actual_mounts == expected_mounts and all(m["Type"] == "bind" and not m["RW"] for m in mounts)
