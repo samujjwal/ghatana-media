@@ -22,6 +22,31 @@ class Journal:
 
 
 class CapacityProfileTest(unittest.TestCase):
+    def test_replacement_rebinds_private_receiver_and_model_peers_before_readiness(self):
+        calls = []
+        def run(cmd, **kwargs):
+            self.assertIn("--force-recreate", cmd)
+            self.assertIn("--no-deps", cmd)
+            self.assertEqual(cmd[cmd.index("--pull") + 1], "never")
+            if cmd[-1] == "private-ack-receiver":
+                self.assertIn("--wait", cmd)
+            calls.append(cmd[-1])
+        with (patch.object(profile.stack, "_run", side_effect=run),
+              patch.object(profile.stack, "_private_ack_configuration", return_value={}),
+              patch.object(profile.stack, "_start_grounded_sidecar", side_effect=lambda *_: calls.append("vision")),
+              patch.object(profile.stack, "_start_dino_sidecar", side_effect=lambda *_: calls.append("dino")),
+              patch.object(profile.stack, "_wait_media_readiness", side_effect=lambda *a, **kw: calls.append("ready"))):
+            profile.stack._recreate_media_and_peers(self.gate, ["docker", "compose"], {}, self.gate, {})
+        self.assertEqual(calls, ["media", "private-ack-receiver", "vision", "dino", "ready"])
+
+    def test_receiver_rebind_failure_cannot_report_ready(self):
+        with (patch.object(profile.stack, "_private_ack_configuration", return_value={}),
+              patch.object(profile.stack, "_run", side_effect=[None, profile.stack.StackError("receiver unhealthy")]),
+              patch.object(profile.stack, "_wait_media_readiness") as ready):
+            with self.assertRaisesRegex(profile.stack.StackError, "receiver unhealthy"):
+                profile.stack._recreate_media_and_peers(self.gate, ["docker", "compose"], {}, None, None)
+        ready.assert_not_called()
+
     def test_hold_waits_for_private_marker_before_canonical_readback(self):
         backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, self.call)
         job = {"jobId": "job-1", "requestId": "request-1", "requestFingerprint": "fingerprint"}
@@ -392,6 +417,63 @@ class CapacityProfileTest(unittest.TestCase):
         profile.archive_recovered_journal(self.gate, {"targetBindingRef": "target"}, self.facts)
         self.assertTrue((self.gate / ("capacity-profile-journal.jsonl.recovered-" + request_id)).exists())
 
+    def test_drained_warmup_requires_every_terminal_record_before_preserving_history(self):
+        self.facts.update(targetBindingRef="target", workspaceId="workspace")
+        target = {"targetBindingRef": "target", "mediaDatabase": "db"}
+        prefix = "pxd296-" + "a" * 32
+        args = (self.gate, target, self.facts, "shared")
+        path = self.gate / "capacity-profile-journal.jsonl"
+        result = self.gate / "capacity-profile-result.json"
+        report = {"schema": "media.dev.capacity-profile.v1", "scope": "DEV_ONLY_CONTROL_PLANE",
+                  "qualified": False, "submitted": 2, "targetRestored": True, "cancelRoleRestored": True,
+                  "unknownRequestIds": [], "unresolvedJobIds": [],
+                  "externalWork": {"state": "EXCLUDED_BY_INSTALLED_HOLD", "intervals": []}}
+        rows, entries = [], []
+        for index in (1, 2):
+            request = f"{prefix}-{index}"
+            job = f"job-{index}"
+            fingerprint = "sha256:" + str(index) * 64
+            identity = {"jobId": job, "requestId": request, "requestFingerprint": fingerprint}
+            command = {"requestId": "pxd296-cancel-" + job, "expectedJobVersion": 3}
+            digest = profile.transcode.digest(profile.transcode.canonical(
+                profile.transcode.transcode_request(self.facts, request)))
+            entries.append([{"state": "SUBMITTING", "requestId": request, "requestDigest": digest},
+                            {"state": "ACKNOWLEDGED", **identity},
+                            {"state": "CANCEL_SUBMITTING", **identity, "cancellation": command},
+                            {"state": "CANCELLED", **identity}])
+            operation = f"local-ffmpeg-transcode:{job}:1"
+            rows.append({"request": request, "job": job, "fingerprint": fingerprint, "operation": operation,
+                         "receipt": hashlib.sha256((operation + ":" + fingerprint[7:]).encode()).hexdigest(),
+                         "state": "NO_EFFECT_PROVEN", "status": "CANCELLED", "version": 5,
+                         "cancel": {**command, "state": "CANCELLED", "providerOutcome": "NO_EFFECT_PROVEN"}})
+        events = [e for step in zip(*entries) for e in step]
+        raw = "".join(json.dumps(e) + "\n" for e in events)
+        profile.stack._write_private(path, raw)
+        profile.stack._write_private(result, json.dumps(report))
+        with patch.object(profile.stack, "_psql") as read:
+            for invalid in (rows[:1], [rows[0], rows[0]], [rows[0], dict(rows[1], receipt="wrong")],
+                            [rows[0], dict(rows[1], state="UNKNOWN")],
+                            [rows[0], dict(rows[1], cancel=dict(rows[1]["cancel"], expectedJobVersion=2))]):
+                read.return_value = json.dumps(invalid)
+                with self.assertRaises(profile.stack.StackError):
+                    profile.archive_recovered_journal(*args)
+                self.assertEqual(path.read_text(), raw)
+            read.return_value = json.dumps(rows[::-1])
+            for invalid in (raw + json.dumps(events[-1]) + "\n", raw.replace("job-2", "job-3", 1),
+                            raw.replace(events[0]["requestDigest"], "wrong")):
+                profile.stack._write_private(path, invalid)
+                with self.assertRaises(profile.stack.StackError):
+                    profile.archive_recovered_journal(*args)
+            profile.stack._write_private(path, raw)
+            profile.stack._write_private(result, json.dumps(dict(report, cancelRoleRestored=False)))
+            with self.assertRaises(profile.stack.StackError):
+                profile.archive_recovered_journal(*args)
+            profile.stack._write_private(result, json.dumps(report))
+            profile.archive_recovered_journal(*args)
+        self.assertEqual(path.with_name(path.name + ".recovered-" + prefix).read_text(), raw)
+        self.assertEqual(json.loads(result.with_name(result.name + ".recovered-" + prefix).read_text()), report)
+        self.assertFalse(path.exists())
+
     def test_rejected_archive_requires_exact_request_and_no_durable_job(self):
         self.facts.update(artifactVersionId="version", targetBindingRef="target")
         target = {"targetBindingRef": "target", "mediaDatabase": "media_test"}
@@ -652,6 +734,7 @@ class CapacityProfileTest(unittest.TestCase):
               patch.object(profile, "Backend", return_value=backend),
               patch.object(profile, "Token"), patch.object(profile, "require_idle"),
               patch.object(profile, "require_installed_policy") as policy_check,
+              patch.object(profile, "require_current_profile") as profile_check,
               patch.object(profile, "require_admitted_source") as admitted,
               patch.object(profile, "provision", return_value={}) as provision,
               patch.object(profile.stack, "_verify_installed_dispatch", return_value={"media": "bound"}),
@@ -674,10 +757,35 @@ class CapacityProfileTest(unittest.TestCase):
         self.assertEqual(window.call_args.args[2:], (30, 50))
         window.assert_called_once()
         provision.assert_called_once()
-        self.assertEqual(policy_check.call_count, 2)
+        self.assertEqual(policy_check.call_count, 3)
+        profile_check.assert_called_once_with(self.gate, self.gate, {"mediaDatabase": "db"}, self.facts)
+        policy_check.assert_called_with(self.gate, "bound", ("/policy", "a" * 64))
         admitted.assert_called_once_with(self.facts, "token")
         restore.assert_called_once()
         self.assertFalse(hold.exists())
+
+    def test_profile_requires_one_current_exact_authority_decision(self):
+        facts = dict(self.facts, schemaDigest="sha256:" + "e" * 64)
+        command = profile.transcode.transcode_request(facts, "preflight")
+        expected = {**command["profile"], **command["resourceBudget"], **command["deadline"],
+                    "schemaDigest": facts["schemaDigest"], "classification": "PRIVATE_MEDIA_IMMUTABLE_ARTIFACT_REGISTRATION"}
+        args = (self.gate, self.gate, {"mediaDatabase": "db"}, facts)
+        with (patch.object(profile.stack, "_psql", return_value=json.dumps([expected])) as sql,
+              patch.object(profile.transcode, "target_schema", return_value=facts["schemaDigest"]) as schema):
+            profile.require_current_profile(*args)
+            query = sql.call_args.args[-1]
+            for predicate in ("valid_from<=now()", "valid_until>now()", "event_kind='REVOKED'",
+                              "qualification_state='QUALIFIED'", "destination_state='APPROVED'", "LIMIT 2"):
+                self.assertIn(predicate, query)
+            for rows in ([], [expected, expected], [dict(expected, maximumAttempts=2)],
+                         [dict(expected, configurationDigest="other")], [dict(expected, classification="PUBLIC")]):
+                sql.return_value = json.dumps(rows)
+                with self.assertRaisesRegex(profile.stack.StackError, "unique current approval"):
+                    profile.require_current_profile(*args)
+            sql.return_value = json.dumps([expected])
+            schema.return_value = "other"
+            with self.assertRaisesRegex(profile.stack.StackError, "unique current approval"):
+                profile.require_current_profile(*args)
 
     def test_policy_must_match_read_only_mount_and_actual_container_bytes(self):
         policy = ("/policy", "a" * 64)

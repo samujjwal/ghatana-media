@@ -204,9 +204,12 @@ class LocalStackTest(unittest.TestCase):
               mock.patch.object(stack, "_capture_grpc_overrides", return_value=[]),
               mock.patch.object(stack, "_transcode_override", return_value=None),
               mock.patch.object(stack, "_grounded_model_root", return_value=None),
+              mock.patch.object(stack, "_dino_sidecar_configuration", return_value=None),
+              mock.patch.object(stack, "_remove_dino_sidecar") as clean_disabled_dino,
               mock.patch.object(stack, "_private_ack_configuration", return_value=None),
               mock.patch.object(stack, "_wait_media_readiness"), mock.patch.object(stack, "_run") as run):
             stack.recreate_media_target(state, shared)
+        clean_disabled_dino.assert_called_once_with("test")
         self.assertEqual(run.call_count, 1)
         self.assertEqual(run.call_args.args[0][-8:],
                          ["up", "-d", "--no-build", "--pull", "never", "--no-deps", "--force-recreate", "media"])

@@ -547,8 +547,22 @@ The explicit `--execute-full` mode recreates only the bound Media service at eac
 reference tier. It requires an idle target, the installed qualification-hold code,
 an exact licensed transcode source and sufficient private journal space. Install
 the owner policy on the bound target before execution. The driver checks its
-read-only mount and digest before temporary cancellation access and on each
-tier, then rechecks the source rights on the recreated service. It offers
+read-only mount and digest before temporary cancellation access, on each
+tier and after restoration. It requires one current profile approval for
+the exact configuration, schema, limits and private destination before a
+restart and again on each recreated service. Overlapping approvals fail this
+check. The launcher still checks authority on every submission.
+
+For an expired, previously approved local profile, the existing
+`python3 deploy/local-dev/transcode_target.py --state "$MEDIA_LOCAL_DEV_HOME" --shared ../ghatana-shared renew-decision`
+workflow requires the bound DEV authorities and an idle deployment. It verifies
+the installed codec and a fresh private artifact before recording a new decision.
+Expiry, withdrawal, changed inputs and missing approvals remain distinct. A source
+license alone does not approve a profile. Preserve the prior journal and inspect
+any uncertainty before dispatching work.
+
+The driver rebinds enabled private receivers and model services to the replaced
+Media container, then rechecks source rights on the recreated service. It offers
 50 requests per second per surface, with 30 warmups and 1,000 measured arrivals
 per repetition, three repetitions per tier. The upper bound is 9,351 durable
 submissions and corresponding cancellations. This creates durable job history.
@@ -565,6 +579,11 @@ control plane only. Provider quality and production qualification remain separat
 Use `--inspect-journal` with the same state directory to list uncertain requests
 and unresolved job identities without issuing any mutations. Preserve the private
 journal and reconcile those original identities before starting another run.
+When all jobs were held and cancelled, the next run verifies both restorations,
+the original request digests, provider receipts, terminal cancellations and
+absence of outputs against the journal and database. It retains the original
+journal and result under their run identifier. A drained warmup can still fail
+the capacity criteria.
 
 ### Optional private capture peer
 

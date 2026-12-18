@@ -41,6 +41,7 @@ class CapacityRoleLifecycleTest(unittest.TestCase):
         self.installed_policy = self.stack.enter_context(patch.object(profile, "require_installed_policy"))
         self.stack.enter_context(patch.object(profile, "require_host_capacity"))
         self.stack.enter_context(patch.object(profile, "require_idle"))
+        self.profile_check = self.stack.enter_context(patch.object(profile, "require_current_profile"))
         self.stack.enter_context(patch.object(profile, "require_admitted_source"))
         self.stack.enter_context(patch.object(profile, "archive_recovered_journal"))
         self.stack.enter_context(patch.object(profile.shutil, "disk_usage", return_value=SimpleNamespace(free=10**12)))
@@ -89,6 +90,14 @@ class CapacityRoleLifecycleTest(unittest.TestCase):
         self.assertEqual(self.roles, self.base)
         self.assertEqual(self.events, ["identity-base", "read", "grant", "read", "identity-cancel", "run", "revoke", "read"])
         self.assertEqual(json.loads((self.state / "capacity-profile-result.json").read_text()), result)
+
+    def test_expired_profile_refuses_before_identity_grant_and_journal_rotation(self):
+        self.profile_check.side_effect = profile.stack.StackError("profile expired")
+        with self.assertRaisesRegex(profile.stack.StackError, "profile expired"):
+            profile.execute(self.state, Path("shared"))
+        self.assertEqual(self.events, [])
+        profile.archive_recovered_journal.assert_not_called()
+        profile._execute_profile.assert_not_called()
 
     def test_fresh_target_creates_private_gate_before_execution(self):
         gate = self.state / "transcode-spool/fault-gates"

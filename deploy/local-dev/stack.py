@@ -5288,6 +5288,12 @@ def recreate_media_target(state: pathlib.Path, shared: pathlib.Path) -> None:
         runtime_env.update(dino_configuration)
     else:
         _remove_dino_sidecar(target["composeProject"])
+    _recreate_media_and_peers(state, compose, runtime_env, root, dino_configuration)
+
+
+def _recreate_media_and_peers(state: pathlib.Path, compose: list[str], runtime_env: dict[str, str],
+                              root: pathlib.Path | None, dino_configuration: dict[str, str] | None) -> None:
+    """Rebind every enabled service that shares Media's network namespace after replacement."""
     _run(compose + ["up", "-d", "--no-build", "--pull", "never", "--no-deps", "--force-recreate", "media"],
          cwd=MEDIA_ROOT, env=runtime_env, timeout=180)
     if _private_ack_configuration(state) is not None:

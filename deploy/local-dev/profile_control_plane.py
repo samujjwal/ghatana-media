@@ -1099,8 +1099,8 @@ def provision(state, shared, tier, source, policy):
     rights = stack._source_rights_allowlist_configuration(env, target)
     compose = stack._compose_args(state, shared, owner_policy_snapshot=owner_policy is not None,
                                   source_rights_allowlist=rights is not None)
-    overrides = stack._capture_grpc_overrides(state, env) + ["-f", str(transcode_override),
-                    "-f", str(stack.COMPOSE_FILE.with_name("compose.capacity.yml"))]
+    overrides = stack._capture_grpc_overrides(state, env) + stack._capture_source_overrides(state, env)
+    overrides += ["-f", str(transcode_override), "-f", str(stack.COMPOSE_FILE.with_name("compose.capacity.yml"))]
     index = compose.index("-p")
     compose[index:index] = overrides
     cpu, memory, tasks, _ = PROFILES[tier]
@@ -1113,11 +1113,11 @@ def provision(state, shared, tier, source, policy):
     if root is not None:
         compose[compose.index("-p"):compose.index("-p")] = ["-f", str(stack.COMPOSE_FILE.with_name("compose.grounded-models.yml"))]
         runtime_env.update(GROUNDED_ROOT=str(root), GROUNDED_IMAGE=stack._di_image_id(target["composeProject"]))
-    stack._run(compose + ["up", "-d", "--no-build", "--pull", "never", "--no-deps", "--force-recreate", "media"],
-               cwd=stack.MEDIA_ROOT, env=runtime_env, timeout=180)
-    if root is not None:
-        stack._start_grounded_sidecar(compose, runtime_env)
-    stack._wait_media_readiness(f"{stack.MEDIA_ORIGIN}/health/ready", timeout=180)
+    dino = stack._dino_sidecar_configuration(state, env)
+    if dino is not None:
+        compose[compose.index("-p"):compose.index("-p")] = ["-f", str(stack.COMPOSE_FILE.with_name("compose.dino-dev.yml"))]
+        runtime_env.update(dino)
+    stack._recreate_media_and_peers(state, compose, runtime_env, root, dino)
     container = stack._verify_installed_dispatch(state, shared)["media"]
     return verify_limits(container, tier)
 
@@ -1127,6 +1127,34 @@ def require_idle(state, shared, target):
         "SELECT count(*) FROM media_processing_jobs WHERE status IN ('ACCEPTED','RUNNING');").decode().strip()
     if active != "0":
         raise stack.StackError("other Media jobs are active; capacity provisioning deferred")
+
+
+def require_current_profile(state, shared, target, facts):
+    """Fail before changing roles or containers. The launcher still decides each admission."""
+    request = transcode.transcode_request(facts, "capacity-preflight")
+    # Count current decisions before matching digests. An overlapping decision
+    # makes the tuple ambiguous even if only one digest matches the request.
+    query = f"""SELECT coalesce(json_agg(candidate), '[]'::json) FROM (
+        SELECT provider_profile_ref AS "profileRef", provider_profile_version AS "profileVersion",
+               profile_version_ref AS "profileVersionRef", configuration_digest AS "configurationDigest",
+               target_schema_digest AS "schemaDigest", destination_classification AS "classification",
+               maximum_input_bytes AS "maximumInputBytes", maximum_output_bytes AS "maximumOutputBytes",
+               maximum_attempts AS "maximumAttempts", maximum_cost_units AS "maximumCostUnits",
+               maximum_duration_ms AS "maximumDurationMs"
+          FROM media_transcode_profile_approvals a
+         WHERE profile_id={transcode.sql_text(facts['profileId'])}
+           AND profile_version={transcode.sql_text(facts['profileVersion'])}
+           AND destination_ref={transcode.sql_text(facts['destinationRef'])}
+           AND approval_state='APPROVED' AND qualification_state='QUALIFIED' AND destination_state='APPROVED'
+           AND approved_at<=now() AND valid_from<=now() AND valid_until>now()
+           AND NOT EXISTS (SELECT 1 FROM media_transcode_profile_approval_events e
+                            WHERE e.decision_ref=a.decision_ref AND e.event_kind='REVOKED')
+         LIMIT 2) candidate"""
+    rows = json.loads(stack._psql(state, shared, target["mediaDatabase"], query))
+    expected = {**request["profile"], **request["resourceBudget"], **request["deadline"],
+                "schemaDigest": facts["schemaDigest"], "classification": "PRIVATE_MEDIA_IMMUTABLE_ARTIFACT_REGISTRATION"}
+    if rows != [expected] or facts["schemaDigest"] != transcode.target_schema():
+        raise stack.StackError("no unique current approval for the exact transcode profile, schema and private destination")
 
 
 def require_admitted_source(facts, token, call=transcode.media_call):
@@ -1145,6 +1173,93 @@ def require_admitted_source(facts, token, call=transcode.media_call):
         raise stack.StackError("capacity source rights are not currently admitted")
 
 
+def verify_drained_run(state, shared, target, facts):
+    """Verify a fully cancelled run without treating an incomplete measurement as passing."""
+    report = stack._load_json(state / "capacity-profile-result.json")
+    count = report.get("submitted")
+    if (not target.get("targetBindingRef") or facts.get("targetBindingRef") != target["targetBindingRef"]
+            or report.get("schema") != "media.dev.capacity-profile.v1" or report.get("scope") != "DEV_ONLY_CONTROL_PLANE"
+            or report.get("targetRestored") is not True or report.get("cancelRoleRestored") is not True
+            or report.get("unknownRequestIds") != [] or report.get("unresolvedJobIds") != []
+            or report.get("externalWork") != {"state": "EXCLUDED_BY_INSTALLED_HOLD", "intervals": []}
+            or type(count) is not int or not 1 <= count <= MAX_SUBMISSIONS):
+        raise stack.StackError("previous capacity run lacks a complete restoration and hold record")
+
+    # Parallel lanes interleave. Each request must follow the entire durable protocol.
+    steps = ("SUBMITTING", "ACKNOWLEDGED", "CANCEL_SUBMITTING", "CANCELLED")
+    progress, jobs, versions = {}, {}, {}
+    prefix = None
+    for event in _journal_events(state):
+        request = event.get("requestId", "")
+        step = progress.get(request, 0)
+        if step == len(steps) or event.get("state") != steps[step]:
+            raise stack.StackError("invalid capacity journal transition")
+        if step == 0:
+            if not re.fullmatch(r"pxd296-[0-9a-f]{32}-[1-9][0-9]*", request):
+                raise stack.StackError("invalid capacity journal request")
+            prefix = prefix or request.rsplit("-", 1)[0]
+            expected = transcode.transcode_request(facts, request)
+            if (len(progress) >= count or request != f"{prefix}-{len(progress) + 1}"
+                    or event.get("requestDigest") != transcode.digest(transcode.canonical(expected))):
+                raise stack.StackError("capacity journal does not bind the original run and source")
+        else:
+            job, fingerprint = event.get("jobId", ""), event.get("requestFingerprint", "")
+            if (not ID.fullmatch(job) or not re.fullmatch(r"sha256:[0-9a-f]{64}", fingerprint)
+                    or jobs.setdefault(request, (job, fingerprint)) != (job, fingerprint)):
+                raise stack.StackError("capacity journal receipt identity changed")
+            if step == 2:
+                cancel = event.get("cancellation") or {}
+                version = cancel.get("expectedJobVersion")
+                if (cancel.get("requestId") != "pxd296-cancel-" + job
+                        or type(version) is not int or not 1 <= version < 2**53):
+                    raise stack.StackError("capacity journal cancellation differs")
+                versions[request] = version
+        progress[request] = step + 1
+    if len(progress) != count or any(step != len(steps) for step in progress.values()):
+        raise stack.StackError("capacity journal is incomplete")
+
+    # One snapshot for the entire run. A held provider has an operation and receipt
+    # before it is cancelled, unlike the separate pre-dispatch recovery protocol.
+    query = f"""SELECT coalesce(json_agg(r), '[]'::json) FROM (
+        SELECT j.request_id AS request, j.job_id AS job, j.request_fingerprint AS fingerprint,
+               j.status, j.version, j.result_json::jsonb->'cancellationRequest' AS cancel,
+               a.state, a.provider_operation_id AS operation, a.provider_receipt_id AS receipt
+        FROM media_processing_jobs j JOIN media_processing_attempts a
+          ON a.tenant_id=j.tenant_id AND a.job_id=j.job_id
+        WHERE j.tenant_id={transcode.sql_text(facts["tenantId"])}
+          AND j.principal_id={transcode.sql_text(facts["principalId"])}
+          AND j.workspace_id={transcode.sql_text(facts["workspaceId"])}
+          AND j.artifact_id={transcode.sql_text(facts["artifactId"])} AND j.job_type='TRANSCODE'
+          AND j.expected_artifact_version={transcode.sql_text("sha256:" + facts["sha256"])}
+          AND j.request_id LIKE '{prefix}-%' AND a.request_id=j.request_id
+          AND j.request_fingerprint='sha256:' || a.request_fingerprint AND a.attempt_number=1
+          AND NOT a.outputs_recorded
+          AND NOT EXISTS (SELECT FROM media_processing_attempts b WHERE b.tenant_id=j.tenant_id
+                          AND b.job_id=j.job_id AND b.attempt_number<>1)
+          AND NOT EXISTS (SELECT FROM media_processing_attempt_outputs o
+                          WHERE o.tenant_id=j.tenant_id AND o.job_id=j.job_id)
+        LIMIT {count + 1}) r"""
+    rows = json.loads(stack._psql(state, shared, target["mediaDatabase"], query))
+    if (not isinstance(rows, list) or len(rows) != count
+            or {r.get("request") for r in rows} != set(progress)):
+        raise stack.StackError("capacity job readback is incomplete or ambiguous")
+    for row in rows:
+        request = row["request"]
+        job, fingerprint = jobs[request]
+        operation = f"local-ffmpeg-transcode:{job}:1"
+        receipt = hashlib.sha256((operation + ":" + fingerprint[7:]).encode()).hexdigest()
+        if (row.get("job") != job or row.get("fingerprint") != fingerprint or row.get("operation") != operation
+                or row.get("receipt") != receipt or row.get("state") != "NO_EFFECT_PROVEN"):
+            raise stack.StackError("capacity provider readback differs from the held attempt")
+        try:
+            Backend.require_terminal_cancellation(
+                {"status": row.get("status"), "version": row.get("version"), "result": {"cancellationRequest": row.get("cancel")}},
+                {"requestId": "pxd296-cancel-" + job, "expectedJobVersion": versions[request]})
+        except RuntimeError as error:
+            raise stack.StackError("capacity cancellation readback differs") from error
+    return prefix
+
+
 def archive_recovered_journal(state, target, facts, shared=None):
     """Retain a fenced, read-only reconciled run before starting a fresh one."""
     journal = state / "capacity-profile-journal.jsonl"
@@ -1154,7 +1269,9 @@ def archive_recovered_journal(state, target, facts, shared=None):
     unknown = prior["unknownSubmissions"]
     jobs = prior["unresolvedJobs"]
     rejected = prior["rejectedSubmissions"]
-    if not unknown and not jobs and len(rejected) == 1 and not prior["notSentSubmissions"] and shared is not None:
+    if not unknown and not jobs and not rejected and not prior["notSentSubmissions"] and shared is not None:
+        request = verify_drained_run(state, shared, target, facts)
+    elif not unknown and not jobs and len(rejected) == 1 and not prior["notSentSubmissions"] and shared is not None:
         request, digest = next(iter(rejected.items()))
         report = stack._load_json(state / "capacity-profile-result.json")
         if (report.get("targetRestored") is not True or facts.get("targetBindingRef") != target.get("targetBindingRef")
@@ -1411,6 +1528,7 @@ def execute(state, shared):
     if (facts.get("targetBindingRef") != target["targetBindingRef"] or facts.get("tenantId") != "media-local"
             or not re.fullmatch(r"[0-9a-f]{64}", facts.get("sha256", ""))):
         raise stack.StackError("exact bound transcode source required")
+    require_current_profile(state, shared, target, facts)
     spool = state / "transcode-spool"
     if (spool.is_symlink() or not spool.is_dir() or spool.stat().st_uid != os.getuid()
             or spool.stat().st_mode & 0o077):
@@ -1494,6 +1612,7 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, p
             limits = provision(state, shared, tier, facts["sha256"], policy)
             container = stack._verify_installed_dispatch(state, shared)["media"]
             require_installed_policy(state, container, policy)
+            require_current_profile(state, shared, target, facts)
             # Workspace selection is a runtime authority and must be re-established
             # against the newly recreated Media instance before any submission.
             transcode.media_call(backend.token(), "/api/v1/workspace-context", "PUT",
@@ -1604,6 +1723,8 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, p
                 if provision_attempted:
                     require_idle(state, shared, target)
                     stack.recreate_media_target(state, shared)
+                    restored = stack._verify_installed_dispatch(state, shared)["media"]
+                    require_installed_policy(state, restored, policy)
                 if created_hold:
                     legacy_hold.unlink(missing_ok=True)
                 report["targetRestored"] = True
@@ -1616,11 +1737,9 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, p
     return report
 
 
-def inspect_journal(state):
-    """Read original identities only. Never redispatch an uncertain mutation."""
+def _journal_events(state):
     path = state / "capacity-profile-journal.jsonl"
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    unknown, jobs, not_sent, rejected = {}, {}, {}, {}
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > MAX_JOURNAL_BYTES:
@@ -1629,26 +1748,32 @@ def inspect_journal(state):
             while line := stream.readline(8193):
                 if len(line) > 8192 or not line.endswith("\n"):
                     raise stack.StackError("capacity journal contains an incomplete or oversized event")
-                event = json.loads(line)
-                state_name, request = event.get("state"), event.get("requestId")
-                if state_name == "SUBMITTING":
-                    unknown[request] = event.get("requestDigest")
-                elif state_name == "REJECTED":
-                    digest = unknown.pop(request, None)
-                    if digest is not None:
-                        rejected[request] = digest
-                elif state_name in ("ACKNOWLEDGED", "NOT_SENT"):
-                    unknown.pop(request, None)
-                if state_name == "NOT_SENT":
-                    not_sent[request] = event.get("requestDigest")
-                if state_name == "ACKNOWLEDGED":
-                    jobs[event["jobId"]] = {"requestId": request, "requestFingerprint": event["requestFingerprint"]}
-                elif state_name == "CANCEL_SUBMITTING" and event["jobId"] in jobs:
-                    jobs[event["jobId"]]["cancellation"] = event["cancellation"]
-                elif state_name == "CANCELLED":
-                    jobs.pop(event["jobId"], None)
+                yield json.loads(line)
     finally:
         os.close(fd)
+
+
+def inspect_journal(state):
+    """Read original identities only. Never redispatch an uncertain mutation."""
+    unknown, jobs, not_sent, rejected = {}, {}, {}, {}
+    for event in _journal_events(state):
+        state_name, request = event.get("state"), event.get("requestId")
+        if state_name == "SUBMITTING":
+            unknown[request] = event.get("requestDigest")
+        elif state_name == "REJECTED":
+            digest = unknown.pop(request, None)
+            if digest is not None:
+                rejected[request] = digest
+        elif state_name in ("ACKNOWLEDGED", "NOT_SENT"):
+            unknown.pop(request, None)
+        if state_name == "NOT_SENT":
+            not_sent[request] = event.get("requestDigest")
+        if state_name == "ACKNOWLEDGED":
+            jobs[event["jobId"]] = {"requestId": request, "requestFingerprint": event["requestFingerprint"]}
+        elif state_name == "CANCEL_SUBMITTING" and event["jobId"] in jobs:
+            jobs[event["jobId"]]["cancellation"] = event["cancellation"]
+        elif state_name == "CANCELLED":
+            jobs.pop(event["jobId"], None)
     return {"unknownSubmissions": unknown, "unresolvedJobs": jobs, "notSentSubmissions": not_sent,
             "rejectedSubmissions": rejected, "mutationAttempted": False}
 
