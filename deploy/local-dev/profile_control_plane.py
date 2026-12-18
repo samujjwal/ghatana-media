@@ -31,6 +31,8 @@ PROFILES = {1: (2, 4096, 128, 4096), 16: (4, 8192, 128, 4096), 64: (10, 16384, 2
 RATE, WARMUP, MEASURED, REPETITIONS = 50, 30, 1000, 3
 MAX_SUBMISSIONS = sum(PROFILES) + len(PROFILES) * REPETITIONS * (WARMUP + MEASURED)
 MAX_JOURNAL_BYTES = 512 * 1024 * 1024
+JOURNAL_SLOT = 8192
+UNUSED_SLOT = b" " * (JOURNAL_SLOT - 1) + b"\n"
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
 
@@ -158,18 +160,59 @@ class Journal:
     def __init__(self, path):
         self.fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         self.lock = threading.Lock()
+        self.used = self.reserved = 0
+        self.failed = False
+        try:
+            # Durably publish the private file before the first dispatch.
+            os.fsync(self.fd)
+            directory = os.open(Path(path).parent, os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+            self._reserve()
+        except BaseException:
+            os.close(self.fd)
+            raise
+
+    def _reserve(self):
+        # Initialize a bounded extent once. Each event then occupies its own
+        # aligned slot, with no change to file length on the dispatch path.
+        slots = min(128, (MAX_JOURNAL_BYTES - self.reserved) // JOURNAL_SLOT)
+        if not slots:
+            raise RuntimeError("capacity journal limit reached")
+        block = UNUSED_SLOT * slots
+        if os.pwrite(self.fd, block, self.reserved) != len(block):
+            raise RuntimeError("capacity journal reservation was incomplete")
+        os.fsync(self.fd)
+        self.reserved += len(block)
 
     def write(self, event):
         data = transcode.canonical(event) + b"\n"
         with self.lock:
-            if os.fstat(self.fd).st_size + len(data) > MAX_JOURNAL_BYTES:
-                raise RuntimeError("capacity journal limit reached")
-            if os.write(self.fd, data) != len(data):
+            if self.failed:
+                raise RuntimeError("capacity journal requires inspection")
+            self.failed = True
+            if len(data) > JOURNAL_SLOT or os.fstat(self.fd).st_size != self.reserved:
+                raise RuntimeError("capacity journal event or file size is invalid")
+            if self.used == self.reserved:
+                self._reserve()
+            if os.pwrite(self.fd, data.rjust(JOURNAL_SLOT), self.used) != JOURNAL_SLOT:
                 raise RuntimeError("capacity journal write was incomplete")
-            os.fsync(self.fd)
+            # Persist every event before releasing its caller. The extent and
+            # directory entry were already synced. No event is ever overwritten.
+            os.fdatasync(self.fd)
+            self.used += JOURNAL_SLOT
+            self.failed = False
 
     def close(self):
-        os.close(self.fd)
+        with self.lock:
+            try:
+                if not self.failed:
+                    os.ftruncate(self.fd, self.used)
+                    os.fsync(self.fd)
+            finally:
+                os.close(self.fd)
 
 
 class Backend:
@@ -1850,11 +1893,19 @@ def _journal_events(state):
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > MAX_JOURNAL_BYTES:
             raise stack.StackError("capacity journal is not private and bounded")
-        with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as stream:
-            while line := stream.readline(8193):
-                if len(line) > 8192 or not line.endswith("\n"):
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            unused = False
+            while line := stream.readline(JOURNAL_SLOT + 1):
+                if len(line) > JOURNAL_SLOT or not line.endswith(b"\n"):
                     raise stack.StackError("capacity journal contains an incomplete or oversized event")
-                yield json.loads(line)
+                # After an interruption only whole, untouched trailing slots
+                # may remain. A hole or a torn record must never hide a request.
+                if line == UNUSED_SLOT and stream.tell() % JOURNAL_SLOT == 0:
+                    unused = True
+                    continue
+                if unused:
+                    raise stack.StackError("capacity journal contains an interior gap")
+                yield json.loads(line.decode("utf-8"))
     finally:
         os.close(fd)
 

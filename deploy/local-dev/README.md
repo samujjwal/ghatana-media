@@ -585,6 +585,11 @@ control plane only. Provider quality and production qualification remain separat
 Use `--inspect-journal` with the same state directory to list uncertain requests
 and unresolved job identities without issuing any mutations. Preserve the private
 journal and reconcile those original identities before starting another run.
+The driver reserves space in 1 MiB blocks and durably syncs each event in
+its own 8 KiB slot before proceeding. On normal close it trims unused space.
+After an interruption, use the inspector to read both legacy JSON lines and
+the new padded records. It accepts only complete unused slots at the end.
+An interior gap, torn record or failed write requires inspection.
 When all jobs were held and cancelled, the next run verifies both restorations,
 the original request digests, provider receipts, terminal cancellations and
 absence of outputs against the journal and database. It retains the original

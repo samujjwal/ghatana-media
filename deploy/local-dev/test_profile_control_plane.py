@@ -405,6 +405,71 @@ class CapacityProfileTest(unittest.TestCase):
         request_id = self.journal.events[0]["requestId"]
         self.assertIn(request_id, profile.inspect_journal(self.gate)["notSentSubmissions"])
 
+    def test_journal_syncs_every_identity_and_preserves_interrupted_tail_and_legacy_readback(self):
+        path = self.gate / "capacity-profile-journal.jsonl"
+        journal = profile.Journal(path)
+        events = [{"state": "SUBMITTING", "requestId": "r1", "requestDigest": "a" * 64},
+                  {"state": "ACKNOWLEDGED", "requestId": "r1", "jobId": "job", "requestFingerprint": "b" * 64}]
+        try:
+            with patch.object(profile.os, "fdatasync", wraps=profile.os.fdatasync) as sync:
+                for index, event in enumerate(events, 1):
+                    journal.write(event)
+                    self.assertEqual(sync.call_count, index)
+                    self.assertEqual(list(profile._journal_events(self.gate)), events[:index])
+            self.assertGreater(path.stat().st_size, 2 * profile.JOURNAL_SLOT)
+        finally:
+            journal.close()
+        self.assertEqual(path.stat().st_size, 2 * profile.JOURNAL_SLOT)
+        self.assertEqual(list(profile._journal_events(self.gate)), events)
+        path.write_text("".join(json.dumps(event) + "\n" for event in events))
+        self.assertEqual(list(profile._journal_events(self.gate)), events)
+
+    def test_journal_rejects_interior_gaps_torn_records_and_wrong_size(self):
+        path = self.gate / "capacity-profile-journal.jsonl"
+        journal = profile.Journal(path)
+        journal.write({"state": "SUBMITTING"})
+        journal.write({"state": "ACKNOWLEDGED"})
+        journal.close()
+        raw = path.read_bytes()
+        path.write_bytes(profile.UNUSED_SLOT + raw[profile.JOURNAL_SLOT:])
+        with self.assertRaisesRegex(profile.stack.StackError, "gap"):
+            list(profile._journal_events(self.gate))
+        path.write_bytes(raw[:-1])
+        with self.assertRaisesRegex(profile.stack.StackError, "incomplete"):
+            list(profile._journal_events(self.gate))
+        path.write_bytes(raw[:profile.JOURNAL_SLOT] + b'{"state":\n' + profile.UNUSED_SLOT)
+        with self.assertRaises(json.JSONDecodeError):
+            list(profile._journal_events(self.gate))
+
+    def test_journal_sync_failure_fences_dispatch_and_preserves_uncertain_record(self):
+        path = self.gate / "capacity-profile-journal.jsonl"
+        journal = profile.Journal(path)
+        calls = []
+        backend = profile.Backend(self.facts, lambda: "token", self.gate, journal, lambda *args: calls.append(args))
+        try:
+            with patch.object(profile.os, "fdatasync", side_effect=OSError("sync failed")):
+                with self.assertRaises(OSError):
+                    backend.submit()
+            with self.assertRaisesRegex(RuntimeError, "inspection"):
+                journal.write({"state": "NOT_SENT"})
+        finally:
+            journal.close()
+        self.assertFalse(calls)
+        self.assertEqual(len(profile.inspect_journal(self.gate)["unknownSubmissions"]), 1)
+
+    def test_journal_enforces_reserved_size_limit_without_losing_synced_events(self):
+        self.assertLessEqual(4 * profile.MAX_SUBMISSIONS * profile.JOURNAL_SLOT, profile.MAX_JOURNAL_BYTES)
+        path = self.gate / "capacity-profile-journal.jsonl"
+        with patch.object(profile, "MAX_JOURNAL_BYTES", profile.JOURNAL_SLOT):
+            journal = profile.Journal(path)
+            try:
+                journal.write({"state": "SUBMITTING"})
+                with self.assertRaisesRegex(RuntimeError, "limit"):
+                    journal.write({"state": "ACKNOWLEDGED"})
+            finally:
+                journal.close()
+            self.assertEqual(list(profile._journal_events(self.gate)), [{"state": "SUBMITTING"}])
+
     def test_unsent_archive_requires_restored_exact_bound_request(self):
         self.facts.update(artifactVersionId="version", targetBindingRef="target")
         request_id = "pxd296-" + "a" * 32 + "-1"
