@@ -48,6 +48,7 @@ public final class PiperOnnxEngine implements TtsEngine {
     private final TextToPhonemeConverter phonemeConverter;
     private final Map<String, List<Long>> phonemeIdMap;
     private final int voiceSampleRate;
+    private final Locale voiceLocale;
     private final int numSpeakers;
     private final float noiseScale;
     private final float noiseW;
@@ -64,6 +65,7 @@ public final class PiperOnnxEngine implements TtsEngine {
             LOG.info("Loading Piper ONNX model from: " + config.voiceModelPath());
 
             this.phonemeIdMap = loadPhonemeIdMap(config.voiceModelPath());
+            this.voiceLocale = loadVoiceLocale(config.voiceModelPath());
             this.voiceSampleRate = loadVoiceSampleRate(config.voiceModelPath());
             this.numSpeakers = loadNumSpeakers(config.voiceModelPath());
             float[] inferenceScales = loadInferenceScales(config.voiceModelPath());
@@ -82,9 +84,9 @@ public final class PiperOnnxEngine implements TtsEngine {
 
             LOG.info("Piper TTS model loaded. Sample rate: " + config.sampleRate());
 
-            this.phonemeConverter = TextToPhonemeConverter.forLocale(java.util.Locale.ENGLISH);
+            this.phonemeConverter = TextToPhonemeConverter.forLocale(voiceLocale);
             this.productionPhonemizerCompatible = supportsProductionVoicePhonemizer(
-                    phonemeConverter, phonemeIdMap, java.util.Locale.ENGLISH);
+                    phonemeConverter, phonemeIdMap, voiceLocale);
             state.set(EngineStatus.State.READY);
 
         } catch (OrtException e) {
@@ -191,7 +193,7 @@ public final class PiperOnnxEngine implements TtsEngine {
                 config.defaultVoiceId(),
                 "Default Voice",
                 "Default Piper voice",
-                Locale.ENGLISH,
+                voiceLocale,
                 VoiceInfo.Gender.NEUTRAL,
                 config.sampleRate(),
                 false,
@@ -218,7 +220,7 @@ public final class PiperOnnxEngine implements TtsEngine {
     @Override
     public VoiceInfo loadVoice(String voiceId) {
         ConfiguredVoiceId.require(voiceId, config.defaultVoiceId());
-        return new VoiceInfo(voiceId, voiceId, voiceId, Locale.ENGLISH, VoiceInfo.Gender.NEUTRAL, config.sampleRate(), false, 0L, 1.0f);
+        return new VoiceInfo(voiceId, voiceId, voiceId, voiceLocale, VoiceInfo.Gender.NEUTRAL, config.sampleRate(), false, 0L, 1.0f);
     }
 
     @Override
@@ -692,6 +694,24 @@ public final class PiperOnnxEngine implements TtsEngine {
 
     static Path sidecarPath(Path modelPath) {
         return modelPath.resolveSibling(modelPath.getFileName().toString() + ".json");
+    }
+
+    /** Bind the installed sidecar to the only phonemizer profile this engine can serve. */
+    static Locale loadVoiceLocale(Path modelPath) throws ModelLoadingError {
+        Path sidecar = sidecarPath(modelPath);
+        try {
+            JsonNode root = new ObjectMapper().readTree(sidecar.toFile());
+            String code = root == null ? "" : root.path("language").path("code").asString("");
+            String phonemeType = root == null ? "" : root.path("phoneme_type").asString("");
+            String espeakVoice = root == null ? "" : root.path("espeak").path("voice").asString("");
+            if (!code.matches("(?i)en[_-]US") || !"espeak".equals(phonemeType)
+                    || !espeakVoice.matches("(?i)en([_-]US)?")) {
+                throw new IllegalArgumentException("Piper sidecar must declare the supported en-US espeak profile");
+            }
+            return Locale.US;
+        } catch (Exception failure) {
+            throw new ModelLoadingError("Unsupported or invalid Piper voice locale in sidecar: " + sidecar, failure);
+        }
     }
 
     static Map<String, List<Long>> loadPhonemeIdMap(Path modelPath) throws ModelLoadingError {

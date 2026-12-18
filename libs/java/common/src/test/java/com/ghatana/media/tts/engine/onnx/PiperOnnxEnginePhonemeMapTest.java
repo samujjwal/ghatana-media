@@ -21,6 +21,38 @@ class PiperOnnxEnginePhonemeMapTest {
     @TempDir Path tempDir;
 
     @Test
+    void bindsVoiceLocaleToTheSupportedSidecarProfile() throws Exception {
+        Path model = tempDir.resolve("voice.onnx");
+        Path sidecar = PiperOnnxEngine.sidecarPath(model);
+        Files.writeString(sidecar, """
+                {"language":{"code":"en_US"},"phoneme_type":"espeak","espeak":{"voice":"en"}}
+                """);
+        assertThat(PiperOnnxEngine.loadVoiceLocale(model)).isEqualTo(Locale.US);
+        Files.writeString(sidecar, """
+                {"language":{"code":"en-US"},"phoneme_type":"espeak","espeak":{"voice":"en-us"}}
+                """);
+        assertThat(PiperOnnxEngine.loadVoiceLocale(model)).isEqualTo(Locale.US);
+        for (String invalid : List.of(
+                "{}",
+                """
+                {"language":{"code":"en_GB"},"phoneme_type":"espeak","espeak":{"voice":"en"}}
+                """,
+                """
+                {"language":{"code":"ne_NP"},"phoneme_type":"espeak","espeak":{"voice":"ne"}}
+                """,
+                """
+                {"language":{"code":"en_US"},"phoneme_type":"text","espeak":{"voice":"en"}}
+                """,
+                """
+                {"language":{"code":"en_US"},"phoneme_type":"espeak","espeak":{"voice":"fr"}}
+                """)) {
+            Files.writeString(sidecar, invalid);
+            assertThatThrownBy(() -> PiperOnnxEngine.loadVoiceLocale(model))
+                    .isInstanceOf(ModelLoadingError.class);
+        }
+    }
+
+    @Test
     void filtersAvailableVoicesByRequestedLanguageWithoutLoadingAModel() {
         List<VoiceInfo> englishVoices = List.of(
                 voice("en_US-ljspeech-medium"), voice("en_US-other-medium"));
