@@ -1317,12 +1317,15 @@ def main():
                         help="retry the same request only after a recorded definitive rejection")
     parser.add_argument("--resume-accepted", action="store_true",
                         help="replay only after proving the original accepted job has no attempt or delegation")
-    parser.add_argument("action", choices=("qualify", "prepare", "prepare-source", "activate", "restart", "promote-image", "restart-promoted", "run-j20",
+    parser.add_argument("action", choices=("qualify", "prepare", "prepare-source", "renew-decision", "activate", "restart", "promote-image", "restart-promoted", "run-j20",
                                           "hold-j20", "recover-j20", "run-j24"))
     args = parser.parse_args()
     try:
         state, shared = args.state.resolve(strict=True), args.shared.resolve(strict=True)
         stack._check_execution_target(state, shared)
+        if args.action == "renew-decision":
+            print("Verified DEV transcode decision: " + renew_decisions(state, shared))
+            return
         if args.action == "promote-image":
             previous, image = promote_image(state, shared)
             print("Qualified and staged replacement transcode image: " + previous + " -> " + image)
