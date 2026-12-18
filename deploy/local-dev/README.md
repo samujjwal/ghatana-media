@@ -257,7 +257,10 @@ still returns `422 GROUNDED_NO_EVIDENCE`.
 Set `MEDIA_J23_OWNER_USERNAME` to the selected project owner and point
 `PLAYWRIGHT_BROWSERS_PATH` to the pinned Chromium cache. With loopback port
 4178 free, run `python3 deploy/local-dev/stack.py test j23-installed` from the
-Media checkout against the configured private target. The selector creates
+Media checkout against the configured private target. Both the standalone and
+combined selectors rebuild the client and declarations under the Gradle lock
+before packing. The installed consumer checks the project head against the
+current and exact revision reads. The selector creates
 a dedicated empty project and leaves the committed revisions for readback.
 It uses two PKCE sessions, offline reload, explicit replay and a competing edit.
 The final edit deliberately loses its committed response and first receipt

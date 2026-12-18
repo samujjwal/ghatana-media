@@ -231,7 +231,7 @@ FULL_COMPOSITE_TEST_SELECTORS = {
     "j08-faults",
     "j18-licensed-rights",
     "j17-faults",
-    "j19-licensed", "j19-faults",
+    "j19-licensed", "j19-faults", "j23-installed",
 }
 LICENSED_SOURCE_TEST_SELECTORS = {"j07-licensed", "j08-licensed", "j08-browser", "j08-faults", "j10-licensed", "j17-licensed",
                                   "j18-licensed-rights", "j19-licensed", "j19-faults"}
@@ -5297,6 +5297,12 @@ def recreate_media_target(state: pathlib.Path, shared: pathlib.Path) -> None:
     _wait_media_readiness(f"{MEDIA_ORIGIN}/health/ready", timeout=180)
 
 
+def _build_packed_client() -> None:
+    # The installed SDK and CLI tests pack ignored dist trees. Always rebuild
+    # the client and its types under the same lock as the consuming test.
+    _run(["pnpm", "--filter", "@audio-video/client", "build"], cwd=MEDIA_ROOT, timeout=300)
+
+
 def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None = None) -> None:
     if selector not in TEST_SELECTORS:
         if JOURNEY_SELECTOR_PATTERN.fullmatch(selector):
@@ -5328,6 +5334,8 @@ def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None 
             state, env, include_product_license_registrar=selector in PRODUCT_LICENSE_TEST_SELECTORS)
     report = _selector_report_path(selector)
     with _gradle_lock():
+        if selector == "j23-installed":
+            _build_packed_client()
         if selector in VISION_DI_CLIENT_TEST_SELECTORS:
             if state is None:
                 raise StackError("Document Intelligence selectors require the selected persistent local target state")
@@ -5531,10 +5539,7 @@ def _execute_journey_selection(selection: str, selectors: tuple[tuple[str, str |
     reports = {test_class: _journey_report_path(test_class) for test_class in class_methods}
     with _gradle_lock():
         if {"J-23", "J-24"}.intersection(selection.split(",")):
-            # Installed SDK and CLI tests pack ignored dist trees. Rebuild the
-            # client and its types first so fresh JUnit results cannot be
-            # attributed to stale package output. A batch builds them once.
-            _run(["pnpm", "--filter", "@audio-video/client", "build"], cwd=MEDIA_ROOT, timeout=300)
+            _build_packed_client()
         previous_reports = {test_class: _report_signature(report) for test_class, report in reports.items()}
         started_ns = time.time_ns()
         result = _execute_gradle(gradle, MEDIA_ROOT, env, capture=True)

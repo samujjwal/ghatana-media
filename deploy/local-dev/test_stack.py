@@ -425,6 +425,19 @@ class LocalStackTest(unittest.TestCase):
                 stack._execute_journey_selection("J-24", selectors, {}, offline=True)
             gradle.assert_not_called()
 
+    def test_j23_installed_requires_a_fresh_client_before_gradle(self):
+        with (mock.patch.object(stack, "_gradle_environment", return_value={}),
+              mock.patch.object(stack, "_installed_owner_environment") as owner,
+              mock.patch.object(stack, "_gradle_lock", return_value=contextlib.nullcontext()),
+              mock.patch.object(stack, "_run", side_effect=stack.StackError("build failed")) as build,
+              mock.patch.object(stack, "_execute_gradle") as gradle):
+            with self.assertRaisesRegex(stack.StackError, "build failed"):
+                stack.run_test("j23-installed", state=pathlib.Path("target"))
+            owner.assert_called_once_with(pathlib.Path("target"), {}, "J23")
+            build.assert_called_once_with(["pnpm", "--filter", "@audio-video/client", "build"],
+                                          cwd=stack.MEDIA_ROOT, timeout=300)
+            gradle.assert_not_called()
+
     def test_journey_batch_attributes_only_selected_fresh_cases(self):
         name = "com.ghatana.media.integration.SampleIT"
         with tempfile.TemporaryDirectory() as temp:
