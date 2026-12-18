@@ -626,6 +626,16 @@
       "needsNode": false,
       "needsFfmpeg": false
     },
+    "com.ghatana.media.integration.MediaDevCanonicalSttStreamingIT": {
+      "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevCanonicalSttStreamingIT.java",
+      "tagIntegration": true,
+      "disabled": false,
+      "hasTestMethod": true,
+      "needsLocalModel": true,
+      "needsChromium": false,
+      "needsNode": false,
+      "needsFfmpeg": false
+    },
     "com.ghatana.media.launcher.MediaLocalSpeechCanonicalToolIT": {
       "file": "integration-tests/src/test/java/com/ghatana/media/launcher/MediaLocalSpeechCanonicalToolIT.java",
       "tagIntegration": true,
@@ -725,11 +735,12 @@
       "taskId": "media.dev.outcome-transcript-to-reviewed-captions",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 7,
+      "selectorCount": 8,
       "classes": [
         "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
         "com.ghatana.media.integration.MediaDevExplorerCaptionCorrectionLiveIT",
-        "com.ghatana.media.integration.MediaDevCanonicalSttUnaryIT"
+        "com.ghatana.media.integration.MediaDevCanonicalSttUnaryIT",
+        "com.ghatana.media.integration.MediaDevCanonicalSttStreamingIT"
       ],
       "cpuOnly": false,
       "needsLocalModel": true,
@@ -773,6 +784,10 @@
         {
           "class": "com.ghatana.media.integration.MediaDevCanonicalSttUnaryIT",
           "method": "exactLicensedSourcePublishesOnceAndRevocationDeniesReplay"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevCanonicalSttStreamingIT",
+          "method": "reconnectAndTerminalReplayUseExactCommittedFramesAndCurrentConsent"
         }
       ],
       "requiresVerifiedLicenseCatalog": true
