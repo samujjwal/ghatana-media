@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, mkdir, open, readFile, realpath, unlink, writeFile } from "node:fs/promises";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
@@ -109,6 +109,20 @@ async function gitEntry(repo, commit, path) {
 
 export async function exportPinned({ repo, destination, preservation }) {
   const { pin } = await readPreservation(preservation);
+  // Check the independently pinned commit and tree before creating any output.
+  // A commit object ID is distinct from its tree object ID.
+  let sourceCommit, sourceTree;
+  try {
+    sourceCommit = execFileSync("git", ["rev-parse", "--verify", `${pin.sourceCommit}^{commit}`],
+      { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    sourceTree = execFileSync("git", ["rev-parse", "--verify", `${pin.sourceCommit}^{tree}`],
+      { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  } catch {
+    throw new Error("pinned source commit or tree is unavailable");
+  }
+  if (sourceCommit !== pin.sourceCommit || sourceTree !== pin.sourceTree) {
+    throw new Error("pinned source commit or tree does not match Git");
+  }
   const root = resolve(destination); await mkdir(root, { recursive: true });
   const rootReal = await realpath(root);
   const objects = [], paths = new Set();

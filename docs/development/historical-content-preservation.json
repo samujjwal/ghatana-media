@@ -1,7 +1,7 @@
 {
   "schemaVersion": "media.historical-content-preservation.v1",
   "sourceCommit": "f889bb5e50d45bdde4cfedf711e89a954a3e1706",
-  "sourceTree": "f889bb5e50d45bdde4cfedf711e89a954a3e1706",
+  "sourceTree": "48d3d9a241470bfdecb099101b0f86674b525498",
   "inventorySource": "docs/implementation/historical-artifact-inventory.v1.json",
   "decision": "PRESERVE_IN_PLACE; EXTERNAL_ARCHIVE_REQUIRED_ONLY_BEFORE_DELETION",
   "externalArchiveVerified": false,
