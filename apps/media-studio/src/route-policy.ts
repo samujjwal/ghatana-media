@@ -36,6 +36,7 @@ const uploadComplete = route(`/api/v1/artifacts/uploads/${id}/complete`);
 const reviewId = encodedId;
 const reviewOpen = route("/dev/v1/reviews");
 const reviewCaseGet = route(`/dev/v1/reviews/${reviewId}`);
+const reviewContent = route(`/dev/v1/reviews/${reviewId}/content`);
 const reviewComments = route(`/dev/v1/reviews/${reviewId}/comments`);
 const reviewDecisions = route(`/dev/v1/reviews/${reviewId}/decisions`);
 const reviewAssignments = route(`/dev/v1/reviews/${reviewId}/assignments`);
@@ -148,7 +149,7 @@ export function isAllowedMediaStudioRequest(method: string, rawUrl: string): boo
   if (rigRenderGet.test(path)) return method === "GET" && exact && pathIdsAreCanonical(path);
   if (path === "/dev/v1/projects") return method === "POST" && exact;
   if (path === "/dev/v1/reviews") return method === "POST" && exact;
-  if (reviewCaseGet.test(path)) return method === "GET" && exact && pathIdsAreCanonical(path);
+  if (reviewCaseGet.test(path) || reviewContent.test(path)) return method === "GET" && exact && pathIdsAreCanonical(path);
   if (reviewComments.test(path) || reviewDecisions.test(path) || reviewAssignments.test(path) || reviewAssignmentRevoke.test(path)) {
     return method === "POST" && exact && pathIdsAreCanonical(path);
   }

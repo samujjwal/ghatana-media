@@ -116,6 +116,13 @@ try {
     const caseId = await openArtifact(env("MEDIA_J21_ARTIFACT_ID"), env("MEDIA_J21_ARTIFACT_VERSION"));
     await assign(caseId);
     await readCase(caseId);
+    const contentRead = response(reviewer.page, "GET", `/dev/v1/reviews/${caseId}/content`);
+    await known.getByRole("button", { name: "Load verified review subject" }).click();
+    assert.equal((await contentRead).status(), 200);
+    const subjectImage = known.getByRole("img", { name: "Review subject" });
+    await subjectImage.waitFor();
+    await subjectImage.evaluate(image => image.decode());
+    assert.equal(await subjectImage.evaluate(image => image.naturalWidth), 16);
     assert.equal(await known.getByRole("button", { name: "Record DEV_ONLY decision" }).isDisabled(), true);
     emit("reviewer-opened", { caseId });
     await expectLine("HEAD-ADVANCED");
@@ -134,6 +141,7 @@ try {
     const denied = response(reviewer.page, "GET", `/dev/v1/reviews/${caseId}`);
     await known.getByRole("button", { name: "Re-read review case" }).click();
     assert.equal((await denied).status(), 403);
+    await subjectImage.waitFor({ state: "detached" });
     emit("review-revoked", { caseId });
     await expectLine("TEST-REVOKED-DENIED");
     const currentCaseId = await openArtifact(env("MEDIA_J21_ARTIFACT_ID_2"), env("MEDIA_J21_ARTIFACT_VERSION_2"));

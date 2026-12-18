@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 import { isAllowedMediaStudioRequest } from "../src/route-policy";
 
 describe("Media Studio development proxy route policy", () => {
+  it("admits only exact read-only review content routes", () => {
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/reviews/case%3A1/content")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/reviews/case%3A1/content")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/reviews/case%3A1/content?versionId=other")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/reviews/case%2Fother/content")).toBe(false);
+  });
+
   it("admits only exact creative output creation and canonical output reads", () => {
     for (const operation of ["audio-repairs", "simulations", "spatial-glb"]) {
       expect(isAllowedMediaStudioRequest("POST", `/dev/v1/creative-outputs/${operation}`)).toBe(true);

@@ -29,6 +29,8 @@ export interface DevReviewSectionProps {
   readonly idPrefix?: string;
   /** Restrict reopened cases to the exact subject displayed by an enclosing workspace. */
   readonly requiredSubjectReference?: string;
+  /** Optional host-owned content viewer for the exact case subject. */
+  readonly renderSubjectContent?: (review: Pick<ReviewView, "reviewCaseId" | "subjectReference">) => React.ReactNode;
   readonly onBusyChange?: (busy: boolean) => void;
 }
 
@@ -51,7 +53,7 @@ const asHost = (error: unknown): DevOutputsHostError => error instanceof DevOutp
   : new DevOutputsHostError("INVALID_RESPONSE", 200, error instanceof Error ? error.message : "Invalid response.");
 
 /** DEV_ONLY review: open or reopen a case, owner-assigned reviewers, comments and scoped decisions. Nothing here is approval. */
-export function DevReviewSection({ outputs, locked, newRequestId, projectId, headKey, subjectChoices, idPrefix, requiredSubjectReference, onBusyChange }: DevReviewSectionProps): React.ReactElement {
+export function DevReviewSection({ outputs, locked, newRequestId, projectId, headKey, subjectChoices, idPrefix, requiredSubjectReference, renderSubjectContent, onBusyChange }: DevReviewSectionProps): React.ReactElement {
   const elementId = (name: string): string => idPrefix ? `${idPrefix}-${name}` : name;
   const principalId = outputs.principalId;
   const [knownReviewId, setKnownReviewId] = React.useState("");
@@ -439,6 +441,8 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
         <div><dt>This page's identity</dt><dd data-identity={principalId ?? "unknown"}><code>{principalId ?? "unknown"}</code></dd></div>
       </dl>
       {review.note && <p>{review.note}</p>}
+      {review.subjectKind === "ARTIFACT_VERSION" && review.currentness !== "UNKNOWN"
+        && pending !== "refresh-review" && renderSubjectContent?.(review)}
       <h6 id={elementId("review-assignments-title")}>Reviewer assignments</h6>
       {review.assignments.length === 0 ? <p>No reviewer is assigned. Only an assigned reviewer can record a decision.</p>
         : <ul aria-labelledby={elementId("review-assignments-title")}>{review.assignments.map((assignment) => <li key={assignment.assignmentId} data-assignment-status={assignment.status}>
