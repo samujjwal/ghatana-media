@@ -832,7 +832,7 @@ POOL_TIMERS = {"checkout": "media_postgresql_pool_checkout_duration_seconds",
 POOL_TIMEOUTS = "media_postgresql_pool_checkout_timeouts_total"
 POOL_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 ADMISSION_TIMER = "media_transcode_admission_duration_seconds"
-ADMISSION_STAGES = ("total", "gateway_queue", "oidc_verification", "source_workspace", "workspace_authority", "auth_gateway",
+ADMISSION_STAGES = ("total", "gateway_queue", "oidc_verification", "source_workspace", "workspace_authority", "auth_gateway", "auth_gateway_round_trip",
                     "profile", "source", "rights", "consent", "durable_read", "durable_write", "delegation",
                     "dispatch", "activation", "effect_authority", "effect_persist")
 

@@ -53,6 +53,15 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
         this.tlsProxy = tlsProxy;
     }
 
+    /** Bounded database capacity for an explicitly selected isolated diagnostic. */
+    public record DatabaseCapacity(int workers, int poolSize) {
+        public DatabaseCapacity {
+            if (workers < 1 || workers > 64 || poolSize < workers || poolSize > 64) {
+                throw new IllegalArgumentException("AUTH_DB_CAPACITY_OUT_OF_RANGE");
+            }
+        }
+    }
+
     public static void migrate(String jdbcUrl, String username, String password) {
         Flyway.configure()
                 .dataSource(jdbcUrl, username, password)
@@ -114,6 +123,15 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
                 null, DEFAULT_WORKSPACE_OIDC_MAX_LIFETIME_SECONDS);
     }
 
+    /** Starts an isolated diagnostic with an explicit bounded database capacity. */
+    public static MediaSharedAuthGatewayFixture startWithDatabaseCapacity(
+            Path workDirectory, String jdbcUrl, String username, String password, int port,
+            String issuer, String jwksUrl, String audience, String purpose, DatabaseCapacity capacity) throws Exception {
+        return start(workDirectory, jdbcUrl, username, password, port, issuer, jwksUrl, audience, purpose,
+                null, DEFAULT_WORKSPACE_OIDC_MAX_LIFETIME_SECONDS, 1_000,
+                java.util.Objects.requireNonNull(capacity, "capacity"));
+    }
+
     /** Starts the real gateway with optional pinned worker OIDC trust for delegation-route journeys. */
     public static MediaSharedAuthGatewayFixture start(
             Path workDirectory, String jdbcUrl, String username, String password, int port,
@@ -136,6 +154,14 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
             Path workDirectory, String jdbcUrl, String username, String password, int port,
             String issuer, String jwksUrl, String audience, String purpose, String workloadSubject,
             int workspaceOidcMaxLifetimeSeconds, int requestsPerMinute) throws Exception {
+        return start(workDirectory, jdbcUrl, username, password, port, issuer, jwksUrl, audience, purpose,
+                workloadSubject, workspaceOidcMaxLifetimeSeconds, requestsPerMinute, null);
+    }
+
+    private static MediaSharedAuthGatewayFixture start(
+            Path workDirectory, String jdbcUrl, String username, String password, int port,
+            String issuer, String jwksUrl, String audience, String purpose, String workloadSubject,
+            int workspaceOidcMaxLifetimeSeconds, int requestsPerMinute, DatabaseCapacity capacity) throws Exception {
         if (workspaceOidcMaxLifetimeSeconds < 1
                 || workspaceOidcMaxLifetimeSeconds > MAX_WORKSPACE_OIDC_MAX_LIFETIME_SECONDS) {
             throw new IllegalArgumentException("WORKSPACE_OIDC_MAX_LIFETIME_SECONDS_OUT_OF_RANGE");
@@ -153,6 +179,11 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
             environment.put("AUTH_DB_URL", jdbcUrl);
             environment.put("AUTH_DB_USER", username);
             environment.put("AUTH_DB_PASSWORD", password);
+            if (capacity != null) {
+                environment.put("AUTH_DB_WORKERS", Integer.toString(capacity.workers()));
+                environment.put("AUTH_DB_POOL_MAX_SIZE", Integer.toString(capacity.poolSize()));
+                environment.put("AUTH_DB_POOL_MIN_IDLE", Integer.toString(Math.min(2, capacity.poolSize())));
+            }
             environment.put("JWT_KEY_RING", "key-1=" + JWT_KEY);
             environment.put("JWT_ACTIVE_KEY_ID", "key-1");
             environment.put("PLATFORM_JWT_KEY_RING", "key-1=" + PLATFORM_JWT_KEY);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Set the finite Shared gateway rate budget for an isolated DEV load target.
+"""Set the bounded Shared gateway capacity for an isolated DEV load target.
 
 The normal gateway configuration remains the default. Restore after the run,
 once all Media jobs have reached a terminal state.
@@ -13,8 +13,11 @@ import profile_control_plane as profile
 import stack
 
 OVERLAY = stack.COMPOSE_FILE.with_name("compose.capacity-auth.yml")
-LIMIT = {"RATE_LIMIT_REQUESTS_PER_MINUTE": "60000", "RATE_LIMIT_BURST_SIZE": "1000"}
-DEFAULT = {"RATE_LIMIT_REQUESTS_PER_MINUTE": "100", "RATE_LIMIT_BURST_SIZE": "100"}
+LIMIT = {"RATE_LIMIT_REQUESTS_PER_MINUTE": "60000", "RATE_LIMIT_BURST_SIZE": "1000",
+         "AUTH_DB_WORKERS": "16", "AUTH_DB_POOL_MAX_SIZE": "20"}
+DEFAULT = {"RATE_LIMIT_REQUESTS_PER_MINUTE": "100", "RATE_LIMIT_BURST_SIZE": "100",
+           "AUTH_DB_WORKERS": "4", "AUTH_DB_POOL_MAX_SIZE": "10"}
+PREVIOUS_LIMIT = {**DEFAULT, "RATE_LIMIT_REQUESTS_PER_MINUTE": "60000", "RATE_LIMIT_BURST_SIZE": "1000"}
 
 
 def require_isolated(target):
@@ -53,8 +56,8 @@ def configure(state, shared, enable):
     wanted = LIMIT if enable else DEFAULT
     if current == wanted:
         return wanted
-    if current != (DEFAULT if enable else LIMIT):
-        raise stack.StackError("gateway rate settings differ from the expected isolated configuration")
+    if current not in (DEFAULT, LIMIT, PREVIOUS_LIMIT):
+        raise stack.StackError("gateway capacity settings differ from the expected isolated configuration")
     args = stack._compose_args(state, shared)
     if enable:
         args[args.index("-p"):args.index("-p")] = ["-f", str(OVERLAY)]
@@ -63,7 +66,7 @@ def configure(state, shared, enable):
     stack._compose(state, shared, ["exec", "-T", "shared-https", "nginx", "-s", "reload"], timeout=30)
     stack._wait_http(stack.SHARED_ORIGIN + "/health", timeout=180, ca_path=state / "certs/shared-https.crt")
     if gateway_limits(state, shared, target) != wanted:
-        raise stack.StackError("isolated gateway rate settings were not applied")
+        raise stack.StackError("isolated gateway capacity settings were not applied")
     return wanted
 
 

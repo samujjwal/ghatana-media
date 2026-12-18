@@ -309,6 +309,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private final MediaSharedPolicyRuntime sharedPolicyRuntime;
     private final PrometheusMeterRegistry metricsRegistry;
     private final MediaConnectionPoolMeters connectionPoolMeters;
+    private final MediaSourceAuthorizationMeters sourceAuthorizationMeters;
     final MediaTranscodeAdmissionMetrics transcodeAdmissionMetrics;
     private volatile MediaSpeechGrpcServer devSpeechGrpc;
     private final MediaDevRenderAdmission devAdmission;
@@ -700,6 +701,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         this.lifecycleOutboxSources = List.copyOf(lifecycleOutboxSources);
         this.metricsRegistry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
         this.connectionPoolMeters = new MediaConnectionPoolMeters(metricsRegistry);
+        this.sourceAuthorizationMeters = new MediaSourceAuthorizationMeters(metricsRegistry, sourceAuthorizationAuthority);
         this.transcodeAdmissionMetrics = new MediaTranscodeAdmissionMetrics(metricsRegistry);
         this.workflowMetrics = new MediaWorkflowMetrics(metricsRegistry, "launcher");
         refreshEventPlaneBridgeMetric();
@@ -11670,6 +11672,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         failure = close(jobStore, failure);
         failure = close(artifactStore, failure);
         failure = close(connectionPoolMeters, failure);
+        failure = close(sourceAuthorizationMeters, failure);
         metricsRegistry.close();
         closeCompleted = true;
         if (interrupted) Thread.currentThread().interrupt();

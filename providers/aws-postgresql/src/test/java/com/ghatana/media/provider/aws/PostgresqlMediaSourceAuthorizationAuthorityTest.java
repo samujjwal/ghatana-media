@@ -14,6 +14,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersionRef;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaSourceAuthorizationMetrics;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.RegisterRequest;
@@ -92,21 +93,39 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                     Instant.now().plusSeconds(300).toEpochMilli(), null, true, false);
 
             var checkouts = new java.util.concurrent.atomic.AtomicInteger();
+            var stages = new CopyOnWriteArrayList<MediaSourceAuthorizationMetrics.Stage>();
+            var durations = new CopyOnWriteArrayList<Long>();
             var observer = new com.ghatana.media.runtime.MediaConnectionPoolMetrics.Observer() {
                 @Override public void checkoutNanos(long nanos) { checkouts.incrementAndGet(); }
                 @Override public void usageMillis(long millis) { }
                 @Override public void timeout() { }
             };
-            try (var binding = MediaAwsPostgresqlRuntimeState.bindExistingPoolMetrics(observer)) {
+            try (var binding = MediaAwsPostgresqlRuntimeState.bindExistingPoolMetrics(observer);
+                 var timing = fixture.authority().bind((stage, nanos) -> {
+                     stages.add(stage);
+                     durations.add(nanos);
+                 });
+                 var failingObserver = fixture.authority().bind((stage, nanos) -> {
+                     throw new IllegalStateException("observation failure");
+                 })) {
                 var resolved = fixture.authority().resolve(exact, actor);
                 assertThat(resolved.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
                 assertThat(checkouts.getAndSet(0)).as("initial reads and locked issuance").isEqualTo(2);
+                assertThat(stages).containsExactly(MediaSourceAuthorizationMetrics.Stage.SOURCE_READ,
+                        MediaSourceAuthorizationMetrics.Stage.SOURCE_POLICY, MediaSourceAuthorizationMetrics.Stage.ISSUE);
 
                 var revalidated = fixture.authority().revalidate(exact, resolved.evidence(), actor);
                 assertThat(revalidated.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
                 assertThat(revalidated.evidence()).isEqualTo(resolved.evidence());
                 assertThat(checkouts.get()).as("fresh reads before and after policy").isEqualTo(2);
+                assertThat(stages).containsExactly(MediaSourceAuthorizationMetrics.Stage.SOURCE_READ,
+                        MediaSourceAuthorizationMetrics.Stage.SOURCE_POLICY, MediaSourceAuthorizationMetrics.Stage.ISSUE,
+                        MediaSourceAuthorizationMetrics.Stage.EVIDENCE_READ,
+                        MediaSourceAuthorizationMetrics.Stage.SOURCE_POLICY, MediaSourceAuthorizationMetrics.Stage.EVIDENCE_READ);
+                assertThat(durations).allMatch(value -> value >= 0);
             }
+            fixture.authority().resolve(exact, actor);
+            assertThat(stages).hasSize(6);
         }
     }
 

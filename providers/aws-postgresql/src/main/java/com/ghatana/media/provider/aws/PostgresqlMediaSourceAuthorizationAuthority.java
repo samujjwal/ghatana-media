@@ -17,6 +17,7 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.VerifiedLicenseProv
 import com.ghatana.media.runtime.MediaRightsConsentAuthority;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaSourceAuthorizationMetrics;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.OperationPurposePair;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.SourceRecord;
 import com.ghatana.media.runtime.internal.MediaPolicyEngineAware;
@@ -37,11 +38,13 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * Canonical Media source-authorization authority over durable PostgreSQL source records plus the
@@ -61,7 +64,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * @doc.pattern Provider, PolicyConsumer
  */
 public final class PostgresqlMediaSourceAuthorizationAuthority
-        implements MediaSourceAuthorizationContracts.Authority, MediaPolicyEngineAware {
+        implements MediaSourceAuthorizationContracts.Authority, MediaPolicyEngineAware, MediaSourceAuthorizationMetrics {
     private static final Logger audit = LoggerFactory.getLogger("media.auditTrail");
     private static final String AUTHORITY_ID = "postgresql-media-source-authorization";
     private static final Duration POLICY_TIMEOUT = Duration.ofSeconds(10);
@@ -70,6 +73,27 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
     private final MediaAwsPostgresqlRuntimeState state;
     private final AtomicReference<PolicyBinding> policyBinding = new AtomicReference<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final CopyOnWriteArrayList<Observer> observers = new CopyOnWriteArrayList<>();
+
+    @Override public Binding bind(Observer observer) {
+        Objects.requireNonNull(observer, "observer");
+        if (closed.get()) return () -> { };
+        observers.add(observer);
+        if (closed.get()) observers.remove(observer);
+        return () -> observers.remove(observer);
+    }
+
+    private void elapsed(Stage stage, long started) {
+        long nanos = System.nanoTime() - started;
+        for (Observer observer : observers) {
+            try { observer.elapsed(stage, nanos); } catch (RuntimeException ignored) { }
+        }
+    }
+
+    private <T> T measure(Stage stage, Supplier<T> operation) {
+        long started = System.nanoTime();
+        try { return operation.get(); } finally { elapsed(stage, started); }
+    }
 
     /** ServiceLoader fallback; runtime composition must inject its managed Shared PolicyEngine. */
     public PostgresqlMediaSourceAuthorizationAuthority() {
@@ -131,6 +155,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
         }
         try {
             SourceRecord record;
+            long readStarted = System.nanoTime();
             // Reuse one autocommit checkout for the initial reads. Release it before invoking
             // Shared policy; issuance independently locks and rechecks the source and consent.
             try (Connection connection = state.connection()) {
@@ -144,6 +169,8 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 if (consent != MediaSourceAuthorizationContracts.Status.ALLOWED) return decision(consent);
             } catch (SQLException failure) {
                 throw new IllegalStateException("Media source record read is unavailable", failure);
+            } finally {
+                elapsed(Stage.SOURCE_READ, readStarted);
             }
 
             PolicyCheck sourceCheck = evaluateAndRequireAllow(
@@ -164,7 +191,8 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                     return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
                 }
             }
-            return issue(request, record, sourcePolicy, projectPolicy);
+            PolicyDecisionRecord finalProjectPolicy = projectPolicy;
+            return measure(Stage.ISSUE, () -> issue(request, record, sourcePolicy, finalProjectPolicy));
         } catch (IllegalStateException unavailable) {
             return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
         }
@@ -183,7 +211,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             return decision(MediaSourceAuthorizationContracts.Status.DENIED);
         }
         try {
-            var initial = readCurrentEvidence(request, expectedEvidence);
+            var initial = measure(Stage.EVIDENCE_READ, () -> readCurrentEvidence(request, expectedEvidence));
             if (initial.status() != MediaSourceAuthorizationContracts.Status.ALLOWED) {
                 return decision(initial.status());
             }
@@ -210,7 +238,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             }
             // Shared evaluation can take time. A durable revocation or expiry observed while it
             // was in flight takes precedence over that evaluation's ALLOW.
-            var current = readCurrentEvidence(request, expectedEvidence);
+            var current = measure(Stage.EVIDENCE_READ, () -> readCurrentEvidence(request, expectedEvidence));
             if (current.status() != MediaSourceAuthorizationContracts.Status.ALLOWED) {
                 return decision(current.status());
             }
@@ -985,7 +1013,8 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
             PolicyTarget target) {
         PolicyEvaluationRequest evaluation = policyEvaluationRequest(request, record, authenticated, target);
-        PolicyDecisionRecord decision = evaluatePolicy(evaluation);
+        PolicyDecisionRecord decision = measure(target == PolicyTarget.PROJECT ? Stage.PROJECT_POLICY : Stage.SOURCE_POLICY,
+                () -> evaluatePolicy(evaluation));
         if (decision == null) {
             return new PolicyCheck(MediaSourceAuthorizationContracts.Status.UNAVAILABLE, null);
         }
@@ -1230,6 +1259,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) return;
+        observers.clear();
         state.release();
     }
 

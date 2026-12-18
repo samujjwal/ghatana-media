@@ -343,6 +343,28 @@ class MediaSecurityFilterOidcTest {
     }
 
     @Test
+    void transcodeMembershipMeasuresOnlyAnActualGatewayRoundTrip() throws Exception {
+        var registry = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        try {
+            var metrics = new MediaTranscodeAdmissionMetrics(registry);
+            var gateway = new AllowedMembershipGateway(clock, "workspace-selected");
+            var membership = new MediaSharedWorkspaceMembership(gateway, clock);
+            var result = membership.resolveCurrentSelectedWorkspaceResult(
+                    verifiedOidcExchange(), "workspace-selected", MediaSharedWorkspaceMembership.SUBMIT_JOB_SCOPE,
+                    null, metrics);
+            assertThat(result).isInstanceOf(MediaSharedWorkspaceMembership.DirectResolutionAllowed.class);
+            assertThat(registry.get("media.transcode.admission.duration")
+                    .tag("stage", "auth_gateway_round_trip").timer().count()).isEqualTo(1);
+            membership.resolveCurrentSelectedWorkspaceResult((HttpExchange) null, "workspace-selected",
+                    MediaSharedWorkspaceMembership.SUBMIT_JOB_SCOPE, null, metrics);
+            assertThat(registry.get("media.transcode.admission.duration")
+                    .tag("stage", "auth_gateway_round_trip").timer().count()).isEqualTo(1);
+        } finally {
+            registry.close();
+        }
+    }
+
+    @Test
     void sharedWorkspaceMembershipDirectResolutionFailsClosedOnNonOidcStaleOrMismatchedResults()
             throws Exception {
         HttpHandler delegate = mock(HttpHandler.class);

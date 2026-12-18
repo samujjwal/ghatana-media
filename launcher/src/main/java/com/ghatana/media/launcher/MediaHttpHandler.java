@@ -4406,7 +4406,7 @@ public final class MediaHttpHandler implements HttpHandler {
             if (measureTranscode) {
                 resolution = runtime.transcodeAdmissionMetrics.measure(MediaTranscodeAdmissionMetrics.Stage.AUTH_GATEWAY,
                         () -> sharedWorkspaceMembership.resolveCurrentSelectedWorkspaceResult(
-                                exchange, workspaceId, operationScope, deadline));
+                                exchange, workspaceId, operationScope, deadline, runtime.transcodeAdmissionMetrics));
             } else {
                 resolution = sharedWorkspaceMembership.resolveCurrentSelectedWorkspaceResult(
                         exchange, workspaceId, operationScope, deadline);

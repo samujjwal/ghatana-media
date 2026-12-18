@@ -184,14 +184,26 @@ final class MediaSharedWorkspaceMembership {
     DirectResolutionResult resolveCurrentSelectedWorkspaceResult(
             HttpExchange exchange, String selectedWorkspaceId, String operationScope,
             MediaOperationDeadline deadline) {
+        return resolveCurrentSelectedWorkspaceResult(exchange, selectedWorkspaceId, operationScope, deadline, null);
+    }
+
+    DirectResolutionResult resolveCurrentSelectedWorkspaceResult(
+            HttpExchange exchange, String selectedWorkspaceId, String operationScope,
+            MediaOperationDeadline deadline, MediaTranscodeAdmissionMetrics metrics) {
         MediaSecurityFilter.VerifiedOidcBearer credential = exchange == null
                 ? null : MediaSecurityFilter.verifiedOidcBearer(exchange);
-        return resolveCurrentSelectedWorkspaceResult(credential, selectedWorkspaceId, operationScope, deadline);
+        return resolveCurrentSelectedWorkspaceResult(credential, selectedWorkspaceId, operationScope, deadline, metrics);
     }
 
     DirectResolutionResult resolveCurrentSelectedWorkspaceResult(
             MediaSecurityFilter.VerifiedOidcBearer credential, String selectedWorkspaceId, String operationScope,
             MediaOperationDeadline deadline) {
+        return resolveCurrentSelectedWorkspaceResult(credential, selectedWorkspaceId, operationScope, deadline, null);
+    }
+
+    private DirectResolutionResult resolveCurrentSelectedWorkspaceResult(
+            MediaSecurityFilter.VerifiedOidcBearer credential, String selectedWorkspaceId, String operationScope,
+            MediaOperationDeadline deadline, MediaTranscodeAdmissionMetrics metrics) {
         if (deadline != null) deadline.requireRemainingNanos();
         if (!gateway.isEnabled() || credential == null || credential.identityEpoch() == null
                 || !validWorkspace(selectedWorkspaceId) || !supportedOperationScope(operationScope)) {
@@ -213,10 +225,15 @@ final class MediaSharedWorkspaceMembership {
         }
         final Optional<AuthGatewayClient.WorkspaceMembershipResolutionOutcome> result;
         try {
-            result = deadline == null
-                    ? gateway.resolveMembership(request, credential.token(), identity.tenantId())
-                    : gateway.resolveMembership(request, credential.token(), identity.tenantId(),
-                            deadline.requireRemainingDuration());
+            java.util.function.Supplier<Optional<AuthGatewayClient.WorkspaceMembershipResolutionOutcome>> resolve = () ->
+                    deadline == null
+                            ? gateway.resolveMembership(request, credential.token(), identity.tenantId())
+                            : gateway.resolveMembership(request, credential.token(), identity.tenantId(),
+                                    deadline.requireRemainingDuration());
+            // Measures the client call, including HTTP, response decoding and Shared's work.
+            // Local membership validation remains in the enclosing workspace-authority stage.
+            result = metrics == null ? resolve.get()
+                    : metrics.measure(MediaTranscodeAdmissionMetrics.Stage.AUTH_GATEWAY_ROUND_TRIP, resolve);
         } catch (RuntimeException unavailable) { return new DirectResolutionUnavailable(); }
         if (deadline != null) {
             try { deadline.requireRemainingNanos(); }

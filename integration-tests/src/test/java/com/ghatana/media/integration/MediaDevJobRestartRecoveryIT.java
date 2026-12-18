@@ -816,9 +816,12 @@ class MediaDevJobRestartRecoveryIT {
                             "media.operation-slice.begin-upload.v1", "media.operation-slice.append-upload-chunk.v1",
                             "media.operation-slice.complete-upload.v1", "media.operation-slice.submit-job.v1",
                             "media.operation.job.submit.v1"));
-            gateway = MediaSharedAuthGatewayFixture.start(f.gate.resolve("shared-auth"), authJdbc,
+            var authCapacity = new MediaSharedAuthGatewayFixture.DatabaseCapacity(16, 20);
+            System.out.printf("CANONICAL_ADMISSION_AUTH_CONFIG db_workers=%d db_pool=%d%n",
+                    authCapacity.workers(), authCapacity.poolSize());
+            gateway = MediaSharedAuthGatewayFixture.startWithDatabaseCapacity(f.gate.resolve("shared-auth"), authJdbc,
                     POSTGRES.getUsername(), POSTGRES.getPassword(), freePort(), issuer, jwks,
-                    "ghatana-media", "workspace-membership");
+                    "ghatana-media", "workspace-membership", authCapacity);
             f.environment.put("AUTH_GATEWAY_URL", gateway.baseUrl());
             f.environment.put("JAVA_TOOL_OPTIONS", gateway.javaToolOptions());
             f.environment.put("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID", workspace);
@@ -1400,7 +1403,7 @@ class MediaDevJobRestartRecoveryIT {
             assertThat(System.nanoTime()).as("durable transcode activations for tier").isLessThan(deadline);
             Thread.sleep(50);
         }
-        for (String stage : List.of("total", "gateway_queue", "oidc_verification", "source_workspace", "workspace_authority", "auth_gateway", "profile", "source", "rights",
+        for (String stage : List.of("total", "gateway_queue", "oidc_verification", "source_workspace", "workspace_authority", "auth_gateway", "auth_gateway_round_trip", "profile", "source", "rights",
                 "consent", "durable_read", "durable_write", "dispatch", "activation_queue", "activation", "effect_authority", "effect_persist")) {
             String prefix = "media_transcode_admission_duration_seconds_";
             String labels = "{stage=\"" + stage + "\"}";
@@ -1408,6 +1411,20 @@ class MediaDevJobRestartRecoveryIT {
             double seconds = metricDelta(before, after, prefix + "sum" + labels);
             assertThat(count).as("%s observations", stage).isGreaterThanOrEqualTo(clients * rounds);
             System.out.printf(java.util.Locale.ROOT, "CANONICAL_ADMISSION_STAGE clients=%d stage=%s count=%.0f total_ms=%.3f%n",
+                    clients, stage, count, seconds * 1000);
+        }
+        // These counters exist only when the active source authority exports them.
+        // Report actual paired observations without manufacturing missing stages.
+        for (String stage : List.of("source_read", "source_policy", "project_policy", "issue", "evidence_read")) {
+            String labels = "{stage=\"" + stage + "\"}";
+            String countKey = "media_source_authorization_duration_seconds_count" + labels;
+            String sumKey = "media_source_authorization_duration_seconds_sum" + labels;
+            if (!before.containsKey(countKey) || !after.containsKey(countKey)
+                    || !before.containsKey(sumKey) || !after.containsKey(sumKey)) continue;
+            double count = metricDelta(before, after, countKey);
+            double seconds = metricDelta(before, after, sumKey);
+            System.out.printf(java.util.Locale.ROOT,
+                    "CANONICAL_SOURCE_AUTHORIZATION_STAGE clients=%d stage=%s count=%.0f total_ms=%.3f%n",
                     clients, stage, count, seconds * 1000);
         }
         for (String poolMetric : List.of("media_postgresql_pool_checkout_duration_seconds_count",
@@ -1472,8 +1489,12 @@ class MediaDevJobRestartRecoveryIT {
         assertThat(scrape.length()).as("bounded metrics scrape").isLessThan(8 * 1024 * 1024);
         Map<String, Double> result = new HashMap<>();
         for (String line : scrape.split("\n")) {
+            boolean sourceAuthorization = line.startsWith("media_source_authorization_duration_seconds_")
+                    && line.matches("media_source_authorization_duration_seconds_(count|sum)"
+                    + "\\{stage=\"(source_read|source_policy|project_policy|issue|evidence_read)\"}\\s+.*");
             if (!line.startsWith("media_transcode_admission_duration_seconds_count{")
                     && !line.startsWith("media_transcode_admission_duration_seconds_sum{")
+                    && !sourceAuthorization
                     && !line.startsWith("media_postgresql_pool_checkout_duration_seconds_count ")
                     && !line.startsWith("media_postgresql_pool_checkout_duration_seconds_sum ")
                     && !line.startsWith("media_postgresql_pool_usage_duration_seconds_count ")

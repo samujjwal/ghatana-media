@@ -1,7 +1,11 @@
 # Opt-in only for a separately bound, isolated DEV capacity target.
-# The gateway still enforces a finite token bucket; the normal target is unchanged.
+# The gateway keeps a finite token bucket and bounded DB capacity. Sixteen
+# workers match the C1 concurrent-client diagnostic; the pool leaves four
+# connections for other gateway work. The normal target is unchanged.
 services:
   auth-gateway:
     environment:
       RATE_LIMIT_REQUESTS_PER_MINUTE: "60000"
       RATE_LIMIT_BURST_SIZE: "1000"
+      AUTH_DB_WORKERS: "16"
+      AUTH_DB_POOL_MAX_SIZE: "20"
