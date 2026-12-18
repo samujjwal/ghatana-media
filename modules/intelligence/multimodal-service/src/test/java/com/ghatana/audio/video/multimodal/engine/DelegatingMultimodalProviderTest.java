@@ -597,6 +597,33 @@ class DelegatingMultimodalProviderTest {
     }
 
     @Test
+    void failedChildStopsRunningSiblingWithoutWaitingForDeadline() throws Exception {
+        var scheduler = Executors.newSingleThreadScheduledExecutor();
+        try {
+            var provider = DelegatingMultimodalProvider.forTesting(
+                    scheduler, Duration.ofSeconds(5), Duration.ofMillis(10));
+            for (JobType failed : List.of(JobType.SPEECH_TO_TEXT, JobType.VISION)) {
+                JobType running = failed == JobType.SPEECH_TO_TEXT ? JobType.VISION : JobType.SPEECH_TO_TEXT;
+                var dispatcher = new FixtureDispatcher()
+                        .with(failed, JobStatus.FAILED, Map.of())
+                        .with(running, JobStatus.RUNNING, Map.of());
+                var submission = provider.processAttempt(context(dispatcher, twoChildRequest()), attempt())
+                        .get(2, TimeUnit.SECONDS);
+                String runningId = running == JobType.SPEECH_TO_TEXT ? "job-req-1:stt" : "job-req-1:vision";
+                String failedRequest = failed == JobType.SPEECH_TO_TEXT ? "req-1:stt" : "req-1:vision";
+                assertThat(submission.finality()).isEqualTo(AttemptFinality.UNKNOWN);
+                assertThat(submission.result()).isEmpty();
+                assertThat(dispatcher.cancelledJobIds()).containsExactly(runningId);
+                assertThat(dispatcher.cleanups.get(runningId).trigger())
+                        .isEqualTo(ChildCleanupTrigger.AMBIGUOUS_READBACK);
+                assertThat(dispatcher.cleanups.get(runningId).triggerChildRequestId()).isEqualTo(failedRequest);
+            }
+        } finally {
+            scheduler.shutdownNow();
+        }
+    }
+
+    @Test
     void allCancelledChildrenResolveParentUnknownWithoutWaitingForDeadline() throws Exception {
         var scheduler = Executors.newSingleThreadScheduledExecutor();
         try {

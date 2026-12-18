@@ -431,11 +431,13 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
                 result.complete(OperationOutcome.unknown());
                 return;
             }
-            // An unknown or cancelled child prevents a complete result even when
-            // an earlier sibling is still running. Stop remaining work promptly.
+            // A failed child cannot contribute to a complete result, and its
+            // provider effect is unproven. Stop remaining work promptly just as
+            // for an unknown or cancelled child, regardless of sibling order.
             Optional<ProcessingJob> unresolved = current.stream()
                     .filter(child -> child.status() == JobStatus.OUTCOME_UNKNOWN
-                            || child.status() == JobStatus.CANCELLED).findFirst();
+                            || child.status() == JobStatus.CANCELLED
+                            || child.status() == JobStatus.FAILED).findFirst();
             if (unresolved.isPresent()) {
                 List<ProcessingJob> pending = current.stream()
                         .filter(child -> child.status() == JobStatus.ACCEPTED || child.status() == JobStatus.RUNNING)
