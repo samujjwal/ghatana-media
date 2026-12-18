@@ -1,0 +1,17 @@
+{
+  "files": {
+    "source.mp4": "5c0dea9cb2ab1217d6714175bfaa3946933ec06ac32871da53df66a918d896a6",
+    "stock-speech.wav": "ba21aa680fa6aec37873c49f4a0c9ac58285e1128f321bc65bbfab124ac01fc5"
+  },
+  "generatorSha256": "dbece9bf9178b838c940ae257a1f726b94a78c0ebeb3cfd301ec7a68f0d6692f",
+  "humanConsent": "NOT_APPLICABLE",
+  "license": "CC0-1.0",
+  "parents": {
+    "speechSha256": "1ce6942625a39df70e2663907111cc661a542127fa86a67abfd55a888e7d5fbe",
+    "videoSha256": "b6ccabfd2382b2756e9eacd35ee470751965dafdbfc365d19b65fcb649b2b774"
+  },
+  "schemaVersion": "ghatana.media.j16-animated-stock-source.v4",
+  "scope": "DEV_ONLY",
+  "transformation": "Container-only free/JUNK chunks; decoded frames and PCM are unchanged.",
+  "visualScope": "Synthetic vector face; no human or phonetic synchronization claim."
+}

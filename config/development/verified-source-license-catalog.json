@@ -1363,6 +1363,63 @@
       "verificationEvidenceSha256": "c6b3cefc0bffec6e8f85f78d4ab6af5c23fb5581e747ce3ead98125be50dd9d6",
       "preparationManifestRef": "repo:examples/media-reference-pack/j13-generated-rig-v1/manifest.json",
       "preparationManifestSha256": "c6ca014582b7b9d6913cdd6f020705876a55171a44480973993539c404fe3094"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "media.dev.dub.animate.v1"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "media-verified-generated-j16-animation-face-v4",
+      "requiresHumanConsent": false,
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "5c0dea9cb2ab1217d6714175bfaa3946933ec06ac32871da53df66a918d896a6",
+      "publisher": "Ghatana Media",
+      "requiredAttribution": "Original programmatic vector face and synthetic Kokoro-82M stock speech; container-only transformation. No human performance or voice cloning is claimed.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Ghatana Media development generator",
+      "sourceUrl": "https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j16-animated-stock-v4/manifest.json",
+      "upstreamAssetSha256": "59ec2dd447db52a220e020d7d48f33910dec684fb8ec644c207593b843f39234",
+      "upstreamFileSha256s": [
+        "5c0dea9cb2ab1217d6714175bfaa3946933ec06ac32871da53df66a918d896a6",
+        "dbece9bf9178b838c940ae257a1f726b94a78c0ebeb3cfd301ec7a68f0d6692f"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j16-animated-stock-v4/LICENSE.txt",
+      "verificationEvidenceSha256": "71b5a612931d9739ae190e2b0c73e86ee0aad13171a6a234235880fa6631241a",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j16-animated-stock-v4/manifest.json",
+      "preparationManifestSha256": "59ec2dd447db52a220e020d7d48f33910dec684fb8ec644c207593b843f39234"
+    },
+    {
+      "allowedProcessingPurposes": [
+        "transcription",
+        "media.dev.translation.translate.v1",
+        "media.dev.translation.revise.v1",
+        "media.dev.dub.create.v1",
+        "media.dev.dub.mux.v1",
+        "media.dev.dub.animate.v1"
+      ],
+      "catalogVersion": "1.0",
+      "expiresAt": "2099-12-31T23:59:59Z",
+      "id": "media-verified-generated-j16-animation-speech-v4",
+      "requiresHumanConsent": false,
+      "licenseId": "CC0-1.0",
+      "licenseVersion": "1.0",
+      "preparedArtifactSha256": "ba21aa680fa6aec37873c49f4a0c9ac58285e1128f321bc65bbfab124ac01fc5",
+      "publisher": "Ghatana Media",
+      "requiredAttribution": "Original programmatic vector face and synthetic Kokoro-82M stock speech; container-only transformation. No human performance or voice cloning is claimed.",
+      "scope": "PROCESSING",
+      "sourceOwner": "Ghatana Media development generator",
+      "sourceUrl": "https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j16-animated-stock-v4/manifest.json",
+      "upstreamAssetSha256": "59ec2dd447db52a220e020d7d48f33910dec684fb8ec644c207593b843f39234",
+      "upstreamFileSha256s": [
+        "ba21aa680fa6aec37873c49f4a0c9ac58285e1128f321bc65bbfab124ac01fc5",
+        "dbece9bf9178b838c940ae257a1f726b94a78c0ebeb3cfd301ec7a68f0d6692f"
+      ],
+      "verificationEvidenceRef": "repo:examples/media-reference-pack/j16-animated-stock-v4/LICENSE.txt",
+      "verificationEvidenceSha256": "71b5a612931d9739ae190e2b0c73e86ee0aad13171a6a234235880fa6631241a",
+      "preparationManifestRef": "repo:examples/media-reference-pack/j16-animated-stock-v4/manifest.json",
+      "preparationManifestSha256": "59ec2dd447db52a220e020d7d48f33910dec684fb8ec644c207593b843f39234"
     }
   ],
   "schemaVersion": 2

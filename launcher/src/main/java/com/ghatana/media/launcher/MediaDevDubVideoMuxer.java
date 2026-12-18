@@ -42,6 +42,13 @@ final class MediaDevDubVideoMuxer {
         return muxVerified(tools.ffmpeg(), tools.ffprobe(), video, sourceWav, dubbedWav, captions, output, provenance, authorize);
     }
 
+    Map<String, Object> animate(Path sourceVideo, Path baseline, Path dub, tools.jackson.databind.JsonNode timing,
+                                Path output, Runnable authorize, String provenance) throws IOException {
+        var tools = ProtectedRecorderToolchain.prove(ffmpeg, ffprobe, ffmpegPin, ffprobePin);
+        return MediaDevDubFaceRenderer.renderVerified(tools.ffmpeg(), tools.ffprobe(), sourceVideo, baseline, dub,
+                timing, output, authorize, provenance);
+    }
+
     // Package visible for exercising real decode and mux with test tools. Production always proves the toolchain above.
     static Map<String, Object> muxVerified(Path ffmpeg, Path ffprobe, Path video, Path sourceWav, Path dubbedWav,
                                             Path captions, Path output, String provenance, Runnable authorize) throws IOException {
@@ -110,7 +117,7 @@ final class MediaDevDubVideoMuxer {
                 "videoTimelineReadback", "MATCHED", "videoFrameCount", sourceTimeline.frames().size());
     }
 
-    private static VideoTimeline timeline(Path ffprobe, Path input, Path work, Runnable authorize) throws IOException {
+    static VideoTimeline timeline(Path ffprobe, Path input, Path work, Runnable authorize) throws IOException {
         byte[] bytes = run(List.of(ffprobe.toString(), "-v", "error", "-protocol_whitelist", "file,pipe", "-f", "mov",
                 "-select_streams", "v:0", "-show_entries",
                 "frame=pts,best_effort_timestamp:stream=width,height,time_base:stream_side_data=rotation",
@@ -173,7 +180,7 @@ final class MediaDevDubVideoMuxer {
         } catch (NumberFormatException malformed) { throw invalid("media timestamp is unavailable"); }
     }
 
-    private static void decodeAudio(Path ffmpeg, Path input, String format, Path output, Path work, Runnable authorize) throws IOException {
+    static void decodeAudio(Path ffmpeg, Path input, String format, Path output, Path work, Runnable authorize) throws IOException {
         run(List.of(ffmpeg.toString(), "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-f", format, "-i", input.toString(),
                 "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", "-f", "s16le", "-y",
                 output.toString()), work, authorize, output, 180L * 24000 * 2 + 2, 1024);
@@ -188,7 +195,7 @@ final class MediaDevDubVideoMuxer {
         return value.substring(7);
     }
 
-    private static byte[] run(List<String> command, Path work, Runnable authorize, Path watched, long max, int stdout)
+    static byte[] run(List<String> command, Path work, Runnable authorize, Path watched, long max, int stdout)
             throws IOException {
         authorize.run();
         var result = BoundedProcessRunner.run(command, work, Map.of(), TOOL_BUDGET, stdout, 8192,

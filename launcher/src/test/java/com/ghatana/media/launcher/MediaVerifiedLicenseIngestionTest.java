@@ -151,6 +151,59 @@ class MediaVerifiedLicenseIngestionTest {
     }
 
     @Test
+    void animatedJ16SourcesUseUniqueCatalogBindingsAndCurrentPurpose() throws Exception {
+        Path repository = Path.of("").toAbsolutePath();
+        while (repository != null && !Files.isRegularFile(
+                repository.resolve("config/development/verified-source-license-catalog.json"))) {
+            repository = repository.getParent();
+        }
+        if (repository == null) throw new IllegalStateException("Media repository root is unavailable");
+        var catalog = MediaDevVerifiedLicenseCatalog.load(Map.of(MediaDevVerifiedLicenseCatalog.FILE_ENV,
+                repository.resolve("config/development/verified-source-license-catalog.json").toString()));
+        catalog.verifyEvidence(repository);
+        Path pack = repository.resolve("examples/media-reference-pack/j16-animated-stock-v4");
+        for (String name : List.of("source.mp4", "stock-speech.wav")) {
+            String digest = sha256(Files.readAllBytes(pack.resolve(name)));
+            var matches = catalog.matchingPreparedArtifactSha256(digest);
+            assertThat(matches).hasSize(1);
+            assertThat(matches.getFirst().allowedProcessingPurposes()).contains(MediaDevDubVideoRuntime.ANIMATE_PURPOSE);
+        }
+    }
+
+    @Test
+    void animatedJ16SourcesIngestAndAuthorizeTheirExactPurpose() throws Exception {
+        Assumptions.assumeTrue(DockerClientFactory.instance().isDockerAvailable(),
+                "An isolated PostgreSQL container requires Docker");
+        Path repository = Path.of("").toAbsolutePath();
+        while (repository != null && !Files.isRegularFile(
+                repository.resolve("config/development/verified-source-license-catalog.json"))) repository = repository.getParent();
+        if (repository == null) throw new IllegalStateException("Media repository root is unavailable");
+        var catalog = MediaDevVerifiedLicenseCatalog.load(Map.of(MediaDevVerifiedLicenseCatalog.FILE_ENV,
+                repository.resolve("config/development/verified-source-license-catalog.json").toString()));
+        Path pack = repository.resolve("examples/media-reference-pack/j16-animated-stock-v4");
+        try (PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"))) {
+            postgres.start();
+            try (AutoCloseable installed = installIsolatedPostgres(postgres);
+                 var fixture = new Fixture(tempDir.resolve("animated"), "", TENANT, "workspace-a", catalog, true)) {
+                for (String name : List.of("source.mp4", "stock-speech.wav")) {
+                    byte[] bytes = Files.readAllBytes(pack.resolve(name));
+                    var artifact = fixture.upload(bytes, "workspace-a", name,
+                            name.endsWith("mp4") ? "video/mp4" : "audio/wav");
+                    fixture.ingestion().registerCompletedUpload(artifact);
+                    fixture.ingestion().registerCompletedUpload(artifact);
+                    assertThat(fixture.authority.listForVersion(TENANT, artifact.artifactId(), artifact.versionId())).hasSize(1);
+                    var request = new ResolutionRequest(TENANT, artifact.artifactId(), artifact.versionId(), artifact.sha256(),
+                            Scope.PROCESSING, MediaDevDubVideoRuntime.ANIMATE_PURPOSE);
+                    assertThat(fixture.authority.resolve(request).verdict()).isEqualTo(Verdict.ADMITTED);
+                    var denied = new ResolutionRequest(TENANT, artifact.artifactId(), artifact.versionId(), artifact.sha256(),
+                            Scope.PROCESSING, "unapproved.operation");
+                    assertThat(fixture.authority.resolve(denied).verdict()).isNotEqualTo(Verdict.ADMITTED);
+                }
+            }
+        }
+    }
+
+    @Test
     void generatedRecorderNarrationRegistersExactStockAudioWithoutHumanConsent() throws Exception {
         Assumptions.assumeTrue(DockerClientFactory.instance().isDockerAvailable(),
                 "An isolated PostgreSQL container requires Docker");

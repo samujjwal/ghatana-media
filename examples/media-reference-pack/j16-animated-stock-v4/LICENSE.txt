@@ -1,0 +1,11 @@
+The original programmatic vector face and generated animation are dedicated to the
+public domain under CC0 1.0 Universal to the extent the project contributors hold
+rights in them. The original narration and generated stock speech are covered by
+the CC0 dedication in j18-generated-creative-v1/LICENSE.txt.
+
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The synthetic Kokoro-82M stock voice uses an Apache-2.0 model. No human
+performance or voice cloning is claimed. The container-only transformation
+preserves the original audio and video content. Third-party rights remain
+subject to their respective terms.

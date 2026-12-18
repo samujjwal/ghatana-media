@@ -1,0 +1,94 @@
+package com.ghatana.media.launcher;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
+
+import javax.imageio.ImageIO;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+class MediaDevDubFaceRendererTest {
+    @TempDir Path work;
+    private static final String SHA = "a".repeat(64);
+
+    private static Map<String, Object> span(String symbol, long start, long end, Integer pose) {
+        var value = new java.util.LinkedHashMap<String, Object>();
+        value.put("symbol", symbol);
+        value.put("startTick", start);
+        value.put("endTickExclusive", end);
+        if (pose != null) value.put("visemeId", pose);
+        return value;
+    }
+
+    private static JsonNode timing(String dubSha, List<Map<String, Object>> spans, String status) {
+        return MediaDevDubSupport.JSON.readTree(MediaDevDubSupport.json(Map.of(
+                "targetLanguage", "es",
+                "sourceClock", Map.of("sampleRate", 24000, "sampleFrames", 156000,
+                        "source", Map.of("sha256", MediaDevDubFaceRenderer.SOURCE_PCM_SHA)),
+                "phoneticTiming", Map.of("basis", "KOKORO_PREDICTED_TOKEN_DURATIONS",
+                        "ticksPerSecond", 24000, "trackSha256", dubSha,
+                        "segments", List.of(Map.of("status", status, "spans", spans))))));
+    }
+
+    @Test void bindsPredictedPosesToExactTrackAndSampleClock() throws Exception {
+        JsonNode document = timing(SHA, List.of(span("a", 0, 1200, 2), span("m", 1200, 2400, 21),
+                span(" ", 2400, 3600, null), span("o", 3600, 4800, 8)), "PARTIALLY_MAPPED");
+        int[] frames = MediaDevDubFaceRenderer.poses(document, SHA);
+        assertEquals(130, frames.length);
+        assertArrayEquals(new int[] {2, 21, 0, 8, 0}, java.util.Arrays.copyOf(frames, 5));
+        assertThrows(java.io.IOException.class, () -> MediaDevDubFaceRenderer.poses(document, "b".repeat(64)));
+        assertThrows(java.io.IOException.class, () -> MediaDevDubFaceRenderer.poses(
+                timing(SHA, List.of(span("x", 0, 1200, null)), "PARTIALLY_MAPPED"), SHA));
+        assertThrows(java.io.IOException.class, () -> MediaDevDubFaceRenderer.poses(
+                timing(SHA, List.of(span("a", 0, 1200, 2), span("m", 1000, 2400, 21)), "MAPPED"), SHA));
+        assertThrows(java.io.IOException.class, () -> MediaDevDubFaceRenderer.poses(
+                timing(SHA, List.of(span("a", 0, 1200, 2)), "TEMPO_MAPPING_UNAVAILABLE"), SHA));
+    }
+
+    @Test void rendersDistinctAuthoredMouthShapes() {
+        var open = MediaDevDubFaceRenderer.patch(2);
+        var closed = MediaDevDubFaceRenderer.patch(21);
+        var rounded = MediaDevDubFaceRenderer.patch(8);
+        assertNotEquals(open.getRGB(32, 12), closed.getRGB(32, 12));
+        assertNotEquals(open.getRGB(15, 20), rounded.getRGB(15, 20));
+        assertThrows(IllegalArgumentException.class, () -> MediaDevDubFaceRenderer.patch(99));
+    }
+
+    @Test void rendersPinnedFaceThroughRealFfmpegWithoutChangingAudioOrClock() throws Exception {
+        Path ffmpeg = Path.of("/usr/bin/ffmpeg"), ffprobe = Path.of("/usr/bin/ffprobe");
+        assumeTrue(Files.isExecutable(ffmpeg) && Files.isExecutable(ffprobe));
+        Path root = Path.of("").toAbsolutePath();
+        Path relative = Path.of("examples/media-reference-pack");
+        while (root != null && !Files.isDirectory(root.resolve(relative))) root = root.getParent();
+        assertNotNull(root);
+        Path pack = root.resolve(relative);
+        Path face = pack.resolve("j16-animated-stock-v4/source.mp4");
+        Path audio = pack.resolve("j16-animated-stock-v4/stock-speech.wav");
+        Path captions = work.resolve("captions.vtt");
+        Files.writeString(captions, "WEBVTT\n\n00:00:00.000 --> 00:00:06.000\nStock narration\n\n");
+        Path baseline = work.resolve("baseline.mp4"), output = work.resolve("animated.mp4");
+        MediaDevDubVideoMuxer.muxVerified(ffmpeg, ffprobe, face, audio, audio, captions, baseline, "0".repeat(64), () -> {});
+        String sha = MediaDevProjectRenderRuntime.sha256Hex(Files.readAllBytes(audio));
+        var document = timing(sha, List.of(span("a", 0, 78000, 2), span("m", 78000, 156000, 21)), "MAPPED");
+        var measured = MediaDevDubFaceRenderer.renderVerified(ffmpeg, ffprobe, face, baseline, audio, document,
+                output, () -> {}, "1".repeat(64));
+        assertEquals("MATCHED", measured.get("audioReadback"));
+        assertEquals("MATCHED", measured.get("captionReadback"));
+        assertEquals("MATCHED", measured.get("videoTimelineReadback"));
+        assertEquals("NOT_ESTABLISHED", measured.get("visualSyncQualification"));
+        Path frame = work.resolve("decoded.png");
+        MediaDevDubVideoMuxer.run(List.of(ffmpeg.toString(), "-nostdin", "-v", "error", "-ss", "0.5", "-i",
+                output.toString(), "-frames:v", "1", "-y", frame.toString()), work, () -> {}, frame, 1024 * 1024, 1024);
+        var actual = ImageIO.read(frame.toFile());
+        assertEquals(640, actual.getWidth());
+        // The authored open mouth occupies pixels outside the neutral closed pose.
+        int rgb = actual.getRGB(320, 211);
+        assertTrue(((rgb >> 16) & 255) < 120 && ((rgb >> 8) & 255) < 100);
+    }
+}

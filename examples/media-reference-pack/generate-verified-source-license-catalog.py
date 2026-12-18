@@ -727,6 +727,58 @@ def j16_generated_entries() -> list[dict[str, object]]:
     return [*result, *project_entries]
 
 
+def j16_animated_entries() -> list[dict[str, object]]:
+    # The separately authored face and stock speech have explicit CC0 dedications. New catalog identities
+    # authorize the additional local transformation without altering any existing license record.
+    directory = ROOT / "j16-animated-stock-v3"
+    manifest_path, evidence = directory / "manifest.json", directory / "LICENSE.txt"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if (manifest["schemaVersion"] != "ghatana.media.j16-animated-stock-source.v3"
+            or manifest["humanConsent"] != "NOT_APPLICABLE"
+            or manifest["source"]["pcmSha256"] != "1ce6942625a39df70e2663907111cc661a542127fa86a67abfd55a888e7d5fbe"):
+        raise ValueError("unexpected J16 animated source provenance")
+    verify_digest(directory / "source.mp4", manifest["videoSha256"])
+    verify_digest(ROOT / "prepare-j16-animated-source-v3.py", manifest["generatorSha256"])
+    face = entry(preparation_manifest=manifest_path,
+        entry_id="media-verified-generated-j16-animated-video-project-v3",
+        source_owner="Ghatana Media development generator", publisher="Ghatana Media",
+        license_id="CC0-1.0", license_version="1.0",
+        source_url="https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j16-animated-stock-v3/manifest.json",
+        source_asset_sha=sha256(manifest_path), source_file_shas=[manifest["videoSha256"], manifest["source"]["pcmSha256"]],
+        archive_sha="", prepared_sha=manifest["videoSha256"], evidence_ref="repo:" + evidence.relative_to(REPO).as_posix(),
+        evidence_sha=sha256(evidence), purposes=["media.dev.dub.mux.v1", "media.project.source-asset.attach",
+            "media.project.render"], requires_human_consent=False,
+        required_attribution="Original programmatic vector face animated from the exact synthetic Kokoro-82M af_heart stock PCM; no human performance or voice cloning is claimed.")
+    directory = ROOT / "j16-animated-stock-v4"
+    manifest_path, evidence = directory / "manifest.json", directory / "LICENSE.txt"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest["schemaVersion"] != "ghatana.media.j16-animated-stock-source.v4" or manifest["license"] != "CC0-1.0":
+        raise ValueError("unexpected J16 animation source provenance")
+    verify_digest(ROOT / "prepare-j16-animated-source-v4.py", manifest["generatorSha256"])
+    for name, digest in manifest["files"].items():
+        verify_digest(directory / name, digest)
+    records = []
+    for name, role, purposes in (
+        ("source.mp4", "face", ["media.dev.dub.animate.v1"]),
+        ("stock-speech.wav", "speech", ["transcription", "media.dev.translation.translate.v1",
+            "media.dev.translation.revise.v1", "media.dev.dub.create.v1", "media.dev.dub.mux.v1",
+            "media.dev.dub.animate.v1"]),
+    ):
+        records.append(entry(preparation_manifest=manifest_path,
+            entry_id=f"media-verified-generated-j16-animation-{role}-v4",
+            source_owner="Ghatana Media development generator", publisher="Ghatana Media",
+            license_id="CC0-1.0", license_version="1.0",
+            source_url="https://github.com/samujjwal/ghatana-media/blob/main/examples/media-reference-pack/j16-animated-stock-v4/manifest.json",
+            source_asset_sha=sha256(manifest_path),
+            source_file_shas=[manifest["files"][name], manifest["generatorSha256"]],
+            archive_sha="", prepared_sha=manifest["files"][name],
+            evidence_ref="repo:" + evidence.relative_to(REPO).as_posix(), evidence_sha=sha256(evidence),
+            purposes=purposes, requires_human_consent=False,
+            required_attribution="Original programmatic vector face and synthetic Kokoro-82M stock speech; "
+                "container-only transformation. No human performance or voice cloning is claimed."))
+    return [face, *records]
+
+
 def open_images_entries() -> list[dict[str, object]]:
     sys.path.insert(0, str(REPO / 'scripts/qualification'))
     import open_images_license
@@ -755,7 +807,8 @@ def open_images_entries() -> list[dict[str, object]]:
 def main() -> None:
     entries = [*j07_entries(), *j17_entries(), *j18_entries(), *j19_entries(), *j08_entries(),
                *frame_entries(), *j06_entries(), *j06_generated_entries(), *j06_recorder_entries(), *j11_generated_entries(), *j11_project_entries(), *j28_generated_entries(),
-               *j18_generated_entries(), *j03_generated_entry(), *j16_generated_entries(), *open_images_entries()]
+               *j18_generated_entries(), *j03_generated_entry(), *j16_generated_entries(), *open_images_entries(),
+               *j16_animated_entries()]
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(json.dumps({"entries": entries, "schemaVersion": 2}, indent=2, ensure_ascii=False) + "\n",
                       encoding="utf-8")

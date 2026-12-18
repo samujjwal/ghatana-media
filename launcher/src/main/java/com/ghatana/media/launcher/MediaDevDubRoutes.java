@@ -30,6 +30,8 @@ final class MediaDevDubRoutes {
     static final String REVISIONS = "/dev/v1/translations/revisions";
     static final String DUBS = "/dev/v1/dubs";
     static final String MUX = DUBS + "/mux";
+    static final String ANIMATE = DUBS + "/animate";
+    private static final Pattern ANIMATED = Pattern.compile("^/dev/v1/dubs/animate/([^/]+)$");
     private static final Pattern TRANSLATION = Pattern.compile("^/dev/v1/translations/([^/]+)$");
     private static final Pattern DUB = Pattern.compile("^/dev/v1/dubs/([^/]+)$");
     private static final Pattern MUXED = Pattern.compile("^/dev/v1/dubs/mux/([^/]+)$");
@@ -115,7 +117,7 @@ final class MediaDevDubRoutes {
 
     private void dispatch(HttpExchange exchange, String path, String method, String tenantId, String principalId,
                           int maxBody, MediaDevCreativeOutputRoutes.Responder out) throws IOException {
-        if (MUX.equals(path) && videoRuntime != null) {
+        if ((MUX.equals(path) || ANIMATE.equals(path)) && videoRuntime != null) {
             if (!"POST".equals(method)) { notAllowed(exchange, "POST", out); return; }
             if (!permitted(exchange, true, out)) return;
             Map<String, Object> body = body(exchange, maxBody);
@@ -125,11 +127,24 @@ final class MediaDevDubRoutes {
             String videoId = string(body.get("videoArtifactId"), "videoArtifactId");
             String videoVersion = string(body.get("videoArtifactVersionId"), "videoArtifactVersionId");
             var context = sourceWorkspace(exchange, tenantId, principalId, requestId, videoId, videoVersion);
-            var result = videoRuntime.create(context, new MediaDevDubVideoRuntime.Request(requestId, videoId, videoVersion,
+            var request = new MediaDevDubVideoRuntime.Request(requestId, videoId, videoVersion,
                     string(body.get("timingArtifactId"), "timingArtifactId"),
-                    string(body.get("timingArtifactVersionId"), "timingArtifactVersionId")));
-            out.json(exchange, result.replayed() ? 200 : 201, Map.of("schema", MediaDevDubVideoRuntime.SCHEMA,
+                    string(body.get("timingArtifactVersionId"), "timingArtifactVersionId"));
+            boolean animate = ANIMATE.equals(path);
+            var result = animate ? videoRuntime.animate(context, request) : videoRuntime.create(context, request);
+            out.json(exchange, result.replayed() ? 200 : 201, Map.of("schema", animate
+                            ? MediaDevDubVideoRuntime.ANIMATE_SCHEMA : MediaDevDubVideoRuntime.SCHEMA,
                     "scope", "DEV_ONLY", "video", MediaDevDubSupport.outputView(result), "reviewStatus", "UNREVIEWED"));
+            return;
+        }
+        Matcher animated = ANIMATED.matcher(path);
+        if (animated.matches() && videoRuntime != null) {
+            if (!"GET".equals(method)) { notAllowed(exchange, "GET", out); return; }
+            if (!permitted(exchange, false, out)) return;
+            var result = videoRuntime.reopen(tenantId, principalId, pathSegment(animated.group(1)), true);
+            if (result.isEmpty()) { out.error(exchange, 404, "DUB_VIDEO_NOT_FOUND", "Animated dub video is unavailable", Map.of()); return; }
+            out.json(exchange, 200, Map.of("schema", MediaDevDubVideoRuntime.ANIMATE_SCHEMA, "scope", "DEV_ONLY",
+                    "video", MediaDevDubSupport.outputView(result.get()), "reviewStatus", "UNREVIEWED"));
             return;
         }
         Matcher muxed = MUXED.matcher(path);
