@@ -415,16 +415,7 @@ public final class AuthGatewayClient implements IdentityContinuationGateway, Wor
                     .timeout(timeout)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(JSON_MAPPER.writeValueAsBytes(body)))
                     .build();
-            CompletableFuture<HttpResponse<byte[]>> pending = http.sendAsync(request,
-                    ignored -> new BoundedByteArraySubscriber(MAX_CONTINUATION_RESPONSE_BYTES));
-            HttpResponse<byte[]> response;
-            try {
-                response = pending.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
-            } finally {
-                // A server can send headers and then stall the body. Cancel the exchange
-                // when the complete-response budget expires or the caller is interrupted.
-                if (!pending.isDone()) pending.cancel(true);
-            }
+            HttpResponse<byte[]> response = sendBounded(request, timeout);
             if (!isNoStore(response)) return Optional.empty();
             if (response.statusCode() == 401 || response.statusCode() == 403) {
                 return Optional.of(new WorkspaceMembershipResolutionOutcome(
@@ -437,6 +428,19 @@ public final class AuthGatewayClient implements IdentityContinuationGateway, Wor
             LOG.warn("Auth Gateway deadline-bound membership resolution unavailable ({})",
                     failure.getClass().getSimpleName());
             return Optional.empty();
+        }
+    }
+
+    /** Bound the complete response, including a body that stalls after headers. */
+    private HttpResponse<byte[]> sendBounded(HttpRequest request, Duration timeout)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        CompletableFuture<HttpResponse<byte[]>> pending = http.sendAsync(request,
+                ignored -> new BoundedByteArraySubscriber(MAX_CONTINUATION_RESPONSE_BYTES));
+        try {
+            return pending.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+        } finally {
+            // Cancellation also stops the body subscriber when the deadline or caller wins.
+            if (!pending.isDone()) pending.cancel(true);
         }
     }
 
@@ -503,21 +507,18 @@ public final class AuthGatewayClient implements IdentityContinuationGateway, Wor
                     .timeout(Duration.ofSeconds(3))
                     .POST(HttpRequest.BodyPublishers.ofByteArray(JSON_MAPPER.writeValueAsBytes(body)))
                     .build();
-            HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            try (InputStream stream = response.body()) {
-                if (!isNoStore(response)) return Optional.empty();
-                if (response.statusCode() == 401 || response.statusCode() == 403) {
-                    return Optional.of(WorkloadDelegationGateway.Outcome.denied(
-                            WorkloadDelegationGateway.Decision.DENIED));
-                }
-                if (response.statusCode() == 409) {
-                    return parseDelegationDenial(readBounded(stream, MAX_CONTINUATION_RESPONSE_BYTES));
-                }
-                if (response.statusCode() != 200 && response.statusCode() != 201) return Optional.empty();
-                return parseCreatedDelegation(
-                        readBounded(stream, MAX_CONTINUATION_RESPONSE_BYTES), delegationRequest);
+            HttpResponse<byte[]> response = sendBounded(request, Duration.ofSeconds(3));
+            if (!isNoStore(response)) return Optional.empty();
+            if (response.statusCode() == 401 || response.statusCode() == 403) {
+                return Optional.of(WorkloadDelegationGateway.Outcome.denied(
+                        WorkloadDelegationGateway.Decision.DENIED));
             }
-        } catch (IOException | InterruptedException | RuntimeException failure) {
+            if (response.statusCode() == 409) {
+                return parseDelegationDenial(response.body());
+            }
+            if (response.statusCode() != 200 && response.statusCode() != 201) return Optional.empty();
+            return parseCreatedDelegation(response.body(), delegationRequest);
+        } catch (InterruptedException | ExecutionException | TimeoutException | RuntimeException failure) {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
             LOG.warn("Auth Gateway workload delegation create unavailable ({})",
                     failure.getClass().getSimpleName());
@@ -550,20 +551,18 @@ public final class AuthGatewayClient implements IdentityContinuationGateway, Wor
                     .timeout(Duration.ofSeconds(3))
                     .POST(HttpRequest.BodyPublishers.ofByteArray(JSON_MAPPER.writeValueAsBytes(body)))
                     .build();
-            HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            try (InputStream stream = response.body()) {
-                if (!isNoStore(response)) return Optional.empty();
-                if (response.statusCode() == 200) {
-                    return parseResolvedDelegation(
-                            readBounded(stream, MAX_CONTINUATION_RESPONSE_BYTES), delegationRequest);
-                }
-                if (response.statusCode() == 401 || response.statusCode() == 403) {
-                    return Optional.of(WorkloadDelegationGateway.Outcome.denied(
-                            WorkloadDelegationGateway.Decision.DENIED));
-                }
-                return Optional.empty();
+            HttpResponse<byte[]> response = sendBounded(request, Duration.ofSeconds(3));
+            if (!isNoStore(response)) return Optional.empty();
+            if (response.statusCode() == 200) {
+                return parseResolvedDelegation(
+                        response.body(), delegationRequest);
             }
-        } catch (IOException | InterruptedException | RuntimeException failure) {
+            if (response.statusCode() == 401 || response.statusCode() == 403) {
+                return Optional.of(WorkloadDelegationGateway.Outcome.denied(
+                        WorkloadDelegationGateway.Decision.DENIED));
+            }
+            return Optional.empty();
+        } catch (InterruptedException | ExecutionException | TimeoutException | RuntimeException failure) {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
             LOG.warn("Auth Gateway workload delegation resolve unavailable ({})",
                     failure.getClass().getSimpleName());

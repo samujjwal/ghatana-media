@@ -347,6 +347,52 @@ class AuthGatewayClientTest {
     }
 
     @Test
+    void workloadDelegationTimesOutWhenResponseBodyStallsAfterHeaders() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(2);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var serverWorkers = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var callers = java.util.concurrent.Executors.newFixedThreadPool(2);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(serverWorkers);
+        server.createContext("/api/v1/auth/workload-delegations", exchange -> {
+            try {
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                exchange.sendResponseHeaders(200, 0);
+                exchange.getResponseBody().write('{');
+                exchange.getResponseBody().flush();
+                entered.countDown();
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            AuthGatewayClient client = new AuthGatewayClient("http://127.0.0.1:" + server.getAddress().getPort(),
+                    HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(), true);
+            var create = new WorkloadDelegationGateway.CreateRequest("tenant-a", "principal-a", "workspace-a",
+                    "media.operation.job.submit.v1", 1, "media.operation-slice.submit-job.v1",
+                    "job-123", 1, Instant.now().plusSeconds(60));
+            var resolve = new WorkloadDelegationGateway.ResolveRequest("tenant-a", "principal-a", "workspace-a",
+                    "opaque-delegation-reference-123456", "job-123", 1, "media.operation.job.submit.v1", 1,
+                    "media.operation-slice.submit-job.v1");
+            var creation = callers.submit(() -> client.create(create, "signed-user-token"));
+            var resolution = callers.submit(() -> client.resolve(resolve, "worker-access-token"));
+            assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThat(creation.get(8, java.util.concurrent.TimeUnit.SECONDS)).isEmpty();
+            assertThat(resolution.get(8, java.util.concurrent.TimeUnit.SECONDS)).isEmpty();
+        } finally {
+            release.countDown();
+            server.stop(0);
+            callers.shutdownNow();
+            serverWorkers.shutdownNow();
+        }
+    }
+
+    @Test
     void workloadDelegationRequestsRejectUnboundedOrMismatchedIdentityFields() {
         assertThatThrownBy(() -> new WorkloadDelegationGateway.CreateRequest("tenant-a", "principal-a",
                 "workspace-a", "wrong.operation", 1,
