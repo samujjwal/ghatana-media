@@ -2048,6 +2048,70 @@ class PostgresqlMediaTerminalOutputManifestTest {
     }
 
     @Test
+    void recoversOnlyExpiredOrReleasedUnmarkedTranscodes() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("recover-unmarked", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            String tenant = "tenant-" + suffix, principal = "principal-" + suffix;
+            String sourceSha = sha256("source:" + suffix), artifact = "source-" + suffix;
+            String sourceVersion = insertArtifact(tenant, principal, artifact, sourceSha, bucket);
+            var reservation = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                    "sha256:" + FINGERPRINT, 1000, 2000, 1, 0, List.of("approval-observation:test"));
+            for (String mode : List.of("live", "expired", "released", "cancelled", "marked")) {
+                String id = suffix + "-" + mode;
+                var accepted = typedTranscodeJob("job-" + id, "request-" + id, tenant, principal,
+                        artifact, sourceSha, Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
+                var snapshot = transcodeSnapshot(accepted, sourceVersion, "private-destination@v1");
+                store.createTranscodeJob(accepted, FINGERPRINT, snapshot, reservation, acceptedEventFor(accepted),
+                        workspaceForTenant(tenant));
+                var activation = store.activateTranscodeReservationWithReadback(accepted, snapshot, reservation,
+                        transcodeDispatchAuthority(accepted, 1, "activation"), "worker-" + mode, Instant.now().plusSeconds(60));
+                var running = activation.running();
+                if (mode.equals("cancelled")) {
+                    var request = cancellationReservation(running, "cancel-" + id);
+                    store.updateWithCancellationRequestIntent(running, request, cancellationIntent(
+                            request, "cancel-" + id, cancellationRequestEventId(request, "cancel-" + id)));
+                    running = store.find(tenant, accepted.jobId()).orElseThrow();
+                }
+                if (mode.equals("marked")) {
+                    store.markTranscodeEffectStartedWithReceipt(activation, snapshot, reservation,
+                            transcodeDispatchAuthority(activation.running(), activation.lease().fencingToken(), "crossing"),
+                            new com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptIdentity("operation", "receipt"));
+                }
+                if (mode.equals("released")) store.release(activation.lease());
+                else if (!mode.equals("live")) expireTranscodeLease(running);
+                var attempt = store.findProcessingAttempt(tenant, accepted.jobId(), 1).orElseThrow();
+                var terminal = mode.equals("cancelled")
+                        ? terminal(running, JobStatus.CANCELLED, Map.of("cancellationRequest",
+                                confirmedCancellation(running, "NO_DISPATCH_PROVEN")), "CANCELLED")
+                        : terminal(running, JobStatus.FAILED, Map.of("providerOutcome", "NO_EFFECT_PROVEN"),
+                                "TRANSCODE_NOT_DISPATCHED");
+                var event = terminalEvent(terminal, mode.equals("cancelled") ? "media.job.cancelled" : "media.job.failed");
+                var expected = running;
+                if (mode.equals("live")) {
+                    assertThatThrownBy(() -> store.classifyExpiredUnmarkedTranscodeNoEffect(expected, attempt, terminal, event))
+                            .isInstanceOf(IllegalStateException.class).hasMessageContaining("still live");
+                } else if (mode.equals("marked")) {
+                    assertThat(store.classifyExpiredUnmarkedTranscodeNoEffect(expected, attempt, terminal, event)).isEmpty();
+                    // A stale pre-marker observation must not override the locked durable marker.
+                    assertThatThrownBy(() -> store.classifyExpiredUnmarkedTranscodeNoEffect(
+                            expected, activation.attempt(), terminal, event))
+                            .isInstanceOf(IllegalStateException.class).hasMessageContaining("unstarted");
+                } else {
+                    assertThat(store.recoverable(1_000)).anyMatch(job -> job.jobId().equals(accepted.jobId()));
+                    assertThat(store.classifyExpiredUnmarkedTranscodeNoEffect(expected, attempt, terminal, event))
+                            .contains(terminal);
+                    assertThat(store.findProcessingAttempt(tenant, accepted.jobId(), 1).orElseThrow().finality())
+                            .isEqualTo(AttemptFinality.NO_EFFECT_PROVEN);
+                    assertThat(countNativeTerminalEvents(tenant, accepted.jobId())).isEqualTo(1);
+                }
+            }
+        }
+    }
+
+    @Test
     void activatesAndReclaimsOnlyTheUnmarkedCanonicalTranscodeAttempt() throws Exception {
         String suffix = UUID.randomUUID().toString().replace("-", "");
         String bucket = bucket("activate-transcode", suffix);

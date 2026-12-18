@@ -20,13 +20,15 @@ The compact view reads OPEN tasks, owner paths, engineering approval scope, dire
 
 ### Current worktree
 
-All 11 commits through `e26f5da72` were pushed to `origin/main`. The later runtime, outbox, capture and quality changes are **uncommitted**. Preserve the working tree and review tracked and new source files together. Exclude the pre-existing private scratch directory from all staging and builds.
+The runtime, outbox, capture and quality changes through `12cc6d9f0` were pushed to `origin/main`. Exclude the pre-existing private scratch directory from staging and builds.
 
 1. **Route contract verified.** Initialize the mocked runtime’s metrics field. Both route cases passed with the original response and effect assertions. The selected cancellation, outbox and terminal manifest tests passed, including three PostgreSQL outbox integration cases.
 2. **Review remaining persistence behavior.** The focused tests passed. Exercise any still-uncovered stale leases, revocation and competing cancellation before claiming full acceptance.
 3. **Prevent stranded jobs and false success.** Reproduce refusal after reservation but before dispatch. For a single matching, locked, unstarted attempt, prove absence of leases, cancellation, outputs and effects before atomically recording `NO_EFFECT_PROVEN`, job failure and the lifecycle event. Check the V098 constraint and use a forward migration if required. Keep generic unclaimed-job guards intact. Test races, rollback and replay. Reconcile ambiguous effects as `UNKNOWN` using the original identity.
 4. **Complete load-driver accounting.** Lane release now occurs under one lock. Run ID binding and exact terminal-event, receipt, output and lease checks passed against the drained diagnostic. The 79 focused Python tests passed. Check remaining tenant metadata and rejected or unsent slot handling before claiming qualification. Reconcile legacy journals separately. Never resubmit an ambiguous request.
 5. **Review the other paused changes in parallel.** Capture checks passed 10 Python and 15 Node cases. J06 and J16 passed 8 and 23 focused cases respectively. Inspect the changed test inputs, source clocks and restart assumptions before reusing these results. Live recovery, model quality and human assessment remain outstanding.
+
+Expired or released unmarked transcodes now enter fenced recovery. Focused real PostgreSQL/LocalStack and launcher restart tests passed. A live lease or a committed marker cannot be classified as no effect.
 
 ### First priority — tier 1 admission and cancellation
 

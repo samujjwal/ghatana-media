@@ -14039,6 +14039,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                             && reconcileMultimodalParent(job)) {
                         continue;
                     }
+                    if (job.status() == JobStatus.RUNNING && job.jobType() == JobType.TRANSCODE
+                            && MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                            && classifyExpiredUnmarkedCanonicalTranscodeNoEffect(job)) continue;
                     if (job.status() == JobStatus.RUNNING
                             && job.jobType() == JobType.RENDER
                             && RenderSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
@@ -14113,10 +14116,28 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         .equals(job.canonicalTargetOperationVersion());
     }
 
+    private boolean classifyExpiredUnmarkedCanonicalTranscodeNoEffect(ProcessingJob running) {
+        try {
+            ProcessingAttempt attempt = jobStore.findProcessingAttempt(running.tenantId(), running.jobId(), 1)
+                    .orElse(null);
+            if (attempt == null || attempt.finality() != AttemptFinality.UNKNOWN
+                    || !attempt.providerOperationId().isBlank() || !attempt.providerReceiptId().isBlank()) return false;
+            ProcessingJob terminal = canonicalCancellationRequest(running.result()) != null
+                    ? confirmedCancellation(running, "NO_DISPATCH_PROVEN")
+                    : transition(running, JobStatus.FAILED, Map.of("providerOutcome", "NO_EFFECT_PROVEN"),
+                            "TRANSCODE_NOT_DISPATCHED");
+            return jobStore.classifyExpiredUnmarkedTranscodeNoEffect(
+                    running, attempt, terminal, lifecycleEvent(running, terminal, "INTERNAL")).isPresent();
+        } catch (RuntimeException unavailable) {
+            audit.warn("MEDIA_TRANSCODE_NO_EFFECT_CLASSIFICATION_UNAVAILABLE tenantId={} jobId={} failureType={}",
+                    running.tenantId(), running.jobId(), unavailable.getClass().getSimpleName());
+            return false;
+        }
+    }
+
     /**
-     * Resolves only the host-owned pre-dispatch gap for an expired canonical local render. The PostgreSQL owner
-     * classifies it as no effect only when its dispatch marker is still absent and every exact output receipt is
-     * absent; all other attempts continue through the ordinary UNKNOWN/reconciliation path.
+     * Resolves the pre-dispatch gap for an expired canonical local render. The store must prove the
+     * dispatch marker and every exact output receipt are absent before classifying no effect.
      */
     private boolean classifyExpiredUnmarkedCanonicalRenderNoEffect(ProcessingJob running) {
         if (!RenderSubmissionSnapshot.OPERATION_REF.equals(running.canonicalTargetOperationRef())

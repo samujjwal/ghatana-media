@@ -39,6 +39,39 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MediaRuntimeRestartReconciliationTest {
 
     @Test
+    void restartUsesFencedTranscodeProofBeforeUnknownRecovery() throws Exception {
+        var root = Files.createTempDirectory("media-transcode-unmarked-restart-");
+        var accepted = canonicalAcceptedTranscode("unmarked-running");
+        var running = new ProcessingJob(accepted.jobId(), accepted.requestId(), accepted.tenantId(),
+                accepted.principalId(), accepted.artifactId(), accepted.jobType(), accepted.providerId(), JobStatus.RUNNING,
+                accepted.createdAt(), java.time.Instant.now(), null, Map.of(), "", 2,
+                accepted.expectedArtifactVersion(), accepted.requestFingerprint(),
+                accepted.canonicalTargetOperationRef(), accepted.canonicalTargetOperationVersion());
+        var attempt = new ProcessingAttempt(running.tenantId(), running.jobId(), running.requestId(), 1, 2,
+                "a".repeat(64), running.providerId(), "", "", AttemptFinality.UNKNOWN, "", "", null);
+        var jobs = org.mockito.Mockito.mock(MediaJobStore.class);
+        org.mockito.Mockito.when(jobs.recoverableAfter(org.mockito.ArgumentMatchers.anyInt(),
+                org.mockito.ArgumentMatchers.nullable(RecoveryCursor.class)))
+                .thenReturn(List.of(running), List.of());
+        org.mockito.Mockito.when(jobs.findProcessingAttempt(running.tenantId(), running.jobId(), 1))
+                .thenReturn(Optional.of(attempt));
+        org.mockito.Mockito.when(jobs.classifyExpiredUnmarkedTranscodeNoEffect(
+                org.mockito.ArgumentMatchers.eq(running), org.mockito.ArgumentMatchers.eq(attempt),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(call -> Optional.of(call.getArgument(2)));
+        try (var runtime = transcodeRecoveryRuntime(root, jobs, null)) {
+            var terminal = org.mockito.ArgumentCaptor.forClass(ProcessingJob.class);
+            org.mockito.Mockito.verify(jobs).classifyExpiredUnmarkedTranscodeNoEffect(
+                    org.mockito.ArgumentMatchers.eq(running), org.mockito.ArgumentMatchers.eq(attempt),
+                    terminal.capture(), org.mockito.ArgumentMatchers.any());
+            assertThat(terminal.getValue().status()).isEqualTo(JobStatus.FAILED);
+            assertThat(terminal.getValue().result()).containsEntry("providerOutcome", "NO_EFFECT_PROVEN");
+            org.mockito.Mockito.verify(jobs, org.mockito.Mockito.never()).reconcileExpired(
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+        }
+    }
+
+    @Test
     void durableUnstartedTranscodeCancellationReconcilesWithoutWaitingForRestart() throws Exception {
         var root = Files.createTempDirectory("media-transcode-cancel-immediate-");
         var accepted = canonicalAcceptedTranscode("immediate-transcode");

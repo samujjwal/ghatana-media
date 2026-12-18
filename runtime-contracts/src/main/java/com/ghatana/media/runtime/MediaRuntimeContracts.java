@@ -4242,6 +4242,11 @@ public final class MediaRuntimeContracts {
                 ProcessingJob terminal, MediaLifecycleEvent lifecycleEvent) {
             throw new UnsupportedOperationException("unmarked transcode finalization is not supported");
         }
+        /** Recover an expired or released typed transcode only if the store proves it was never dispatched. */
+        default java.util.Optional<ProcessingJob> classifyExpiredUnmarkedTranscodeNoEffect(
+                ProcessingJob running, ProcessingAttempt attempt, ProcessingJob terminal, MediaLifecycleEvent event) {
+            return java.util.Optional.empty();
+        }
         /**
          * Atomically records the canonical local-render attempt and its stable output slot before mux dispatch.
          * The lease fence is checked by the same job/attempt owner; no provider identity is created.
