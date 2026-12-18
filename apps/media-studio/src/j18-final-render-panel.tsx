@@ -235,7 +235,8 @@ export function J18FinalRenderPanel(props: J18FinalRenderPanelProps): React.Reac
         && state.readback.readObservation.effectFinality === "PUBLISHED" && state.readback.j18MultitrackRenderResult
         && <J22DeliveryReadback read={props.deliveryRead}
           artifactId={state.readback.j18MultitrackRenderResult.artifactVersionRef.artifactId}
-          versionId={state.readback.j18MultitrackRenderResult.artifactVersionRef.versionId} />}
+          versionId={state.readback.j18MultitrackRenderResult.artifactVersionRef.versionId}
+          digest={state.readback.j18MultitrackRenderResult.contentDigest} />}
       {valid && props.contentReader && state.readback?.outcome === "OBSERVED"
         && state.readback.readObservation.effectFinality === "PUBLISHED" && state.readback.j18MultitrackRenderResult && (() => {
           const result = state.readback.j18MultitrackRenderResult;

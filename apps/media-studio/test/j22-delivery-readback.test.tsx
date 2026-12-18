@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DevExportResult } from "@audio-video/client/dev-render-export";
 import { J22DeliveryReadback } from "../src/j22-delivery-readback";
 
-const published = { artifactId: "artifact-a", versionId: "version-a" };
+const published = { artifactId: "artifact-a", versionId: "version-a", digest: "sha256:" + "a".repeat(64) };
 const receipt: DevExportResult = {
   scope: "DEV_ONLY", requestId: "delivery-a", artifactId: "artifact-a", artifactVersionId: "version-a",
   artifactDigest: "a".repeat(64), destinationId: "dev-http-receiver", status: "DESTINATION_CONFIRMED",
@@ -50,9 +50,24 @@ describe("J22 published-version delivery readback", () => {
     const { rerender } = render(<J22DeliveryReadback read={read} {...published} />);
     inspect();
     const signal = read.mock.calls[0]?.[1] as AbortSignal | undefined;
-    rerender(<J22DeliveryReadback read={read} artifactId="artifact-a" versionId="version-b" />);
+    rerender(<J22DeliveryReadback read={read} artifactId="artifact-a" versionId="version-b" digest={published.digest} />);
     expect(signal?.aborted).toBe(true);
     complete(receipt);
+    expect(screen.queryByText("signed-receipt-a")).toBeNull();
+  });
+
+  it("withholds a receipt for matching IDs with a different digest", async () => {
+    const read = vi.fn(async () => ({ ...receipt, artifactDigest: "b".repeat(64) }));
+    render(<J22DeliveryReadback read={read} {...published} />);
+    inspect();
+    await screen.findByText(/Delivery could not be confirmed for this exact version/u);
+    expect(screen.queryByText("signed-receipt-a")).toBeNull();
+  });
+
+  it("withholds confirmation when the destination reports a different byte count", async () => {
+    render(<J22DeliveryReadback read={vi.fn(async () => ({ ...receipt, destinationReceivedBytes: 512 }))} {...published} />);
+    inspect();
+    await screen.findByText("Delivery is not confirmed.");
     expect(screen.queryByText("signed-receipt-a")).toBeNull();
   });
 });

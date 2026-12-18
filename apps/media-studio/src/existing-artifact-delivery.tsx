@@ -71,7 +71,7 @@ export function ExistingArtifactDelivery({ metadata, readDelivery, review, artif
     {observed && <>
       <p role="status">Observed version {observed.artifact} / {observed.version} · {observed.value.outputs[0].payload.declaredMediaType}</p>
       <J22DeliveryReadback key={JSON.stringify([observed.artifact, observed.version])}
-        read={readDelivery} artifactId={observed.artifact} versionId={observed.version} />
+        read={readDelivery} artifactId={observed.artifact} versionId={observed.version} digest={observed.digest} />
       <J18PublishedExport key={JSON.stringify([tenant, principal, observed.artifact, observed.version, observed.digest])}
         label="Artifact version export" client={exportClient} tenant={tenant} principal={principal}
         project="existing-artifact" revision={observed.version} artifactId={observed.artifact}
