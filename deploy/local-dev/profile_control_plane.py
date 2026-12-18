@@ -204,11 +204,14 @@ class Backend:
             on_dispatch()
         self.record_request(purpose)
         result = self.call(token, "/api/v1/jobs/" + job["jobId"])
+        self.require_job_identity(job, result)
+        return result
+
+    def require_job_identity(self, job, result):
         if any(result.get(k) != job[k] for k in ("jobId", "requestId", "requestFingerprint")) or (
                 result.get("tenantId") != self.facts["tenantId"] or result.get("principalId") != self.facts["principalId"]
                 or result.get("artifactId") != self.facts["artifactId"] or result.get("jobType") != "TRANSCODE"):
             raise RuntimeError("job readback differs from the acknowledged submission")
-        return result
 
     def submit(self, arrival=None, on_dispatch=None):
         self.local.admission_timing = None
@@ -347,6 +350,7 @@ class Backend:
             raise
 
     def _cancel(self, job):
+        terminal_readback = None
         with self.lock:
             held = self.held_versions.get(job["jobId"])
         if held is not None and held[:2] == (job["requestId"], job["requestFingerprint"]):
@@ -371,11 +375,26 @@ class Backend:
                     or result.get("requestId") != request_id or result.get("cancellationRequestId") != request_id
                     or result.get("jobId") != job["jobId"]):
                 raise RuntimeError("canonical cancellation outcome is unknown")
+            # The canonical cancellation response projects its freshly read durable job.
+            # Reuse that observation only when it proves this exact cancellation and job
+            # are terminal. A request acknowledgement alone is never terminal evidence.
+            if result.get("currentJobState") == "CANCELLED":
+                projected = result.get("job")
+                if not isinstance(projected, dict):
+                    raise RuntimeError("terminal cancellation projection is unavailable")
+                self.require_job_identity(job, projected)
+                cancellation = (projected.get("result") or {}).get("cancellationRequest")
+                version = projected.get("version")
+                if (projected.get("status") != "CANCELLED" or type(version) is not int
+                        or version <= observed["version"] or not isinstance(cancellation, dict)
+                        or cancellation.get("requestId") != request_id or cancellation.get("state") != "CANCELLED"):
+                    raise RuntimeError("terminal cancellation projection differs from the request")
+                terminal_readback = projected
         else:
             raise RuntimeError("held job has unexpected finality")
         deadline = time.monotonic() + 10
         interval = .005
-        while True:
+        while terminal_readback is None:
             observed = self.get_job(job, purpose="cleanupReadback")
             if observed.get("status") == "CANCELLED":
                 break

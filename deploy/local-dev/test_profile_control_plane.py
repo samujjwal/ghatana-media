@@ -217,6 +217,40 @@ class CapacityProfileTest(unittest.TestCase):
         self.assertEqual(backend.request_counts()["cleanupReadback"], 2)
         self.assertFalse(backend.held_versions)
 
+    def test_cancel_reuses_only_exact_terminal_projection(self):
+        for mismatch in (None, "fingerprint", "request", "version", "state"):
+            with self.subTest(mismatch=mismatch):
+                self.jobs.clear()
+                journal = Journal()
+                def call(token, path, method="GET", body=None, expected=200, headers=None):
+                    result = self.call(token, path, method, body, expected, headers)
+                    if path.endswith("/cancel"):
+                        job = dict(self.jobs[result["jobId"]])
+                        job["version"] += 1
+                        job["result"] = {"cancellationRequest": {
+                            "requestId": body["requestId"], "state": "CANCELLED"}}
+                        if mismatch == "fingerprint":
+                            job["requestFingerprint"] = "different"
+                        elif mismatch == "request":
+                            job["result"]["cancellationRequest"]["requestId"] = "other"
+                        elif mismatch == "version":
+                            job["version"] -= 1
+                        elif mismatch == "state":
+                            job["status"] = "RUNNING"
+                        result.update(currentJobState="CANCELLED", job=job)
+                    return result
+                backend = profile.Backend(self.facts, lambda: "token", self.gate, journal, call)
+                job, _ = backend.submit()
+                if mismatch is None:
+                    backend.cancel(job)
+                    self.assertEqual(backend.request_counts()["cleanupReadback"], 0)
+                    self.assertEqual(journal.events[-1]["state"], "CANCELLED")
+                else:
+                    with self.assertRaises(RuntimeError):
+                        backend.cancel(job)
+                    self.assertTrue(backend.halted.is_set())
+                    self.assertIn(job["jobId"], backend.cancel_pending)
+
     def test_stale_hold_version_does_not_retry_cancellation(self):
         backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, self.call)
         job, _ = backend.submit()
