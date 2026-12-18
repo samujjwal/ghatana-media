@@ -1431,7 +1431,8 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         });
     }
 
-    private record ReservedTranscodeJob(ProcessingJob job, long fence, String leaseOwner, Long leaseExpiresAt) { }
+    private record ReservedTranscodeJob(ProcessingJob job, long fence, String leaseOwner, Long leaseExpiresAt,
+            String submissionSnapshot) { }
 
     @FunctionalInterface
     private interface TranscodeReservationMutation<T> {
@@ -1458,9 +1459,8 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 if (row.fence() != authority.executionFence() || hasCancellationRequest(row.job())) {
                     throw new IllegalStateException("Transcode reservation fence changed or cancellation was requested");
                 }
-                verifyTranscodeSnapshot(connection, row.job(), snapshot);
-                verifyTranscodeReservation(connection, row.job(), reservation);
-                lockUnmarkedTranscodeAttempt(connection, row);
+                verifyTranscodeSnapshot(row.submissionSnapshot(), row.job(), snapshot);
+                lockUnmarkedTranscodeAttempt(connection, row, reservation);
                 Instant now = currentDatabaseTime(connection);
                 if (authority.checkedAt().isAfter(now) || !authority.validUntil().isAfter(now)) {
                     throw new IllegalStateException("Transcode dispatch authority is stale");
@@ -1494,16 +1494,24 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     throw new IllegalStateException("Transcode reservation job changed");
                 }
                 return new ReservedTranscodeJob(actual, result.getLong("lease_token"),
-                        result.getString("lease_owner"), nullableLongValue(result, "lease_expires_at"));
+                        result.getString("lease_owner"), nullableLongValue(result, "lease_expires_at"),
+                        result.getString("transcode_submission_snapshot"));
             }
         }
     }
 
-    private static void lockUnmarkedTranscodeAttempt(Connection connection, ReservedTranscodeJob row)
+    private void lockUnmarkedTranscodeAttempt(Connection connection, ReservedTranscodeJob row)
+            throws SQLException {
+        lockUnmarkedTranscodeAttempt(connection, row, null);
+    }
+
+    private void lockUnmarkedTranscodeAttempt(Connection connection, ReservedTranscodeJob row,
+            ReservationFacts reservation)
             throws SQLException {
         try (PreparedStatement query = connection.prepareStatement("""
                 SELECT lease_owner, fencing_token, state, transcode_effect_started IS NOT NULL AS marked,
-                       provider_operation_id, provider_receipt_id, result_digest, outputs_recorded
+                       provider_operation_id, provider_receipt_id, result_digest, outputs_recorded,
+                       transcode_reservation::text AS transcode_reservation, request_fingerprint, request_id, provider_id
                 FROM media_processing_attempts WHERE tenant_id=? AND job_id=? AND attempt_number=? FOR UPDATE
                 """)) {
             query.setString(1, row.job().tenantId());
@@ -1518,6 +1526,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         || result.getString("result_digest") != null || result.getBoolean("outputs_recorded")) {
                     throw new IllegalStateException("Transcode attempt cannot prove that its effect is unstarted");
                 }
+                if (reservation != null) verifyTranscodeReservation(result, row.job(), reservation);
             }
         }
     }
@@ -6756,15 +6765,18 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             statement.setString(1, existing.tenantId());
             statement.setString(2, existing.jobId());
             try (ResultSet row = statement.executeQuery()) {
-                if (!row.next() || row.getString(1) == null) {
-                    throw new IllegalStateException("Accepted Media transcode snapshot is unavailable");
-                }
-                MediaTranscodeSubmissionSnapshot retained = decodeTranscodeSnapshot(row.getString(1));
-                retained.requireJobBinding(existing);
-                if (!retained.sameSubmission(requested)) {
-                    throw new IllegalStateException("Media request ID was reused with a different transcode submission snapshot");
-                }
+                verifyTranscodeSnapshot(row.next() ? row.getString(1) : null, existing, requested);
             }
+        }
+    }
+
+    private void verifyTranscodeSnapshot(String value, ProcessingJob existing,
+            MediaTranscodeSubmissionSnapshot requested) {
+        if (value == null) throw new IllegalStateException("Accepted Media transcode snapshot is unavailable");
+        MediaTranscodeSubmissionSnapshot retained = decodeTranscodeSnapshot(value);
+        retained.requireJobBinding(existing);
+        if (!retained.sameSubmission(requested)) {
+            throw new IllegalStateException("Media request ID was reused with a different transcode submission snapshot");
         }
     }
 
@@ -6810,30 +6822,35 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             throws SQLException {
         if (requested == null) return;
         try (PreparedStatement statement = connection.prepareStatement("""
-                SELECT transcode_reservation::text, request_fingerprint, request_id, provider_id, fencing_token
+                SELECT transcode_reservation::text AS transcode_reservation, request_fingerprint, request_id, provider_id, fencing_token
                 FROM media_processing_attempts WHERE tenant_id=? AND job_id=? AND attempt_number=?
                 """)) {
             statement.setString(1, job.tenantId());
             statement.setString(2, job.jobId());
             statement.setInt(3, FIRST_TRANSCODE_ATTEMPT);
             try (ResultSet row = statement.executeQuery()) {
-                if (!row.next() || row.getString(1) == null) {
-                    throw new IllegalStateException("Accepted Media transcode reservation is unavailable");
-                }
-                TranscodeReservation retained;
-                try {
-                    retained = state.mapper().readValue(row.getString(1), TranscodeReservation.class);
-                } catch (Exception malformed) {
-                    throw new IllegalStateException("Accepted Media transcode reservation is malformed", malformed);
-                }
-                if (!transcodeReservation(job, requested).equals(retained)
-                        || !job.requestId().equals(row.getString("request_id"))
-                        || !job.requestFingerprint().substring("sha256:".length()).equals(row.getString("request_fingerprint"))
-                        || !job.providerId().equals(row.getString("provider_id"))
-                        || row.getLong("fencing_token") < FIRST_TRANSCODE_RESERVATION_FENCE) {
-                    throw new IllegalStateException("Media request ID was reused with a different transcode reservation");
-                }
+                if (!row.next()) throw new IllegalStateException("Accepted Media transcode reservation is unavailable");
+                verifyTranscodeReservation(row, job, requested);
             }
+        }
+    }
+
+    private void verifyTranscodeReservation(ResultSet row, ProcessingJob job, ReservationFacts requested)
+            throws SQLException {
+        String value = row.getString("transcode_reservation");
+        if (value == null) throw new IllegalStateException("Accepted Media transcode reservation is unavailable");
+        TranscodeReservation retained;
+        try {
+            retained = state.mapper().readValue(value, TranscodeReservation.class);
+        } catch (Exception malformed) {
+            throw new IllegalStateException("Accepted Media transcode reservation is malformed", malformed);
+        }
+        if (!transcodeReservation(job, requested).equals(retained)
+                || !job.requestId().equals(row.getString("request_id"))
+                || !job.requestFingerprint().substring("sha256:".length()).equals(row.getString("request_fingerprint"))
+                || !job.providerId().equals(row.getString("provider_id"))
+                || row.getLong("fencing_token") < FIRST_TRANSCODE_RESERVATION_FENCE) {
+            throw new IllegalStateException("Media request ID was reused with a different transcode reservation");
         }
     }
 

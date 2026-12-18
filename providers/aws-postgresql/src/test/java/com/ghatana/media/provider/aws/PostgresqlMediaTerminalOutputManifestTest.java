@@ -1802,6 +1802,16 @@ class PostgresqlMediaTerminalOutputManifestTest {
                 workspaceForTenant(tenant));
 
             var authority = transcodeDispatchAuthority(accepted, 1, "activation");
+            var changedReservation = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                    "sha256:" + PROVENANCE, 1000, 2000, 1, 0, List.of("acceptance-observation:test"));
+            var changedSnapshot = transcodeSnapshot(accepted, sourceVersion, "different-destination@v1");
+            assertThatThrownBy(() -> store.activateTranscodeReservation(accepted, changedSnapshot, reservation,
+                    authority, "worker-invalid", Instant.now().plusSeconds(60)))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("submission snapshot");
+            assertThatThrownBy(() -> store.activateTranscodeReservation(accepted, snapshot, changedReservation,
+                    authority, "worker-invalid", Instant.now().plusSeconds(60)))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("transcode reservation");
+            assertThat(store.find(tenant, accepted.jobId())).contains(accepted);
             JobLease acquired;
             CyclicBarrier start = new CyclicBarrier(2);
             try (var workers = Executors.newFixedThreadPool(2)) {
@@ -1839,6 +1849,9 @@ class PostgresqlMediaTerminalOutputManifestTest {
                         assertThat(attempt.fencingToken()).isEqualTo(reclaimed.fencingToken()));
                 assertThat(restarted.findProcessingAttempt(tenant, running.jobId(), 2)).isEmpty();
                 var crossing = transcodeDispatchAuthority(active, reclaimed.fencingToken(), "before-crossing");
+                assertThatThrownBy(() -> restarted.markTranscodeEffectStarted(active, snapshot, changedReservation,
+                        crossing, reclaimed)).isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("transcode reservation");
                 assertThatThrownBy(() -> restarted.markTranscodeEffectStarted(active, snapshot, reservation,
                         crossing, acquired)).isInstanceOf(IllegalStateException.class).hasMessageContaining("stale");
                 restarted.markTranscodeEffectStarted(active, snapshot, reservation, crossing, reclaimed);
