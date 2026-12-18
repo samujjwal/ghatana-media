@@ -108,12 +108,20 @@ class MediaDevKokoroDubTimingLiveTest {
             String spanish = "Hola mundo.";
             var es = synthesizer.synthesizeWithTiming(spanish, "ef_dora", 1.0, Duration.ofMinutes(2), () -> false);
             assertNotNull(es.timing(), "real Spanish synthesis returns phonetic timing");
+            assertEquals(List.of("Hola", "mundo"), es.timing().words().stream()
+                    .map(com.ghatana.tts.local.KokoroPhonemeTiming.Word::text).toList());
             var samples = MediaDevDubTiming.decodeWav(es.wav());
             var placed = MediaDevDubTiming.fit(new MediaDevDubTiming.Segment("s1", 0, 6500, samples), null);
             assertEquals(1.0, placed.tempoFactor(), "the test requires exact unmodified PCM placement");
             var track = MediaDevDubTiming.encodeWav(java.util.Arrays.copyOf(
                     MediaDevDubTiming.assemble(List.of(placed), 6500), 156_000));
             String trackSha = MediaDevProjectRenderRuntime.sha256Hex(track);
+            var words = MediaDevDubWordTiming.kokoro(List.of(placed),
+                    List.of(new MediaDevDubbingRuntime.Synthesized(samples, es.modelSha256(), es.timing())),
+                    List.of(new MediaDevTranslationRuntime.Segment("s1", 0, 6500, "Hello", spanish)),
+                    Map.of("sha256", trackSha), Map.of());
+            assertEquals("KOKORO_PREDICTED_TOKEN_WORD_BOUNDARIES", words.get("status"));
+            assertEquals(24_000, words.get("ticksPerSecond"));
             var phonetic = MediaDevDubPhoneticTiming.view(List.of(placed),
                     List.of(new MediaDevDubbingRuntime.Synthesized(samples, es.modelSha256(), es.timing())),
                     List.of(new MediaDevTranslationRuntime.Segment("s1", 0, 6500, "Hello", spanish)), Map.of(), trackSha, "es");

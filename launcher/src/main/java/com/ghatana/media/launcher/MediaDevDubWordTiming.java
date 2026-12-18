@@ -80,7 +80,7 @@ final class MediaDevDubWordTiming {
         view.put("audio", audioRef);
         view.put("translatedTranscript", transcriptRef);
         view.put("segments", List.copyOf(segments));
-        view.put("note", "Boundaries use Kokoro English G2P tokens and predicted phoneme durations on the exact "
+        view.put("note", "Boundaries use Kokoro G2P word spans and predicted phoneme durations on the exact "
                 + "synthesized PCM clock. They are model estimates, not acoustic forced alignment or observed lip sync.");
         return view;
     }

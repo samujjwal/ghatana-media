@@ -71,7 +71,7 @@ public record KokoroPhonemeTiming(String textSha256, String wavSha256, List<Span
                     }
                     String value = word.get(0).asString();
                     int first = word.get(1).asInt(), end = word.get(2).asInt();
-                    if (!value.matches("[A-Za-z]+(?:['’][A-Za-z]+)*") || first < lastEnd
+                    if (!value.matches("[\\p{L}\\p{M}]+(?:['’][\\p{L}\\p{M}]+)*") || first < lastEnd
                             || end <= first || end > spans.size()) throw new IllegalArgumentException();
                     words.add(new Word(value, first, end));
                     lastEnd = end;

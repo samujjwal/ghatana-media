@@ -228,6 +228,19 @@ class WorkerTest(unittest.TestCase):
         tokens[1].text = "12"
         self.assertIsNone(kw.word_token_ranges("Hello 12!", "hə w ɜ!", tokens))
 
+    def test_spanish_word_ranges_use_full_sentence_g2p_and_reject_ambiguity(self):
+        # These sentence phonemes include context-dependent voicing and punctuation.
+        phones = "bˈiɡ βˈuk βˈunni estˈa ˈeʧo poɾ βlendˈeɾ fowndˈatjon."
+        isolated = {"Hola": "ˈola", "mundo": "mˈundo", "cómo": "kˈomo", "estás": "estˈas"}
+        g2p = lambda word: (isolated[word], None)
+        self.assertEqual(kw.spanish_word_ranges("Hola mundo, ¿cómo estás?", "ˈola mˈundo, ¿kˈomo estˈas?", g2p),
+                         [["Hola", 0, 4], ["mundo", 5, 11], ["cómo", 14, 19], ["estás", 20, 26]])
+        # Sentence-dependent pronunciation must not be replaced by isolated G2P.
+        self.assertIsNone(kw.spanish_word_ranges("Hola mundo", "ˈola mˈundɔ", g2p))
+        for text, phonemes in [("Hola 12", "ˈola dˈose"), ("Hola mundo", "ˈola mˈundo."),
+                               ("Hola-mundo", "ˈola mˈundo"), ("Hola mundo", "ˈola  mˈundo")]:
+            self.assertIsNone(kw.spanish_word_ranges(text, phonemes, g2p))
+
     # ---- deadline and queue ----
     def test_deadline_exceeded_during_synthesis_is_504(self):
         port, _ = self.serve(StubEngine(delay=2.0))

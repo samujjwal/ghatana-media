@@ -203,11 +203,12 @@ class KokoroEngine:
                 raise ValueError("synthesis produced no audio")
             samples = np.asarray(result.audio.cpu() if hasattr(result.audio, "cpu") else result.audio, dtype=np.float32)
             chunks.append(samples)
-            # Non-English pipelines do not provide word tokens. Do not infer them from text.
             if len(chunks) == 1 and result.graphemes == text and result.pred_dur is not None:
                 spans = token_spans(result.phonemes, result.pred_dur.tolist(), self.model.vocab, len(samples))
                 if spans is not None:
-                    timing = {"spans": spans, "words": word_token_ranges(text, result.phonemes, result.tokens)}
+                    words = (spanish_word_ranges(text, result.phonemes, pipeline.g2p, deadline) if lang == "e"
+                             else word_token_ranges(text, result.phonemes, result.tokens))
+                    timing = {"spans": spans, "words": words}
             else:
                 timing = None
         if not chunks:
@@ -254,6 +255,46 @@ def word_token_ranges(text, phonemes, tokens):
         return words if 0 < len(words) <= 64 else None
     except (AttributeError, TypeError):
         return None
+
+
+def spanish_word_ranges(text, phonemes, g2p, deadline=None):
+    """Map unambiguous words in the *full sentence* G2P output to phoneme indices.
+
+    Spanish Kokoro does not return word tokens. Its sentence G2P can change a
+    word's phonemes in context. Accept a word only when its isolated G2P also
+    exactly matches the full-sentence group. Contextual changes, numbers,
+    compounds, expansions and mismatched punctuation decline timing.
+    """
+    if not text or not phonemes or len(phonemes) > 256:
+        return None
+    graphemes, phones = text.split(), phonemes.split(" ")
+    if len(graphemes) != len(phones) or not phones or any(not p for p in phones):
+        return None
+    punctuation = "¿¡.,!?;:()«»“”\"…—–"
+    words, at = [], 0
+    for grapheme, phone in zip(graphemes, phones):
+        match = re.fullmatch(r"([^\w]*)([^\W\d_]+(?:['’][^\W\d_]+)*)([^\w]*)", grapheme)
+        if match is None:
+            # A punctuation-only group may be retained only when unchanged.
+            if grapheme != phone or any(c not in punctuation for c in grapheme):
+                return None
+        else:
+            prefix, word, suffix = match.groups()
+            if (any(c not in punctuation for c in prefix + suffix)
+                    or any(not (c.isalpha() or c in "'’") for c in word)
+                    or not phone.startswith(prefix) or not phone.endswith(suffix)):
+                return None
+            start, end = len(prefix), len(phone) - len(suffix)
+            if (start >= end or not any(c.isalpha() for c in phone[start:end])
+                    or any(c in punctuation for c in phone[start:end])):
+                return None
+            if deadline is not None and time.monotonic() > deadline:
+                raise DeadlineExceeded()
+            if g2p(word)[0] != phone[start:end]:
+                return None
+            words.append([word, at + start, at + end])
+        at += len(phone) + 1
+    return words if 0 < len(words) <= 64 else None
 
 
 def pcm16_wav(samples):
