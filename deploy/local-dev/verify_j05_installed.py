@@ -52,6 +52,13 @@ class BrowserEvents:
 
 def verify(state: Path, username: str):
     state = state.resolve(strict=True)
+    private = stack._env_values(state)
+    if (private.get("MEDIA_DEV_GROUNDING_DINO_SIDECAR_ENABLED") != "true"
+            or private.get("MEDIA_DEV_GROUNDING_DINO_TARGET_CLASS") != "dog"
+            or not (state / "secrets/grounding-dino-token").is_file()):
+        raise stack.StackError("J-05 requires the selected managed DEV DINO sidecar with target dog")
+    if stack._dino_sidecar_configuration(state, private) is None:
+        raise stack.StackError("the managed DEV DINO sidecar is not configured")
     binding = prepare(state, username, verify=True)
     env = {**os.environ, "MEDIA_J05_OWNER_USERNAME": username}
     stack._installed_owner_environment(state, env, "J05", prepare=True)
@@ -75,6 +82,7 @@ def verify(state: Path, username: str):
         "MEDIA_DEV_VISION_BROWSER_VIDEO_VERSION": binding["artifactVersionId"],
         "MEDIA_DEV_VISION_BROWSER_VIDEO_SHA256": binding["sha256"],
         "MEDIA_DEV_VISION_BROWSER_DOG_GOLD": str(gold),
+        "MEDIA_DEV_VISION_BROWSER_REQUIRE_DINO_DOG": "1",
         "MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT": str(stack.MEDIA_PORT),
         "MEDIA_DEV_VITE_BINARY": str(vite),
         "MEDIA_DEV_VITE_VERSION": vite_version,
@@ -97,9 +105,10 @@ def verify(state: Path, username: str):
         created = events.expect("created")
         output_id, output_sha = created.get("outputId", ""), created.get("outputSha", "")
         if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", output_id)
-                or not re.fullmatch(r"[a-f0-9]{64}", output_sha) or output_id == binding["artifactId"]):
+                or not re.fullmatch(r"[a-f0-9]{64}", output_sha) or output_id == binding["artifactId"]
+                or created.get("dinoModel") != {"id": "IDEA-Research/grounding-dino-tiny", "qualification": "DEV_ONLY"}):
             raise stack.StackError("the J-05 browser returned an invalid output identity")
-        record("created", outputId=output_id, outputSha=output_sha)
+        record("created", outputId=output_id, outputSha=output_sha, dinoModel=created["dinoModel"])
         shared = (stack.MEDIA_ROOT.parent / "ghatana-shared").resolve(strict=True)
         stack.recreate_media_target(state, shared)
         stack._installed_owner_environment(state, env, "J05", prepare=True)
@@ -107,7 +116,8 @@ def verify(state: Path, username: str):
         process.stdin.write(("host-restarted " + fresh + "\n").encode())
         process.stdin.flush()
         reopened = events.expect("readback")
-        if reopened.get("outputId") != output_id or reopened.get("outputSha") != output_sha:
+        if (reopened.get("outputId") != output_id or reopened.get("outputSha") != output_sha
+                or reopened.get("dinoModel") != created["dinoModel"]):
             raise stack.StackError("the J-05 reopened output differs from the created output")
         record("readback")
         stack._assert_license_registrar_token(state, subject)

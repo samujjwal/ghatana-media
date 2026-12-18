@@ -16,8 +16,6 @@ CLIENT = "apps/media-experience-explorer/test/prepare-j05-source.mjs"
 
 
 def prepare(state: Path, username: str, verify: bool = False) -> dict:
-    if stack.PORT_OFFSET != 0:
-        raise stack.StackError("the installed J-05 PKCE client requires the default local DEV ports")
     state = state.resolve(strict=True)
     candidate = stack._runtime_selection_path(state)
     if candidate is None:

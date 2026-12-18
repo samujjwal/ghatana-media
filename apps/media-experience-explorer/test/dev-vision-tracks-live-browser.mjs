@@ -8,6 +8,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
+import { verifyDinoOutput } from "./j05-dino-output.mjs";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
@@ -19,6 +20,8 @@ const videoSha256 = requiredEnv("MEDIA_DEV_VISION_BROWSER_VIDEO_SHA256");
 const annotatedDogGold = process.env.MEDIA_DEV_VISION_BROWSER_DOG_GOLD
   ? JSON.parse(await readFile(process.env.MEDIA_DEV_VISION_BROWSER_DOG_GOLD, "utf8")) : null;
 if (annotatedDogGold) assert.equal(annotatedDogGold.length, 4);
+const requireDinoDog = process.env.MEDIA_DEV_VISION_BROWSER_REQUIRE_DINO_DOG === "1";
+if (requireDinoDog) assert.ok(annotatedDogGold, "installed DINO verification requires the pinned dog source");
 const proxyPort = positivePort(requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT"));
 const viteBinary = requiredEnv("MEDIA_DEV_VITE_BINARY");
 const playwrightModule = requiredEnv("MEDIA_DEV_PLAYWRIGHT_MODULE");
@@ -217,6 +220,9 @@ try {
   assert.ok(outputId && outputId !== videoId, "the tracks output must be a NEW artifact");
   const outputSha = await ddOf("SHA-256");
   assert.match(outputSha, /^[0-9a-f]{64}$/u);
+  const dinoExpected = { outputId, outputSha, videoId, videoVersion, videoSha256 };
+  const dinoModel = requireDinoDog
+    ? await verifyDinoOutput(`http://127.0.0.1:${proxyPort}`, token, dinoExpected) : null;
   assert.equal(await ddOf("Source artifact"), videoId);
   assert.equal(await ddOf("Source SHA-256"), videoSha256);
   assert.match(await ddOf("Time base"), annotatedDogGold ? /^1\/1000 \(variable frame rate\)$/u : /^1\/\d+$/u);
@@ -307,7 +313,8 @@ try {
 
   const referenceTime = annotatedDogGold ? 0.161 : 1.201;
   const referenceState = await (async () => { await seekPresented(referenceTime); return overlayState(); })();
-  process.stdout.write(`${JSON.stringify({ event: "created", outputId, outputSha, sampledFrames, checks })}\n`);
+  process.stdout.write(`${JSON.stringify({ event: "created", outputId, outputSha, sampledFrames, checks,
+    ...(dinoModel ? { dinoModel } : {}) })}\n`);
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const lines = input[Symbol.asyncIterator]();
   async function nextCommand(prefix) {
@@ -344,6 +351,9 @@ try {
   assert.equal(await result.getAttribute("data-via"), "reopened");
   assert.equal(await ddOf("SHA-256"), outputSha);
   assert.equal(await ddOf("Source SHA-256"), videoSha256);
+  if (requireDinoDog) {
+    assert.deepEqual(await verifyDinoOutput(`http://127.0.0.1:${proxyPort}`, freshToken, dinoExpected), dinoModel);
+  }
   await seekPresented(referenceTime);
   const reopened = await overlayState();
   assert.deepEqual({ ...reopened, screen: undefined, boxes: reopened.boxes.map((b) => b.box) },
@@ -355,7 +365,8 @@ try {
   await page.getByLabel("Output ID").fill(missing);
   await page.getByRole("button", { name: "Reopen tracks from the host" }).click();
   await page.locator("#vision-reopen-status", { hasText: "VISION_OUTPUT_NOT_FOUND" }).waitFor({ timeout: 30_000 });
-  process.stdout.write(`${JSON.stringify({ event: "readback", outputId, outputSha })}\n`);
+  process.stdout.write(`${JSON.stringify({ event: "readback", outputId, outputSha,
+    ...(dinoModel ? { dinoModel } : {}) })}\n`);
 
   // ---- Rights revoked by the host: a new tracking request is denied and nothing new appears ----
   await nextCommand("rights-revoked");

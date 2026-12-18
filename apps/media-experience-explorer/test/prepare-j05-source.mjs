@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
-import { client, issuer, signIn } from './installed-owner-pkce.mjs';
+import { client, issuer, mediaOrigin, signIn } from './installed-owner-pkce.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const digest = '6cd1f1a3b2cc861e15d644c8461bbbd178797f776a61c7fc1146937f24ed9538';
@@ -17,7 +17,7 @@ async function run() {
   const bytes = readFileSync(file);
   assert.equal(sha(bytes), digest);
   const token = await signIn(owner);
-  const base = 'http://127.0.0.1:18090';
+  const base = mediaOrigin;
   async function call(path, method = 'GET', body, expected = 200, extra = {}) {
     const binary = Buffer.isBuffer(body);
     const response = await fetch(base + path, { method, redirect: 'error', signal: AbortSignal.timeout(60000),

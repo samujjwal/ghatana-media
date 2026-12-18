@@ -2,7 +2,15 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { chromium } from 'playwright';
 
-export const issuer = 'http://127.0.0.1:18180/realms/ghatana-media';
+export function localPortOffset(offsetText = '0') {
+  if (!/^(?:0|[1-9][0-9]{0,4})$/u.test(offsetText) || Number(offsetText) > 40000) {
+    throw new Error('MEDIA_LOCAL_DEV_PORT_OFFSET must be an integer from 0 to 40000');
+  }
+  return Number(offsetText);
+}
+const portOffset = localPortOffset(process.env.MEDIA_LOCAL_DEV_PORT_OFFSET);
+export const mediaOrigin = 'http://127.0.0.1:' + (18090 + portOffset);
+export const issuer = 'http://127.0.0.1:' + (18180 + portOffset) + '/realms/ghatana-media';
 const redirect = 'http://127.0.0.1:4178/dev-project-timeline.html';
 export const client = 'ghatana-media-explorer';
 const nonce = () => randomBytes(32).toString('base64url');
