@@ -43,13 +43,13 @@ trap 'rm -rf -- "$build"' EXIT
 tar -xf "$source_name" -C "$build"
 cd "$build/ffmpeg-8.1.3"
 ./configure --prefix=/opt/media-recorder --disable-autodetect --disable-x86asm --disable-doc --disable-debug \
-  --disable-network --disable-devices --disable-avdevice --disable-shared --enable-static \
+  --disable-network --disable-devices --disable-avdevice --disable-shared --enable-static --enable-zlib \
   --extra-cflags=-fno-pie --extra-ldflags="-static -no-pie" --disable-everything \
   --enable-ffmpeg --enable-ffprobe --enable-avcodec --enable-avformat --enable-avfilter --enable-avutil \
-  --enable-swresample --enable-swscale --enable-protocol=file,pipe --enable-demuxer=mov,wav,webvtt,rawvideo \
-  --enable-muxer=mov,mp4,hash,pcm_s16le,webvtt,rawvideo,wav --enable-decoder=h264,mpeg4,rawvideo,aac,alac,pcm_s16le,pcm_s24le,movtext,webvtt \
-  --enable-encoder=alac,pcm_s16le,movtext,rawvideo,webvtt,mpeg4 --enable-parser=h264,mpeg4video,aac \
-  --enable-filter=anull,aresample,aformat,format,null,scale,overlay,atempo --enable-bsf=h264_mp4toannexb,aac_adtstoasc >"$work/configure.log" 2>&1
+  --enable-swresample --enable-swscale --enable-protocol=file,pipe --enable-demuxer=mov,wav,webvtt,rawvideo,image2 \
+  --enable-muxer=mov,mp4,hash,pcm_s16le,webvtt,rawvideo,wav,image2 --enable-decoder=h264,mpeg4,rawvideo,aac,alac,pcm_s16le,pcm_s24le,movtext,webvtt,png \
+  --enable-encoder=alac,pcm_s16le,movtext,rawvideo,webvtt,mpeg4,png --enable-parser=h264,mpeg4video,aac \
+  --enable-filter=anull,aresample,aformat,format,null,scale,overlay,atempo,metadata,select,settb --enable-bsf=h264_mp4toannexb,aac_adtstoasc >"$work/configure.log" 2>&1
 make -j8 ffmpeg ffprobe >"$work/build.log" 2>&1
 for binary in ffmpeg ffprobe; do
   if readelf -l "$binary" | grep -Eq 'INTERP|DYNAMIC'; then
@@ -57,19 +57,30 @@ for binary in ffmpeg ffprobe; do
     exit 1
   fi
 done
-# J16 uses pitch-preserving tempo adjustment. Check the compiled binary before
-# packaging so a missing filter cannot be hidden by a successful build.
+# Check the actual compiled capabilities used by J16 and project frame extraction.
 ./ffmpeg -hide_banner -filters >"$build/filters.log" 2>&1
 ./ffmpeg -hide_banner -muxers >"$build/muxers.log" 2>&1
 ./ffmpeg -hide_banner -encoders >"$build/encoders.log" 2>&1
-grep -Eq '[[:space:]]atempo[[:space:]]' "$build/filters.log" || {
-  echo 'compiled ffmpeg lacks the required atempo filter' >&2
-  exit 1
-}
-grep -Eq '[[:space:]]wav[[:space:]]' "$build/muxers.log" && \
-  grep -Eq '[[:space:]]pcm_s16le[[:space:]]' "$build/encoders.log" || {
-  echo 'compiled ffmpeg lacks the required PCM WAV output' >&2
-  exit 1
+./ffmpeg -hide_banner -demuxers >"$build/demuxers.log" 2>&1
+./ffmpeg -hide_banner -decoders >"$build/decoders.log" 2>&1
+for filter in atempo metadata select settb scale format; do
+  grep -Eq "[[:space:]]$filter[[:space:]]" "$build/filters.log" || {
+    echo "compiled ffmpeg lacks the required $filter filter" >&2; exit 1;
+  }
+done
+for muxer in wav image2; do
+  grep -Eq "[[:space:]]$muxer[[:space:]]" "$build/muxers.log" || {
+    echo "compiled ffmpeg lacks the required $muxer muxer" >&2; exit 1;
+  }
+done
+for encoder in pcm_s16le png; do
+  grep -Eq "[[:space:]]$encoder[[:space:]]" "$build/encoders.log" || {
+    echo "compiled ffmpeg lacks the required $encoder encoder" >&2; exit 1;
+  }
+done
+grep -Eq '[[:space:]]mov(,|[[:space:]])' "$build/demuxers.log" && \
+  grep -Eq '[[:space:]]h264[[:space:]]' "$build/decoders.log" || {
+  echo 'compiled ffmpeg lacks the required MOV demuxer or H.264 decoder' >&2; exit 1;
 }
 context="$work/image-context"
 mkdir -p "$context"
