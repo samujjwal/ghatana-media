@@ -1,0 +1,104 @@
+# Optional DEV-only loopback detector. This is separate from the protected OCI broker.
+services:
+  media:
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        export MEDIA_DEV_GROUNDING_DINO_TOKEN="$$(cat /run/secrets/grounding-dino-token)"
+        if [ -f /run/secrets/vision-token ]; then
+          export MEDIA_LOCAL_VISION_SIDECAR_TOKEN="$$(cat /run/secrets/vision-token)"
+        fi
+        exec /usr/local/bin/media-dev-entrypoint
+    environment:
+      MEDIA_DEV_GROUNDING_DINO_TRACKING: "true"
+      MEDIA_DEV_GROUNDING_DINO_URL: http://127.0.0.1:18638
+      MEDIA_DEV_GROUNDING_DINO_TARGET_CLASS: ${DINO_DEV_TARGET:?selected target class required}
+    volumes:
+      - type: bind
+        source: ${MEDIA_LOCAL_DEV_ROOT}/secrets/grounding-dino-token
+        target: /run/secrets/grounding-dino-token
+        read_only: true
+        bind:
+          create_host_path: false
+
+  dino-dev-sidecar:
+    image: ${DINO_DEV_IMAGE:?immutable local image ID required}
+    pull_policy: never
+    user: "${LOCAL_UID}:${LOCAL_GID}"
+    network_mode: service:media
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 2
+    mem_limit: 4g
+    memswap_limit: 4g
+    pids_limit: 64
+    ulimits:
+      nofile: 128
+      core: 0
+    tmpfs: ["/tmp:size=128m,noexec,nosuid,nodev"]
+    environment:
+      HOME: /tmp
+      PYTHONPATH: /opt/vision
+      PYTHONNOUSERSITE: "1"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "1"
+    volumes:
+      - type: bind
+        source: ${MEDIA_LOCAL_DEV_ROOT}/secrets/grounding-dino-token
+        target: /run/secrets/grounding-dino-token
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DINO_DEV_ROOT}/models/grounding-dino-tiny
+        target: /model
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DINO_DEV_ROOT}/runtimes/vision-venv/lib/python3.12/site-packages
+        target: /opt/vision
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIA_ROOT}/tools/model-runtimes/vision
+        target: /app/tools/model-runtimes/vision
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIA_ROOT}/config/qualification
+        target: /app/config/qualification
+        read_only: true
+        bind:
+          create_host_path: false
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        export GHATANA_VISION_SIDECAR_TOKEN="$$(cat /run/secrets/grounding-dino-token)"
+        exec /usr/local/bin/python3 -B /app/tools/model-runtimes/vision/grounding_dino_sidecar.py --port 18638 --models-root /model
+    healthcheck:
+      test:
+        - CMD
+        - /usr/local/bin/python3
+        - -c
+        - |
+          import json, urllib.request as u
+          token = open('/run/secrets/grounding-dino-token').read().strip()
+          request = u.Request('http://127.0.0.1:18638/v1/health', headers={'Authorization':'Bearer ' + token})
+          with u.urlopen(request, timeout=10) as response:
+              result = json.load(response)
+              if result.get('status') != 'UP' or result.get('groundingDino', {}).get('qualification') != 'DEV_ONLY':
+                  raise SystemExit(1)
+      timeout: 15s
+      interval: 20s
+      start_interval: 3s
+      start_period: 180s
+      retries: 3
+    restart: unless-stopped
