@@ -549,6 +549,10 @@ an exact licensed transcode source and sufficient private journal space. It offe
 50 requests per second per surface, with 30 warmups and 1,000 measured arrivals
 per repetition, three repetitions per tier. The upper bound is 9,351 durable
 submissions and corresponding cancellations. This creates durable job history.
+An incomplete warmup stops further submissions and leaves the profile unqualified.
+The runner records the incomplete window, drains known jobs and retains any
+uncertain outcomes for reconciliation. Missing or invalid latency samples fail
+the window. Every passing profile still needs all nine complete repetitions.
 The provider holds exact-source attempts before any
 FFmpeg effect. The driver verifies terminal cancellations and restores the normal
 target only when no work remains uncertain. An uncertain submission or cancellation
@@ -745,6 +749,14 @@ the target principal, and `MEDIA_CAPTURE_GRPC_BATCH_VIDEO_FRAMES=1` in the
 bound target configuration. The source rights and consent must be established
 through their respective authorized workflows. This runner recreates only the
 bound Media service and revokes the supplied dedicated consent.
+
+Use an expiring, local-only capture grant with external and biometric processing
+disabled. The runner verifies the owner, both listeners, index digest, source
+version and clock on both sides of the restart. The policy must permit reading
+this grant and revoking its original version. The revocation request ID is
+`j29-revoke-` followed by the lowercase SHA-256 of the UTF-8 string
+`<consentId>:<decimalVersion>`. The runner persists that ID before dispatch
+and checks the consent readback and denial of terminal receipt access.
 
 ```sh
 python3 deploy/local-dev/capture-session-recovery.py \

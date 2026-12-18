@@ -84,15 +84,23 @@ export async function session() {
   assert.equal(owner.tenant, 'media-local');
   assert.equal(owner.username, process.env.MEDIA_CAPTURE_OWNER_USERNAME);
   const token = await signIn(owner, issuer);
+  return selectWorkspace(owner, token, origin);
+}
+
+export async function selectWorkspace(owner, token, origin) {
+  assert.match(origin, /^http:\/\/127\.0\.0\.1:[0-9]+$/u);
   async function call(path, method = 'GET', body, expected = 200, extra = {}) {
     const binary = Buffer.isBuffer(body);
-    const response = await fetch(process.env.MEDIA_CAPTURE_MEDIA_ORIGIN + path, {
+    const response = await fetch(origin + path, {
       method, redirect: 'error', signal: AbortSignal.timeout(60000),
       headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant,
         'Content-Type': binary ? 'application/octet-stream' : 'application/json', ...extra },
       body: binary ? body : JSON.stringify(body),
     });
     assert.ok([expected].flat().includes(response.status), 'Owner request failed with HTTP ' + response.status);
+    if (method === 'DELETE' && path.startsWith('/api/v1/consents/') && response.status === 200) {
+      assert.ok(response.headers.get('X-Media-Consent-Receipt')?.trim(), 'Missing consent receipt');
+    }
     if (response.status === 204) return null;
     return path.includes('/content?') ? Buffer.from(await response.arrayBuffer()) : response.json();
   }

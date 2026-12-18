@@ -19,31 +19,29 @@ def container_id(state, shared):
     return value
 
 
-def run(state, shared, username, consent):
-    # Bind both listeners, containers, database and image identities before the
-    # browser signs in or sends a bearer token. Reuse the video installer's check.
-    verify_owner_target = runpy.run_path(str(HERE / "capture-video-target.py"))["verify_owner_target"]
-    verify_owner_target(state, shared)
+def capture_pins(state):
     values = stack._env_values(state)
-    stack._capture_grpc_overrides(state, values)
-    stack._capture_source_overrides(state, values)
-    if values.get("MEDIA_CAPTURE_GRPC_BATCH_VIDEO_FRAMES") != "1" or not values.get("MEDIA_CAPTURE_GRPC_VIDEO_SOURCE_REF"):
-        raise stack.StackError("the bound target must already have video capture with BATCH_VIDEO_FRAMES=1")
+    if (not stack._capture_grpc_overrides(state, values) or not stack._capture_source_overrides(state, values)
+            or values.get("MEDIA_CAPTURE_GRPC_BATCH_VIDEO_FRAMES") != "1"
+            or not values.get("MEDIA_CAPTURE_GRPC_VIDEO_SOURCE_REF")
+            or values.get("MEDIA_CAPTURE_GRPC_VIDEO_SEQUENCE_START", "0") != "0"):
+        raise stack.StackError("the bound target requires staged video from sequence zero with BATCH_VIDEO_FRAMES=1")
+    return {k: v for k, v in values.items() if k.startswith(("MEDIA_CAPTURE_GRPC_", "MEDIA_CAPTURE_SOURCE_"))}
+
+
+def run(state, shared, username, consent):
+    installer = runpy.run_path(str(HERE / "capture-video-target.py"))
+    installer["verify_owner_target"](state, shared)
+    pins = capture_pins(state)
     index = state / "capture-source" / "index.json"
     checkpoint = state / "j29-capture-checkpoint.json"
     if checkpoint.exists() or checkpoint.is_symlink():
         raise stack.StackError("a J-29 checkpoint already exists; inspect it before starting another session")
-    owner = stack._owner_workspace_request(state, username)
-    # Reuse the authenticated owner environment without importing a CLI module.
-    from hashlib import sha256
-    owner_file = state / "owners" / (sha256(username.encode()).hexdigest()[:16] + ".json")
-    stack._read_private(owner_file)
-    env = {**stack.os.environ, "MEDIA_CAPTURE_OWNER_FILE": str(owner_file), "MEDIA_CAPTURE_OWNER_USERNAME": username,
-           "MEDIA_CAPTURE_WORKSPACE": owner["workspaceId"], "MEDIA_CAPTURE_PRINCIPAL": owner["principalId"],
-           "MEDIA_CAPTURE_ISSUER": stack.ISSUER, "MEDIA_CAPTURE_MEDIA_ORIGIN": stack.MEDIA_ORIGIN}
     before = container_id(state, shared)
 
     def client(mode, *extra):
+        _, env = installer["owner_environment"](state, username)
+        env.update(pins)
         result = stack._run(["node", str(HERE / "capture-session-recovery.mjs"), mode, str(index), str(checkpoint),
                              consent, *extra], cwd=stack.MEDIA_ROOT, env=env, timeout=600)
         return json.loads(result.stdout)
@@ -52,6 +50,10 @@ def run(state, shared, username, consent):
     if started.get("outcome") != "CHECKPOINTED":
         raise stack.StackError("initial capture did not establish the checkpoint")
     stack.recreate_media_target(state, shared)
+    # The new listener and capture peer must be verified before the next owner sign-in.
+    installer["verify_owner_target"](state, shared)
+    if capture_pins(state) != pins:
+        raise stack.StackError("capture configuration changed during restart")
     after = container_id(state, shared)
     if before == after:
         raise stack.StackError("Media container did not change; refusing to claim restart recovery")
