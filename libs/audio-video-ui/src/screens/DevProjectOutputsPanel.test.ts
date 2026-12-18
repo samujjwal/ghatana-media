@@ -107,6 +107,27 @@ function mount(port: ReturnType<typeof fakePort>, props: Partial<React.Component
 const click = (name: string | RegExp): void => { fireEvent.click(screen.getByRole("button", { name })); };
 const status = (id: string): string => document.getElementById(id)?.textContent ?? "";
 
+it("prevents review writes when the enclosing workspace locks after a form is prepared", async () => {
+  const port = fakePort();
+  const props = { outputs: port as unknown as DevProjectOutputsPort, locked: false, newRequestId: nextId,
+    projectId: null, headKey: null, subjectChoices: [] };
+  const view = render(React.createElement(DevReviewSection, props));
+  fireEvent.change(screen.getByLabelText("Known review case ID"), { target: { value: "devreview.1" } });
+  click("Reopen known review case");
+  await waitFor(() => expect(screen.getByRole("article", { name: /Review case/u })).toBeTruthy());
+  fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "Check the cut" } });
+  fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "APPROVAL" } });
+  fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Reviewed" } });
+  fireEvent.click(screen.getByLabelText(/I confirm/u));
+  view.rerender(React.createElement(DevReviewSection, { ...props, locked: true }));
+  expect((screen.getByRole("button", { name: "Add comment" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "Record DEV_ONLY decision" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.submit(document.getElementById("review-comment-form")!);
+  fireEvent.submit(document.getElementById("review-decision-form")!);
+  expect(port.addReviewComment).not.toHaveBeenCalled();
+  expect(port.recordReviewDecision).not.toHaveBeenCalled();
+});
+
 describe("parseRenderView artifact identity", () => {
   it("preserves opaque artifact version IDs independently from the SHA-256 digest", () => {
     const firstBody = renderBody() as { artifact: Record<string, unknown> };

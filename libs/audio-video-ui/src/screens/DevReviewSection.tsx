@@ -240,7 +240,7 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
 
   const submitComment = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (!review || busy || commentText.trim() === "") return;
+    if (!review || busy || locked || commentText.trim() === "") return;
     const attempt = attemptFor(commentAttempt, `${review.reviewCaseId}|${review.caseRevision}|${disposition}|${commentText}`);
     const expectedCaseRevision = review.caseRevision;
     setPending("comment"); setReviewOutcome(null);
@@ -286,7 +286,7 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
 
   const submitDecision = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (!review || busy || !confirmed || reason.trim() === "" || review.currentness !== "CURRENT"
+    if (!review || busy || locked || !confirmed || reason.trim() === "" || review.currentness !== "CURRENT"
       || subjectIsNotCurrentHead || !gate?.allowed || effectiveScope === "") return;
     const attempt = attemptFor(decisionAttempt, `${review.reviewCaseId}|${review.caseRevision}|${decision}|${effectiveScope}|${reason}`);
     setPending("decision"); setReviewOutcome(null);
@@ -454,12 +454,12 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
       <button type="button" onClick={() => void refreshReview()} disabled={busy}>Re-read review case</button>
       <form id={elementId("review-comment-form")} onSubmit={(event) => void submitComment(event)}>
         <label htmlFor={elementId("review-comment-text")}>Comment</label>
-        <textarea id={elementId("review-comment-text")} value={commentText} onChange={(event) => setCommentText(event.currentTarget.value)} disabled={busy} required />
+        <textarea id={elementId("review-comment-text")} value={commentText} onChange={(event) => setCommentText(event.currentTarget.value)} disabled={busy || locked} required />
         <label htmlFor={elementId("review-comment-disposition")}>Disposition</label>
-        <select id={elementId("review-comment-disposition")} value={disposition} onChange={(event) => setDisposition(event.currentTarget.value as DevCommentDisposition)} disabled={busy}>
+        <select id={elementId("review-comment-disposition")} value={disposition} onChange={(event) => setDisposition(event.currentTarget.value as DevCommentDisposition)} disabled={busy || locked}>
           {DISPOSITIONS.map((value) => <option key={value} value={value}>{value}</option>)}
         </select>
-        <button type="submit" disabled={busy || commentText.trim() === ""}>Add comment</button>
+        <button type="submit" disabled={busy || locked || commentText.trim() === ""}>Add comment</button>
       </form>
       {canManage && <form id={elementId("review-assign-form")} onSubmit={(event) => void submitAssign(event)}>
         <fieldset aria-labelledby={elementId("review-assign-legend")}>
@@ -479,24 +479,24 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
       </form>}
       <form id={elementId("review-decision-form")} onSubmit={(event) => void submitDecision(event)}>
         <label htmlFor={elementId("review-decision")}>Decision</label>
-        <select id={elementId("review-decision")} value={decision} onChange={(event) => { setDecision(event.currentTarget.value as DevReviewDecision); setConfirmed(false); }} disabled={busy || decisionsOff}>
+        <select id={elementId("review-decision")} value={decision} onChange={(event) => { setDecision(event.currentTarget.value as DevReviewDecision); setConfirmed(false); }} disabled={busy || locked || decisionsOff}>
           {DECISIONS.map((value) => <option key={value} value={value}>{value}</option>)}
         </select>
         <label htmlFor={elementId("review-scope")}>Scope</label>
-        <select id={elementId("review-scope")} value={effectiveScope} onChange={(event) => { setScope(event.currentTarget.value as DevReviewScope | ""); setConfirmed(false); }} disabled={busy || decisionsOff} required>
+        <select id={elementId("review-scope")} value={effectiveScope} onChange={(event) => { setScope(event.currentTarget.value as DevReviewScope | ""); setConfirmed(false); }} disabled={busy || locked || decisionsOff} required>
           <option value="">Choose an assigned scope</option>
           {allowedScopes.map((value) => <option key={value} value={value}>{value}</option>)}
         </select>
         <label htmlFor={elementId("review-reason")}>Reason</label>
-        <input id={elementId("review-reason")} value={reason} onChange={(event) => setReason(event.currentTarget.value)} disabled={busy || decisionsOff} required />
-        <label htmlFor={elementId("review-confirm")}><input id={elementId("review-confirm")} type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.currentTarget.checked)} disabled={busy || decisionsOff} />
+        <input id={elementId("review-reason")} value={reason} onChange={(event) => setReason(event.currentTarget.value)} disabled={busy || locked || decisionsOff} required />
+        <label htmlFor={elementId("review-confirm")}><input id={elementId("review-confirm")} type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.currentTarget.checked)} disabled={busy || locked || decisionsOff} />
           I confirm this records a DEV_ONLY {decision} decision on this exact version only. It is not human approval.</label>
         {gate && !gate.allowed && <p role="note" data-decision-gate={gate.reason}>{gate.text}</p>}
         {stale && <p role="note">Decisions are disabled because this case is STALE. Open a review case on the new exact version.</p>}
         {subjectIsNotCurrentHead && !stale && <p role="note" data-decision-gate="HEAD_MISMATCH">
           This case is for a different project revision. Decisions are disabled; open a review case on the current exact version.
         </p>}
-        <button type="submit" disabled={busy || decisionsOff || !confirmed || reason.trim() === "" || effectiveScope === "" || review.currentness !== "CURRENT"}>Record DEV_ONLY decision</button>
+        <button type="submit" disabled={busy || locked || decisionsOff || !confirmed || reason.trim() === "" || effectiveScope === "" || review.currentness !== "CURRENT"}>Record DEV_ONLY decision</button>
       </form>
     </article>}
   </section>;
