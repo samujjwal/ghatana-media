@@ -847,9 +847,8 @@
       "taskId": "media.dev.outcome-vision-detection-and-tracking",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 2,
+      "selectorCount": 1,
       "classes": [
-        "com.ghatana.media.integration.MediaDevVisionTrackingLiveIT",
         "com.ghatana.media.launcher.MediaDevDinoTrackingLiveIT"
       ],
       "cpuOnly": false,

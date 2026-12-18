@@ -24,6 +24,7 @@ import java.io.BufferedWriter;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.CompletableFuture;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.sun.net.httpserver.HttpServer;
@@ -59,6 +60,30 @@ class MediaDevDinoTrackingLiveIT {
         assertThat(python).as("MEDIA_DINO_SMOKE_PYTHON").isNotBlank();
         assertThat(model).as("MEDIA_DINO_SMOKE_MODEL_DIR").isNotBlank();
         Path repo = Path.of(root).toAbsolutePath();
+        Path sidecarScript = repo.resolve("tools/model-runtimes/vision/grounding_dino_sidecar.py");
+        Path gate = work.resolve("hold-dino-inference");
+        Path entered = work.resolve("dino-inference-entered");
+        Path instrumented = work.resolve("dino-sidecar-test.py");
+        // Run the pinned real worker, pausing only its first inference while the test
+        // deliberately terminates the owned process. Health and image decoding remain real.
+        Files.writeString(instrumented, """
+                import runpy, time
+                from pathlib import Path
+                worker = runpy.run_path(%s, run_name="media_dino_test_worker")
+                from grounding_dino_capped import CappedGroundingDino
+                predict = CappedGroundingDino.predict
+                gate = Path(%s)
+                entered = Path(%s)
+                def held_predict(self, image, label):
+                    if gate.exists():
+                        entered.write_text("entered", encoding="ascii")
+                        while gate.exists():
+                            time.sleep(0.05)
+                    return predict(self, image, label)
+                CappedGroundingDino.predict = held_predict
+                worker["main"]()
+                """.formatted(JSON.writeValueAsString(sidecarScript.toString()),
+                JSON.writeValueAsString(gate.toString()), JSON.writeValueAsString(entered.toString())));
         Path pack = repo.resolve("examples/media-reference-pack/open-images-dog-tracking-dev-v1");
         assertThat(sha256(Files.readAllBytes(pack.resolve("manifest.json"))))
                 .isEqualTo("8fbfc2b0c0213e89049259bcb6a3087f7cc5cd207adff8ab714889d07304e6d9");
@@ -90,17 +115,18 @@ class MediaDevDinoTrackingLiveIT {
                         List.of("test-only-licensed-dev-source"), resolverId());
             }
         };
-        try (var sidecar = LocalVisionSidecarProcess.start(Path.of(python), repo.resolve(
-                "tools/model-runtimes/vision/grounding_dino_sidecar.py"), Path.of(model), Duration.ofMinutes(3))) {
+        try (var sidecar = LocalVisionSidecarProcess.start(Path.of(python), instrumented,
+                Path.of(model), Duration.ofMinutes(3))) {
             var runtime = runtime(work.resolve("store"));
             assertThat(MediaDevVisionRuntime.compose(runtime, Map.of(), resolver, MediaDevRequestLedger.inMemory(), null)).isEmpty();
-            var env = Map.of("MEDIA_DEV_GROUNDING_DINO_TRACKING", "true",
+            var env = new HashMap<>(Map.of("MEDIA_DEV_GROUNDING_DINO_TRACKING", "true",
                     MediaDevGroundingDinoComposition.URL, sidecar.baseUri().toString(),
                     MediaDevGroundingDinoComposition.TOKEN, sidecar.token(),
                     MediaDevGroundingDinoComposition.TARGET, "dog",
                     MediaDevProjectRenderRuntime.FFMPEG_ENV, ffmpeg,
-                    MediaDevProjectRenderRuntime.FFPROBE_ENV, ffprobe);
-            var server = serverWith(runtime, resolver, env);
+                    MediaDevProjectRenderRuntime.FFPROBE_ENV, ffprobe));
+            var ledger = MediaDevRequestLedger.inMemory();
+            var server = serverWith(runtime, resolver, env, 0, ledger);
             try {
                 var status = map(get(server, "/dev/v1/vision/status", PRINCIPAL, ALL));
                 assertThat(obj(status.get("florence"))).containsEntry("state", "NOT_CONFIGURED");
@@ -160,7 +186,42 @@ class MediaDevDinoTrackingLiveIT {
                 assertThat(denied.statusCode()).as(new String(denied.body())).isEqualTo(503);
                 assertThat(new String(denied.body())).contains("RIGHTS_AUTHORITY_UNAVAILABLE");
                 sourceRef.set(source);
-                browserJourney(repo, work, server, runtime, resolver, env, sourceRef, revoked, source, video);
+                var killBody = new HashMap<>(body);
+                killBody.put("requestId", "dev-dino-interrupted");
+                Set<Path> before = storeFiles(work.resolve("store"));
+                Files.writeString(gate, "hold");
+                var inFlight = CompletableFuture.supplyAsync(() -> {
+                    try { return post(server, "/dev/v1/vision/tracks", PRINCIPAL, ALL, killBody); }
+                    catch (Exception failure) { throw new IllegalStateException(failure); }
+                });
+                long deadline = System.nanoTime() + Duration.ofSeconds(90).toNanos();
+                while (!Files.exists(entered) && !inFlight.isDone() && System.nanoTime() < deadline) Thread.sleep(50);
+                assertThat(Files.exists(entered)).as("real DINO worker entered inference").isTrue();
+                sidecar.close();
+                var unknown = inFlight.get(30, TimeUnit.SECONDS);
+                assertThat(unknown.statusCode()).as(new String(unknown.body())).isEqualTo(503);
+                assertThat(new String(unknown.body())).contains("VISION_OUTCOME_UNKNOWN", "\"outcome\":\"UNKNOWN\"");
+                assertThat(storeFiles(work.resolve("store"))).isEqualTo(before);
+                var down = post(server, "/dev/v1/vision/tracks", PRINCIPAL, ALL, killBody);
+                assertThat(down.statusCode()).as(new String(down.body())).isEqualTo(503);
+                assertThat(new String(down.body())).contains("LOCAL_MODEL_NOT_ADMITTED");
+                assertThat(storeFiles(work.resolve("store"))).isEqualTo(before);
+                Files.delete(gate);
+                try (var restarted = LocalVisionSidecarProcess.start(Path.of(python), instrumented,
+                        Path.of(model), Duration.ofMinutes(3))) {
+                    env.put(MediaDevGroundingDinoComposition.URL, restarted.baseUri().toString());
+                    env.put(MediaDevGroundingDinoComposition.TOKEN, restarted.token());
+                    var replacement = serverWith(runtime, resolver, env, 0, ledger);
+                    try {
+                        var retried = post(replacement, "/dev/v1/vision/tracks", PRINCIPAL, ALL, killBody);
+                        assertThat(retried.statusCode()).as(new String(retried.body())).isEqualTo(201);
+                        var again = post(replacement, "/dev/v1/vision/tracks", PRINCIPAL, ALL, killBody);
+                        assertThat(again.statusCode()).isEqualTo(200);
+                        assertThat(map(again)).containsEntry("outputId", map(retried).get("outputId"))
+                                .containsEntry("replayed", true);
+                        browserJourney(repo, work, replacement, runtime, resolver, env, sourceRef, revoked, source, video);
+                    } finally { replacement.stop(0); }
+                }
             } finally {
                 server.stop(0);
                 runtime.close();
@@ -175,6 +236,12 @@ class MediaDevDinoTrackingLiveIT {
     private static final Set<String> ALL = Set.of("media:project:dev:read", "media:project:dev:write",
             "media:artifact:read", "media:artifact:create");
     private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    private static Set<Path> storeFiles(Path root) throws Exception {
+        try (var files = Files.walk(root)) {
+            return files.filter(Files::isRegularFile).collect(java.util.stream.Collectors.toSet());
+        }
+    }
 
     private static void browserJourney(Path repo, Path work, HttpServer originalServer, MediaRuntime originalRuntime,
             MediaRightsConsentContracts.RightsConsentResolver resolver, Map<String, String> visionEnv,
@@ -271,8 +338,13 @@ class MediaDevDinoTrackingLiveIT {
 
     private static HttpServer serverWith(MediaRuntime runtime, MediaRightsConsentContracts.RightsConsentResolver resolver,
                                          Map<String, String> env, int port) throws Exception {
+        return serverWith(runtime, resolver, env, port, MediaDevRequestLedger.inMemory());
+    }
+
+    private static HttpServer serverWith(MediaRuntime runtime, MediaRightsConsentContracts.RightsConsentResolver resolver,
+            Map<String, String> env, int port, MediaDevRequestLedger ledger) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
-        var vision = MediaDevVisionRuntime.compose(runtime, env, resolver, MediaDevRequestLedger.inMemory(), null).orElseThrow();
+        var vision = MediaDevVisionRuntime.compose(runtime, env, resolver, ledger, null).orElseThrow();
         // The browser's context endpoint uses the DEV workspace identity only.
         // No project commands are exercised by this tracking fixture.
         var projects = new MediaDevProjectTimelineRuntime(
