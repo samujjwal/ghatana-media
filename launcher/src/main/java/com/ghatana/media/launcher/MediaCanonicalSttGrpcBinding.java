@@ -501,7 +501,8 @@ public final class MediaCanonicalSttGrpcBinding {
                         chunk.getAudioData().toByteArray(), () -> cancelled.getAsBoolean() || call.isCancelled());
                 accepted++;
                 return partial == null ? null : Transcription.newBuilder().setText(partial).setSessionId(streamId)
-                        .setAcceptedSequenceSnapshot(accepted).setRevision(Math.toIntExact(accepted)).build();
+                        .setAcceptedSequenceSnapshot(accepted).setRevision(Math.toIntExact(accepted))
+                        .setDurableResumeEnabled(speechStream.durableResumeEnabled()).build();
               } catch (RuntimeException failure) { throw streamFailure("frame", failure); }
             }
             @Override public Transcription finish() {
@@ -515,6 +516,7 @@ public final class MediaCanonicalSttGrpcBinding {
                 String text = speechStream.finishExternal(() -> cancelled.getAsBoolean() || call.isCancelled());
                 return Transcription.newBuilder().setText(text).setIsFinal(true).setSessionId(streamId)
                         .setAcceptedSequenceSnapshot(accepted).setRevision(Math.toIntExact(accepted + 1))
+                        .setDurableResumeEnabled(speechStream.durableResumeEnabled())
                         .setFinality(StreamFinality.STREAM_FINALITY_ACKNOWLEDGED).build();
               } catch (RuntimeException failure) { throw streamFailure("finish", failure); }
             }

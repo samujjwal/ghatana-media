@@ -10728,6 +10728,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return audioStreamFramePort(tenantId, principalId, sessionId, connectionToken);
     }
 
+    /** Local stream stores cannot retain speech checkpoints across a launcher restart. */
+    boolean durableDevSpeechStreamStore() {
+        return streamStore.durable();
+    }
+
     /** Reconnects an idle DEV speech lease through the canonical token and consent checks. */
     void reconnectDevSpeechStream(String tenantId, String principalId, String sessionId, String token,
             String workspaceId) {

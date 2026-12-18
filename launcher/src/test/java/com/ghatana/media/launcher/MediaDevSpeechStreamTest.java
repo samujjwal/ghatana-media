@@ -299,6 +299,33 @@ class MediaDevSpeechStreamTest {
         resumed.disposeExternal();
     }
 
+    @Test void grpcAdvertisesDurableResumeOnlyForReadableExactHistory() throws Exception {
+        setup();
+        when(runtime.durableDevSpeechStreamStore()).thenReturn(true);
+        var session = mock(StreamSession.class);
+        when(session.version()).thenReturn(2L);
+        when(session.lastSequence()).thenReturn(0L);
+        when(runtime.stream(TENANT, PRINCIPAL, STREAM)).thenReturn(Optional.of(session));
+        byte[] first = new byte[MediaDevSpeechStream.FRAME_BYTES];
+        when(runtime.matchesCaptureHistory(eq(session), any())).thenAnswer(call -> {
+            java.util.function.LongFunction<com.ghatana.media.runtime.MediaRuntimeContracts.CaptureFrameProof> proof = call.getArgument(1);
+            assertThat(proof.apply(0).fingerprint()).isEqualTo(CaptureGrpcProvider.fingerprint(
+                    MediaDevProjectRenderRuntime.sha256Hex(first), 0, null, null));
+            return false;
+        });
+        var unverified = prepare();
+        unverified.acceptExternalFrame(1, 0, first);
+        assertThat(unverified.durableResumeEnabled()).isFalse();
+        unverified.disposeExternal();
+
+        port.last = -1;
+        when(runtime.matchesCaptureHistory(eq(session), any())).thenReturn(true);
+        var verified = prepare();
+        verified.acceptExternalFrame(1, 0, first);
+        assertThat(verified.durableResumeEnabled()).isTrue();
+        verified.disposeExternal();
+    }
+
     @Test void grpcRenewalRevalidatesHistoryAndRejectsConcurrentAdvanceOrChangedProof() throws Exception {
         setup();
         port.last = 0;

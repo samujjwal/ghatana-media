@@ -397,7 +397,12 @@ class MediaDevCanonicalSttStreamingIT {
             var second = chunk(stream, connection, 2, 5000, java.util.Arrays.copyOfRange(audio, frameBytes, audio.length));
             var partial = new StreamCall(client);
             partial.requests.onNext(first);
-            assertThat(partial.first.get(120, TimeUnit.SECONDS).getIsFinal()).isFalse();
+            var partialResult = partial.first.get(120, TimeUnit.SECONDS);
+            assertThat(partialResult.getIsFinal()).isFalse();
+            assertThat(partialResult.getDurableResumeEnabled()).isTrue();
+            assertThat(partialResult.getSessionId()).isEqualTo(stream);
+            assertThat(partialResult.getAcceptedSequenceSnapshot()).isEqualTo(1);
+            assertThat(partialResult.getRevision()).isEqualTo(1);
             partial.cancel();
             assertThat(streamOutcomes(tenant, stream)).isEqualTo(Map.of("ACK", 1L));
 
@@ -422,6 +427,12 @@ class MediaDevCanonicalSttStreamingIT {
             var finalResult = resumed.done.get(180, TimeUnit.SECONDS);
             assertThat(finalResult).hasSize(1);
             assertThat(finalResult.getFirst().getIsFinal()).isTrue();
+            assertThat(finalResult.getFirst().getDurableResumeEnabled()).isTrue();
+            assertThat(finalResult.getFirst().getSessionId()).isEqualTo(stream);
+            assertThat(finalResult.getFirst().getAcceptedSequenceSnapshot()).isEqualTo(2);
+            assertThat(finalResult.getFirst().getRevision()).isEqualTo(3);
+            assertThat(finalResult.getFirst().getFinality())
+                    .isEqualTo(com.ghatana.stt.core.grpc.proto.StreamFinality.STREAM_FINALITY_ACKNOWLEDGED);
             assertThat(finalResult.getFirst().getText()).isNotBlank();
             var receipts = streamOutcomes(tenant, stream);
             assertThat(receipts).isEqualTo(Map.of("ACK", 2L, "EOS", 1L));

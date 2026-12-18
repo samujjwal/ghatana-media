@@ -60,6 +60,8 @@ final class MediaDevSpeechStream {
     private String connectionToken;
     private long externalStartedNanos;
     private boolean externalStarted;
+    private boolean durableResumeVerified;
+    private boolean durableResumeChecked;
 
     private MediaDevSpeechStream(MediaRuntime runtime, MediaDevSpeechRuntime speech,
             LocalWhisperCppSttProvider provider, MediaDevSpeechRuntime.SpeechRightsGate gate, Duration budget,
@@ -176,6 +178,7 @@ final class MediaDevSpeechStream {
         }
         if (!runtime.terminalReceiptMatches(session, frames)) throw bindingUnavailable();
         recoveredEos = true;
+        durableResumeVerified = runtime.durableDevSpeechStreamStore();
     }
 
     private CanonicalStreamFramePort.Binding binding() {
@@ -301,6 +304,7 @@ final class MediaDevSpeechStream {
                 replayStoreVersion = binding.storeVersion();
                 if (replayLast >= frames) throw replayRefused(ReplayRefusal.HEAD_RANGE);
                 verifyReplayHistory(binding);
+                durableResumeVerified = replayLast >= 0 && runtime.durableDevSpeechStreamStore();
             }
         }
         if (recoveredEos || sequence <= replayLast) {
@@ -318,6 +322,12 @@ final class MediaDevSpeechStream {
         var feedback = port.offerWithFeedback(current, new AudioStreamSession.DecodedFrame(sequence,
                 timestampMs, expected, sourceRef, (long) sequence), () -> !cancellation.isCancelled() && sourceCurrent());
         requireAck(feedback, sequence);
+        if (!durableResumeChecked && !durableResumeVerified && runtime.durableDevSpeechStreamStore()) {
+            // Advertise restart recovery only when this store can read the exact persisted frame history.
+            durableResumeChecked = true;
+            try { durableResumeVerified = matchesHistory(binding(), sequence); }
+            catch (RuntimeException unavailable) { durableResumeVerified = false; }
+        }
         if (feedback.backpressured()) throw new SpeechRefusedException(429, "STREAM_BACKPRESSURE",
                 "canonical stream is backpressured; reconcile the same stream");
         externalNext++;
@@ -363,17 +373,20 @@ final class MediaDevSpeechStream {
             }
             return;
         }
-        var session = runtime.stream(tenant, principal, streamId)
-                .orElseThrow(() -> replayRefused(ReplayRefusal.HISTORY));
-        if (session.version() != current.storeVersion() || session.lastSequence() != replayLast
-                || !runtime.matchesCaptureHistory(session, index -> {
-                    if (index < 0 || index > replayLast) return null;
+        if (!matchesHistory(current, replayLast)) throw replayRefused(ReplayRefusal.HISTORY);
+    }
+
+    private boolean matchesHistory(CanonicalStreamFramePort.Binding current, long last) {
+        var session = runtime.stream(tenant, principal, streamId).orElse(null);
+        return session != null && session.version() == current.storeVersion() && session.lastSequence() == last
+                && runtime.matchesCaptureHistory(session, index -> {
+                    if (index < 0 || index > last) return null;
                     int offset = Math.toIntExact(index * FRAME_BYTES);
                     byte[] frame = Arrays.copyOfRange(pcm, offset, Math.min(pcm.length, offset + FRAME_BYTES));
                     return new com.ghatana.media.runtime.MediaRuntimeContracts.CaptureFrameProof(
                             CaptureGrpcProvider.fingerprint(MediaDevProjectRenderRuntime.sha256Hex(frame),
                                     index * 5000L, null, null), null);
-                })) throw replayRefused(ReplayRefusal.HISTORY);
+                });
     }
 
     private static SpeechRefusedException replayRefused(ReplayRefusal reason) {
@@ -405,6 +418,8 @@ final class MediaDevSpeechStream {
     }
 
     boolean currentExternal() { return sourceCurrent(); }
+
+    boolean durableResumeEnabled() { return durableResumeVerified; }
 
     String sourceDigest() { return source.sha256(); }
 

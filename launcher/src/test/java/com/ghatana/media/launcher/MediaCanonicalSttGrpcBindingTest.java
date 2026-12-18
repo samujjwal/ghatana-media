@@ -150,8 +150,16 @@ class MediaCanonicalSttGrpcBindingTest {
                     .setSequenceToken(ByteString.copyFromUtf8("token")).setSampleRate(16000)
                     .setTimestampMs(0).setAudioData(ByteString.copyFrom(new byte[] {1, 2, 3, 4})).build();
             var success = call(channel, jwt, oidc, chunk, () -> {});
-            assertThat(success.get(5, TimeUnit.SECONDS)).extracting(Transcription::getText)
-                    .containsExactly("partial", "final");
+            var localResults = success.get(5, TimeUnit.SECONDS);
+            assertThat(localResults).extracting(Transcription::getText).containsExactly("partial", "final");
+            assertThat(localResults).allMatch(result -> !result.getDurableResumeEnabled());
+            when(speechStream.durableResumeEnabled()).thenReturn(true);
+            var durableResults = call(channel, jwt, oidc, chunk, () -> {}).get(5, TimeUnit.SECONDS);
+            assertThat(durableResults).allMatch(Transcription::getDurableResumeEnabled);
+            assertThat(durableResults).extracting(Transcription::getAcceptedSequenceSnapshot).containsExactly(1L, 1L);
+            assertThat(durableResults).extracting(Transcription::getRevision).containsExactly(1, 2);
+            assertThat(durableResults.getLast().getFinality())
+                    .isEqualTo(com.ghatana.stt.core.grpc.proto.StreamFinality.STREAM_FINALITY_ACKNOWLEDGED);
             Path cert = Path.of(getClass().getResource("/speech-grpc-tls/rotation-a-cert.pem").toURI());
             Path keyFixture = Path.of(getClass().getResource("/speech-grpc-tls/rotation-a-key.pem").toURI());
             Path tlsKey = Files.copy(keyFixture, temporary.resolve("server-key.pem"));
