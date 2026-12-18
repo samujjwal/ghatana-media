@@ -18,7 +18,13 @@ The compact view reads OPEN tasks, owner paths, engineering approval scope, dire
 
 ## Completion plan for the 20 open tasks
 
-### Current worktree
+### Current checkpoint
+
+Changes through `5efcba1b9` are pushed. Native Whisper timing and the real Kokoro-to-Whisper round trip passed with scoped DEV fixture rights. The tier-1 diagnostic still served 2/30 admissions. Its final candidate recorded initial delegation creation at 55.4 ms and resolve at 62.9 ms mean across three observations. All cancellation outcomes and temporary-role restoration were verified. No tier qualified.
+
+The next engineering investigation is the authenticated delegation round trip and the durable hold-to-cancel cycle. Preserve the 20 ms arrivals, exact persisted binding, live revocation checks, terminal cancellation proof and original tier sizes. Do not overlap source revalidation across a slow delegation check without an equivalent final revocation check. Production rights, qualified providers, assigned-human review, independent custody and physical permissions remain separate authorities. Record any newly available evidence against the exact affected tasks.
+
+### Earlier checkpoint
 
 The runtime, outbox, capture and quality changes through `12cc6d9f0` were pushed to `origin/main`. Exclude the pre-existing private scratch directory from staging and builds.
 
