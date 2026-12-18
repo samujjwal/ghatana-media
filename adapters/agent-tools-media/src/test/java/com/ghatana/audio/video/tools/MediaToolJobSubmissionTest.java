@@ -240,24 +240,90 @@ final class MediaToolJobSubmissionTest extends EventloopTestBase {
     void authenticatedHostSubmissionCarriesEphemeralWorkspaceAndUserBearerToSharedPort() {
         Case c = jobCases().get(0);
         TestOnlyPort port = new TestOnlyPort();
-        port.behavior = r -> job(r, JobStatus.COMPLETED, Map.of("audioArtifactRef", "urn:out"), "");
+        port.behavior = r -> job(r, JobStatus.COMPLETED, Map.of("text", "transcript", "debug", "private"), "");
         MediaToolJobBridge bridge = new MediaToolJobBridge(port, "dev");
-        var factory = new AudioVideoToolHandlerFactory(binder(new TestLedger(), bridge), bridge);
         ToolExecutionEnvelope envelope = envelope(c, c.input());
         AuthenticatedPrincipal owner = principal();
         String userBearer = "test-only-user-bearer";
         MediaJobSubmissionContext context = new MediaJobSubmissionContext("workspace-owner-1", userBearer);
+        var checked = new java.util.concurrent.atomic.AtomicInteger();
+        var identity = MediaToolExecutionBinder.RequestIdentity.from(envelope, owner, context.workspaceId());
+        var binder = new MediaToolExecutionBinder(new TestLedger(), bridge.readback(),
+                (actor, request) -> owner.equals(actor) && identity.equals(request), null,
+                (request, tool, actor) -> {
+                    checked.incrementAndGet();
+                    return owner.equals(actor) && envelope.equals(request) && contract(envelope).equals(tool)
+                            ? Optional.empty() : Optional.of(ToolExecutionResult.denied(
+                                    request.invocationId(), "TEST_SCOPE_MISMATCH", Instant.now()));
+                });
+        var factory = new AudioVideoToolHandlerFactory(binder, bridge);
 
         ToolExecutionResult result = runPromise(() -> factory.createAuthenticated(c.toolId())
                 .handleWithSubmissionContext(envelope, contract(envelope), owner, context));
 
         assertThat(result.status()).isEqualTo(ToolExecutionStatus.SUCCESS);
+        assertThat(checked).hasValue(1);
+        assertThat(((Map<?, ?>) result.output()).get("result")).isEqualTo(Map.of("text", "transcript"));
         assertThat(port.submissionContexts).containsExactly(context);
         assertThat(port.principals).containsExactly(owner);
         assertThat(port.submitted).hasSize(1);
         assertThat(port.submitted.getFirst().parameters()).doesNotContainValue(userBearer);
         assertThat(context.toString()).doesNotContain(userBearer)
                 .doesNotContain(context.workspaceId()).contains("<redacted>");
+    }
+
+    @Test
+    void workspaceResultWithoutRevalidationIsWithheldAndNeverRedispatched() {
+        Case c = jobCases().getFirst();
+        var port = new TestOnlyPort();
+        port.behavior = r -> job(r, JobStatus.COMPLETED, Map.of("text", "private"), "");
+        var bridge = new MediaToolJobBridge(port, "dev");
+        var ledger = new TestLedger();
+        var handler = new AudioVideoToolHandlerFactory(binder(ledger, bridge), bridge).createAuthenticated(c.toolId());
+        var request = envelope(c, c.input());
+        var owner = principal();
+        var context = new MediaJobSubmissionContext("workspace", "test-only-user-bearer");
+        assertThatThrownBy(() -> runPromise(() -> handler.handleWithSubmissionContext(
+                request, contract(request), owner, context)))
+                .isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class)
+                .hasCauseInstanceOf(MediaToolExecutionBinder.InvocationReplayDeniedException.class);
+        assertThat(ledger.find(request.invocationId()).orElseThrow().outcome()).isEqualTo(LogicalOutcome.SUCCESS);
+        assertThatThrownBy(() -> runPromise(() -> handler.handleWithSubmissionContext(
+                request, contract(request), owner, context)))
+                .isInstanceOf(MediaToolExecutionBinder.InvocationReplayDeniedException.class);
+        assertThat(port.submitted).hasSize(1);
+    }
+
+    @Test
+    void olderLedgerSuccessIsProjectedOnReadWithoutRewritingOrDispatching() {
+        var port = new TestOnlyPort();
+        var bridge = new MediaToolJobBridge(port, "dev");
+        var ledger = new TestLedger();
+        var factory = new AudioVideoToolHandlerFactory(binder(ledger, bridge), bridge);
+        for (Case c : jobCases()) {
+            var request = envelope(c, c.input());
+            var payload = Map.of("providerDebug", "private", "text", "speech", "audioArtifactId", "audio",
+                    "detectedObjectCount", 1, "receipt", Map.of("internal", "private"));
+            var original = ToolExecutionResult.succeeded(request.invocationId(), Map.of(
+                    "jobType", c.jobType().name(), "jobId", "job", "result", payload, "debug", "private"),
+                    Map.of(), request.invocationId(), Instant.now(), java.time.Duration.ZERO);
+            ledger.record(new LogicalAction(request.invocationId(), MediaToolExecutionBinder.RequestIdentity.from(request),
+                    LogicalOutcome.SUCCESS, original));
+            var replay = run(factory, c, request, principal());
+            var expected = switch (c.jobType()) {
+                case SPEECH_TO_TEXT -> Map.of("text", "speech");
+                case TEXT_TO_SPEECH -> Map.of("audioArtifactId", "audio");
+                case VISION -> Map.of("detectedObjectCount", 1);
+                default -> throw new AssertionError();
+            };
+            assertThat(replay.output()).isEqualTo(Map.of("jobId", "job", "jobType", c.jobType().name(), "result", expected));
+            assertThat(ledger.find(request.invocationId()).orElseThrow().result()).isSameAs(original);
+            var wrongTool = MediaToolJobBridge.forDisclosure(
+                    c.jobType() == JobType.VISION ? SpeechToTextToolHandler.TOOL_ID : VisionAnalysisToolHandler.TOOL_ID, original);
+            assertThat(wrongTool.status()).isEqualTo(ToolExecutionStatus.DENIED);
+            assertThat(wrongTool.output()).isNull();
+        }
+        assertThat(port.submitted).isEmpty();
     }
 
     @Test

@@ -7,6 +7,7 @@ package com.ghatana.audio.video.tools;
 import com.ghatana.agent.framework.tools.ToolExecutionEnvelope;
 import com.ghatana.agent.framework.tools.ToolExecutionFailure;
 import com.ghatana.agent.framework.tools.ToolExecutionResult;
+import com.ghatana.agent.framework.tools.ToolExecutionStatus;
 import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
 import com.ghatana.media.runtime.MediaDeploymentProfiles;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
@@ -511,9 +512,38 @@ public final class MediaToolJobBridge {
         };
     }
 
+    /** Older durable successes can contain an unfiltered provider document. Apply today's
+     * projection after authorization without rewriting the ledger or sending another job. */
+    static ToolExecutionResult forDisclosure(String toolId, ToolExecutionResult result) {
+        if (result.status() != ToolExecutionStatus.SUCCESS
+                || MultimodalInferenceToolHandler.TOOL_ID.equals(toolId)) return result;
+        JobType type = switch (toolId) {
+            case SpeechToTextToolHandler.TOOL_ID -> JobType.SPEECH_TO_TEXT;
+            case TextToSpeechToolHandler.TOOL_ID -> JobType.TEXT_TO_SPEECH;
+            case VisionAnalysisToolHandler.TOOL_ID -> JobType.VISION;
+            default -> null;
+        };
+        if (type == null || !(result.output() instanceof Map<?, ?> output)
+                || !type.name().equals(output.get("jobType")) || !(output.get("result") instanceof Map<?, ?> payload)) {
+            return ToolExecutionResult.denied(result.invocationId(), "MEDIA_RESULT_BINDING_INVALID", Instant.now());
+        }
+        var projected = new HashMap<String, Object>();
+        copyStrings(output, projected, "jobId", "requestId", "jobType", "status",
+                "sourceArtifactId", "sourceArtifactVersion", "providerId");
+        if (type == JobType.TEXT_TO_SPEECH) {
+            copyStrings(output, projected, "audioArtifactId", "audioArtifactVersion");
+        }
+        projected.put("result", publicResult(type, payload));
+        if (projected.equals(output)) return result;
+        return new ToolExecutionResult(result.invocationId(), result.status(), projected,
+                result.policyDecision(), result.approvalDecision(), result.sideEffectSummary(),
+                result.errorMessage(), result.correlationId(), result.completedAt(), result.executionDuration(),
+                result.failure(), result.operationId(), result.attemptId());
+    }
+
     /** Project only the fields used by the tool's media result. Provider diagnostics and
      * internal authorization/receipt documents must never cross the tool boundary. */
-    private static Map<String, Object> publicResult(JobType type, Map<String, Object> result) {
+    private static Map<String, Object> publicResult(JobType type, Map<?, ?> result) {
         var projected = new java.util.LinkedHashMap<String, Object>();
         switch (type) {
             case SPEECH_TO_TEXT -> {
