@@ -477,6 +477,118 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
         }
     }
 
+    /** Real Florence inference through the same scoped Tools host. The generated image and
+     * source-rights registration are isolated test fixtures, not production qualification. */
+    @Test
+    void agentVisionToolRunsRealLocalModelAndRechecksExactSourceRights(
+            @org.junit.jupiter.api.io.TempDir Path toolState) throws Exception {
+        Path home = Path.of(System.getProperty("user.home"));
+        Path models = home.resolve(".local/share/ghatana-media/models");
+        Path python = home.resolve(".local/share/ghatana-media/runtimes/vision-venv/bin/python");
+        Path script = Path.of("").toAbsolutePath().getParent().resolve("tools/model-runtimes/vision/vision_sidecar.py");
+        assumeTrue(Files.isExecutable(python) && Files.isRegularFile(script)
+                && Files.isRegularFile(models.resolve("florence-2-large/ghatana-model-manifest.json")),
+                "Local Florence runtime and verified manifest are required");
+        var image = new java.awt.image.BufferedImage(640, 360, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var graphics = image.createGraphics();
+        graphics.setColor(java.awt.Color.WHITE);
+        graphics.fillRect(0, 0, 640, 360);
+        graphics.setColor(java.awt.Color.RED);
+        graphics.fillOval(80, 80, 180, 180);
+        graphics.setColor(java.awt.Color.BLUE);
+        graphics.fillRect(350, 80, 180, 180);
+        graphics.dispose();
+        var imageBytes = new java.io.ByteArrayOutputStream();
+        assertThat(javax.imageio.ImageIO.write(image, "png", imageBytes)).isTrue();
+        byte[] png = imageBytes.toByteArray();
+        String digest = sha(png);
+        try (var sidecar = com.ghatana.audio.video.vision.local.LocalVisionSidecarProcess.start(
+                     python, script, models, Duration.ofSeconds(120));
+             AutoCloseable installed = TestAwsStateInstall.install(environment());
+             var artifactStore = localArtifactStoreWithPostgresRows(
+                     new LocalMediaRuntimeSupport.FileArtifactStore(toolState.resolve("artifacts")));
+             var jobs = new PostgresqlMediaJobStore();
+             var streams = new PostgresqlMediaStreamSessionStore();
+             var consents = new PostgresqlMediaConsentAuthority();
+             var authority = new PostgresqlMediaSourceAuthorizationAuthority(new AllowPolicy(), "policy-v1");
+             var transcripts = new PostgresqlMediaTranscriptStore();
+             var rights = new PostgresqlMediaSourceRightsAdministration();
+             var tools = newMediaToolRuntime()) {
+            var engine = new com.ghatana.audio.video.vision.local.LocalVisionEngine(
+                    sidecar.client(Duration.ofMinutes(8)),
+                    new com.ghatana.audio.video.vision.local.LocalModelAdmission(models.resolve("florence-2-large"),
+                            com.ghatana.audio.video.vision.local.LocalVisionEngine.FLORENCE_MODEL_ID, "VISION", "MIT"),
+                    new com.ghatana.audio.video.vision.local.LocalModelAdmission(toolState.resolve("no-qwen"),
+                            com.ghatana.audio.video.vision.local.LocalVisionEngine.QWEN_MODEL_ID, "MULTIMODAL_QA", "Apache-2.0"),
+                    com.ghatana.audio.video.vision.local.LocalVisionRightsAuthority.unavailable());
+            var vision = new com.ghatana.audio.video.vision.local.LocalOpenModelVisionProvider(engine, null);
+            assertThat(vision.ready()).as("verified local Florence and sidecar").isTrue();
+            try (var runtime = new MediaRuntime(
+                    new MediaRuntimeConfig(true, "test", 8094, 8 * 1024 * 1024, 4 * 1024 * 1024,
+                            64L * 1024 * 1024, Duration.ofMinutes(5), 4, "", "", false, false,
+                            toolState.resolve("runtime")), artifactStore, jobs, streams, consents,
+                    MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)), MediaLifecyclePublisher.disabled(),
+                    List.of(vision), List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(),
+                    authority, transcripts, Clock.systemUTC())) {
+                var caller = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(TENANT, PRINCIPAL, Instant.now());
+                var upload = runtime.beginUpload(new UploadRequest(TENANT, PRINCIPAL, "generated-shapes.png", "image/png",
+                        png.length, digest, "CONFIDENTIAL", Duration.ofMinutes(30), Map.of()),
+                        "vision-upload", caller, "vision-upload-origin", WORKSPACE);
+                runtime.appendChunk(TENANT, PRINCIPAL, upload.uploadId(), 0, png);
+                var source = runtime.completeUpload(TENANT, PRINCIPAL, upload.uploadId());
+                rights.register(new MediaSourceRightsAdministration.RegisterRequest(TENANT, PRINCIPAL,
+                        source.artifactId(), source.versionId(), digest, PRINCIPAL,
+                        MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                        MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                        "", Set.of("vision"), Set.of("vision-analysis"), Set.of("local"),
+                        Set.of(ProviderDataRetention.NONE), "sha256:" + digest, "test-generated-shapes:" + digest,
+                        Instant.now().plusSeconds(3600), "correlation-vision"), caller);
+                var governance = new com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext("", "vision-analysis",
+                        com.ghatana.media.runtime.MediaRuntimeContracts.DataClassification.CONFIDENTIAL, "local",
+                        Set.of("local"), false, "short-lived-media", false, false, "",
+                        com.ghatana.media.runtime.MediaRuntimeContracts.BiometricSensitivity.NONE,
+                        com.ghatana.media.runtime.MediaRuntimeContracts.AutomationRisk.ASSISTIVE);
+                var bridge = new MediaToolJobBridge(new RuntimeMediaJobSubmissionPort(runtime), "test", null,
+                        Duration.ofMinutes(8), Map.of(com.ghatana.media.runtime.MediaRuntimeContracts.JobType.VISION, governance));
+                var grants = new FileMediaDelegationGrantStore(toolState.resolve("grants"));
+                Instant issued = Instant.now().minusSeconds(1);
+                grants.issue(new MediaDelegationGrant("vision-grant", TENANT, PRINCIPAL, PRINCIPAL, "av.vision-analysis",
+                        Set.of("vision.analyze"), Set.of(source.artifactId()), Map.of(source.artifactId(), source.versionId()),
+                        WORKSPACE, issued, issued.plusSeconds(3600), null));
+                var ledger = new FileInvocationLedger(toolState.resolve("ledger"),
+                        javax.crypto.KeyGenerator.getInstance("AES").generateKey(), Duration.ofMinutes(30), Clock.systemUTC());
+                var host = new MediaCanonicalDelegatedToolHost(tools, ledger, bridge, grants, mediaToolContracts(), Clock.systemUTC());
+                var envelope = ToolExecutionEnvelope.of("av.vision-analysis", "1.0.0", PRINCIPAL, null, TENANT,
+                        ToolActionClass.CALL_EXTERNAL, "1.0", Map.of("mediaSource", Map.of("mediaArtifactId", source.artifactId()),
+                                "sourceArtifactVersion", source.version().value(), "analysisTypes", List.of("SCENE_CLASSIFICATION")));
+                var result = runPromise(() -> host.execute(envelope, caller,
+                        new MediaJobSubmissionContext(WORKSPACE, "test-only-user-bearer")), Duration.ofMinutes(9));
+                assertThat(result.status()).as("vision result: %s", result.failure()).isEqualTo(ToolExecutionStatus.SUCCESS);
+                @SuppressWarnings("unchecked") var output = (Map<String, Object>) result.output();
+                assertThat(output).containsEntry("jobType", "VISION").containsEntry("status", "COMPLETED")
+                        .containsEntry("sourceArtifactId", source.artifactId()).containsEntry("sourceArtifactVersion", source.version().value());
+                @SuppressWarnings("unchecked") var analysis = (Map<String, Object>) output.get("result");
+                assertThat(analysis.get("caption")).isInstanceOf(String.class);
+                assertThat((String) analysis.get("caption")).isNotBlank();
+                assertThat(analysis).containsEntry("sourceArtifactSha256", digest);
+                var durable = jobs.find(TENANT, (String) output.get("jobId")).orElseThrow();
+                assertThat(durable.result()).isEqualTo(analysis);
+                int count = jobs.list(TENANT, 100).size();
+                var replay = runPromise(() -> host.execute(envelope, caller,
+                        new MediaJobSubmissionContext(WORKSPACE, "test-only-user-bearer")), Duration.ofSeconds(30));
+                assertThat(replay.output()).isEqualTo(result.output());
+                assertThat(jobs.list(TENANT, 100)).hasSize(count);
+                assertThat(rights.revoke(TENANT, source.artifactId(), source.versionId(), caller,
+                        "revoke-vision-source").orElseThrow().revoked()).isTrue();
+                var revoked = runPromise(() -> host.execute(envelope, caller,
+                        new MediaJobSubmissionContext(WORKSPACE, "test-only-user-bearer")), Duration.ofSeconds(30));
+                assertThat(revoked.status()).isEqualTo(ToolExecutionStatus.DENIED);
+                assertThat(revoked.output()).isNull();
+                assertThat(jobs.list(TENANT, 100)).hasSize(count);
+            }
+        }
+    }
+
     /**
      * The agent {@code av.multimodal-inference} tool receives a generated MP4 with Kokoro audio and a rendered-text
      * frame. The multimodal tool call is currently NOT_ADMITTED pending PXD-239 profile/method authority, even
