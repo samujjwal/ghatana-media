@@ -8,11 +8,12 @@ import com.ghatana.stt.provider.LocalWhisperCppSttProvider;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -22,6 +23,9 @@ final class MediaDevWhisperStreamProvider implements MediaStreamingProvider {
     static final String LANGUAGE_KEY = "dev.speech.language";
     static final String MODEL_BINDING_KEY = "dev.speech.model-configuration-sha256";
     private final LocalWhisperCppSttProvider whisper;
+    private final Object lifecycle = new Object();
+    private final Set<CompletableFuture<StreamAck>> pending = new HashSet<>();
+    private volatile boolean closed;
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(2), task -> {
                 Thread thread = new Thread(task, "media-dev-whisper-stream");
@@ -46,7 +50,7 @@ final class MediaDevWhisperStreamProvider implements MediaStreamingProvider {
 
     @Override public String providerId() { return ID; }
     @Override public Set<StreamKind> capabilities() { return Set.of(StreamKind.AUDIO); }
-    @Override public boolean ready() { return whisper.ready(); }
+    @Override public boolean ready() { return !closed && whisper.ready(); }
     @Override public boolean productionEligible() { return false; }
     @Override public int priority() { return Integer.MAX_VALUE - 1; }
     @Override public ProcessingBoundary processingBoundary() { return ProcessingBoundary.LOCAL; }
@@ -80,27 +84,64 @@ final class MediaDevWhisperStreamProvider implements MediaStreamingProvider {
         if (pcm.length == 0 || pcm.length % 2 != 0 || pcm.length > MediaDevSpeechStream.FRAME_BYTES) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("invalid PCM frame"));
         }
-        return CompletableFuture.supplyAsync(() -> {
-            context.cancellation().throwIfCancelled();
-            short[] samples = new short[pcm.length / 2];
-            ByteBuffer input = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
-            for (int i = 0; i < samples.length; i++) samples[i] = input.getShort();
+        var result = new CompletableFuture<StreamAck>();
+        synchronized (lifecycle) {
+            if (closed) return CompletableFuture.failedFuture(new IllegalStateException("DEV speech stream provider closed"));
+            pending.add(result);
             try {
-                var runner = whisper.runner();
-                if (runner == null) throw new IllegalStateException("local Whisper unavailable");
-                runner.transcribe(PcmWav.encode(new PcmWav.Pcm(samples, MediaDevSpeechStream.SAMPLE_RATE)),
-                        language, Duration.ofSeconds(30),
-                        () -> context.cancellation().cancelled() || Thread.currentThread().isInterrupted());
-                context.cancellation().throwIfCancelled();
-                return new StreamAck(frame.sequence(), 0, false);
-            } catch (LocalSpeechException failure) {
-                throw new CompletionException(failure);
+                worker.execute(() -> {
+                    try {
+                        if (result.isDone()) return;
+                        StreamAck ack = transcribe(context, frame, pcm, language, result);
+                        synchronized (lifecycle) {
+                            if (closed || Thread.currentThread().isInterrupted()) {
+                                throw new IllegalStateException("DEV speech stream provider closed");
+                            }
+                            result.complete(ack);
+                        }
+                    } catch (Throwable failure) {
+                        result.completeExceptionally(failure);
+                        if (failure instanceof Error error) throw error;
+                    } finally {
+                        synchronized (lifecycle) { pending.remove(result); }
+                    }
+                });
+            } catch (RejectedExecutionException failure) {
+                pending.remove(result);
+                result.completeExceptionally(failure);
             }
-        }, worker);
+        }
+        return result;
+    }
+
+    private StreamAck transcribe(StreamContext context, StreamFrame frame, byte[] pcm, String language,
+                                 CompletableFuture<StreamAck> result)
+            throws LocalSpeechException {
+        context.cancellation().throwIfCancelled();
+        short[] samples = new short[pcm.length / 2];
+        ByteBuffer input = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < samples.length; i++) samples[i] = input.getShort();
+        var runner = whisper.runner();
+        if (runner == null) throw new IllegalStateException("local Whisper unavailable");
+        runner.transcribe(PcmWav.encode(new PcmWav.Pcm(samples, MediaDevSpeechStream.SAMPLE_RATE)),
+                language, Duration.ofSeconds(30),
+                () -> result.isCancelled() || context.cancellation().cancelled() || Thread.currentThread().isInterrupted());
+        context.cancellation().throwIfCancelled();
+        return new StreamAck(frame.sequence(), 0, false);
     }
 
     @Override public void close() {
-        worker.shutdownNow();
+        Set<CompletableFuture<StreamAck>> outstanding;
+        synchronized (lifecycle) {
+            if (closed) return;
+            closed = true;
+            worker.shutdownNow();
+            outstanding = Set.copyOf(pending);
+            pending.clear();
+        }
+        // shutdownNow removes queued tasks without running their completion handlers.
+        outstanding.forEach(result -> result.completeExceptionally(
+                new IllegalStateException("DEV speech stream provider closed")));
         whisper.close();
     }
 }

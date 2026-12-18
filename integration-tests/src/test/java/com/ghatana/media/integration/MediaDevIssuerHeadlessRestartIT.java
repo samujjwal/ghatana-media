@@ -672,6 +672,7 @@ class MediaDevIssuerHeadlessRestartIT {
             // Decode the published bytes independently and read back the exact caption companion.
             runCommand(ffmpeg.toString(), "-v", "error", "-i", master.toString(), "-map", "0:v:0",
                     "-map", "0:a:0", "-f", "null", "-");
+            assertGeneratedCreditOverlay(master, pack.resolve("generated-credit.png"));
             JsonNode caption = result.path("companionArtifacts").get(0);
             assertThat(caption.path("kind").asString()).isEqualTo("CAPTION_WEBVTT_SIDECAR");
             assertThat(caption.path("exactCaptionSourceVersionRefs").get(0).path("artifactId").asString())
@@ -3474,6 +3475,41 @@ class MediaDevIssuerHeadlessRestartIT {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         assertThat(ImageIO.write(image, "png", bytes)).isTrue();
         return bytes.toByteArray();
+    }
+
+    /** Verify the published J18 master actually contains the licensed attribution graphic at its STORY position. */
+    private static void assertGeneratedCreditOverlay(Path master, Path source) throws Exception {
+        BufferedImage graphic = ImageIO.read(source.toFile());
+        assertThat(graphic).isNotNull();
+        assertThat(graphic.getWidth()).isEqualTo(600);
+        assertThat(graphic.getHeight()).isEqualTo(68);
+        // The J18 profile places ov-1 at (20, 100) during [2s, 4s), at 25 fps.
+        BufferedImage decoded = MediaDevCompositeSupport.frame(master, 75);
+        assertThat(decoded.getWidth()).isEqualTo(640);
+        assertThat(decoded.getHeight()).isEqualTo(360);
+        double textLuma = 0, backgroundLuma = 0;
+        int textPixels = 0, backgroundPixels = 0;
+        for (int y = 1; y < graphic.getHeight() - 1; y++) {
+            for (int x = 1; x < graphic.getWidth() - 1; x++) {
+                int original = graphic.getRGB(x, y);
+                int actual = decoded.getRGB(x + 20, y + 100);
+                // Compare interior white text and dark panel pixels, avoiding antialiasing edges.
+                if (original == 0xffffffff && graphic.getRGB(x - 1, y) == original
+                        && graphic.getRGB(x + 1, y) == original && graphic.getRGB(x, y - 1) == original
+                        && graphic.getRGB(x, y + 1) == original) {
+                    textLuma += rgbLuma(actual);
+                    textPixels++;
+                } else if (original == 0xee0e1d2c) {
+                    backgroundLuma += rgbLuma(actual);
+                    backgroundPixels++;
+                }
+            }
+        }
+        assertThat(textPixels).isGreaterThan(100);
+        assertThat(backgroundPixels).isGreaterThan(10_000);
+        assertThat(textLuma / textPixels - backgroundLuma / backgroundPixels)
+                .as("decoded attribution text contrast against its source-matched panel")
+                .isGreaterThan(100.0);
     }
 
     private static byte[] j18AttributionPng() throws Exception {

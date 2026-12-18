@@ -12,13 +12,18 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class MediaDevWhisperStreamProviderTest {
-    @Test void acknowledgesOnlyAfterLocalInferenceAndRejectsInvalidFrames() throws Exception {
+    private record Fixture(LocalWhisperCppSttProvider whisper, LocalWhisperCppRunner runner, StreamContext context) {}
+
+    private Fixture fixture() {
         var whisper = mock(LocalWhisperCppSttProvider.class);
         var install = mock(LocalModelInstall.class);
         var manifest = mock(LocalModelManifest.class);
@@ -40,10 +45,21 @@ class MediaDevWhisperStreamProviderTest {
                 "local", Set.of("local"), false, "none", false, false, "", BiometricSensitivity.NONE,
                 AutomationRisk.ASSISTIVE);
         var context = new StreamContext(session, new Cancellation(), ConsentDecision.unverified(), governance);
+        return new Fixture(whisper, runner, context);
+    }
+
+    private StreamFrame frame(int sequence) {
+        return new StreamFrame("tenant", "stream", "token", sequence, new byte[32000], false,
+                Instant.now(), "artifact:audio@version", (long) sequence);
+    }
+
+    @Test void acknowledgesOnlyAfterLocalInferenceAndRejectsInvalidFrames() throws Exception {
+        var fixture = fixture();
+        var whisper = fixture.whisper();
+        var runner = fixture.runner();
+        var context = fixture.context();
         try (var provider = new MediaDevWhisperStreamProvider(whisper)) {
-            var frame = new StreamFrame("tenant", "stream", "token", 0, new byte[32000], false,
-                    Instant.now(), "artifact:audio@version", 0L);
-            assertThat(provider.accept(context, frame).join().acceptedSequence()).isZero();
+            assertThat(provider.accept(context, frame(0)).join().acceptedSequence()).isZero();
             verify(runner).transcribe(any(), eq("en"), eq(Duration.ofSeconds(30)), any());
             var invalid = new StreamFrame("tenant", "stream", "token", 1, new byte[3], false, Instant.now(),
                     "artifact:audio@version", 1L);
@@ -52,6 +68,42 @@ class MediaDevWhisperStreamProviderTest {
             assertThat(provider.accept(context, eos).join().acceptedSequence()).isEqualTo(1);
             verifyNoMoreInteractions(runner);
         }
+    }
+
+    @Test void saturationAndCloseCompleteEveryOutstandingRequest() throws Exception {
+        var fixture = fixture();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(fixture.runner().transcribe(any(), eq("en"), eq(Duration.ofSeconds(30)), any()))
+                .thenAnswer(invocation -> {
+                    entered.countDown();
+                    try { release.await(); }
+                    catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                    return null;
+                });
+        var provider = new MediaDevWhisperStreamProvider(fixture.whisper());
+        try {
+            var active = provider.accept(fixture.context(), frame(0));
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            var queued1 = provider.accept(fixture.context(), frame(1));
+            var queued2 = provider.accept(fixture.context(), frame(2));
+            var rejected = provider.accept(fixture.context(), frame(3));
+            assertThatThrownBy(rejected::join).isInstanceOf(CompletionException.class)
+                    .hasCauseInstanceOf(RejectedExecutionException.class);
+            provider.close();
+            for (var request : java.util.List.of(active, queued1, queued2)) {
+                assertThatThrownBy(() -> request.get(1, TimeUnit.SECONDS))
+                        .hasCauseInstanceOf(IllegalStateException.class);
+            }
+            assertThat(provider.ready()).isFalse();
+            assertThatThrownBy(() -> provider.accept(fixture.context(), frame(4)).join())
+                    .isInstanceOf(CompletionException.class);
+            verify(fixture.runner(), times(1)).transcribe(any(), eq("en"), eq(Duration.ofSeconds(30)), any());
+        } finally {
+            release.countDown();
+            provider.close();
+        }
+        verify(fixture.whisper(), times(1)).close();
     }
 
     @Test void disabledByDefault() {
