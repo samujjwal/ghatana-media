@@ -66,6 +66,22 @@ def apertures(wav_bytes):
     return [1 + round(13 * math.sqrt(energy / peak)) for energy in rms]
 
 
+def require_baseline_audio(ffmpeg, baseline, wav_bytes):
+    """Require the baseline's decoded audio to be the exact authorized dub."""
+    import io
+    with wave.open(io.BytesIO(wav_bytes), "rb") as audio:
+        if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate(), audio.getnframes()) != (
+                1, 2, RATE, SAMPLES):
+            raise ValueError("dub must occupy the exact J16 mono PCM clock")
+        expected = audio.readframes(SAMPLES)
+    decoded = subprocess.run([
+        str(ffmpeg), "-nostdin", "-v", "error", "-i", str(baseline), "-map", "0:a:0",
+        "-ac", "1", "-ar", str(RATE), "-c:a", "pcm_s16le", "-f", "s16le", "-",
+    ], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90).stdout
+    if decoded != expected:
+        raise ValueError("baseline audio differs from the exact dub PCM")
+
+
 def generate(source_video, dub_wav, timing_file, baseline, output_dir, ffmpeg):
     source = source_video.read_bytes()
     wav = dub_wav.read_bytes()
@@ -80,6 +96,7 @@ def generate(source_video, dub_wav, timing_file, baseline, output_dir, ffmpeg):
         raise ValueError("dub timing does not bind the exact J16 source and WAV")
     if not ffmpeg.is_absolute() or not ffmpeg.is_file():
         raise ValueError("an absolute FFmpeg executable is required")
+    require_baseline_audio(ffmpeg, baseline, wav)
     output_dir.mkdir(parents=True, exist_ok=True)
     candidate = output_dir / "candidate.mp4"
     provenance = output_dir / "provenance.json"
@@ -98,8 +115,9 @@ def generate(source_video, dub_wav, timing_file, baseline, output_dir, ffmpeg):
             "-map", "0:v:0", "-map", "1:a:0", "-map", "2:s:0", "-map_metadata", "-1",
             "-c:v", "libx264", "-threads:v", "1", "-preset", "medium", "-crf", "18",
             "-vf", "scale=out_color_matrix=bt709:out_range=tv:flags=bitexact,format=yuv420p",
-            "-c:a", "alac", "-c:s", "copy", "-movflags", "+faststart", str(candidate),
+            "-c:a", "alac", "-c:s", "copy", "-movflags", "+faststart", str(directory / "candidate.mp4"),
         ], check=True, timeout=180)
+        candidate_bytes = (directory / "candidate.mp4").read_bytes()
     record = {
         "scope": "UNREGISTERED_DEV_QUALIFICATION_CANDIDATE",
         "method": "PINNED_VECTOR_FACE_DUB_PCM_COMPRESSED_RMS_APERTURE",
@@ -107,14 +125,25 @@ def generate(source_video, dub_wav, timing_file, baseline, output_dir, ffmpeg):
         "sourceVideoSha256": source_sha, "sourceSpeechSha256": source_speech, "faceGeneratorSha256": GENERATOR_SHA,
         "candidateGeneratorSha256": digest(Path(__file__).read_bytes()),
         "dubWavSha256": digest(wav), "timingSha256": digest(timing_bytes),
-        "baselineSha256": digest(baseline.read_bytes()), "candidateSha256": digest(candidate.read_bytes()),
+        "baselineSha256": digest(baseline.read_bytes()), "candidateSha256": digest(candidate_bytes),
         "ffmpegSha256": digest(ffmpeg.read_bytes()),
         "framesPerSecond": FPS, "sampleRate": RATE, "sampleFrames": SAMPLES,
         "visualSyncQualification": "NOT_ESTABLISHED",
     }
     if source_sha == SOURCE_V4_VIDEO_SHA:
         record["sourceContainerGeneratorSha256"] = CONTAINER_GENERATOR_SHA
-    provenance.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n")
+    # Publish only complete outputs. Exclusive creation protects an existing run.
+    created_candidate = False
+    try:
+        with candidate.open("xb") as stream:
+            created_candidate = True
+            stream.write(candidate_bytes)
+        with provenance.open("x") as stream:
+            stream.write(json.dumps(record, sort_keys=True, indent=2) + "\n")
+    except BaseException:
+        if created_candidate:
+            candidate.unlink(missing_ok=True)
+        raise
     return record
 
 

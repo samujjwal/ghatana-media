@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import wave
@@ -34,6 +35,36 @@ def wav(samples, rate=24000):
 
 
 class ReanimatedFaceTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg unavailable")
+    def test_baseline_requires_exact_dub_pcm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = Path(tmp) / "baseline.wav"
+            exact = wav([100] * GEN.SAMPLES)
+            baseline.write_bytes(exact)
+            GEN.require_baseline_audio(Path(shutil.which("ffmpeg")), baseline, exact)
+            with self.assertRaisesRegex(ValueError, "baseline audio differs"):
+                GEN.require_baseline_audio(Path(shutil.which("ffmpeg")), baseline, wav([101] * GEN.SAMPLES))
+
+    def test_failed_encoder_leaves_no_published_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audio, timing, baseline = (root / name for name in ("dub.wav", "timing.json", "baseline.mp4"))
+            audio.write_bytes(wav([100] * GEN.SAMPLES))
+            baseline.write_bytes(b"baseline")
+            timing.write_text(json.dumps({"phoneticTiming": {"trackSha256": GEN.digest(audio.read_bytes())},
+                "sourceClock": {"source": {"sha256": GEN.SOURCE_V4_PCM_SHA},
+                                "sampleRate": GEN.RATE, "sampleFrames": GEN.SAMPLES}}))
+            source = GEN.ROOT / "examples/media-reference-pack/j16-animated-stock-v4/source.mp4"
+            def run(command, **kwargs):
+                if command[-1] == "-":
+                    return SimpleNamespace(stdout=struct.pack(f"<{GEN.SAMPLES}h", *([100] * GEN.SAMPLES)))
+                Path(command[-1]).write_bytes(b"partial encode")
+                raise GEN.subprocess.CalledProcessError(1, command)
+            with patch.object(GEN.subprocess, "run", side_effect=run), patch.object(GEN, "apertures", return_value=[]):
+                with self.assertRaises(GEN.subprocess.CalledProcessError):
+                    GEN.generate(source, audio, timing, baseline, root / "out", Path("/usr/bin/ffmpeg"))
+            self.assertEqual(list((root / "out").iterdir()), [])
+
     @unittest.skipUnless(shutil.which("ffprobe") and shutil.which("ffmpeg"), "FFmpeg tools unavailable")
     def test_pinned_face_has_contiguous_audio_under_all_activity_paths(self):
         source = GEN.ROOT / "examples/media-reference-pack/j16-animated-stock-v4/source.mp4"
