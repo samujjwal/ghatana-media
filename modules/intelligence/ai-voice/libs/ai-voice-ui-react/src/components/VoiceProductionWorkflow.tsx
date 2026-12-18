@@ -436,8 +436,13 @@ export function VoiceProductionWorkflow({
                 accept="audio/*"
                 disabled={!onSourceSelected}
                 onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  if (file) onSourceSelected?.(file);
+                  const input = event.currentTarget;
+                  const file = input.files?.[0];
+                  if (file) {
+                    // Allow retrying the same file after a failed import.
+                    input.value = "";
+                    onSourceSelected?.(file);
+                  }
                 }}
                 className="min-h-11 rounded-lg border p-2 text-sm file:mr-3 file:rounded-md file:border-0 file:px-3 file:py-2"
                 style={{ borderColor: colors.border, color: colors.content }}

@@ -2,6 +2,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DevRightsPort } from "@audio-video/ui/screens";
 import { TrainingProgress } from "./TrainingProgress";
@@ -45,6 +46,23 @@ function emptyRightsListing(artifactId: string, artifactVersionId: string) {
 }
 
 describe("VoiceProductionWorkflow", () => {
+  it("allows the same source file to be imported again after a failed attempt", async () => {
+    const user = userEvent.setup();
+    const onSourceSelected = vi.fn();
+    const file = new File(["audio"], "source.wav", { type: "audio/wav" });
+    render(<VoiceProductionWorkflow projectName="Voice campaign" currentStep="capture"
+      consent={{ rightsAttested: false }} capabilities={activeCapabilities}
+      onSourceSelected={onSourceSelected} />);
+
+    const input = screen.getByLabelText("Import source audio") as HTMLInputElement;
+    await user.upload(input, file);
+    expect(input.value).toBe("");
+    await user.upload(input, file);
+    expect(onSourceSelected).toHaveBeenCalledTimes(2);
+    expect(onSourceSelected).toHaveBeenNthCalledWith(1, file);
+    expect(onSourceSelected).toHaveBeenNthCalledWith(2, file);
+  });
+
   it("reuses the CSP-safe Media progress primitive for voice training", () => {
     const html = renderToStaticMarkup(
       <TrainingProgress status="training" progress={32} />,
