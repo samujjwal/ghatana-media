@@ -9,6 +9,7 @@ services:
       MEDIA_WHISPER_CPP_BIN: /opt/grounded/whisper-cli
       MEDIA_WHISPER_CPP_THREADS: "2"
       MEDIA_FFMPEG: /usr/bin/ffmpeg
+      MEDIA_FFPROBE: /usr/bin/ffprobe
       MEDIA_LOCAL_VISION_MODELS_ROOT: /opt/grounded/models
       # Bound cold CPU quantization by the existing client maximum.
       MEDIA_LOCAL_VISION_TIMEOUT_SECONDS: "600"

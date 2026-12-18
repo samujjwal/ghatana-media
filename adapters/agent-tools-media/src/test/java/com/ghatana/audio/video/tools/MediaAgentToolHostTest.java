@@ -166,10 +166,14 @@ final class MediaAgentToolHostTest extends EventloopTestBase {
                             "sourceArtifactVersion", "av1-fixture-exact-version"));
 
             var first = runPromise(() -> host.execute(envelope, principal, context));
-            var replay = runPromise(() -> host.execute(envelope, principal, context));
             assertThat(first.status()).as("%s", first.failure()).isEqualTo(ToolExecutionStatus.SUCCESS);
+            // Even the first result requires a current, read-only disclosure check after submission.
+            assertThat(seen).containsExactly("POST /dev/v1/speech/transcriptions",
+                    "POST /dev/v1/speech/transcriptions/replay");
+            var replay = runPromise(() -> host.execute(envelope, principal, context));
             assertThat(replay.status()).as("%s", replay.failure()).isEqualTo(ToolExecutionStatus.SUCCESS);
             assertThat(seen).containsExactly("POST /dev/v1/speech/transcriptions",
+                    "POST /dev/v1/speech/transcriptions/replay",
                     "POST /dev/v1/speech/transcriptions/replay");
             assertThat(authorization).containsOnly("Bearer test-user-credential");
 
@@ -177,7 +181,7 @@ final class MediaAgentToolHostTest extends EventloopTestBase {
             var refused = runPromise(() -> host.execute(envelope, principal, context));
             assertThat(refused.status()).isEqualTo(ToolExecutionStatus.DENIED);
             assertThat(refused.failure().code()).isEqualTo("MEDIA_TOOL_INVOCATION_REPLAY_DENIED");
-            assertThat(seen).hasSize(2);
+            assertThat(seen).hasSize(3);
             assertThat(ledger.find(envelope.invocationId())).hasValueSatisfying(action ->
                     assertThat(action.outcome()).isEqualTo(MediaToolExecutionBinder.LogicalOutcome.SUCCESS));
         } finally {

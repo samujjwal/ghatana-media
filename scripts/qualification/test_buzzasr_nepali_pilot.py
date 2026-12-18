@@ -16,6 +16,31 @@ FULL_SPEC.loader.exec_module(FULL)
 
 
 class BuzzAsrPilotTest(unittest.TestCase):
+    def test_recorded_evaluation_checks_pins_metrics_and_scope_without_decoding(self):
+        with patch.object(FULL, 'decode_batch', side_effect=AssertionError('unexpected inference')):
+            result = FULL.check_recorded_evaluation()
+            self.assertFalse(result['inferenceExecuted'])
+            self.assertFalse(result['productionEligible'])
+            self.assertEqual(result['wer'], 140 / 294)
+            self.assertTrue(result['provisionalWerGateMet'])
+            self.assertGreater(result['werConfidence95']['upper'], result['provisionalWerMax'])
+
+    def test_recorded_evaluation_rejects_drift_without_falling_back_to_inference(self):
+        report = json.loads(FULL.EVALUATION_RESULT.read_text())
+        with tempfile.TemporaryDirectory() as root, patch.object(FULL, 'EVALUATION_RESULT', Path(root) / 'report.json'):
+            FULL.EVALUATION_RESULT.write_text(json.dumps(report, indent=2))
+            self.assertEqual(FULL.check_recorded_evaluation()['clipCount'], 100)
+            with patch.dict(FULL.ASR.PINS, {'ne': {'sha256': '0' * 64}}):
+                with self.assertRaisesRegex(FULL.ASR.DiagnosticError, 'binding mismatch'):
+                    FULL.check_recorded_evaluation()
+            for change in ({'productionEligible': True}, {'modelSha256': '0' * 64},
+                           {'runtime': {}}, {'sourceTrainingOverlap': 'NONE'},
+                           {'results': {'ne': {**report['results']['ne'], 'wordErrors': 0}}},
+                           {'results': {'ne': {**report['results']['ne'], 'werConfidence95': {}}}}):
+                FULL.EVALUATION_RESULT.write_text(json.dumps({**report, **change}))
+                with self.assertRaises(FULL.ASR.DiagnosticError):
+                    FULL.check_recorded_evaluation()
+
     def test_decoder_requires_observed_eos_in_final_attempt(self):
         tracker = PILOT.DecoderEosTracker(42, 3)
         with self.assertRaisesRegex(PILOT.ASR.DiagnosticError, 'did not emit EOS'):

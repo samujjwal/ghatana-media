@@ -184,6 +184,9 @@ class Backend:
         self.halted = threading.Event()
         self.sequence = 0
         self.failure = None
+        # Keep independent reads off the mutation lock, which protects journal
+        # fsync and ownership changes. Counters never authorize a dispatch.
+        self.request_lock = threading.Lock()
         self.requests = dict.fromkeys(("status", "admission", "holdReadback", "cleanupReadback", "cleanupCancel"), 0)
         self.local = threading.local()
 
@@ -191,11 +194,11 @@ class Backend:
         return getattr(self.local, "admission_timing", None)
 
     def request_counts(self):
-        with self.lock:
+        with self.request_lock:
             return dict(self.requests)
 
     def record_request(self, purpose):
-        with self.lock:
+        with self.request_lock:
             self.requests[purpose] += 1
 
     def get_job(self, job, on_dispatch=None, purpose="holdReadback"):
@@ -659,7 +662,10 @@ def run_window(backend, lanes, count, rate):
         backend.halted.set()
     for kind in results:
         results[kind]["notOffered"] = count - results[kind]["offered"]
-        results[kind].update(summary(samples[kind]))
+        results[kind]["latencySamples"] = len(samples[kind])
+        results[kind]["invalidLatencySamples"] = sum(
+            type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in samples[kind])
+        results[kind].update(summary([] if results[kind]["invalidLatencySamples"] else samples[kind]))
         results[kind]["workflowLatency"] = summary(workflows[kind])
         results[kind]["dispatchLag"] = summary(dispatch_lag[kind])
         results[kind]["latencyScope"] = "ENDPOINT_RESPONSE"
@@ -687,9 +693,21 @@ def run_window(backend, lanes, count, rate):
 
 def window_complete(window, count):
     """Only actual endpoint successes at the declared schedule can qualify."""
-    return all(row["succeeded"] == count and row["endpointInitiated"] == count
-               and not any(row[k] for k in ("notOffered", "clientShed", "lateBeforeDispatch", "failed", "rejected", "unknown"))
-               for row in window.values()) and window["admission"]["cleanup"]["unfilledLanes"] == 0
+    if count < 1 or set(window) != {"status", "admission"}:
+        return False
+    for row in window.values():
+        if any(row.get(k) != count for k in ("scheduled", "offered", "startedWorkflows", "endpointInitiated",
+                                              "succeeded", "latencySamples")):
+            return False
+        if any(row.get(k) != 0 for k in ("notOffered", "clientShed", "lateBeforeDispatch", "failed", "rejected",
+                                         "unknown", "invalidLatencySamples")):
+            return False
+        p95 = row.get("p95Ms")
+        if type(p95) not in (float, int) or not math.isfinite(p95) or p95 < 0:
+            return False
+    cleanup = window["admission"].get("cleanup", {})
+    return (cleanup.get("started") == cleanup.get("succeeded") == count
+            and cleanup.get("failed") == cleanup.get("unfilledLanes") == 0)
 
 
 def verify_limits(container, tier):
@@ -1054,7 +1072,7 @@ def pool_delta(before, after):
     return result
 
 
-def provision(state, shared, tier, source):
+def provision(state, shared, tier, source, policy):
     """Recreate only the pinned Media service with the selected reference limits."""
     stack._check_execution_target(state, shared)
     stack._verify_installed_dispatch(state, shared)
@@ -1064,6 +1082,8 @@ def provision(state, shared, tier, source):
         raise stack.StackError("the pinned transcode target is required")
     target = stack._load_json(state / "target.json")
     owner_policy = stack._require_lifecycle_subscriber_policy_configuration(env)
+    if owner_policy is None or owner_policy != policy:
+        raise stack.StackError("capacity deployment policy changed before provisioning")
     rights = stack._source_rights_allowlist_configuration(env, target)
     compose = stack._compose_args(state, shared, owner_policy_snapshot=owner_policy is not None,
                                   source_rights_allowlist=rights is not None)
@@ -1351,13 +1371,30 @@ def require_policy_snapshot(state):
     return snapshot
 
 
+def require_installed_policy(state, container, policy):
+    """Check the mounted bytes, including an old bind mount left after atomic replacement."""
+    if require_policy_snapshot(state) != policy:
+        raise stack.StackError("capacity deployment policy changed")
+    destination = stack.OWNER_POLICY_CONTAINER_PATH
+    mounts = json.loads(stack._run(["docker", "inspect", "--format", "{{json .Mounts}}", container],
+                                  timeout=20).stdout)
+    selected = [row for row in mounts if row.get("Destination") == destination]
+    if (len(selected) != 1 or selected[0].get("RW") is not False or selected[0].get("Type") != "bind"
+            or selected[0].get("Source") != policy[0]):
+        raise stack.StackError("capacity requires the selected read-only deployment policy mount")
+    mounted = stack._run(["docker", "exec", container, "sha256sum", destination], timeout=20, check=False)
+    if mounted.returncode or mounted.stdout.decode().split() != [policy[1], destination]:
+        raise stack.StackError("capacity deployment policy readback differs")
+
+
 def execute(state, shared):
     stack._check_execution_target(state, shared)
-    require_policy_snapshot(state)
+    policy = require_policy_snapshot(state)
     target = stack._load_json(state / "target.json")
     require_host_capacity(target.get("reusedImages"))
     installed = stack._verify_installed_dispatch(state, shared)
     require_installed_hold(installed["media"], state)
+    require_installed_policy(state, installed["media"], policy)
     facts = stack._load_json(state / "transcode-source.json")
     if (facts.get("targetBindingRef") != target["targetBindingRef"] or facts.get("tenantId") != "media-local"
             or not re.fullmatch(r"[0-9a-f]{64}", facts.get("sha256", ""))):
@@ -1394,7 +1431,7 @@ def execute(state, shared):
         cancel_binding, cancel_token = transcode.destination_identity(state, shared, source=True, cancel=True)
         if cancel_binding != binding:
             raise stack.StackError("capacity cancellation identity changed")
-        report = _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, cancel_token)
+        report = _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, policy, cancel_token)
     finally:
         # Revoke even if the grant or its readback failed. Never repair the base roles here.
         cleanup_ok = True
@@ -1417,12 +1454,13 @@ def execute(state, shared):
     return report
 
 
-def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, initial):
+def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, policy, initial):
     transcode.media_call(initial, "/api/v1/workspace-context", "PUT", {"workspaceId": binding["workspaceId"]}, 204)
     journal = Journal(state / "capacity-profile-journal.jsonl")
     client = LocalHttpClient()
     backend = Backend(facts, Token(state, binding, initial), gate, journal, client)
     report = {"schema": "media.dev.capacity-profile.v1", "scope": "DEV_ONLY_CONTROL_PLANE", "qualified": False,
+              "deploymentPolicySha256": policy[1],
               "schedule": {"rate": RATE, "warmups": WARMUP, "measured": MEASURED, "repetitions": REPETITIONS},
               "externalWork": {"state": "NOT_MEASURED", "intervals": None},
               "connectionPoolWait": {"state": "NOT_MEASURED"},
@@ -1432,6 +1470,7 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, i
     postgres = None
     pool_tiers_measured = 0
     targets_passed = True
+    incomplete_warmup = False
     created_hold = False
     provision_attempted = False
     try:
@@ -1440,12 +1479,14 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, i
         for tier in PROFILES:
             require_idle(state, shared, target)
             provision_attempted = True
-            limits = provision(state, shared, tier, facts["sha256"])
+            limits = provision(state, shared, tier, facts["sha256"], policy)
+            container = stack._verify_installed_dispatch(state, shared)["media"]
+            require_installed_policy(state, container, policy)
             # Workspace selection is a runtime authority and must be re-established
             # against the newly recreated Media instance before any submission.
             transcode.media_call(backend.token(), "/api/v1/workspace-context", "PUT",
                                  {"workspaceId": binding["workspaceId"]}, 204)
-            container = stack._verify_installed_dispatch(state, shared)["media"]
+            require_admitted_source(facts, backend.token())
             pool_before = pool_snapshot(container)
             admission_before = admission_snapshot(container)
             resources = Resources(container)
@@ -1464,11 +1505,13 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, i
                 client.close()
                 row = {"tier": tier, "repetition": repetition, "limits": limits, "warmup": warm}
                 report["tiers"].append(row)
-                if backend.halted.is_set():
+                if backend.halted.is_set() or not window_complete(warm, WARMUP):
+                    # Later arrivals cannot repair a missed mandatory warmup. Drain
+                    # existing work through the normal fences without adding jobs.
+                    row["stoppedAfter"] = "INCOMPLETE_WARMUP"
+                    incomplete_warmup = True
                     targets_passed = False
                     break
-                if not window_complete(warm, WARMUP):
-                    targets_passed = False
                 backend.verify_lanes(lanes)
                 client.close()
                 measured = run_window(backend, lanes, MEASURED, RATE)
@@ -1479,7 +1522,7 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, i
                     client.close()
                     row["heldJobsReadback"] = len(lanes)
                 if (not window_complete(measured, MEASURED)
-                        or (measured["status"]["p95Ms"] or 0) > 300 or (measured["admission"]["p95Ms"] or 0) > 500):
+                        or measured["status"]["p95Ms"] > 300 or measured["admission"]["p95Ms"] > 500):
                     targets_passed = False
                 if backend.halted.is_set():
                     break
@@ -1489,6 +1532,8 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, i
             resources = None
             database_readings = postgres.finish()
             postgres = None
+            # Keep Docker inspections outside the sampled resource interval.
+            require_installed_policy(state, container, policy)
             pool_readings = pool_delta(pool_before, pool_snapshot(container))
             admission_readings = admission_delta(admission_before, admission_snapshot(container))
             if pool_readings["state"] == "MEASURED":
@@ -1505,7 +1550,7 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, i
                 targets_passed = False
             if database_readings.get("state") != "MEASURED":
                 targets_passed = False
-            if backend.halted.is_set():
+            if backend.halted.is_set() or incomplete_warmup:
                 break
         can_restore = not backend.unknown and not backend.owned
         if pool_tiers_measured == len(PROFILES):
@@ -1513,7 +1558,9 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, i
         if can_restore:
             report["externalWork"] = {"state": "EXCLUDED_BY_INSTALLED_HOLD", "intervals": []}
         report["qualified"] = can_restore and targets_passed and not backend.halted.is_set() and len(report["tiers"]) == 9
-        if not report["qualified"]:
+        if incomplete_warmup:
+            report["reason"] = "mandatory warmup incomplete; remaining arrivals were not dispatched"
+        elif not report["qualified"]:
             report["reason"] = "schedule, latency, resource, or finality requirements were not met"
     except Exception:
         report["reason"] = "execution incomplete; inspect original journal before any retry"

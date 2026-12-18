@@ -231,7 +231,7 @@ FULL_COMPOSITE_TEST_SELECTORS = {
     "j08-faults",
     "j18-licensed-rights",
     "j17-faults",
-    "j19-licensed", "j19-faults",
+    "j19-licensed", "j19-faults", "j23-installed",
 }
 LICENSED_SOURCE_TEST_SELECTORS = {"j07-licensed", "j08-licensed", "j08-browser", "j08-faults", "j10-licensed", "j17-licensed",
                                   "j18-licensed-rights", "j19-licensed", "j19-faults"}
@@ -576,16 +576,16 @@ def _whisper_small_overrides(state: pathlib.Path, *, require_selected: bool = Tr
         raise StackError("the selected private Small bundle failed verification") from failure
 
 
-def _whisper_tiny_overrides(state: pathlib.Path) -> list[str]:
-    """Only the selected private target may opt into the verified Tiny bundle."""
+def _whisper_tiny_overrides(state: pathlib.Path, *, require_selected: bool = True) -> list[str]:
+    """Installed services require opt-in. Isolated tests can verify the same private bundle offline."""
     env = _env_values(state)
     root = env.get("MEDIA_WHISPER_TINY_ROOT")
     if root is not None and env.get("MEDIA_WHISPER_SMALL_ROOT") is not None:
         raise StackError("select only one Whisper DEV candidate")
-    if root is None:
+    if root is None and require_selected:
         return []
     expected = state.resolve() / "whisper-tiny"
-    if (env.get("MEDIA_LOCAL_DEV_ROOT") != str(state.resolve()) or root != str(expected)
+    if (env.get("MEDIA_LOCAL_DEV_ROOT") != str(state.resolve()) or root not in (None, str(expected))
             or expected.is_symlink()):
         raise StackError("Tiny requires the selected private target bundle")
     import whisper_tiny
@@ -4616,17 +4616,21 @@ def _journey_selector_gradle_command(
     return command
 
 
-def _require_journey_test_task_execution(output: str, *, allow_failed: bool = False) -> None:
-    # The integration test task explicitly disables caching and up-to-date
-    # reuse. A skipped task can leave a perfectly valid old JUnit XML behind.
-    # Require Gradle's plain-console execution line before trusting reports.
-    # Gradle or an inherited tool may emit carriage-return progress even in
-    # plain mode. Treat it as a line boundary before checking task outcomes.
+def _require_journey_test_task_execution(output: str, run_id: str, *, allow_failed: bool = False) -> None:
+    # Gradle may repeat a plain heading when it interleaves task output. Only
+    # the test task actions identify actual execution. A skipped or cached
+    # task cannot produce this invocation's ordered pair of markers.
     output = "\n".join(output.splitlines())
     outcomes = re.findall(
         r"^> Task :services:media:integration-tests:test(?: (UP-TO-DATE|FROM-CACHE|SKIPPED|NO-SOURCE|FAILED))?[ 	]*$",
         output, flags=re.MULTILINE)
-    if outcomes != [""] and not (allow_failed and outcomes == ["FAILED"]):
+    markers = [line for line in output.splitlines() if line.startswith("MEDIA_JOURNEY_TASK ")]
+    start = f"MEDIA_JOURNEY_TASK {run_id} START"
+    end = f"MEDIA_JOURNEY_TASK {run_id} END"
+    completed = outcomes and not any(outcomes) and markers == [start, end]
+    failed = (allow_failed and outcomes and outcomes[-1] == "FAILED" and not any(outcomes[:-1])
+              and markers == [start])
+    if not (completed or failed):
         raise StackError("journey integration test task did not execute exactly once")
 
 
@@ -5297,6 +5301,12 @@ def recreate_media_target(state: pathlib.Path, shared: pathlib.Path) -> None:
     _wait_media_readiness(f"{MEDIA_ORIGIN}/health/ready", timeout=180)
 
 
+def _build_packed_client() -> None:
+    # The installed SDK and CLI tests pack ignored dist trees. Always rebuild
+    # the client and its types under the same lock as the consuming test.
+    _run(["pnpm", "--filter", "@audio-video/client", "build"], cwd=MEDIA_ROOT, timeout=300)
+
+
 def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None = None) -> None:
     if selector not in TEST_SELECTORS:
         if JOURNEY_SELECTOR_PATTERN.fullmatch(selector):
@@ -5328,6 +5338,8 @@ def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None 
             state, env, include_product_license_registrar=selector in PRODUCT_LICENSE_TEST_SELECTORS)
     report = _selector_report_path(selector)
     with _gradle_lock():
+        if selector == "j23-installed":
+            _build_packed_client()
         if selector in VISION_DI_CLIENT_TEST_SELECTORS:
             if state is None:
                 raise StackError("Document Intelligence selectors require the selected persistent local target state")
@@ -5355,9 +5367,9 @@ def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None 
     print(f"Selector {selector}: {outcome}; JUnit tests={tests}, skipped=0, failures=0, errors=0.")
 
 
-def _caption_speech_environment(state: pathlib.Path, env: dict[str, str]) -> None:
-    """Pass the selected, verified private Tiny bundle to real caption speech tests."""
-    if not _whisper_tiny_overrides(state):
+def _caption_speech_environment(state: pathlib.Path, env: dict[str, str], *, isolated: bool = False) -> None:
+    """Bind the verified private Tiny bundle without changing the installed service selection."""
+    if not _whisper_tiny_overrides(state, require_selected=not isolated):
         raise StackError("Caption journeys require the selected private verified Whisper Tiny bundle")
     env["MEDIA_WHISPER_TINY_ROOT"] = str(state.resolve() / "whisper-tiny")
 
@@ -5411,10 +5423,17 @@ def run_journey_test(selection: str, *, offline: bool = True, state: pathlib.Pat
         _j23_clip_environment(state, env)
     elif selection == "J-06":
         _j06_installed_environment(state, env)
+    elif selection == "J-03":
+        # All eight J03 cases start their own issuer, license registrar and storage.
+        # Do not provision live target credentials for an isolated browser or gRPC test.
+        if not requires_verified_license_catalog or not (
+                MEDIA_ROOT / "config/development/verified-source-license-catalog.json").is_file():
+            raise StackError("J-03 requires the verified source license catalog")
+        _caption_speech_environment(state, env, isolated=True)
     elif requires_verified_license_catalog and not (
             selection == "J-16" and env.get("MEDIA_DEV_J16_LOCAL_OIDC", "true") == "true"):
         _licensed_source_test_environment(
-            state, env, include_product_license_registrar=selection in {"J-03", "J-07", "J-17", "J-19", "J-25"})
+            state, env, include_product_license_registrar=selection in {"J-07", "J-17", "J-19", "J-25"})
     if selection == "J-16":
         # System tools selected by the generic environment are not the pinned
         # recorder. Stage the latter from its image unless explicitly configured.
@@ -5424,7 +5443,7 @@ def run_journey_test(selection: str, *, offline: bool = True, state: pathlib.Pat
         with _j16_journey_environment(state, env):
             _execute_journey_selection(selection, selectors, env, offline=offline)
         return
-    if selection in {"J-03", "J-25"}:
+    if selection == "J-25":
         _caption_speech_environment(state, env)
     if selection == "J-05":
         _dino_tracking_test_environment(env)
@@ -5528,13 +5547,12 @@ def _execute_journey_selection(selection: str, selectors: tuple[tuple[str, str |
         elif class_methods[test_class] is not None:
             class_methods[test_class].add(method)
     gradle = _journey_selector_gradle_command(selectors, offline=offline)
+    run_id = secrets.token_hex(16)
+    gradle.append(f"-Pghatana.media.journeyRun={run_id}")
     reports = {test_class: _journey_report_path(test_class) for test_class in class_methods}
     with _gradle_lock():
         if {"J-23", "J-24"}.intersection(selection.split(",")):
-            # Installed SDK and CLI tests pack ignored dist trees. Rebuild the
-            # client and its types first so fresh JUnit results cannot be
-            # attributed to stale package output. A batch builds them once.
-            _run(["pnpm", "--filter", "@audio-video/client", "build"], cwd=MEDIA_ROOT, timeout=300)
+            _build_packed_client()
         previous_reports = {test_class: _report_signature(report) for test_class, report in reports.items()}
         started_ns = time.time_ns()
         result = _execute_gradle(gradle, MEDIA_ROOT, env, capture=True)
@@ -5542,7 +5560,7 @@ def _execute_journey_selection(selection: str, selectors: tuple[tuple[str, str |
         # A failed Gradle invocation may still contain useful fresh test results,
         # but only when the integration task actually executed and failed.
         try:
-            _require_journey_test_task_execution(task_output, allow_failed=result.returncode != 0)
+            _require_journey_test_task_execution(task_output, run_id, allow_failed=result.returncode != 0)
         except StackError as exc:
             # Preserve useful diagnostics even when Gradle's task line is missing
             # or duplicated. A fresh failing report is never accepted as a pass.

@@ -15,6 +15,18 @@ durable stream-session storage, job reconciliation, caption persistence, or
 model licensing and qualification. Those remain with their runtime, policy,
 caption, and provider owners.
 
+For local Whisper container input, configure absolute server-side executable
+paths in `MEDIA_FFMPEG` and optionally `MEDIA_FFPROBE`. The latter enables a
+whole-stream transcript span only with current processing evidence for the
+exact source, request purpose, provider, local region and clock mapping. The
+source owner supplies `sourceAudioPtsOrigin`, `sourceAudioTimeBaseNumerator`
+(1) and `sourceAudioTimeBaseDenominator` (sample rate) alongside the declared
+source clock. FFprobe checks the first audio stream for continuous frame PTS
+and an exact end. FFmpeg removes only proven final padding before resampling.
+The decoded 16 kHz sample count and both clock endpoints must map exactly.
+Missing or ambiguous timing yields no clock observation. The observation
+does not qualify the provider or establish word or cue alignment.
+
 The streaming design is fail-closed: authenticate and admit the canonical
 session before consuming audio, keep sequence and source-clock checks local to
 the live request, and report only provider-observed finality. The current

@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MediaDevJ06RealChildProvidersIT {
     private static final String VIDEO_SHA = "7c8b7066110f514a359a542e7747ffaeb66542e965281f3fad1599a9ee8b2e08";
     private static final String TENANT = "j06-dev-tenant", OWNER = "j06-dev-owner";
-    private static final String PURPOSE = "j06-dev-child-observation";
+    private static final String PURPOSE = "grounded-answer";
     private static final String CAPABILITY = "media.multimodal.analyze.cross-modal";
     private static final String OPERATION = "media.operation.capability.media-multimodal-analyze-cross-modal";
 
@@ -48,12 +48,8 @@ class MediaDevJ06RealChildProvidersIT {
         Path model = Path.of(System.getenv("MEDIA_DINO_SMOKE_MODEL_DIR")).toAbsolutePath();
         Path original = repo.resolve("examples/media-reference-pack/j06-generated-grounded-v1/prepared/j06-grounded-geometry.mp4");
         assertThat(sha(Files.readAllBytes(original))).isEqualTo(VIDEO_SHA);
-        // AAC decoding exposes padding past the 15-second container. Preserve the video and
-        // trim audio to the actual container extent before encoding losslessly for this probe.
-        Path videoFile = scratch.resolve("source.mp4");
-        run(scratch.resolve("remux.log"), "/usr/bin/ffmpeg", "-nostdin", "-v", "error", "-i", original.toString(),
-                "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy", "-af", "atrim=duration=15",
-                "-c:a", "alac", "-t", "15", "-y", videoFile.toString());
+        // Exercise the exact catalogued AAC bytes, including the padded final frame.
+        Path videoFile = original;
         byte[] video = Files.readAllBytes(videoFile);
         String videoSha = sha(video);
         Path probe = scratch.resolve("probe.json"), frames = scratch.resolve("frames.json"), frameFile = scratch.resolve("first.png");
@@ -64,6 +60,9 @@ class MediaDevJ06RealChildProvidersIT {
         assertThat(clock.video().present()).isTrue();
         assertThat(clock.audio().present()).isTrue();
         assertThat(clock.containerStartMicros()).isZero();
+        assertThat(clock.audio().startPts()).isZero();
+        assertThat(clock.audio().timebase()).isEqualTo("1/24000");
+        assertThat(clock.containerDurationMicros()).isEqualTo(15_000_000L);
         run(frames, "/usr/bin/ffprobe", "-v", "error", "-select_streams", "v:0", "-show_frames",
                 "-show_entries", "frame=best_effort_timestamp", "-of", "json", videoFile.toString());
         var frameList = JsonMapper.builder().build().readTree(Files.readAllBytes(frames)).path("frames");
@@ -79,7 +78,8 @@ class MediaDevJ06RealChildProvidersIT {
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         Map<String, Object> clockMetadata = Map.of("sourceClockId", clock.clockId(),
                 "sourceClockTicksPerSecond", 1_000_000L, "sourceDurationTicks", clock.containerDurationMicros(),
-                "sourceClockMappingEvidenceRef", clockRef);
+                "sourceClockMappingEvidenceRef", clockRef, "sourceAudioPtsOrigin", 0L,
+                "sourceAudioTimeBaseNumerator", 1L, "sourceAudioTimeBaseDenominator", 24_000L);
         var source = artifact("generated-video", "video/mp4", video, clockMetadata);
         var frameSource = artifact("generated-frame-0", "image/png", frame, clockMetadata);
         var actor = new AuthenticatedPrincipal(TENANT, OWNER, Instant.now());
@@ -88,7 +88,7 @@ class MediaDevJ06RealChildProvidersIT {
                 modelRoot.resolve("runtimes/whisper.cpp-src/build-vulkan/bin/whisper-cli").toString());
         try (var stt = LocalWhisperCppSttProvider.fromEnvironment(Map.of(
                      "MEDIA_LOCAL_MODEL_ROOT", modelRoot.toString(), "MEDIA_WHISPER_CPP_BIN", whisper,
-                     "MEDIA_FFMPEG", "/usr/bin/ffmpeg"));
+                     "MEDIA_FFMPEG", "/usr/bin/ffmpeg", "MEDIA_FFPROBE", "/usr/bin/ffprobe"));
              var worker = LocalVisionSidecarProcess.start(python,
                      repo.resolve("tools/model-runtimes/vision/grounding_dino_sidecar.py"), model, Duration.ofMinutes(3));
              var vision = new GroundingDinoDetector(worker.client(Duration.ofMinutes(2)), "table").developmentProvider()) {
@@ -138,8 +138,8 @@ class MediaDevJ06RealChildProvidersIT {
             assertThat(speechResult.finality()).isEqualTo(AttemptFinality.SUCCEEDED);
             assertThat((String) speechResult.result().get("text")).isNotBlank();
             var timed = (List<?>) speechResult.result().get("timedObservations");
-            assertThat(timed).isNotEmpty();
-            assertThat(((Map<?, ?>) timed.getFirst()).get("sourceClockId")).isEqualTo(clock.clockId());
+            assertThat(timed).isEqualTo(List.of(MultimodalOperationSpec.timedObservation(
+                    "transcript-span", 0, 15_000_000L, clock.clockId(), 1_000_000)));
             var visionResult = observe(vision, frameSource, frame, JobType.VISION, rights, actor);
             assertThat(visionResult.finality()).isEqualTo(AttemptFinality.SUCCEEDED);
             assertThat(visionResult.provenanceDigest()).isEqualTo(frameSource.sha256());
@@ -210,7 +210,8 @@ class MediaDevJ06RealChildProvidersIT {
     private static ProviderSubmission observe(MediaProcessingProvider provider, MediaArtifact artifact, byte[] bytes,
             JobType type, FixtureRights rights, AuthenticatedPrincipal actor) throws Exception {
         var request = new ProcessingJobRequest("j06-" + type, TENANT, OWNER, "j06-correlation",
-                artifact.artifactId(), artifact.version().value(), type, provider.providerId(), Map.of());
+                artifact.artifactId(), artifact.version().value(), type, provider.providerId(), Map.of(),
+                new MediaGovernanceContext("", PURPOSE, "local", Set.of("local"), false, false));
         var auth = new MediaSourceAuthorizationContracts.Request(TENANT, OWNER, artifact.artifactId(), artifact.version(),
                 artifact.sha256(), type.name(), PURPOSE, provider.providerId(), provider.providerVersion(),
                 ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, artifact.versionId());

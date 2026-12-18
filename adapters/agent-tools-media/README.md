@@ -117,7 +117,11 @@ requires read-only reconciliation before reuse. No bearer enters the digest.
 The host snapshots nested inputs before Tools policy evaluation. Both recorded
 and read-only reconciled successes in a workspace require current rights
 revalidation and a fresh actor check before disclosure. A refusal leaves the
-original ledger entry intact, including any unresolved claim.
+original ledger entry intact, including any unresolved claim. The handler
+projects speech, synthesis and vision successes to their public fields after
+authorization, including successes recorded before result filtering was
+introduced. A mismatched tool or malformed result cannot disclose the payload.
+Multimodal results use their own typed result mapper.
 
 Run the focused transport test from the Media checkout with
 `./gradlew -Pghatana.media.compositeScope=FULL -Pghatana.media.agentToolsGrpc=true :services:media:adapters:agent-tools-media:test --tests '*MediaAgentGrpcServiceTest'`.

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, readFile, realpath, rename, unlink } from 'node:fs/promises';
+import { open, readFile, realpath, rename, unlink } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { session } from './capture-video-owner.mjs';
@@ -12,6 +12,93 @@ const id = value => {
   return value;
 };
 const sha = value => createHash('sha256').update(value).digest('hex');
+
+export function videoBufferBytes(frames) {
+  // The diagnostic provider accounts for the entire canonical video wire
+  // frame (sequence, key-frame flag, timestamp, payload length), including EOS.
+  const header = 4 + 1 + 8 + 4;
+  let bytes = header;
+  for (const frame of frames) {
+    assert.ok(Number.isSafeInteger(frame.length) && frame.length > 0, 'Invalid frame length');
+    bytes += header + frame.length;
+    assert.ok(bytes <= 1_073_741_824, 'Video exceeds the canonical session buffer');
+  }
+  return bytes;
+}
+
+export function pinnedVideo(indexBytes, env) {
+  assert.equal(sha(indexBytes), env.MEDIA_CAPTURE_SOURCE_INDEX_SHA256, 'Capture index digest changed');
+  const index = JSON.parse(indexBytes);
+  assert.equal(index.schemaVersion, 'media.capture.source-index.v3');
+  assert.ok(Array.isArray(index.sources) && index.sources.length === 1);
+  const [source] = index.sources;
+  assert.equal(source.kind, 'VIDEO');
+  assert.equal(source.sealed, true);
+  assert.equal(source.sequenceStart, 0);
+  assert.equal(id(source.source), env.MEDIA_CAPTURE_GRPC_VIDEO_SOURCE_REF);
+  assert.equal(id(source.version), env.MEDIA_CAPTURE_GRPC_VIDEO_SOURCE_VERSION);
+  assert.equal(id(source.clockEpoch), env.MEDIA_CAPTURE_GRPC_VIDEO_CLOCK_EPOCH);
+  assert.ok(Array.isArray(source.frames) && source.frames.length >= 2 && source.frames.length <= 10000);
+  assert.ok(Number.isSafeInteger(source.firstCursor) && source.firstCursor >= 0
+    && Number.isSafeInteger(source.firstCursor + source.frames.length));
+  return source;
+}
+
+function consentRecord(value, binding) {
+  assert.equal(value.tenantId, binding.tenant);
+  assert.equal(value.principalId, binding.principal);
+  assert.equal(value.consentId, binding.consentId);
+  assert.deepEqual(value.purposes, ['capture'], 'A dedicated capture consent is required');
+  assert.deepEqual(value.allowedRegions, ['local']);
+  assert.equal(value.externalProcessingAllowed, false);
+  assert.equal(value.biometricProcessingAllowed, false);
+  assert.ok(Number.isSafeInteger(value.version) && value.version > 0, 'Invalid consent version');
+  return { version: value.version, grantedAt: value.grantedAt, expiresAt: value.expiresAt, revokedAt: value.revokedAt };
+}
+
+export function activeGrant(value, binding, now = Date.now()) {
+  const grant = consentRecord(value, binding);
+  assert.equal(grant.revokedAt, null);
+  assert.ok(grant.version < Number.MAX_SAFE_INTEGER && typeof grant.grantedAt === 'string'
+    && Date.parse(grant.grantedAt) <= now && typeof grant.expiresAt === 'string'
+    && Date.parse(grant.expiresAt) > now, 'A current expiring consent is required');
+  return grant;
+}
+
+export async function revokeCheckpointed(state, persist, call) {
+  assert.equal(state.pending, null, 'An ambiguous operation requires manual recovery');
+  const { binding } = state;
+  const path = '/api/v1/consents/' + encodeURIComponent(id(binding.consentId));
+  const grant = activeGrant(await call(path), binding);
+  assert.deepEqual(grant, binding.grant, 'Capture consent changed before revocation');
+  state.pending = 'revoke';
+  state.revocationRequestId = 'j29-revoke-' + sha(binding.consentId + ':' + grant.version);
+  await persist(state);
+  const revoked = await call(path, 'DELETE', undefined, 200, {
+    'If-Match': '"' + grant.version + '"', 'Idempotency-Key': state.revocationRequestId });
+  assert.equal(revoked.outcome, 'CONSENT_REVOKED');
+  assert.equal(revoked.requestId, state.revocationRequestId);
+  assert.ok(typeof revoked.revokedAt === 'string' && Date.parse(revoked.revokedAt) >= Date.parse(grant.grantedAt)
+    && Date.parse(revoked.revokedAt) < Date.parse(grant.expiresAt), 'Revocation outside the grant');
+  const expected = { ...grant, version: grant.version + 1, revokedAt: revoked.revokedAt };
+  assert.deepEqual(consentRecord(revoked, binding), expected);
+  assert.deepEqual(consentRecord(await call(path), binding), expected, 'Consent revocation was not confirmed');
+  // Keep the revoke pending until the terminal endpoint also refuses disclosure.
+}
+
+export function checkTerminal(value, sequence) {
+  assert.equal(value.sequence, sequence);
+  assert.equal(value.frameOutcome, 'EOS_ACKNOWLEDGED');
+  assert.ok(typeof value.attemptId === 'string' && value.attemptId.trim() && value.attemptId.length <= 128
+    && !/\p{Cc}/u.test(value.attemptId), 'Invalid terminal attempt');
+  for (const field of ['receiptSessionVersion', 'currentSessionVersion', 'acknowledgementRevision']) {
+    assert.ok(Number.isSafeInteger(value[field]) && value[field] > 0, 'Invalid terminal ' + field);
+  }
+  assert.ok(value.currentSessionVersion >= value.receiptSessionVersion, 'Terminal session regressed');
+  assert.ok((value.sessionState === 'DRAINING' && value.sessionFinality === 'NONE')
+    || (value.sessionState === 'CLOSED' && value.sessionFinality === 'FINAL_ACKNOWLEDGED'),
+  'Terminal session is not draining or successfully closed');
+}
 
 export function checkReceipt(receipt, sequence, cursor) {
   assert.equal(receipt.disposition, 'ACKNOWLEDGED', 'Frame is not acknowledged');
@@ -60,24 +147,16 @@ async function save(file, value, create = false) {
   try { await dir.sync(); } finally { await dir.close(); }
 }
 
-async function run() {
-  const [mode, indexFile, checkpointFile, consentId, revoke] = process.argv.slice(2);
+export async function runRecovery(args, authenticate) {
+  const [mode, indexFile, checkpointFile, consentId, revoke] = args;
   assert.ok(['start', 'finish'].includes(mode) && resolve(indexFile) === indexFile
     && resolve(checkpointFile) === checkpointFile, 'Invalid arguments');
   id(consentId);
   if (mode === 'finish') assert.equal(revoke, '--revoke-dedicated-consent', 'Explicit consent revocation authorization required');
   const indexBytes = await readFile(indexFile);
-  const index = JSON.parse(indexBytes);
-  assert.equal(index.schemaVersion, 'media.capture.source-index.v3');
-  assert.equal(index.sources.length, 1);
-  const source = index.sources[0];
-  assert.equal(source.kind, 'VIDEO');
-  assert.equal(source.sealed, true);
-  assert.equal(source.sequenceStart, 0);
-  assert.ok(Array.isArray(source.frames) && source.frames.length >= 2 && source.frames.length <= 10000);
-  assert.ok(Number.isSafeInteger(source.firstCursor) && source.firstCursor >= 0
-    && Number.isSafeInteger(source.firstCursor + source.frames.length));
-  const { call, owner, workspace } = await session();
+  const source = pinnedVideo(indexBytes, process.env);
+  const maximumBufferedBytes = videoBufferBytes(source.frames);
+  const { call, owner, workspace } = await authenticate();
   const principal = id(process.env.MEDIA_CAPTURE_PRINCIPAL);
   assert.equal(source.tenant, owner.tenant);
   assert.equal(source.principal, principal);
@@ -85,16 +164,7 @@ async function run() {
   assert.equal(source.purpose, 'capture');
   const binding = { tenant: owner.tenant, principal, workspace, source: id(source.source), version: id(source.version),
     clock: id(source.clockEpoch), indexSha256: sha(indexBytes), consentId };
-  const consent = await call('/api/v1/consents/' + encodeURIComponent(consentId));
-  assert.equal(consent.tenantId, owner.tenant);
-  assert.equal(consent.principalId, principal);
-  assert.equal(consent.consentId, consentId);
-  assert.deepEqual(consent.purposes, ['capture'], 'A dedicated capture consent is required');
-  assert.deepEqual(consent.allowedRegions, ['local']);
-  assert.equal(consent.externalProcessingAllowed, false);
-  assert.equal(consent.biometricProcessingAllowed, false);
-  assert.equal(consent.revokedAt, null);
-  assert.ok(consent.expiresAt && Date.parse(consent.expiresAt) > Date.now(), 'A current expiring consent is required');
+  binding.grant = activeGrant(await call('/api/v1/consents/' + encodeURIComponent(consentId)), binding);
   const baseFor = state => '/api/v1/streams/' + encodeURIComponent(id(state.sessionId));
   const streamCall = (state, suffix, method = 'GET', expected = 200) => call(baseFor(state) + suffix,
     method, undefined, expected, { 'X-Stream-Token': state.token });
@@ -117,8 +187,7 @@ async function run() {
     if (!last) state.receipts.push(await receipt(state, seq));
     else {
       const terminal = await streamCall(state, '/terminal/' + source.frames.length + '/receipt');
-      assert.equal(terminal.frameOutcome, 'EOS_ACKNOWLEDGED');
-      assert.equal(terminal.sequence, source.frames.length);
+      checkTerminal(terminal, source.frames.length);
       state.terminal = terminal;
     }
     state.pending = null;
@@ -129,7 +198,7 @@ async function run() {
     await save(checkpointFile, state, true);
     const opened = await call('/api/v1/streams/capture', 'POST', { tenantId: owner.tenant, principalId: principal,
       correlationId: 'j29-' + randomBytes(12).toString('hex'), streamKind: 'VIDEO', providerHint: 'local-stream-diagnostic',
-      maximumBufferedBytes: source.frames.reduce((n, frame) => n + frame.length, 1), leaseDuration: 'PT10M', metadata: {},
+      maximumBufferedBytes, leaseDuration: 'PT10M', metadata: {},
       clockDomainRef: source.clockEpoch, governanceContext: { consentId, purpose: 'capture', classification: 'INTERNAL',
         residency: 'local', allowedRegions: ['local'], externalProcessingAllowed: false, retentionPolicy: 'none',
         providerRetentionAllowed: false, biometricProcessingAllowed: false } }, 201);
@@ -155,22 +224,23 @@ async function run() {
       const connected = await streamCall(state, '/connect', 'POST');
       assert.ok(connected.reconnectCount > before.reconnectCount, 'Reconnect was not recorded');
     });
-    while (!state.terminal) await pull(state);
-    // Reconcile the complete committed interval before revoking disclosure authority.
+    assert.ok(!state.terminal, 'Initial checkpoint cannot already be terminal');
+    while (state.receipts.length < source.frames.length - 1) await pull(state);
+    // Frame inspection requires a connected session. EOS seals the prefix and
+    // permits only the independently authorized terminal receipt.
     for (let seq = 0; seq < state.receipts.length; seq++) {
       checkCommittedReceipt(await receipt(state, seq), state.receipts[seq], seq, source.firstCursor + seq);
     }
     assert.equal(state.receipts.length, source.frames.length - 1, 'Committed interval is incomplete');
+    await pull(state);
+    await streamCall(state, '/capture/0/receipt', 'GET', 403);
     const terminal = await streamCall(state, '/terminal/' + source.frames.length + '/receipt');
+    checkTerminal(terminal, source.frames.length);
     for (const field of ['sequence', 'attemptId', 'frameOutcome', 'receiptSessionVersion', 'acknowledgementRevision']) {
       assert.equal(terminal[field], state.terminal[field], 'Terminal receipt changed: ' + field);
     }
     assert.ok(terminal.currentSessionVersion >= state.terminal.currentSessionVersion, 'Session version regressed');
-    state.pending = 'revoke';
-    await save(checkpointFile, state);
-    const revoked = await call('/api/v1/consents/' + encodeURIComponent(consentId), 'DELETE', undefined, 200,
-      { 'If-Match': '"' + consent.version + '"', 'Idempotency-Key': 'j29-revoke-' + randomBytes(12).toString('hex') });
-    assert.equal(revoked.outcome, 'CONSENT_REVOKED');
+    await revokeCheckpointed(state, value => save(checkpointFile, value), call);
     await streamCall(state, '/terminal/' + source.frames.length + '/receipt', 'GET', 403);
     state.pending = null;
     state.revoked = true;
@@ -180,5 +250,8 @@ async function run() {
   }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  run().catch(error => { console.error(String(error.message).slice(0, 256)); process.exitCode = 1; });
+  runRecovery(process.argv.slice(2), session).catch(error => {
+    console.error(String(error.message).slice(0, 256));
+    process.exitCode = 1;
+  });
 }

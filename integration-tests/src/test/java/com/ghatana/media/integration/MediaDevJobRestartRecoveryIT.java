@@ -177,14 +177,14 @@ class MediaDevJobRestartRecoveryIT {
                     "media:project:dev:write", "media:project:dev:read", "media:source-rights:dev:provision",
                     "media:stream:create", "media:stream:write", "media:stream:read", "media:stream:close",
                     "media:consent:create", "media:consent:revoke");
-            installJ29ConsentPolicy(f, null);
+            Instant consentExpiry = installJ29ConsentPolicy(f, null);
             String owner = issueOidcToken(key, issuer, tenant, subject, permissions);
             launcher = start(f, false);
             var selected = http(f, tenant, owner, "PUT", "/api/v1/workspace-context",
                     JSON.writeValueAsString(Map.of("workspaceId", workspace)));
             assertThat(selected.statusCode()).as("selection %s, continuation statuses %s, membership calls %s",
                     selected.body(), gateway.continuationStatusCounts(), gateway.membershipResolveCount()).isEqualTo(204);
-            var consent = grantJ29Consent(f, owner);
+            var consent = grantJ29Consent(f, owner, consentExpiry);
             JsonNode master = coreProvisionerResult(runCoreProvisioner(f.classpath, f.environment, owner,
                     provisionLog, "master", List.of(f.run)), "scope");
             JsonNode wav = master.path("wav");
@@ -363,7 +363,7 @@ class MediaDevJobRestartRecoveryIT {
             for (int clients : new int[] {1, 16, 64}) {
                 j29ConcurrentClients(f, owner, clientOpenBody, clients);
             }
-            revokeJ29Consent(f, owner, consent);
+            revokeJ29Consent(f, owner, consent, false);
             assertCaptureHttp(f, owner, streamToken, "GET", base + "/capture/0/receipt", 403);
             var denied = captureHttp(f, owner, streamToken, "POST", base + "/capture/4");
             assertThat(denied.statusCode()).as(denied.body()).isIn(200, 403, 409);
@@ -439,15 +439,15 @@ class MediaDevJobRestartRecoveryIT {
             List<String> permissions = List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
                     "media:project:dev:write", "media:project:dev:read", "media:source-rights:dev:provision",
                     "media:stream:create", "media:stream:write", "media:stream:read", "media:stream:close",
-                    "media:consent:create", "media:consent:revoke");
-            installJ29ConsentPolicy(f, null);
+                    "media:consent:create", "media:consent:read", "media:consent:revoke");
+            Instant consentExpiry = installJ29ConsentPolicy(f, null);
             String owner = issueOidcToken(key, issuer, tenant, subject, permissions);
             launcher = start(f, false);
             var selected = http(f, tenant, owner, "PUT", "/api/v1/workspace-context",
                     JSON.writeValueAsString(Map.of("workspaceId", workspace)));
             assertThat(selected.statusCode()).as("selection %s, continuation statuses %s, membership calls %s",
                     selected.body(), gateway.continuationStatusCounts(), gateway.membershipResolveCount()).isEqualTo(204);
-            var consent = grantJ29Consent(f, owner);
+            var consent = grantJ29Consent(f, owner, consentExpiry);
 
             Path capture = Files.createDirectory(f.gate.resolve("j29-video")).toRealPath();
             var video = com.ghatana.media.launcher.GeneratedCaptureVideo.create(capture,
@@ -556,7 +556,31 @@ class MediaDevJobRestartRecoveryIT {
             assertCaptureHttp(f, owner, streamToken, "GET", base + "/capture/0/receipt", 403);
             JsonNode terminal = assertCaptureHttp(f, owner, streamToken, "GET", base + "/terminal/" + frames.size() + "/receipt", 200);
             assertThat(terminal.path("frameOutcome").asString()).isEqualTo("EOS_ACKNOWLEDGED");
-            revokeJ29Consent(f, owner, consent);
+            // Keep the full-batch path above and exercise the actual single-frame recovery client
+            // against the same authorized source, including process loss between frames.
+            stop(launcher);
+            launcher = null;
+            f.environment.put("MEDIA_CAPTURE_GRPC_BATCH_VIDEO_FRAMES", "1");
+            launcher = start(f, false);
+            owner = issueOidcToken(key, issuer, tenant, subject, permissions);
+            JsonNode started = j29VideoRecovery(f, workspace, owner, index, consent, "start");
+            assertThat(started.path("outcome").asString()).isEqualTo("CHECKPOINTED");
+            assertThat(started.path("frames").asInt()).isEqualTo(1);
+            String resumedSession = started.path("sessionId").asString();
+            assertThat(resumedSession).isNotBlank().isNotEqualTo(session);
+            j29AssertCaptureFingerprints(tenant, resumedSession, frames, 1);
+            launcher.destroyForcibly();
+            assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
+            launcher = null;
+            launcher = start(f, false);
+            owner = issueOidcToken(key, issuer, tenant, subject, permissions);
+            JsonNode finished = j29VideoRecovery(f, workspace, owner, index, consent, "finish");
+            assertThat(finished.path("sessionId").asString()).isEqualTo(resumedSession);
+            assertThat(finished.path("outcome").asString()).isEqualTo("DRAINED_AND_REVOKED");
+            assertThat(finished.path("frames").asInt()).isEqualTo(frames.size());
+            j29AssertCaptureFingerprints(tenant, resumedSession, frames, frames.size());
+            // The original request must replay the receipt from the same authorized mutation.
+            revokeJ29Consent(f, owner, consent, true);
             assertCaptureHttp(f, owner, streamToken, "GET", base + "/terminal/" + frames.size() + "/receipt", 403);
             j29AssertCaptureFingerprints(tenant, session, frames, frames.size());
         } finally {
@@ -580,9 +604,41 @@ class MediaDevJobRestartRecoveryIT {
     }
 
 
+    private static JsonNode j29VideoRecovery(Fixture f, String workspace, String token, Path index,
+            MediaConsentAdministration.ConsentRecord consent, String mode) throws Exception {
+        List<String> command = new ArrayList<>(List.of("node", "integration-tests/src/test/resources/media-dev-j29-recovery.mjs",
+                mode, index.toString(), index.resolveSibling("checkpoint.json").toString(), consent.consentId()));
+        if ("finish".equals(mode)) command.add("--revoke-dedicated-consent");
+        ProcessBuilder builder = new ProcessBuilder(command).directory(repoRoot().toFile());
+        builder.environment().put("MEDIA_CAPTURE_WORKSPACE", workspace);
+        builder.environment().put("MEDIA_CAPTURE_PRINCIPAL", f.principal);
+        for (String field : List.of("SOURCE_INDEX_SHA256", "GRPC_VIDEO_SOURCE_REF",
+                "GRPC_VIDEO_SOURCE_VERSION", "GRPC_VIDEO_CLOCK_EPOCH")) {
+            builder.environment().put("MEDIA_CAPTURE_" + field, f.environment.get("MEDIA_CAPTURE_" + field));
+        }
+        Process process = builder.start();
+        try {
+            try (var input = process.getOutputStream()) {
+                input.write(JSON.writeValueAsBytes(Map.of("tenant", f.tenant, "token", token,
+                        "origin", "http://127.0.0.1:" + f.port)));
+            }
+            assertThat(process.waitFor(120, TimeUnit.SECONDS)).as("J29 client completed").isTrue();
+            assertThat(process.exitValue()).as("J29 %s: %s", mode,
+                    new String(process.getErrorStream().readAllBytes(), StandardCharsets.UTF_8)).isZero();
+            return JSON.readTree(process.getInputStream().readAllBytes());
+        } finally {
+            if (process.isAlive()) process.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static String j29RevocationId(MediaConsentAdministration.ConsentRecord consent) throws Exception {
+        return "j29-revoke-" + sha256((consent.consentId() + ":" + consent.version()).getBytes(StandardCharsets.UTF_8));
+    }
+
     /** The isolated principal may grant and revoke only this exact nonhuman capture consent. */
-    private static void installJ29ConsentPolicy(Fixture f, MediaConsentAdministration.ConsentRecord consent)
+    private static Instant installJ29ConsentPolicy(Fixture f, MediaConsentAdministration.ConsentRecord consent)
             throws Exception {
+        Instant expiresAt = consent == null ? Instant.ofEpochSecond(Instant.now().getEpochSecond() + 3600) : consent.expiresAt();
         String grantId = "j29-consent-grant-" + f.run;
         var grant = Map.ofEntries(
                 Map.entry("actorPrincipalId", f.principal),
@@ -592,10 +648,10 @@ class MediaDevJobRestartRecoveryIT {
                 Map.entry("permission", "media:consent:create"),
                 Map.entry("requestId", grantId),
                 Map.entry("requestFingerprint", MediaConsentAdministration.grantFingerprint(
-                        Set.of("capture"), Set.of("local"), false, false, null)),
+                        Set.of("capture"), Set.of("local"), false, false, expiresAt)),
                 Map.entry("purposeSet", "1:7:capture"), Map.entry("regionSet", "1:5:local"),
                 Map.entry("externalProcessingAllowed", "false"), Map.entry("biometricProcessingAllowed", "false"),
-                Map.entry("expiresAt", "<never>"));
+                Map.entry("expiresAt", expiresAt.toString()));
         List<Map<String, Object>> rules = new ArrayList<>();
         rules.add(j29ConsentRule(f, "grant", grant));
         if (consent != null) {
@@ -605,13 +661,13 @@ class MediaDevJobRestartRecoveryIT {
                     Map.entry("operation", MediaConsentAdministration.REVOKE_OPERATION),
                     Map.entry("policyTargetType", "MEDIA_CONSENT"), Map.entry("policyTargetId", ref),
                     Map.entry("permission", "media:consent:revoke"),
-                    Map.entry("requestId", "j29-consent-revoke-" + f.run),
+                    Map.entry("requestId", j29RevocationId(consent)),
                     Map.entry("requestFingerprint", MediaConsentAdministration.revokeFingerprint(
                             consent.consentId(), consent.version(), consent)),
                     Map.entry("consentRef", ref), Map.entry("consentVersion", Long.toString(consent.version())),
                     Map.entry("purposeSet", "1:7:capture"), Map.entry("regionSet", "1:5:local"),
                     Map.entry("externalProcessingAllowed", "false"), Map.entry("biometricProcessingAllowed", "false"),
-                    Map.entry("grantedAt", consent.grantedAt().toString()), Map.entry("expiresAt", "<never>"));
+                    Map.entry("grantedAt", consent.grantedAt().toString()), Map.entry("expiresAt", expiresAt.toString()));
             rules.add(j29ConsentRule(f, "revoke", revoke));
         }
         Path path = f.gate.resolve("j29-consent-policy.json");
@@ -621,6 +677,7 @@ class MediaDevJobRestartRecoveryIT {
         Files.write(path, bytes);
         f.environment.put("MEDIA_POLICY_SNAPSHOT_PATH", path.toAbsolutePath().toString());
         f.environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(bytes));
+        return expiresAt;
     }
 
     private static Map<String, Object> j29ConsentRule(Fixture f, String operation, Map<String, String> conditions) {
@@ -630,33 +687,36 @@ class MediaDevJobRestartRecoveryIT {
                 "decision", "ALLOW", "conditions", conditions, "enabled", true);
     }
 
-    private static MediaConsentAdministration.ConsentRecord grantJ29Consent(Fixture f, String owner) throws Exception {
+    private static MediaConsentAdministration.ConsentRecord grantJ29Consent(Fixture f, String owner, Instant expiresAt) throws Exception {
         var response = http(f, f.tenant, owner, "POST", "/api/v1/consents", JSON.writeValueAsString(Map.of(
                 "requestId", "j29-consent-grant-" + f.run, "purposes", List.of("capture"),
                 "allowedRegions", List.of("local"), "externalProcessingAllowed", false,
-                "biometricProcessingAllowed", false)));
+                "biometricProcessingAllowed", false, "expiresAt", expiresAt.toString())));
         assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
         assertThat(response.headers().firstValue("X-Media-Consent-Receipt")).isPresent();
         JsonNode result = JSON.readTree(response.body());
         assertThat(result.path("outcome").asString()).isEqualTo("GRANT_RECORDED");
         assertThat(result.path("principalId").asString()).isEqualTo(f.principal);
+        assertThat(Instant.parse(result.path("expiresAt").asString())).isEqualTo(expiresAt);
         var consent = new MediaConsentAdministration.ConsentRecord(f.tenant, result.path("consentId").asString(),
                 f.principal, Set.of("capture"), Set.of("local"), false, false,
-                Instant.parse(result.path("grantedAt").asString()), null, null, result.path("version").asLong());
+                Instant.parse(result.path("grantedAt").asString()), expiresAt, null, result.path("version").asLong());
         assertJ29ConsentAudit(result.path("authorityRef").asString());
         return consent;
     }
 
-    private static void revokeJ29Consent(Fixture f, String owner, MediaConsentAdministration.ConsentRecord consent)
+    private static void revokeJ29Consent(Fixture f, String owner, MediaConsentAdministration.ConsentRecord consent,
+            boolean expectedReplay)
             throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + f.port
                         + "/api/v1/consents/" + consent.consentId()))
                 .header("X-Tenant-Id", f.tenant).header("Authorization", "Bearer " + owner)
                 .header("If-Match", "\"" + consent.version() + "\"")
-                .header("Idempotency-Key", "j29-consent-revoke-" + f.run).DELETE().build();
+                .header("Idempotency-Key", j29RevocationId(consent)).DELETE().build();
         var response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         assertThat(response.headers().firstValue("X-Media-Consent-Receipt")).isPresent();
+        assertThat(response.headers().firstValue("Idempotency-Replayed")).contains(Boolean.toString(expectedReplay));
         JsonNode result = JSON.readTree(response.body());
         assertThat(result.path("outcome").asString()).isEqualTo("CONSENT_REVOKED");
         assertJ29ConsentAudit(result.path("authorityRef").asString());
@@ -724,7 +784,9 @@ class MediaDevJobRestartRecoveryIT {
                     assertThat(start.await(120, TimeUnit.SECONDS)).isTrue();
                     String base = "/api/v1/streams/" + session;
                     JsonNode batch = j29Request(http, f, owner, token, base + "/capture/0", "", 200);
-                    assertThat(batch.path("disposition").asString()).as("client %s/%s: %s", client, clients, batch).isEqualTo("ACCEPTED");
+                    assertThat(batch.path("disposition").asString())
+                            .as(() -> "client " + client + "/" + clients + ": " + batch + " " + captureFailureReasons(f.log))
+                            .isEqualTo("ACCEPTED");
                     assertThat(batch.path("acknowledgedFrames").asInt()).isEqualTo(2);
                     JsonNode receipt = j29Request(http, f, owner, token, base + "/capture/1/receipt", null, 200);
                     assertThat(receipt.path("disposition").asString()).isEqualTo("ACKNOWLEDGED");
@@ -738,6 +800,16 @@ class MediaDevJobRestartRecoveryIT {
                 start.countDown();
             }
             for (var result : results) result.get(5, TimeUnit.MINUTES);
+        }
+    }
+
+    private static List<String> captureFailureReasons(Path log) {
+        var reason = java.util.regex.Pattern.compile("Media audio capture (?:OUTCOME_)?UNKNOWN after [0-9]+ acknowledgements: [A-Za-z ]{1,96}");
+        try (var lines = Files.lines(log)) {
+            return lines.map(reason::matcher).filter(java.util.regex.Matcher::find)
+                    .map(java.util.regex.Matcher::group).distinct().limit(5).toList();
+        } catch (IOException unavailable) {
+            return List.of();
         }
     }
 

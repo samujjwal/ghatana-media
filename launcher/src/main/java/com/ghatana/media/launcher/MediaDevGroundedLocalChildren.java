@@ -15,6 +15,8 @@ import com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.Sour
 import com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.SourceFrameResolved;
 import com.ghatana.audio.video.vision.scenetext.SceneTextRecognitionService.SourceFrameRefused;
 import com.ghatana.media.production.rendering.BoundedProcessRunner;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec;
+import com.ghatana.stt.local.LocalMediaAudioExtractor;
 import com.ghatana.stt.local.LocalSpeechException;
 import com.ghatana.stt.local.LocalWhisperCppRunner;
 import com.ghatana.stt.local.PcmWav;
@@ -38,8 +40,8 @@ import java.util.Set;
  * Intelligence and is not synthesized into grounded evidence by this local child.
  *
  * <p>Time binding: ffprobe gives the container {@code start_time} and per-stream {@code start_pts}/{@code time_base}.
- * Whisper segment times count from the first decoded audio sample, which is the audio stream's start, so a segment
- * start is {@code audio.startMicros + segmentMillis * 1000} on the container clock. Frame evidence uses the decoded
+ * Whisper offsets are admitted only after the decoded sample interval matches the stream origin, sample rate
+ * and exact resampled extent. A segment starts at {@code audio.startMicros + segmentMillis * 1000}. Frame evidence uses the decoded
  * frame's own PTS (listed by ffprobe, extracted by frame number) converted with the video stream timebase.
  *
  * @doc.type class
@@ -310,6 +312,20 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
 
     // ---- speech child ----
 
+    static boolean matchesAudioClock(MediaDevGroundedClock.Stream audio, LocalMediaAudioExtractor.AudioSpan span,
+                                     PcmWav.Pcm decoded) {
+        if (span == null || !audio.present() || audio.timebaseNum() != 1 || audio.timebaseDen() != span.sampleRate()
+                || audio.startPts() != span.startPts() || audio.sampleRate() != span.sampleRate()
+                || span.sampleCount() < 1 || decoded.sampleRate() != 16_000) return false;
+        Long expected = MultimodalOperationSpec.mapExtentToSourceTicks(span.sampleCount(), span.sampleRate(), 16_000);
+        return expected != null && expected == decoded.samples().length;
+    }
+
+    static boolean withinAudio(LocalWhisperCppRunner.Segment segment, int decodedSamples) {
+        return segment.startMillis() >= 0 && segment.endMillis() > segment.startMillis()
+                && segment.endMillis() <= decodedSamples / 16L;
+    }
+
     @Override
     public MediaDevGroundedAnswerRuntime.ChildResult speech(MediaDevGroundedAnswerRuntime.Source source,
                                                            MediaDevGroundedClock clock,
@@ -318,6 +334,10 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
         if (runner == null) {
             return MediaDevGroundedAnswerRuntime.ChildResult.failed("STT",
                     MediaDevGroundedAnswerRuntime.ChildStatus.UNAVAILABLE, "SPEECH_RUNTIME_UNAVAILABLE");
+        }
+        if (!clock.pin(source.artifact().versionId(), source.artifact().sha256()).equals(pin)) {
+            return MediaDevGroundedAnswerRuntime.ChildResult.failed("STT",
+                    MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "SOURCE_CLOCK_MISMATCH");
         }
         if (!clock.audio().present()) {
             return new MediaDevGroundedAnswerRuntime.ChildResult("STT",
@@ -329,17 +349,19 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                     MediaDevGroundedAnswerRuntime.ChildStatus.UNAVAILABLE, "LANGUAGE_UNSUPPORTED");
         }
         try {
-            Path wav = source.file().resolveSibling("audio.wav");
-            BoundedProcessRunner.Result extracted = BoundedProcessRunner.run(List.of(ffmpeg.toString(), "-nostdin",
-                    "-v", "error", "-i", source.file().toString(), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000",
-                    "-c:a", "pcm_s16le", "-f", "wav", "-y", wav.toString()), source.file().getParent(), Map.of(),
-                    FFMPEG_TIMEOUT, 1024, 8192, BoundedProcessRunner.CancellationToken.NEVER, wav,
-                    64L * 1024 * 1024);
-            if (!extracted.succeeded() || !Files.isRegularFile(wav)) {
+            var extractor = LocalMediaAudioExtractor.forExecutable(ffmpeg, FFMPEG_TIMEOUT);
+            if (extractor == null) {
                 return MediaDevGroundedAnswerRuntime.ChildResult.failed("STT",
-                        MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "AUDIO_EXTRACTION_FAILED");
+                        MediaDevGroundedAnswerRuntime.ChildStatus.UNAVAILABLE, "AUDIO_EXTRACTION_FAILED");
             }
-            byte[] mono16k = PcmWav.toMono16k(Files.readAllBytes(wav));
+            var extracted = extractor.extractStaged(source.file(), FFMPEG_TIMEOUT,
+                    BoundedProcessRunner.CancellationToken.NEVER, ffprobe);
+            var decoded = PcmWav.decode(extracted.wav());
+            if (!matchesAudioClock(clock.audio(), extracted.span().orElse(null), decoded)) {
+                return MediaDevGroundedAnswerRuntime.ChildResult.failed("STT",
+                        MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "SOURCE_CLOCK_MISMATCH");
+            }
+            byte[] mono16k = PcmWav.encode(decoded);
             LocalWhisperCppRunner.Transcription transcription = runner.transcribe(mono16k, language,
                     Duration.ofMinutes(5), BoundedProcessRunner.CancellationToken.NEVER);
             if (!stt.install().stillCurrent()) {
@@ -352,8 +374,13 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
             for (LocalWhisperCppRunner.Segment segment : transcription.segments()) {
                 String text = segment.text() == null ? "" : segment.text().strip();
                 if (text.isEmpty()) continue;
+                if (!withinAudio(segment, decoded.samples().length)) {
+                    return MediaDevGroundedAnswerRuntime.ChildResult.failed("STT",
+                            MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "SOURCE_CLOCK_MISMATCH");
+                }
                 items.add(new MediaDevGroundedEvidence.Item("T" + n++, MediaDevGroundedEvidence.Kind.TRANSCRIPT_SEGMENT,
-                        audioStart + segment.startMillis() * 1000L, audioStart + segment.endMillis() * 1000L, null,
+                        Math.addExact(audioStart, segment.startMillis() * 1000L),
+                        Math.addExact(audioStart, segment.endMillis() * 1000L), null,
                         null, text, "whisper.cpp/" + stt.modelKey()));
             }
             Map<String, Object> model = new LinkedHashMap<>();
@@ -374,9 +401,9 @@ final class MediaDevGroundedLocalChildren implements MediaDevGroundedAnswerRunti
                 default -> MediaDevGroundedAnswerRuntime.ChildStatus.FAILED;
             };
             return MediaDevGroundedAnswerRuntime.ChildResult.failed("STT", status, "STT_" + failure.code().name());
-        } catch (IOException failure) {
+        } catch (ArithmeticException overflow) {
             return MediaDevGroundedAnswerRuntime.ChildResult.failed("STT",
-                    MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "AUDIO_EXTRACTION_FAILED");
+                    MediaDevGroundedAnswerRuntime.ChildStatus.FAILED, "SOURCE_CLOCK_MISMATCH");
         }
     }
 

@@ -257,7 +257,10 @@ still returns `422 GROUNDED_NO_EVIDENCE`.
 Set `MEDIA_J23_OWNER_USERNAME` to the selected project owner and point
 `PLAYWRIGHT_BROWSERS_PATH` to the pinned Chromium cache. With loopback port
 4178 free, run `python3 deploy/local-dev/stack.py test j23-installed` from the
-Media checkout against the configured private target. The selector creates
+Media checkout against the configured private target. Both the standalone and
+combined selectors rebuild the client and declarations under the Gradle lock
+before packing. The installed consumer checks the project head against the
+current and exact revision reads. The selector creates
 a dedicated empty project and leaves the committed revisions for readback.
 It uses two PKCE sessions, offline reload, explicit replay and a competing edit.
 The final edit deliberately loses its committed response and first receipt
@@ -363,6 +366,13 @@ PostgreSQL and the Silo console are not published. PostgreSQL, Keycloak and Silo
 Only the exact allowlisted selectors are accepted. The runner uses JDK 27, an interprocess Gradle lock, the existing source composite, and checks the selected JUnit report for at least one test and zero skips, failures or errors. It is offline by default. If a declared plugin or dependency is missing from the local cache, add `--online` to a fixed `gradle` operation or test selector to resolve only the dependencies declared by that build; run the verification offline after the cache is populated. This does not permit arbitrary Gradle tasks.
 
 The manifest-backed journey selectors use the same managed runner. For example, `python3 deploy/local-dev/stack.py test J-08` validates the exact J-08 selectors against the canonical journey manifest and task register, runs them in the FULL source composite under the runner lock, then validates every selected class/method report for fresh, non-skipped passing results. `J-01` through `J-30` are accepted; arbitrary Gradle class and method filters are rejected.
+
+For `stack.py test J-03`, the selected private target must contain the verified
+Whisper Tiny bundle. The isolated tests use their own issuer, membership,
+source license registrar and storage. They verify the pinned audio against
+the product license catalog without changing the installed speech provider.
+The automated OIDC reviewer exercises the revision checks. Human approval
+and production speech qualification remain separate requirements.
 
 The runner locks the Media and sibling checkout directories themselves in canonical order, including symlinked siblings. It waits for the single-use Gradle process and orphaned writers, then validates the exact JUnit report before unlocking. An interrupt or timeout can therefore take longer than the client timeout. Do not forcibly kill the supervising worker while writers remain.
 
@@ -535,10 +545,17 @@ This read-only check requires the fixed profile's CPU and memory floor and both 
 local image IDs. It does not establish spare capacity or qualification.
 The explicit `--execute-full` mode recreates only the bound Media service at each
 reference tier. It requires an idle target, the installed qualification-hold code,
-an exact licensed transcode source and sufficient private journal space. It offers
+an exact licensed transcode source and sufficient private journal space. Install
+the owner policy on the bound target before execution. The driver checks its
+read-only mount and digest before temporary cancellation access and on each
+tier, then rechecks the source rights on the recreated service. It offers
 50 requests per second per surface, with 30 warmups and 1,000 measured arrivals
 per repetition, three repetitions per tier. The upper bound is 9,351 durable
 submissions and corresponding cancellations. This creates durable job history.
+An incomplete warmup stops further submissions and leaves the profile unqualified.
+The runner records the incomplete window, drains known jobs and retains any
+uncertain outcomes for reconciliation. Missing or invalid latency samples fail
+the window. Every passing profile still needs all nine complete repetitions.
 The provider holds exact-source attempts before any
 FFmpeg effect. The driver verifies terminal cancellations and restores the normal
 target only when no work remains uncertain. An uncertain submission or cancellation
@@ -735,6 +752,14 @@ the target principal, and `MEDIA_CAPTURE_GRPC_BATCH_VIDEO_FRAMES=1` in the
 bound target configuration. The source rights and consent must be established
 through their respective authorized workflows. This runner recreates only the
 bound Media service and revokes the supplied dedicated consent.
+
+Use an expiring, local-only capture grant with external and biometric processing
+disabled. The runner verifies the owner, both listeners, index digest, source
+version and clock on both sides of the restart. The policy must permit reading
+this grant and revoking its original version. The revocation request ID is
+`j29-revoke-` followed by the lowercase SHA-256 of the UTF-8 string
+`<consentId>:<decimalVersion>`. The runner persists that ID before dispatch
+and checks the consent readback and denial of terminal receipt access.
 
 ```sh
 python3 deploy/local-dev/capture-session-recovery.py \

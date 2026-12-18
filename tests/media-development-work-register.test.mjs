@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
@@ -26,10 +26,20 @@ test("register counts and source identity coverage come from actual rows", () =>
     assert.ok(task.workStartReadiness, task.id);
     assert.equal(task.workStartReadiness === "ALREADY_VERIFIED_AS_REPORTED", task.state === "VERIFIED", `${task.id}: readiness contradicts state`);
     assert.equal(task.startApproval, "AUTHORIZED_ORDINARY_MEDIA_ENGINEERING");
+    assert.equal(task.externalRightsAndQualifiedEffectsNotImplied, true, task.id);
+    assert.equal(new Set(task.requires).size, task.requires.length, task.id);
+    if (task.state === "OPEN") {
+      assert.match(task.progress, /^NEXT: \S/u, task.id);
+      for (const path of task.where) assert.ok(existsSync(resolve(root, path)), `${task.id}: missing ${path}`);
+    } else if (task.state === "VERIFIED") {
+      assert.doesNotMatch(task.progress ?? "", /^NEXT: /u, task.id);
+    }
     assert.deepEqual(task.integrationPrerequisites, task.requires);
     for (const dep of task.requires) assert.ok(ids.includes(dep), task.id + " -> " + dep);
   }
   assert.deepEqual(work.summary.byState, states);
+  const current = remainingWorkMarkdown.split("\n").find(line => line.startsWith("**Current register readback"));
+  assert.ok(current?.includes(`**${states.VERIFIED} VERIFIED / ${states.OPEN} OPEN / ${states.OPTIONAL_DEFERRED_NO_CORE_BLOCKER} OPTIONAL DEFERRED**`));
   assert.deepEqual(work.summary.byGroup, groups);
   assert.deepEqual(work.summary.byWorkStartReadiness, starts);
   for (const surface of work.surfaces) {
@@ -55,13 +65,14 @@ test("integration prerequisites form an acyclic dependency graph", () => {
 test("human task paths match the canonical register", () => {
   const byId = new Map(work.tasks.map((task) => [task.id, task]));
   const lines = remainingWorkMarkdown.split("\n");
-  let matched = 0;
+  const matched = new Set();
   for (let i = 0; i < lines.length; i += 1) {
-    const header = lines[i].match(/^\*\*`([^`]+)`\*\* · (OPEN|VERIFIED|OPTIONAL_DEFERRED_NO_CORE_BLOCKER)$/u);
+    const header = lines[i].match(/^\*\*`([^`]+)`\*\* · (OPEN|VERIFIED|OPTIONAL_DEFERRED_NO_CORE_BLOCKER)\b/u);
     if (!header) continue;
     const task = byId.get(header[1]);
     assert.ok(task, `unknown task in Markdown: ${header[1]}`);
     assert.equal(task.state, header[2], `${task.id}: state differs from canonical register`);
+    assert.ok(!matched.has(task.id), `duplicate Markdown task: ${task.id}`);
     let whereLine;
     for (let j = i + 1; j < Math.min(lines.length, i + 8); j += 1) {
       if (/^\*\*`[^`]+`\*\* · /u.test(lines[j])) break;
@@ -73,9 +84,11 @@ test("human task paths match the canonical register", () => {
     assert.ok(whereLine, `${task.id}: Markdown is missing its Where row`);
     const paths = [...whereLine.matchAll(/`([^`]+)`/gu)].map((match) => match[1]);
     assert.deepEqual(paths, task.where, `${task.id}: paths differ from canonical register`);
-    matched += 1;
+    matched.add(task.id);
   }
-  assert.equal(matched, work.tasks.filter((task) => task.state !== "VERIFIED").length);
+  for (const task of work.tasks) {
+    if (task.state !== "VERIFIED") assert.ok(matched.has(task.id), `missing Markdown task: ${task.id}`);
+  }
 });
 test("task progress stays bounded so history remains in verificationEvidence", () => {
   for (const task of work.tasks) {

@@ -147,7 +147,8 @@ public final class AudioVideoToolHandlerFactory {
             public Promise<ToolExecutionResult> handle(
                     ToolExecutionEnvelope envelope, ToolContract contract, AuthenticatedPrincipal authenticated) {
                 return executionBinder.execute(
-                        createDelegate(toolId, authenticated), envelope, contract, authenticated);
+                        createDelegate(toolId, authenticated), envelope, contract, authenticated)
+                        .map(this::disclose);
             }
 
             @Override
@@ -159,7 +160,12 @@ public final class AudioVideoToolHandlerFactory {
                             "MEDIA_JOB_SUBMISSION_CONTEXT_UNSUPPORTED"));
                 }
                 return executionBinder.execute(
-                        createDelegate(toolId, authenticated, context), envelope, contract, authenticated, context.workspaceId());
+                        createDelegate(toolId, authenticated, context), envelope, contract, authenticated, context.workspaceId())
+                        .map(this::disclose);
+            }
+
+            private ToolExecutionResult disclose(ToolExecutionResult result) {
+                return jobBridge == null ? result : MediaToolJobBridge.forDisclosure(toolId, result);
             }
         };
     }

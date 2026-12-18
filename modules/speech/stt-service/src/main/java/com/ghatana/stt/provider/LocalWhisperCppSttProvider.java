@@ -64,6 +64,7 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
      * source version as a visual child. Without it only WAV sources are accepted.
      */
     public static final String ENV_FFMPEG = "MEDIA_FFMPEG";
+    public static final String ENV_FFPROBE = "MEDIA_FFPROBE";
     /** {@code true} starts a background warm-up transcription when the provider is constructed. */
     public static final String ENV_PRELOAD = "MEDIA_LOCAL_MODEL_PRELOAD";
     private static final String DECODING = "beam=5,temperature=0+fallback,language=explicit,timestamps=segment";
@@ -74,6 +75,7 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
     private final int threads;
     private final boolean requireReadOnly;
     private final LocalMediaAudioExtractor extractor;
+    private final Path ffprobe;
     private volatile LocalWhisperCppRunner runner;
     private final ThreadPoolExecutor execution = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(4), task -> {
@@ -89,7 +91,7 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
 
     LocalWhisperCppSttProvider(Map<String, String> environment) {
         this(installFrom(environment), path(environment.get(ENV_WHISPER_BIN)), threads(environment),
-                path(environment.get(ENV_FFMPEG)),
+                path(environment.get(ENV_FFMPEG)), path(environment.get(ENV_FFPROBE)),
                 "true".equalsIgnoreCase(environment.get("MEDIA_WHISPER_TINY_REQUIRE_READ_ONLY")));
         if ("true".equalsIgnoreCase(environment.get(ENV_PRELOAD))) warmUp();
     }
@@ -125,16 +127,17 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
     }
 
     public LocalWhisperCppSttProvider(LocalModelInstall install, Path executable, int threads, Path ffmpeg) {
-        this(install, executable, threads, ffmpeg, false);
+        this(install, executable, threads, ffmpeg, null, false);
     }
 
     private LocalWhisperCppSttProvider(LocalModelInstall install, Path executable, int threads, Path ffmpeg,
-                                       boolean requireReadOnly) {
+                                       Path ffprobe, boolean requireReadOnly) {
         this.install = java.util.Objects.requireNonNull(install, "install");
         this.executable = executable;
         this.threads = threads;
         this.requireReadOnly = requireReadOnly;
         this.extractor = LocalMediaAudioExtractor.forExecutable(ffmpeg, MAX_RUN);
+        this.ffprobe = ffprobe;
         this.runner = buildRunner();
     }
 
@@ -281,6 +284,7 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
                 Math.min(4L * 1024 * 1024, SttAudioInputDecoder.MAX_INPUT_BYTES),
                 context.cancellation()::throwIfCancelled).bytes();
         byte[] wav = source;
+        var span = Optional.<LocalMediaAudioExtractor.AudioSpan>empty();
         if (!isRiffWave(source)) {
             if (extractor == null) {
                 throw new IllegalArgumentException(
@@ -289,8 +293,11 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
             long extractBudget = context.deadlineBudget().remainingBudgetMillis();
             if (extractBudget <= 0) throw new IllegalStateException("provider deadline elapsed before extraction");
             try {
-                wav = extractor.extractWav16kMono(source, Duration.ofMillis(extractBudget),
-                        () -> context.cancellation().cancelled());
+                var extracted = extractor.extract(source, Duration.ofMillis(extractBudget),
+                        () -> context.cancellation().cancelled(),
+                        SourceClockAudioObservation.authorized(context, providerVersion()) ? ffprobe : null);
+                wav = extracted.wav();
+                span = extracted.span();
             } catch (LocalSpeechException invalid) {
                 if (invalid.code() == LocalSpeechException.Code.INVALID_INPUT) {
                     throw new IllegalArgumentException(invalid.getMessage());
@@ -343,11 +350,12 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
         }
         submission.put("cues", List.copyOf(cues));
         submission.put("modelSha256", result.modelSha256());
-        // Extracted audio has no independently verified container-to-PCM offset.
-        // Only an original WAV can use its owner-authorized PCM clock directly.
+        // Recheck current authorization after inference. Only a measured whole-stream span can be
+        // mapped to the source clock. Recognizer cues above remain relative and unqualified.
         List<Map<String, Object>> timed = isRiffWave(source)
                 ? WhisperOnnxSttProvider.sourceTickObservations(audio.getSampleCount(), audio.sampleRate(), context)
-                : List.of();
+                : SourceClockAudioObservation.observations(context, providerVersion(), span.orElse(null),
+                        audio.getSampleCount(), audio.sampleRate());
         if (!timed.isEmpty()) {
             submission.put("timedObservations", timed);
             submission.put("timingAvailable", true);

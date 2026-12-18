@@ -112,7 +112,7 @@ export function ProjectTimelinePreview(props: Props): React.ReactElement {
       limitMedia(event.currentTarget);
     } };
 
-  return <section className="media-studio-timeline-preview" aria-label="Project timeline overview">
+  return <section className="media-studio-project-tool media-studio-timeline-preview" aria-label="Project timeline overview">
     <h3>Timeline overview</h3>
     <p>Project revision <code>{revision.revisionId}</code>. Select a clip to inspect its source and timing.</p>
     {revision.timelines.length === 0 ? <p>No timelines in this revision.</p> : <>

@@ -127,6 +127,14 @@ tasks.test {
 // it does not depend on Gradle Test worker classloader internals or nested builds.
 val integrationTestRuntimeClasspath = sourceSets.named("test").get().runtimeClasspath
 tasks.named<Test>("test") {
+    // Gradle can print the task heading again when concurrent output resumes.
+    // Bind managed verification to the task actions for this invocation instead.
+    val journeyRun = providers.gradleProperty("ghatana.media.journeyRun").orNull
+    if (journeyRun != null) {
+        require(journeyRun.matches(Regex("[0-9a-f]{32}")))
+        doFirst { logger.lifecycle("MEDIA_JOURNEY_TASK $journeyRun START") }
+        doLast { logger.lifecycle("MEDIA_JOURNEY_TASK $journeyRun END") }
+    }
     doFirst {
         systemProperty("media.child.classpath", integrationTestRuntimeClasspath.asPath)
     }

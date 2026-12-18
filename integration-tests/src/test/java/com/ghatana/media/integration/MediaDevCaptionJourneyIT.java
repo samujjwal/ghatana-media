@@ -61,7 +61,7 @@ class MediaDevCaptionJourneyIT {
         return root.resolve("examples/media-reference-pack/j03-generated-stock-v1/stock-speech.wav");
     }
 
-    private static byte[] stockAudio() throws Exception {
+    static byte[] stockAudio() throws Exception {
         byte[] audio = Files.readAllBytes(stockAudioPath());
         assertThat(sha256(audio)).isEqualTo("635b236f3eb05dbe1e5fcf81114df0d3c3388091bcf4ac68ec8183b4485bddef");
         return audio;
@@ -392,7 +392,7 @@ class MediaDevCaptionJourneyIT {
             JsonNode stt = live.ownerPost("/dev/v1/speech/transcriptions", transcribe, 201);
             long sttMillis = (System.nanoTime() - started) / 1_000_000;
             String machineText = stt.path("text").asString();
-            System.out.println("J03_REAL_WHISPER_TRANSCRIPT millis=" + sttMillis + " text=\"" + machineText + "\"");
+            System.out.println("J03_REAL_WHISPER_TRANSCRIPT millis=" + sttMillis);
             assertThat(normalize(machineText)).contains("big buck bunny is by the blender foundation");
             assertThat(stt.path("transcript").path("lineage").path("rightsDecision").asString()).contains(attestationId);
             String machineId = stt.path("captions").path("artifact").path("artifactId").asString();
@@ -411,7 +411,7 @@ class MediaDevCaptionJourneyIT {
             Map<String, Object> correction = correction("corr-1-" + live.run, machineId, machineVersion, corrected);
             HttpResponse<String> foreign = live.send(live.otherToken(), "POST", "/dev/v1/captions/corrections", correction);
             assertThat(foreign.statusCode()).as(foreign.body()).isEqualTo(404);
-            assertThat(foreign.body()).doesNotContain("fellow Americans");
+            assertThat(foreign.body()).doesNotContain(machineText, "Big Buck Bunny", machineId);
             assertThat(live.send(live.otherToken(), "GET", "/dev/v1/captions/" + machineId, null).statusCode()).isEqualTo(404);
             HttpResponse<String> reviewerAttempt = live.send(live.reviewerToken(), "POST",
                     "/dev/v1/captions/corrections", correction);
@@ -736,7 +736,9 @@ class MediaDevCaptionJourneyIT {
     }
 
     /** One real launcher process plus the harness around it. */
-    private static final class Live implements AutoCloseable {
+    static final class Live implements AutoCloseable {
+        private final PostgreSQLContainer<?> postgres;
+        private final LocalStackContainer localstack;
         final String run = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         final String tenant;
         final String owner;
@@ -755,7 +757,9 @@ class MediaDevCaptionJourneyIT {
         Process launcher;
         boolean passed;
 
-        private Live(String name) throws Exception {
+        private Live(String name, PostgreSQLContainer<?> postgres, LocalStackContainer localstack) throws Exception {
+            this.postgres = postgres;
+            this.localstack = localstack;
             tenant = "tenant-dev-j03-" + name + "-" + run;
             other = "test-principal-other-" + run;
             bucket = "media-dev-j03-" + name + "-" + run;
@@ -763,12 +767,12 @@ class MediaDevCaptionJourneyIT {
             try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
             services = Files.createTempDirectory("media-dev-j03-services-");
             log = Files.createTempFile("media-dev-j03-process-", ".log");
-            try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
+            try (var s3 = s3(localstack)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
             installDescriptors(services);
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             classpath = services + java.io.File.pathSeparator + childClasspath;
-            auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, services.resolve("shared-auth"),
+            auth = new MediaDevIssuerHeadlessAuthFixture(postgres, services.resolve("shared-auth"),
                     UUID.randomUUID().toString().replace("-", ""), tenant, "test-principal-owner-" + run, Set.of(
                             "media.operation.artifact.derive.v1", "media.operation.transcription-submission.v1",
                             "media.operation.caption-draft-write.v1", "media.operation.caption-version-write.v1",
@@ -776,7 +780,7 @@ class MediaDevCaptionJourneyIT {
                             "media.operation.project-timeline.write.v1", "media.operation.action.submit-render.v1"));
             owner = auth.principal();
             reviewer = auth.addMember(tenant, "test-principal-reviewer-" + run, Set.of()).principal();
-            environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            environment = new HashMap<>(environment(postgres, localstack, bucket, port, schema));
             environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_RIGHTS_AUTHORITY", "postgresql");
@@ -827,11 +831,15 @@ class MediaDevCaptionJourneyIT {
         String readOnlyToken() { return auth.token(List.of("media:project:dev:read", "media:artifact:read"), 900); }
 
         static Live start(String name) throws Exception {
+            return start(name, POSTGRES, LOCALSTACK);
+        }
+
+        static Live start(String name, PostgreSQLContainer<?> postgres, LocalStackContainer localstack) throws Exception {
             String tiny = System.getenv("MEDIA_WHISPER_TINY_ROOT");
             assumeTrue(tiny != null && !tiny.isBlank(), "verified private DEV Tiny bundle is required");
             assumeTrue(Files.isExecutable(Path.of(tiny).resolve("runtimes/whisper-tiny-v1/whisper-cli")),
                     "verified private DEV Tiny executable is required");
-            Live live = new Live(name);
+            Live live = new Live(name, postgres, localstack);
             try {
                 live.launcher = startCorrectionLauncher(live.classpath, live.environment, live.options, live.log);
                 awaitReady(live.launcher, live.port, live.log);
@@ -888,7 +896,7 @@ class MediaDevCaptionJourneyIT {
         /** Durable artifacts of the owner by content type (what a refused or unknown step must not have changed). */
         Map<String, Integer> artifactCounts() throws Exception {
             Map<String, Integer> counts = new TreeMap<>();
-            try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+            try (var connection = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
                  var statement = connection.prepareStatement("SELECT content_type, count(*) FROM media_artifacts "
                          + "WHERE tenant_id=? AND principal_id=? GROUP BY content_type")) {
                 statement.setString(1, tenant);
@@ -931,8 +939,8 @@ class MediaDevCaptionJourneyIT {
         @Override public void close() throws Exception {
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
             try { auth.close(); } finally {
-                dropSchema(POSTGRES, schema);
-                deleteBucket(LOCALSTACK, bucket);
+                dropSchema(postgres, schema);
+                deleteBucket(localstack, bucket);
                 deleteTree(services);
                 Files.deleteIfExists(log);
             }
