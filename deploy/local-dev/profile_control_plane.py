@@ -1072,7 +1072,7 @@ def pool_delta(before, after):
     return result
 
 
-def provision(state, shared, tier, source):
+def provision(state, shared, tier, source, policy):
     """Recreate only the pinned Media service with the selected reference limits."""
     stack._check_execution_target(state, shared)
     stack._verify_installed_dispatch(state, shared)
@@ -1082,6 +1082,8 @@ def provision(state, shared, tier, source):
         raise stack.StackError("the pinned transcode target is required")
     target = stack._load_json(state / "target.json")
     owner_policy = stack._require_lifecycle_subscriber_policy_configuration(env)
+    if owner_policy is None or owner_policy != policy:
+        raise stack.StackError("capacity deployment policy changed before provisioning")
     rights = stack._source_rights_allowlist_configuration(env, target)
     compose = stack._compose_args(state, shared, owner_policy_snapshot=owner_policy is not None,
                                   source_rights_allowlist=rights is not None)
@@ -1369,13 +1371,30 @@ def require_policy_snapshot(state):
     return snapshot
 
 
+def require_installed_policy(state, container, policy):
+    """Check the mounted bytes, including an old bind mount left after atomic replacement."""
+    if require_policy_snapshot(state) != policy:
+        raise stack.StackError("capacity deployment policy changed")
+    destination = stack.OWNER_POLICY_CONTAINER_PATH
+    mounts = json.loads(stack._run(["docker", "inspect", "--format", "{{json .Mounts}}", container],
+                                  timeout=20).stdout)
+    selected = [row for row in mounts if row.get("Destination") == destination]
+    if (len(selected) != 1 or selected[0].get("RW") is not False or selected[0].get("Type") != "bind"
+            or selected[0].get("Source") != policy[0]):
+        raise stack.StackError("capacity requires the selected read-only deployment policy mount")
+    mounted = stack._run(["docker", "exec", container, "sha256sum", destination], timeout=20, check=False)
+    if mounted.returncode or mounted.stdout.decode().split() != [policy[1], destination]:
+        raise stack.StackError("capacity deployment policy readback differs")
+
+
 def execute(state, shared):
     stack._check_execution_target(state, shared)
-    require_policy_snapshot(state)
+    policy = require_policy_snapshot(state)
     target = stack._load_json(state / "target.json")
     require_host_capacity(target.get("reusedImages"))
     installed = stack._verify_installed_dispatch(state, shared)
     require_installed_hold(installed["media"], state)
+    require_installed_policy(state, installed["media"], policy)
     facts = stack._load_json(state / "transcode-source.json")
     if (facts.get("targetBindingRef") != target["targetBindingRef"] or facts.get("tenantId") != "media-local"
             or not re.fullmatch(r"[0-9a-f]{64}", facts.get("sha256", ""))):
@@ -1412,7 +1431,7 @@ def execute(state, shared):
         cancel_binding, cancel_token = transcode.destination_identity(state, shared, source=True, cancel=True)
         if cancel_binding != binding:
             raise stack.StackError("capacity cancellation identity changed")
-        report = _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, cancel_token)
+        report = _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, policy, cancel_token)
     finally:
         # Revoke even if the grant or its readback failed. Never repair the base roles here.
         cleanup_ok = True
@@ -1435,12 +1454,13 @@ def execute(state, shared):
     return report
 
 
-def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, initial):
+def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, policy, initial):
     transcode.media_call(initial, "/api/v1/workspace-context", "PUT", {"workspaceId": binding["workspaceId"]}, 204)
     journal = Journal(state / "capacity-profile-journal.jsonl")
     client = LocalHttpClient()
     backend = Backend(facts, Token(state, binding, initial), gate, journal, client)
     report = {"schema": "media.dev.capacity-profile.v1", "scope": "DEV_ONLY_CONTROL_PLANE", "qualified": False,
+              "deploymentPolicySha256": policy[1],
               "schedule": {"rate": RATE, "warmups": WARMUP, "measured": MEASURED, "repetitions": REPETITIONS},
               "externalWork": {"state": "NOT_MEASURED", "intervals": None},
               "connectionPoolWait": {"state": "NOT_MEASURED"},
@@ -1459,12 +1479,14 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, i
         for tier in PROFILES:
             require_idle(state, shared, target)
             provision_attempted = True
-            limits = provision(state, shared, tier, facts["sha256"])
+            limits = provision(state, shared, tier, facts["sha256"], policy)
+            container = stack._verify_installed_dispatch(state, shared)["media"]
+            require_installed_policy(state, container, policy)
             # Workspace selection is a runtime authority and must be re-established
             # against the newly recreated Media instance before any submission.
             transcode.media_call(backend.token(), "/api/v1/workspace-context", "PUT",
                                  {"workspaceId": binding["workspaceId"]}, 204)
-            container = stack._verify_installed_dispatch(state, shared)["media"]
+            require_admitted_source(facts, backend.token())
             pool_before = pool_snapshot(container)
             admission_before = admission_snapshot(container)
             resources = Resources(container)
@@ -1510,6 +1532,8 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, i
             resources = None
             database_readings = postgres.finish()
             postgres = None
+            # Keep Docker inspections outside the sampled resource interval.
+            require_installed_policy(state, container, policy)
             pool_readings = pool_delta(pool_before, pool_snapshot(container))
             admission_readings = admission_delta(admission_before, admission_snapshot(container))
             if pool_readings["state"] == "MEASURED":

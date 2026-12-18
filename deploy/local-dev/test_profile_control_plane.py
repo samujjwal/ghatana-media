@@ -600,6 +600,8 @@ class CapacityProfileTest(unittest.TestCase):
         with (patch.object(profile.transcode, "media_call"),
               patch.object(profile, "Backend", return_value=backend),
               patch.object(profile, "Token"), patch.object(profile, "require_idle"),
+              patch.object(profile, "require_installed_policy") as policy_check,
+              patch.object(profile, "require_admitted_source") as admitted,
               patch.object(profile, "provision", return_value={}) as provision,
               patch.object(profile.stack, "_verify_installed_dispatch", return_value={"media": "bound"}),
               patch.object(profile, "pool_snapshot"), patch.object(profile, "admission_snapshot"),
@@ -612,7 +614,7 @@ class CapacityProfileTest(unittest.TestCase):
             postgres.return_value.finish.return_value = {"state": "MEASURED"}
             restore.side_effect = lambda *_: self.assertEqual(self.jobs["job-1"]["status"], "CANCELLED")
             report = profile._execute_profile(self.gate, self.gate, {"mediaDatabase": "db"}, self.facts,
-                                              self.gate, hold, {"workspaceId": "workspace"}, "token")
+                                              self.gate, hold, {"workspaceId": "workspace"}, ("/policy", "a" * 64), "token")
         self.assertFalse(report["qualified"])
         self.assertTrue(report["targetRestored"])
         self.assertEqual(report["submitted"], 1)
@@ -621,8 +623,31 @@ class CapacityProfileTest(unittest.TestCase):
         self.assertEqual(window.call_args.args[2:], (30, 50))
         window.assert_called_once()
         provision.assert_called_once()
+        self.assertEqual(policy_check.call_count, 2)
+        admitted.assert_called_once_with(self.facts, "token")
         restore.assert_called_once()
         self.assertFalse(hold.exists())
+
+    def test_policy_must_match_read_only_mount_and_actual_container_bytes(self):
+        policy = ("/policy", "a" * 64)
+        destination = profile.stack.OWNER_POLICY_CONTAINER_PATH
+        mount = {"Source": policy[0], "Destination": destination, "RW": False, "Type": "bind"}
+        def verify(mounts, digest):
+            with (patch.object(profile, "require_policy_snapshot", return_value=policy),
+                  patch.object(profile.stack, "_run", side_effect=[
+                      SimpleNamespace(stdout=json.dumps(mounts).encode()),
+                      SimpleNamespace(stdout=f"{digest}  {destination}\n".encode(), returncode=0)])):
+                profile.require_installed_policy(self.gate, "container", policy)
+        verify([mount], policy[1])
+        for mounts in ([], [mount, mount], [{**mount, "RW": True}], [{**mount, "Source": "/other"}],
+                       [{**mount, "Type": "volume"}]):
+            with self.assertRaisesRegex(profile.stack.StackError, "read-only deployment policy"):
+                verify(mounts, policy[1])
+        with self.assertRaisesRegex(profile.stack.StackError, "readback differs"):
+            verify([mount], "b" * 64)
+        with (patch.object(profile, "require_policy_snapshot", return_value=("/other", policy[1])),
+              self.assertRaisesRegex(profile.stack.StackError, "policy changed")):
+            profile.require_installed_policy(self.gate, "container", policy)
 
     def test_cleanup_is_scheduled_before_arrival_and_never_exceeds_lane_bound(self):
         class Driver:

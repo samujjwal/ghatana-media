@@ -545,7 +545,10 @@ This read-only check requires the fixed profile's CPU and memory floor and both 
 local image IDs. It does not establish spare capacity or qualification.
 The explicit `--execute-full` mode recreates only the bound Media service at each
 reference tier. It requires an idle target, the installed qualification-hold code,
-an exact licensed transcode source and sufficient private journal space. It offers
+an exact licensed transcode source and sufficient private journal space. Install
+the owner policy on the bound target before execution. The driver checks its
+read-only mount and digest before temporary cancellation access and on each
+tier, then rechecks the source rights on the recreated service. It offers
 50 requests per second per surface, with 30 warmups and 1,000 measured arrivals
 per repetition, three repetitions per tier. The upper bound is 9,351 durable
 submissions and corresponding cancellations. This creates durable job history.

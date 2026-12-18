@@ -38,6 +38,7 @@ class CapacityRoleLifecycleTest(unittest.TestCase):
         self.stack.enter_context(patch.object(profile.stack, "_owner_policy_snapshot_configuration",
                                               return_value=("/owned-policy", "a" * 64)))
         self.stack.enter_context(patch.object(profile, "require_installed_hold"))
+        self.installed_policy = self.stack.enter_context(patch.object(profile, "require_installed_policy"))
         self.stack.enter_context(patch.object(profile, "require_host_capacity"))
         self.stack.enter_context(patch.object(profile, "require_idle"))
         self.stack.enter_context(patch.object(profile, "require_admitted_source"))
@@ -117,6 +118,13 @@ class CapacityRoleLifecycleTest(unittest.TestCase):
             profile.execute(self.state, Path("shared"))
         self.assertNotIn("grant", self.events)
         self.assertNotIn("revoke", self.events)
+
+    def test_stale_deployed_policy_refuses_before_identity_or_temporary_grant(self):
+        self.installed_policy.side_effect = profile.stack.StackError("stale mount")
+        with self.assertRaisesRegex(profile.stack.StackError, "stale mount"):
+            profile.execute(self.state, Path("shared"))
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.roles, self.base)
 
     def test_unknown_grant_and_run_failure_both_revoke(self):
         for failure in ("grant_failure", "run_failure"):
