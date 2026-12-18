@@ -137,7 +137,11 @@ try {
   });
   page.on("request", (request) => {
     const url = new URL(request.url());
-    if (url.pathname.startsWith("/dev/v1/")) apiRequests.push({ method: request.method(), path: url.pathname, version: url.searchParams.get("versionId"), authorizationMatchesConfiguredSession: request.headers().authorization === `Bearer ${token}` });
+    if (url.pathname.startsWith("/dev/v1/")) {
+      const headers = request.headers();
+      apiRequests.push({ method: request.method(), path: url.pathname, version: url.searchParams.get("versionId"),
+        ifMatch: headers["if-match"], authorizationMatchesConfiguredSession: headers.authorization === `Bearer ${token}` });
+    }
   });
   const text = async (selector) => (await page.locator(selector).textContent()).trim();
   const number = async (selector) => Number(await text(selector));
@@ -300,8 +304,9 @@ try {
     "the browser reports exactly how many captured tail samples were omitted");
   for (const output of [stored.outputs.wav, stored.outputs.ptsIndex]) {
     const request = apiRequests.find(({ method, path }) => method === "GET" && path === output.contentPath);
-    assert.equal(request?.version, output.artifactVersionId);
-    assert.equal(request?.headers["if-match"], `sha256:${output.sha256}`);
+    assert.ok(request, "the browser must fetch each stored output");
+    assert.equal(request.version, output.artifactVersionId);
+    assert.equal(request.ifMatch, `sha256:${output.sha256}`);
   }
   const sentSha = await text("[data-sent-sha256]");
   assert.equal(sentSha, stored.outputs.pcmSha256, "the host stored exactly the PCM the page sent");

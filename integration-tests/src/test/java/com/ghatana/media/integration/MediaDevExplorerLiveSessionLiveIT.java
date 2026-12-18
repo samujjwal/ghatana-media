@@ -23,6 +23,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import static com.ghatana.media.integration.MediaDevLiveFixtures.*;
+import static com.ghatana.media.integration.MediaDevLiveSessionSupport.LIVE_PERMISSIONS;
 import static com.ghatana.media.integration.MediaDevVoiceJourneySupport.countArtifacts;
 import static com.ghatana.media.integration.MediaDevVoiceJourneySupport.ffmpeg;
 import static com.ghatana.media.integration.MediaDevVoiceJourneySupport.ffprobe;
@@ -55,7 +56,7 @@ class MediaDevExplorerLiveSessionLiveIT {
         Path repoRoot = findMediaRepoRoot();
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-explorer-live-" + run;
-        String principal = "test-principal-live-" + run;
+        String subject = "test-principal-live-" + run;
         String bucket = "media-dev-explorer-live-" + run.substring(0, 12);
         String schema = "media_dev_explorer_live_" + run;
         int port;
@@ -66,7 +67,9 @@ class MediaDevExplorerLiveSessionLiveIT {
         Process launcher = null;
         Process browser = null;
         boolean passed = false;
-        try {
+        try (var auth = new MediaDevIssuerHeadlessAuthFixture(
+                POSTGRES, work.resolve("shared-auth"), run, tenant, subject)) {
+            String principal = auth.principal();
             try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
             installDescriptors(services);
             String childClasspath = System.getProperty("media.child.classpath", "");
@@ -80,10 +83,14 @@ class MediaDevExplorerLiveSessionLiveIT {
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
             environment.put("MEDIA_DEV_LIVE_SESSION_DIR", work.resolve("live-spool").toString());
             environment.put("MEDIA_DEV_LIVE_REVOCATION_POLL_MS", Long.toString(POLL_MS));
-            launcher = startLauncher(services + java.io.File.pathSeparator + childClasspath, environment, log);
+            auth.configure(environment);
+            Path options = auth.writeJavaOptionsArgFile(services.resolve("launcher-private.jvmargs"));
+            launcher = startLauncher(services + java.io.File.pathSeparator + childClasspath, environment, log, options);
             awaitReady(launcher, port);
-            String token = issueDevToken(tenant, principal);
-            String confirmer = issueDevToken(tenant, "test-principal-confirmer-" + run);
+            String token = auth.syntheticHumanExplorerToken(LIVE_PERMISSIONS, 300);
+            String confirmer = auth.syntheticHumanExplorerToken(tenant, "test-principal-confirmer-" + run,
+                    LIVE_PERMISSIONS, 300);
+            auth.selectWorkspaceContext(port, token);
 
             // consent subjects: a PROCESSING statement, and a VOICE_OR_LIKENESS_USE statement confirmed by a second principal
             byte[] processing = solidPng(0xFF112233);
@@ -131,7 +138,7 @@ class MediaDevExplorerLiveSessionLiveIT {
                 reader.setDaemon(true);
                 reader.start();
                 String line = lineTask.get(300, TimeUnit.SECONDS);
-                assertThat(line).as("browser event; log=" + Files.readString(log)).isNotNull();
+                assertThat(line).as("browser event, see %s", log).isNotNull();
                 event = JSON.readTree(line);
             }
             assertThat(browser.waitFor(60, TimeUnit.SECONDS)).isTrue();

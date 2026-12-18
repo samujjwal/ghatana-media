@@ -2183,7 +2183,7 @@ class MediaDevProjectTimelineRestartIT {
                 .PUT(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of("workspaceId", workspaceId)),
                         StandardCharsets.UTF_8))
                 .build();
-        HttpResponse<String> response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = MediaDevLiveFixtures.sendOnce(request, HttpResponse.BodyHandlers.ofString());
         assertThat(response.statusCode()).as("Shared-confirmed workspace selection: " + response.body())
                 .isEqualTo(204);
     }

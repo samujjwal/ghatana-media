@@ -29,6 +29,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** J-29 helpers: real FFmpeg-generated PCM, the binary frame codec and a resume-aware streaming client. */
 final class MediaDevLiveSessionSupport {
+    // Test-only Explorer identities exercise the actual rights boundary for generated PCM.
+    static final List<String> LIVE_PERMISSIONS = List.of("media:artifact:create", "media:artifact:write",
+            "media:artifact:read", "media:project:dev:read", "media:project:dev:write");
     static final int SAMPLES_PER_FRAME = 960; // 20 ms at 48 kHz
     static final int FRAME_BYTES = SAMPLES_PER_FRAME * 2;
 
@@ -71,7 +74,7 @@ final class MediaDevLiveSessionSupport {
     }
 
     /** A streaming client that survives drops: it always resumes from the server's acknowledged prefix. */
-    static final class Client {
+    static final class Client implements AutoCloseable {
         final int port;
         final String tenant;
         final String token;
@@ -80,12 +83,20 @@ final class MediaDevLiveSessionSupport {
         final List<Long> batchNanos = new ArrayList<>();
         final AtomicInteger backpressure = new AtomicInteger();
         final AtomicInteger networkErrors = new AtomicInteger();
+        final AtomicInteger failedReadbacks = new AtomicInteger();
+        final AtomicInteger failedFramePosts = new AtomicInteger();
+        final Map<String, Integer> networkErrorKinds = new java.util.TreeMap<>();
         final AtomicInteger batches = new AtomicInteger();
 
         Client(int port, String tenant, String token) {
             this.port = port;
             this.tenant = tenant;
             this.token = token;
+        }
+
+        @Override
+        public void close() {
+            http.close();
         }
 
         HttpResponse<String> call(String method, String path, byte[] body, String contentType) throws IOException, InterruptedException {
@@ -139,6 +150,37 @@ final class MediaDevLiveSessionSupport {
             return response;
         }
 
+        private int confirmedPrefix(JsonNode view, int previous, int total) {
+            assertThat(view.path("sessionId").asString("")).isEqualTo(sessionId);
+            JsonNode ack = view.path("ackedThroughSequence");
+            assertThat(ack.isIntegralNumber() && ack.canConvertToInt()).as("exact integer acknowledgement").isTrue();
+            // Filling a gap can also drain frames already held in the server's reorder window.
+            assertThat(ack.asInt()).isBetween(previous, total - 1);
+            return ack.asInt();
+        }
+
+        private void recordDrop(String operation, IOException failure) {
+            networkErrors.incrementAndGet();
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            networkErrorKinds.merge(operation + "/" + cause.getClass().getSimpleName(), 1, Integer::sum);
+        }
+
+        private int resumePrefix(int previous, int total, long deadline, long delay) throws Exception {
+            // An unavailable readback leaves the POST outcome unknown. Only retry the read.
+            while (System.nanoTime() < deadline) {
+                Thread.sleep(delay);
+                if (System.nanoTime() >= deadline) break;
+                try {
+                    return confirmedPrefix(state(), previous, total);
+                } catch (IOException unavailable) {
+                    recordDrop("readback", unavailable);
+                    failedReadbacks.incrementAndGet();
+                    delay = 250;
+                }
+            }
+            throw new AssertionError("streaming budget exhausted confirming ack after " + previous);
+        }
+
         /**
          * Streams every frame, resuming from the acknowledged prefix after any drop or retryable refusal. A terminal
          * refusal (410) or an unknown session (404) is returned to the caller, never retried.
@@ -146,7 +188,7 @@ final class MediaDevLiveSessionSupport {
         HttpResponse<String> stream(byte[] pcm, long startPts, int batch, long paceMillis, long seed, Duration budget) throws Exception {
             int total = pcm.length / FRAME_BYTES;
             long deadline = System.nanoTime() + budget.toNanos();
-            int acked = (int) state().path("ackedThroughSequence").asLong();
+            int acked = confirmedPrefix(state(), -1, total);
             while (acked < total - 1) {
                 if (System.nanoTime() > deadline) throw new AssertionError("streaming budget exhausted at ack " + acked);
                 int from = acked + 1;
@@ -155,19 +197,17 @@ final class MediaDevLiveSessionSupport {
                 try {
                     HttpResponse<String> response = post(body(pcm, startPts, from, to, seed + from));
                     if (response.statusCode() == 200) {
-                        acked = (int) JSON.readTree(response.body()).path("session").path("ackedThroughSequence").asLong();
+                        acked = confirmedPrefix(JSON.readTree(response.body()).path("session"), acked, total);
                     } else if (response.statusCode() == 429 || response.statusCode() == 503) {
                         backpressure.incrementAndGet();
-                        Thread.sleep(100);
-                        acked = (int) state().path("ackedThroughSequence").asLong();
+                        acked = resumePrefix(acked, total, deadline, 100);
                     } else {
                         return response; // typed terminal outcome: 404 / 410 / 4xx
                     }
                 } catch (IOException dropped) {
-                    networkErrors.incrementAndGet();
-                    Thread.sleep(250);
-                    try { acked = (int) state().path("ackedThroughSequence").asLong(); }
-                    catch (IOException stillDown) { /* retried by the loop */ }
+                    recordDrop("frames", dropped);
+                    failedFramePosts.incrementAndGet();
+                    acked = resumePrefix(acked, total, deadline, 250);
                 }
                 long wait = paceMillis - (System.nanoTime() - tick) / 1_000_000;
                 if (paceMillis > 0 && wait > 0) Thread.sleep(wait);

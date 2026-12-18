@@ -168,10 +168,22 @@ final class MediaDevLiveFixtures {
     }
 
     static Process startLauncher(String classpath, Map<String, String> env, Path log) throws Exception {
+        return startLauncher(classpath, env, log, null);
+    }
+
+    static Process startLauncher(String classpath, Map<String, String> env, Path log, Path options) throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        ProcessBuilder builder = new ProcessBuilder(java, "-cp", classpath,
-                "com.ghatana.media.integration.MediaLauncherProcessFixtures");
+        var command = new ArrayList<>(List.of(java));
+        if (options != null) command.add("@" + options);
+        command.addAll(List.of("-cp", classpath, "com.ghatana.media.integration.MediaLauncherProcessFixtures"));
+        ProcessBuilder builder = new ProcessBuilder(command);
         builder.environment().putAll(env);
+        if (options != null) {
+            // Keep the gateway trust settings in the private argument file, out of launcher logs.
+            for (String name : List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")) {
+                builder.environment().remove(name);
+            }
+        }
         builder.redirectErrorStream(true);
         builder.redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
         return builder.start();
@@ -200,7 +212,7 @@ final class MediaDevLiveFixtures {
                 throw new AssertionError("MediaLauncher exited: " + process.exitValue() + details);
             }
             try {
-                HttpResponse<String> response = HttpClient.newHttpClient().send(
+                HttpResponse<String> response = sendOnce(
                         HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/health/ready"))
                                 .GET().build(), HttpResponse.BodyHandlers.ofString());
                 if (response.statusCode() == 200) return;
@@ -218,6 +230,14 @@ final class MediaDevLiveFixtures {
         }
     }
 
+    // Do not leave an idle connection and selector per setup call competing with streaming clients.
+    static HttpResponse<String> sendOnce(HttpRequest request, HttpResponse.BodyHandler<String> handler)
+            throws java.io.IOException, InterruptedException {
+        try (HttpClient http = HttpClient.newHttpClient()) {
+            return http.send(request, handler);
+        }
+    }
+
     static HttpResponse<String> send(int port, String tenant, String token, String method, String path,
             String body) throws Exception {
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
@@ -225,7 +245,7 @@ final class MediaDevLiveFixtures {
         if (body != null) request.header("Content-Type", "application/json");
         request.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
-        return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
+        return sendOnce(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     /** POST helper that asserts the expected status and returns the parsed body. */
@@ -256,7 +276,7 @@ final class MediaDevLiveFixtures {
                 "contentType", contentType, "expectedSizeBytes", bytes.length, "expectedSha256", sha256(bytes),
                 "classification", "INTERNAL", "retention", "P30D",
                 "metadata", Map.of("scope", "DEV_ONLY", "fixture", "synthetic-journey-source"));
-        HttpResponse<String> begun = HttpClient.newHttpClient().send(HttpRequest.newBuilder(
+        HttpResponse<String> begun = sendOnce(HttpRequest.newBuilder(
                         URI.create("http://127.0.0.1:" + port + "/api/v1/artifacts/uploads"))
                 .header("Authorization", "Bearer " + token).header("X-Tenant-Id", tenant)
                 .header("Idempotency-Key", "journey-source-" + key).header("Content-Type", "application/json")
@@ -264,7 +284,7 @@ final class MediaDevLiveFixtures {
                 .build(), HttpResponse.BodyHandlers.ofString());
         assertThat(begun.statusCode()).as(begun.body()).isEqualTo(201);
         String uploadId = JSON.readTree(begun.body()).path("uploadId").asString();
-        HttpResponse<String> chunk = HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(
+        HttpResponse<String> chunk = sendOnce(HttpRequest.newBuilder(URI.create(
                         "http://127.0.0.1:" + port + "/api/v1/artifacts/uploads/" + uploadId + "/chunks/0"))
                 .header("Authorization", "Bearer " + token).header("X-Tenant-Id", tenant)
                 .header("Content-Type", "application/octet-stream")

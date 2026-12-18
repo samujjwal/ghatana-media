@@ -82,6 +82,9 @@ class MediaDevLiveSessionIT {
         final Path log;
         final Map<String, String> environment;
         final String classpath;
+        MediaDevIssuerHeadlessAuthFixture auth;
+        Path options;
+        String owner;
         Process launcher;
 
         Rig(String run, Path services, Path work, Path log, Map<String, String> environment, int port, String classpath) {
@@ -94,8 +97,16 @@ class MediaDevLiveSessionIT {
         }
 
         void start() throws Exception {
-            launcher = startLauncher(classpath, environment, log);
+            if (auth == null) {
+                auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, work.resolve("shared-auth"),
+                        run, tenant, "media-dev-live-" + run);
+                auth.configure(environment);
+                options = auth.writeJavaOptionsArgFile(services.resolve("launcher-private.jvmargs"));
+                owner = auth.syntheticHumanExplorerToken(LIVE_PERMISSIONS, 300);
+            }
+            launcher = startLauncher(classpath, environment, log, options);
             awaitReady(launcher, port);
+            auth.selectWorkspaceContext(port, owner);
         }
 
         void kill() throws Exception {
@@ -118,6 +129,7 @@ class MediaDevLiveSessionIT {
         String childClasspath = System.getProperty("media.child.classpath", "");
         assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
         Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+        environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
         environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
         environment.put("MEDIA_MAX_BODY_BYTES", Integer.toString(16 * 1024 * 1024));
         environment.put("MEDIA_MAX_CHUNK_BYTES", Integer.toString(16 * 1024 * 1024));
@@ -130,8 +142,10 @@ class MediaDevLiveSessionIT {
         return rig;
     }
 
-    private void cleanup(Rig rig, boolean passed) {
+    private void cleanup(Rig rig, boolean passed) throws Exception {
         try { if (rig.launcher != null && rig.launcher.isAlive()) stopLauncher(rig.launcher); } catch (Exception ignored) { }
+        Exception authFailure = null;
+        try { if (rig.auth != null) rig.auth.close(); } catch (Exception failure) { authFailure = failure; }
         deleteTree(rig.services);
         deleteTree(rig.work);
         dropSchema(POSTGRES, rig.schema);
@@ -140,6 +154,7 @@ class MediaDevLiveSessionIT {
             if (passed) Files.deleteIfExists(rig.log);
             else System.out.println("J29-IT launcher log kept at " + rig.log);
         } catch (Exception ignored) { }
+        if (authFailure != null) throw authFailure;
     }
 
     private Consent consent(Rig rig, String tenant, String principal, String token, String label, String scope, String confirmerToken) throws Exception {
@@ -207,9 +222,10 @@ class MediaDevLiveSessionIT {
         boolean passed = false;
         try {
             rig.start();
-            String principal = "media-dev-live-" + rig.run;
-            String token = issueDevToken(tenant, principal);
-            String confirmer = issueDevToken(tenant, "test-principal-confirmer-" + rig.run);
+            String principal = rig.auth.principal();
+            String token = rig.owner;
+            String confirmer = rig.auth.syntheticHumanExplorerToken(tenant, "test-principal-confirmer-" + rig.run,
+                    LIVE_PERMISSIONS, 300);
 
             JsonNode status = get(rig.port, tenant, token, SESSIONS + "/status", 200);
             assertThat(status.path("limits").path("codec").asString()).isEqualTo("PCM_S16LE");
@@ -317,10 +333,12 @@ class MediaDevLiveSessionIT {
             verifyStored(rig, tenant, principal, JSON.readTree(gap.eos(5).body()), Arrays.copyOf(gapPcm, 6 * FRAME_BYTES), 0, "gap");
 
             // ---- fault: foreign tenant and missing permission ----
-            String foreignToken = issueDevToken(tenant + "-other", principal);
+            String foreignToken = rig.auth.syntheticHumanExplorerToken(tenant + "-other", rig.auth.subject(),
+                    LIVE_PERMISSIONS, 300);
             HttpResponse<String> foreign = send(rig.port, tenant + "-other", foreignToken, "GET", SESSIONS + "/" + gap.sessionId, null);
             assertThat(foreign.statusCode()).as("another tenant").isEqualTo(404);
-            String otherPrincipalToken = issueDevToken(tenant, "someone-else-" + rig.run);
+            String otherPrincipalToken = rig.auth.syntheticHumanExplorerToken(tenant, "someone-else-" + rig.run,
+                    LIVE_PERMISSIONS, 300);
             assertThat(send(rig.port, tenant, otherPrincipalToken, "GET", SESSIONS + "/" + gap.sessionId, null).statusCode()).as("another principal").isEqualTo(404);
             assertThat(send(rig.port, tenant, otherPrincipalToken, "POST", SESSIONS + "/" + gap.sessionId + "/abort", "").statusCode()).isEqualTo(404);
             HttpResponse<String> noConsent = send(rig.port, tenant, token, "POST", SESSIONS, JSON.writeValueAsString(Map.of("requestId", "noconsent-" + rig.run,
@@ -463,53 +481,71 @@ class MediaDevLiveSessionIT {
     private void load(Rig rig, String tenant, int clients, int frames, long paceMillis) throws Exception {
         String label = "load" + clients + (paceMillis > 0 ? "p" : "");
         List<Client> list = new ArrayList<>();
-        List<byte[]> pcms = new ArrayList<>();
-        List<String> principals = new ArrayList<>();
-        for (int i = 0; i < clients; i++) {
-            String principal = "live-" + label + "-" + i + "-" + rig.run;
-            String token = issueDevToken(tenant, principal);
-            Consent consent = consent(rig, tenant, principal, token, label + i, "PROCESSING", null);
-            Client c = new Client(rig.port, tenant, token);
-            c.open(label + "-" + i + "-" + rig.run, consent.artifactId(), consent.versionId(), "PROCESSING", 16, 120, 0);
-            list.add(c);
-            pcms.add(generatePcm(100 + i, frames));
-            principals.add(principal);
-        }
-        ExecutorService pool = Executors.newFixedThreadPool(clients);
-        CountDownLatch gate = new CountDownLatch(1);
-        List<Future<long[]>> futures = new ArrayList<>();
-        for (int i = 0; i < clients; i++) {
-            final int index = i;
-            futures.add(pool.submit(() -> {
-                gate.await();
-                Client c = list.get(index);
-                HttpResponse<String> stop = c.stream(pcms.get(index), 0, 25, paceMillis, index, Duration.ofMinutes(3));
-                assertThat(stop).as("client " + index + " streamed to the end").isNull();
-                long eosStart = System.nanoTime();
-                HttpResponse<String> eos = c.eos(frames - 1);
-                assertThat(eos.statusCode()).as(eos.body()).isEqualTo(201);
-                return new long[] {System.nanoTime() - eosStart};
-            }));
-        }
-        long start = System.nanoTime();
-        gate.countDown();
-        List<Long> eosNanos = new ArrayList<>();
-        for (Future<long[]> future : futures) eosNanos.add(future.get(5, java.util.concurrent.TimeUnit.MINUTES)[0]);
-        long wall = System.nanoTime() - start;
-        pool.shutdownNow();
-        List<Long> allBatches = new ArrayList<>();
-        long net = 0;
-        long bp = 0;
-        for (Client c : list) { allBatches.addAll(c.batchNanos); net += c.networkErrors.get(); bp += c.backpressure.get(); }
-        double seconds = wall / 1e9;
-        double audioSeconds = clients * frames * SAMPLES_PER_FRAME / 48_000.0;
-        double mbps = clients * (double) frames * (FRAME_BYTES + 24) / 1e6 / seconds;
-        System.out.printf("J29-IT-LOAD clients=%d paced=%s audio=%.0fs wall=%.2fs payload=%.2f MB/s realtimeFactor=%.1fx batch(25 frames) p50=%.1fms p95=%.1fms p99=%.1fms max=%.1fms eos p50=%.1fms max=%.1fms retries(429/503)=%d networkErrors=%d%n",
-                clients, paceMillis > 0, audioSeconds, seconds, mbps, audioSeconds / seconds,
-                percentile(allBatches, 0.50), percentile(allBatches, 0.95), percentile(allBatches, 0.99), percentile(allBatches, 1.0),
-                percentile(eosNanos, 0.50), percentile(eosNanos, 1.0), bp, net);
-        for (int i = 0; i < clients; i++) {
-            verifyStored(rig, tenant, principals.get(i), list.get(i).state(), pcms.get(i), 0, label + "-" + i);
+        try {
+            List<byte[]> pcms = new ArrayList<>();
+            List<String> principals = new ArrayList<>();
+            for (int i = 0; i < clients; i++) {
+                String subject = "live-" + label + "-" + i + "-" + rig.run;
+                String workspace = rig.auth.registerUploadOwner(subject);
+                String principal = com.ghatana.media.runtime.MediaVerifiedIdentityContracts.oidcPrincipalId(
+                        rig.auth.issuer(), subject);
+                String token = rig.auth.syntheticHumanExplorerToken(tenant, subject, LIVE_PERMISSIONS, 300);
+                rig.auth.selectWorkspaceContext(rig.port, token, tenant, workspace);
+                Consent consent = consent(rig, tenant, principal, token, label + i, "PROCESSING", null);
+                Client c = new Client(rig.port, tenant, token);
+                list.add(c);
+                c.open(label + "-" + i + "-" + rig.run, consent.artifactId(), consent.versionId(), "PROCESSING", 16, 120, 0);
+                pcms.add(generatePcm(100 + i, frames));
+                principals.add(principal);
+            }
+            ExecutorService pool = Executors.newFixedThreadPool(clients);
+            List<Long> eosNanos = new ArrayList<>();
+            long wall;
+            try {
+                CountDownLatch gate = new CountDownLatch(1);
+                List<Future<long[]>> futures = new ArrayList<>();
+                for (int i = 0; i < clients; i++) {
+                    final int index = i;
+                    futures.add(pool.submit(() -> {
+                        gate.await();
+                        Client c = list.get(index);
+                        HttpResponse<String> stop = c.stream(pcms.get(index), 0, 25, paceMillis, index, Duration.ofMinutes(3));
+                        assertThat(stop).as("client " + index + " streamed to the end").isNull();
+                        long eosStart = System.nanoTime();
+                        HttpResponse<String> eos = c.eos(frames - 1);
+                        assertThat(eos.statusCode()).as(eos.body()).isEqualTo(201);
+                        return new long[] {System.nanoTime() - eosStart};
+                    }));
+                }
+                long start = System.nanoTime();
+                gate.countDown();
+                for (Future<long[]> future : futures) eosNanos.add(future.get(5, java.util.concurrent.TimeUnit.MINUTES)[0]);
+                wall = System.nanoTime() - start;
+            } finally {
+                pool.shutdownNow();
+            }
+            List<Long> allBatches = new ArrayList<>();
+            long net = 0;
+            long bp = 0;
+            Map<String, Integer> errors = new java.util.TreeMap<>();
+            for (Client c : list) {
+                allBatches.addAll(c.batchNanos);
+                net += c.networkErrors.get();
+                bp += c.backpressure.get();
+                c.networkErrorKinds.forEach((kind, count) -> errors.merge(kind, count, Integer::sum));
+            }
+            double seconds = wall / 1e9;
+            double audioSeconds = clients * frames * SAMPLES_PER_FRAME / 48_000.0;
+            double mbps = clients * (double) frames * (FRAME_BYTES + 24) / 1e6 / seconds;
+            System.out.printf("J29-IT-LOAD clients=%d paced=%s audio=%.0fs wall=%.2fs payload=%.2f MB/s realtimeFactor=%.1fx batch(25 frames) p50=%.1fms p95=%.1fms p99=%.1fms max=%.1fms eos p50=%.1fms max=%.1fms retries(429/503)=%d networkErrors=%d kinds=%s%n",
+                    clients, paceMillis > 0, audioSeconds, seconds, mbps, audioSeconds / seconds,
+                    percentile(allBatches, 0.50), percentile(allBatches, 0.95), percentile(allBatches, 0.99), percentile(allBatches, 1.0),
+                    percentile(eosNanos, 0.50), percentile(eosNanos, 1.0), bp, net, errors);
+            for (int i = 0; i < clients; i++) {
+                verifyStored(rig, tenant, principals.get(i), list.get(i).state(), pcms.get(i), 0, label + "-" + i);
+            }
+        } finally {
+            list.forEach(Client::close);
         }
     }
 
@@ -525,8 +561,8 @@ class MediaDevLiveSessionIT {
         ExecutorService one = Executors.newSingleThreadExecutor();
         try {
             rig.start();
-            String principal = "media-dev-live-" + rig.run;
-            String token = issueDevToken(tenant, principal);
+            String principal = rig.auth.principal();
+            String token = rig.owner;
             int frames = 700;
             byte[] pcm = generatePcm(5, frames);
             Consent consent = consent(rig, tenant, principal, token, "restart", "PROCESSING", null);
@@ -582,6 +618,9 @@ class MediaDevLiveSessionIT {
             Thread.sleep(downtimeMillis); // the client keeps trying while the expired lease stays offline
             assertThat(Instant.now()).isAfter(expiringDeadline);
             assertThat(client.networkErrors.get()).as("the client observed the outage as typed network errors").isGreaterThan(0);
+            assertThat(client.failedReadbacks.get()).as("the offline prefix could not be confirmed").isPositive();
+            assertThat(client.failedFramePosts.get())
+                    .as("no second frames POST while readback is unavailable").isOne();
             deleteTree(rig.spool.resolve(lost.sessionId)); // this session's state is gone while the launcher is down
             Path damagedSpool = rig.spool.resolve(damaged.sessionId).resolve("frames.spool");
             try (var channel = java.nio.channels.FileChannel.open(damagedSpool,

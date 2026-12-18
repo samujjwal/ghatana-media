@@ -117,6 +117,20 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
 
     String workspace() { return workspace; }
 
+    /** Give one additional synthetic uploader only its own isolated workspace and upload scopes. */
+    String registerUploadOwner(String uploadSubject) throws Exception {
+        String owner = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, uploadSubject);
+        String ownerWorkspace = com.ghatana.media.launcher.MediaDevProjectTimelineRuntime
+                .developmentWorkspaceId(tenant, owner);
+        Instant now = Instant.now();
+        MediaSharedAuthGatewayFixture.insertMembershipRevision(schemaJdbcUrl(authSchema), postgres.getUsername(),
+                postgres.getPassword(), tenant, owner, ownerWorkspace, UUID.randomUUID().toString(),
+                1, "ACTIVE", now.minusSeconds(1), now.plusSeconds(3600), null, Set.of(
+                        "media.operation-slice.list-projects.v1", "media.operation-slice.begin-upload.v1",
+                        "media.operation-slice.append-upload-chunk.v1", "media.operation-slice.complete-upload.v1"));
+        return ownerWorkspace;
+    }
+
     void reviseOwnerMembership(String run, long revision, Set<String> scopes, Instant issuedAt, Instant expiresAt)
             throws Exception {
         MediaSharedAuthGatewayFixture.insertMembershipRevision(schemaJdbcUrl(authSchema), postgres.getUsername(),
