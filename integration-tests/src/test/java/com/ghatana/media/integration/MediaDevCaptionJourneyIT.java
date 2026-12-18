@@ -67,6 +67,11 @@ class MediaDevCaptionJourneyIT {
         return audio;
     }
 
+    private static String vttTimestamp(long millis) {
+        return String.format(java.util.Locale.ROOT, "%02d:%02d:%02d.%03d", millis / 3_600_000,
+                millis / 60_000 % 60, millis / 1_000 % 60, millis % 1_000);
+    }
+
     // ---- the whole journey ----
 
     /** Real generated stock, with an isolated test principal's explicit rights statement. No review is claimed. */
@@ -327,13 +332,21 @@ class MediaDevCaptionJourneyIT {
             assertThat(reread.path("cues").size()).isEqualTo(1);
             JsonNode cue = reread.path("cues").get(0);
             assertThat(cue.path("text").asString()).isEqualTo(corrected);
+            JsonNode machineCues = base.path("cues");
+            assertThat(machineCues.size()).isPositive();
+            long startMillis = machineCues.get(0).path("startMillis").asLong(-1);
+            long endMillis = machineCues.get(machineCues.size() - 1).path("endMillis").asLong(-1);
+            // Text-only correction retains the enclosing recognizer interval exactly.
+            assertThat(cue.path("startMillis").asLong()).isEqualTo(startMillis);
+            assertThat(cue.path("endMillis").asLong()).isEqualTo(endMillis);
             assertThat(cue.path("startMillis").asLong()).isGreaterThanOrEqualTo(0);
             assertThat(cue.path("endMillis").asLong()).isGreaterThan(cue.path("startMillis").asLong())
                     .isLessThanOrEqualTo(durationMillis);
             StoredArtifact caption = storedArtifact(POSTGRES, tenant, principal, captionId);
             byte[] vtt = s3Bytes(LOCALSTACK, bucket, caption);
             assertThat(sha256(vtt)).isEqualTo(caption.sha256());
-            assertThat(new String(vtt, StandardCharsets.UTF_8)).startsWith("WEBVTT\n").contains(corrected);
+            assertThat(new String(vtt, StandardCharsets.UTF_8)).isEqualTo("WEBVTT\n\n1\n"
+                    + vttTimestamp(startMillis) + " --> " + vttTimestamp(endMillis) + "\n" + corrected + "\n\n");
             Instant now = Instant.now();
             auth.reviseOwnerMembership(run, 2, Set.of("media.operation.caption-draft-write.v1"),
                     now.minusSeconds(1), now.plusSeconds(600));
