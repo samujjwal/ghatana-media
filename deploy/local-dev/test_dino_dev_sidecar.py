@@ -104,6 +104,18 @@ class DinoSidecarTest(unittest.TestCase):
             for key in ("DINO_DEV_IMAGE", "DINO_DEV_ROOT", "DINO_DEV_TARGET", "GROUNDED_ROOT", "GROUNDED_IMAGE"):
                 self.assertNotIn(key, env)
 
+    def test_cleanup_removes_only_verified_target_service(self):
+        container = "b" * 64
+        with mock.patch.object(stack, "_run", side_effect=[
+                result(container), result("media-test dino-dev-sidecar"), result("")]) as run:
+            stack._remove_dino_sidecar("media-test")
+            self.assertEqual(run.call_args_list[-1].args[0], ["docker", "rm", "--force", container])
+        with mock.patch.object(stack, "_run", side_effect=[
+                result(container), result("other-project dino-dev-sidecar")]) as run:
+            with self.assertRaisesRegex(stack.StackError, "ownership"):
+                stack._remove_dino_sidecar("media-test")
+            self.assertEqual(run.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
