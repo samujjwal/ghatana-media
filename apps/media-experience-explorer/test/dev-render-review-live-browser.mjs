@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
@@ -17,6 +18,7 @@ const reviewerToken = requiredEnv("MEDIA_DEV_RENDER_REVIEW_BROWSER_REVIEWER_TOKE
 const reviewerPrincipal = requiredEnv("MEDIA_DEV_RENDER_REVIEW_BROWSER_REVIEWER_PRINCIPAL");
 const expectedArtifactId = requiredEnv("MEDIA_DEV_RENDER_REVIEW_BROWSER_ARTIFACT_ID");
 const expectedArtifactSha256 = requiredEnv("MEDIA_DEV_RENDER_REVIEW_BROWSER_ARTIFACT_SHA256");
+const expectedArtifactVersionId = requiredEnv("MEDIA_DEV_RENDER_REVIEW_BROWSER_ARTIFACT_VERSION_ID");
 // Optional: a destination configured on the live host. When set, the reloaded page also exports the render to it.
 const exportDestinationId = process.env.MEDIA_DEV_RENDER_REVIEW_BROWSER_DESTINATION_ID?.trim() || null;
 const proxyPort = positivePort(requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT"));
@@ -77,7 +79,7 @@ function jsonFrom(locator) {
 
 const renderFormat = process.env.MEDIA_DEV_RENDER_REVIEW_FORMAT === "mp4" ? "mp4" : "gif";
 const vitePort = 4178;
-const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
+const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort), ...testOidcEnvironment(vitePort) };
 delete viteEnvironment.MEDIA_DEV_RENDER_REVIEW_BROWSER_TOKEN;
 delete viteEnvironment.MEDIA_DEV_RENDER_REVIEW_BROWSER_REVIEWER_TOKEN;
 const viteProcess = spawn(process.execPath, [viteBinary, "--config", "vite.config.mjs", "--host", "127.0.0.1", "--port", String(vitePort)], {
@@ -105,6 +107,7 @@ try {
 
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
+  await installTestOidc(page, vitePort, token);
   const pageErrors = [];
   const consoleErrors = [];
   const apiRequests = [];
@@ -128,10 +131,11 @@ try {
   });
 
   let renderId = null;
+  let renderArtifactId = null;
+  let renderArtifactVersionId = null;
   async function connect() {
     await page.goto(`${baseUrl}/dev-project-timeline.html`);
-    await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
-    await page.getByRole("button", { name: "Read host context" }).click();
+    await signInWithConfiguredOidc(page);
     try {
       await page.getByText(expectedTenant, { exact: true }).waitFor({ timeout: 10_000 });
     } catch (error) {
@@ -170,7 +174,7 @@ try {
     const downloading = page.waitForEvent("download");
     await section.getByRole("button", { name: new RegExp(`^Download ${noun}`, "u") }).click();
     const download = await downloading;
-    assert.equal(download.suggestedFilename(), `${renderId}.${renderFormat}`);
+    assert.equal(download.suggestedFilename(), `${renderArtifactId}.${renderFormat}`);
     const savedPath = await download.path();
     const savedSha = createHash("sha256").update(await readFile(savedPath)).digest("hex");
     assert.equal(savedSha, expectedSha, `${label}: the downloaded file must hash to the registered render sha256`);
@@ -197,7 +201,7 @@ try {
   const sceneId = `scene-${crypto.randomUUID()}`;
   await page.getByLabel("New scene ID").fill(sceneId);
   await page.getByLabel("Scene order").fill("0");
-  await page.getByRole("button", { name: "Add scene", exact: true }).click();
+  await page.locator("#scene-form").getByRole("button", { name: "Add scene", exact: true }).click();
   await page.getByText(/Committed and reopened addScene in revision .*\./u).waitFor();
   const trackId = `track-${crypto.randomUUID()}`;
   await page.getByLabel("New track ID").fill(trackId);
@@ -211,7 +215,23 @@ try {
   await page.getByRole("button", { name: "Read source artifact" }).click();
   const inspected = page.getByLabel("Inspected source artifact");
   await inspected.getByText(expectedArtifactId, { exact: true }).waitFor();
-  await inspected.getByText(`sha256:${expectedArtifactSha256}`, { exact: true }).waitFor();
+  await inspected.getByText(expectedArtifactVersionId, { exact: true }).waitFor();
+  await inspected.getByText(expectedArtifactSha256, { exact: true }).waitFor();
+  const trackRevision = (await jsonFrom(page.locator("#timeline-json"))).revision;
+  const timelineSnapshot = trackRevision.timelines.find((item) => item.graph.timelineId === timelineId);
+  assert.ok(timelineSnapshot, "the source-use request must bind the current timeline");
+  const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const inputLines = input[Symbol.asyncIterator]();
+  // The isolated host provisions source rights and its exact policy before attachment.
+  process.stdout.write(JSON.stringify({
+    event: "sourceAuthorizationNeeded", projectId, timelineId,
+    expectedHeadRevisionId: trackRevision.revisionId,
+    timelineSemanticVersionId: timelineSnapshot.semanticVersionId,
+    artifactId: expectedArtifactId, artifactVersionId: expectedArtifactVersionId,
+    artifactSha256: expectedArtifactSha256,
+  }) + "\n");
+  assert.equal((await inputLines.next()).value, "source-authorized",
+    "the isolated host must provision exact source rights and policy before clip attachment");
   const clipId = `clip-${crypto.randomUUID()}`;
   await page.locator("#clip-id").fill(clipId);
   await page.locator(`input[name="clip-track-id"][value="${trackId}"]`).check();
@@ -225,9 +245,29 @@ try {
   await page.getByLabel("Story rate numerator").fill("24");
   await page.getByLabel("Story rate denominator").fill("1");
   await page.getByRole("button", { name: "Add or update clip reference" }).click();
-  await page.getByText(/Committed and reopened putClip in revision .*\./u).waitFor();
+  try {
+    await page.getByText(/Committed and reopened putClip in revision .*\./u).waitFor();
+  } catch (error) {
+    throw new Error("Clip edit did not commit: " + JSON.stringify({
+      status: await page.locator("#workspace-status").textContent(),
+      alerts: await page.getByRole("alert").allTextContents(),
+      recentRequests: apiRequests.slice(-5).map(({ method, path }) => ({ method, path })),
+      pageErrors, consoleErrors,
+    }) + "; cause=" + error.message);
+  }
   const clipRevision = (await jsonFrom(page.locator("#timeline-json"))).revision;
   const renderedRevisionId = clipRevision.revisionId;
+  const renderedTimeline = clipRevision.timelines.find((item) => item.graph.timelineId === timelineId);
+  assert.ok(renderedTimeline, "the render authorization must bind the committed timeline");
+  process.stdout.write(JSON.stringify({
+    event: "renderAuthorizationNeeded", projectId, timelineId,
+    expectedHeadRevisionId: renderedRevisionId,
+    timelineSemanticVersionId: renderedTimeline.semanticVersionId,
+    artifactId: expectedArtifactId, artifactVersionId: expectedArtifactVersionId,
+    artifactSha256: expectedArtifactSha256,
+  }) + "\n");
+  assert.equal((await inputLines.next()).value, "render-authorized",
+    "the isolated host must provision exact render rights and policy before rendering");
 
   // Render the exact revision through the page.
   assert.match(await renderStatus.textContent(), /No render requested/u);
@@ -243,9 +283,14 @@ try {
   const renderArticle = page.locator("[data-render-id]");
   renderId = await renderArticle.getAttribute("data-render-id");
   assert.ok(renderId, "the render result must carry its registered render id");
+  const renderField = async (label) => (await renderArticle.locator("dt", { hasText: label })
+    .locator("xpath=following-sibling::dd").textContent()).trim();
+  renderArtifactId = await renderField("Artifact ID");
+  renderArtifactVersionId = await renderField("Artifact version");
+  assert.ok(renderArtifactId && renderArtifactVersionId, "the render must expose its exact artifact identity");
   const renderText = await renderArticle.textContent();
   assert.ok(renderText.includes(renderedRevisionId), "the render must show the exact rendered revision");
-  assert.ok(renderText.includes(`${expectedArtifactId}@sha256:${expectedArtifactSha256}`), "the render must show exact source lineage");
+  assert.ok(renderText.includes(`${expectedArtifactId}@${expectedArtifactVersionId}`), "the render must show exact source lineage");
   const renderSha = (await renderArticle.locator("dt", { hasText: "SHA-256" }).locator("xpath=following-sibling::dd").textContent()).trim();
   assert.match(renderSha, /^[0-9a-f]{64}$/u);
   await assertVerifiedPreviewAndDownload(renderArticle, renderSha, "after render");
@@ -261,13 +306,17 @@ try {
   await page.getByRole("button", { name: "Reopen render from the host" }).click();
   await page.locator("#render-status").filter({ hasText: `Reopened render ${renderId}` }).waitFor();
 
-  // Review: open on the exact project revision, comment, confirm, record a decision.
+  // Review the registered render's exact immutable artifact version.
   const disclaimer = page.getByRole("note", { name: "Review approval disclaimer" });
   await disclaimer.getByText("A DEV_ONLY ACCEPT is not human approval.").waitFor();
+  await page.locator('input[name="review-subject"][value="render"]').check();
   await page.getByRole("button", { name: "Open review case" }).click();
   await page.locator("#review-status").filter({ hasText: /Opened DEV_ONLY review case .* \(CURRENT\)\. No approval exists\./u }).waitFor();
   const reviewCaseId = await page.locator("[data-review-case]").getAttribute("data-review-case");
   assert.ok(reviewCaseId);
+  const exactSubject = `artifact_version:${renderArtifactId}@${renderArtifactVersionId}`;
+  await page.locator("[data-review-case] dt", { hasText: "Exact subject" })
+    .locator("xpath=following-sibling::dd").getByText(exactSubject, { exact: true }).waitFor();
   assert.equal(await currentness.getAttribute("data-currentness"), "CURRENT");
 
   await page.locator("#review-comment-text").fill("Looks right on the exact revision.");
@@ -307,12 +356,12 @@ try {
   // The assigned reviewer acts under their own DEV_ONLY identity in a separate browser context.
   const reviewerContext = await browser.newContext();
   const reviewerPage = await reviewerContext.newPage();
+  await installTestOidc(reviewerPage, vitePort, reviewerToken);
   const reviewerErrors = [];
   reviewerPage.on("pageerror", (error) => reviewerErrors.push(error.message));
   reviewerPage.on("console", (message) => { if (message.type() === "error") reviewerErrors.push(message.text()); });
   await reviewerPage.goto(`${baseUrl}/dev-project-timeline.html`);
-  await reviewerPage.getByLabel("Short-lived DEV_ONLY bearer token").fill(reviewerToken);
-  await reviewerPage.getByRole("button", { name: "Read host context" }).click();
+  await signInWithConfiguredOidc(reviewerPage);
   await reviewerPage.getByText(reviewerPrincipal, { exact: true }).waitFor({ timeout: 10_000 });
   const reviewerRegion = reviewerPage.locator("#reviewer-panel");
   await reviewerRegion.getByRole("heading", { name: "Review a case as an assigned reviewer" }).waitFor();
@@ -357,7 +406,7 @@ try {
   const secondScene = `scene-${crypto.randomUUID()}`;
   await page.getByLabel("New scene ID").fill(secondScene);
   await page.getByLabel("Scene order").fill("1");
-  await page.getByRole("button", { name: "Add scene", exact: true }).click();
+  await page.locator("#scene-form").getByRole("button", { name: "Add scene", exact: true }).click();
   await page.getByText(/Committed and reopened addScene in revision .*\./u).waitFor();
   const editedRevision = (await jsonFrom(page.locator("#timeline-json"))).revision;
   assert.notEqual(editedRevision.revisionId, renderedRevisionId);
@@ -392,6 +441,8 @@ try {
     projectId,
     timelineId,
     renderId,
+    renderArtifactId,
+    renderArtifactVersionId,
     renderSha,
     renderedRevisionId,
     editedRevisionId: editedRevision.revisionId,
@@ -400,11 +451,7 @@ try {
     clipId,
     renderFormat,
   })}\n`);
-  const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  let restarted = false;
-  for await (const line of input) {
-    if (line === "host-restarted") { restarted = true; break; }
-  }
+  const restarted = (await inputLines.next()).value === "host-restarted";
   input.close();
   assert.equal(restarted, true, "the integration host must restart before readback");
 
@@ -457,6 +504,7 @@ try {
   await assertVerifiedPreviewAndDownload(renderArticle, renderSha, "after restart and reopen");
 
   await page.getByLabel("Known review case ID").fill(reviewCaseId);
+  await page.locator('input[name="review-subject"][value="render"]').check();
   await page.getByRole("button", { name: "Reopen known review case" }).click();
   await page.locator("#review-status").filter({ hasText: new RegExp(`Reopened review case ${reviewCaseId.replace(/\./gu, "\\.")}: STALE`, "u") }).waitFor();
   assert.equal(await currentness.getAttribute("data-currentness"), "STALE");
@@ -479,7 +527,7 @@ try {
     await rights.getByRole("button", { name: "Record my statement" }).click();
     await page.locator("#rights-status").filter({ hasText: /Recorded statement att-/u }).waitFor();
     const attestationId = (await page.locator("#rights-status").textContent()).match(/Recorded statement (att-[0-9a-f-]+)/u)[1];
-    assert.ok((await rights.textContent()).includes(`sha256:${renderSha}`), "the statement shows the exact render version");
+    assert.ok((await rights.textContent()).includes(renderArtifactVersionId), "the statement shows the exact render version");
     await page.getByLabel("Destination ID").fill(exportDestinationId);
     await page.getByRole("button", { name: "Export render artifact" }).click();
     expectedForbiddenPaths.add("/dev/v1/exports");
@@ -517,8 +565,8 @@ try {
     const exportPosts = apiRequests.filter(({ method, path }) => method === "POST" && path === "/dev/v1/exports");
     assert.ok(exportPosts.length >= 1);
     const exportBody = JSON.parse(exportPosts[0].body);
-    assert.equal(exportBody.artifactId, renderId);
-    assert.equal(exportBody.artifactVersionId, `sha256:${renderSha}`, "the export must name the exact render artifact version");
+    assert.equal(exportBody.artifactId, renderArtifactId);
+    assert.equal(exportBody.artifactVersionId, renderArtifactVersionId, "the export must name the exact render artifact version");
     assert.equal(exportBody.destinationId, exportDestinationId);
     assert.ok(exportPosts.every(({ body }) => JSON.parse(body).requestId === exportBody.requestId), "all export attempts must reuse one request identity");
     // Exporting again replays the same operation: HTTP 200 with the same receipt, no second request identity.
