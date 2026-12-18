@@ -1,14 +1,14 @@
 {
   "schemaVersion": "media.historical-artifact-inventory/v1",
   "summary": {
-    "generated": "2026-11-25T16:54:59.317Z",
+    "generated": "2026-12-18T05:36:40.764Z",
     "historicalPrefixes": [
       "docs/implementation/",
       "archive/",
       "docs/migration/"
     ],
     "totalTrackedHistoricalFiles": 1447,
-    "totalTrackedHistoricalBytes": 1020073187,
+    "totalTrackedHistoricalBytes": 1020164847,
     "byDisposition": {
       "KEEP": 1405,
       "EXTERNAL_ARCHIVE": 42
@@ -19,7 +19,7 @@
       "derived": 803
     },
     "unclassified": 0,
-    "policy": "read-only report; REVIEW_DELETE and EXTERNAL_ARCHIVE are owner-review candidates only \u2014 no unreviewed deletions"
+    "policy": "read-only report; REVIEW_DELETE and EXTERNAL_ARCHIVE are owner-review candidates only — no unreviewed deletions"
   },
   "artifacts": [
     {
@@ -27,7 +27,7 @@
       "bytes": 320,
       "sha256": "68331003cfadb2a821003c515757ad25d5e61b93a306e5acb6657f9b25b75745",
       "kind": "record",
-      "inboundReferences": 22,
+      "inboundReferences": 24,
       "retentionOwner": "compatibility-archive",
       "disposition": "KEEP",
       "reason": "compatibility archive preserved by design"
@@ -37,7 +37,7 @@
       "bytes": 1408,
       "sha256": "725c77c742bd5f4905046d8780ce2eaebf04202b739a1699327c7f2100b13efc",
       "kind": "source",
-      "inboundReferences": 749,
+      "inboundReferences": 773,
       "retentionOwner": "compatibility-archive",
       "disposition": "KEEP",
       "reason": "compatibility archive preserved by design"
@@ -627,7 +627,7 @@
       "bytes": 6636,
       "sha256": "48292bbc83cf0ed5d7ada8ac34b4cb256ed9372a121e0ab2664fc3ee1595b22a",
       "kind": "record",
-      "inboundReferences": 105,
+      "inboundReferences": 106,
       "retentionOwner": "compatibility-archive",
       "disposition": "KEEP",
       "reason": "compatibility archive preserved by design"
@@ -1207,7 +1207,7 @@
       "bytes": 667,
       "sha256": "ef05804827b9635f0f5a18a77fcb6184e37f89e264fbf27584f76ad513d418ca",
       "kind": "source",
-      "inboundReferences": 52,
+      "inboundReferences": 55,
       "retentionOwner": "compatibility-archive",
       "disposition": "KEEP",
       "reason": "compatibility archive preserved by design"
@@ -1227,7 +1227,7 @@
       "bytes": 361,
       "sha256": "9c3f2dfba1b54d08513e723feb261c2468e879291c70a1f21b5b27edb2e1bceb",
       "kind": "record",
-      "inboundReferences": 21,
+      "inboundReferences": 24,
       "retentionOwner": "compatibility-archive",
       "disposition": "KEEP",
       "reason": "compatibility archive preserved by design"
@@ -1267,7 +1267,7 @@
       "bytes": 368,
       "sha256": "bb03fb654422cf9ecb72d37a27eb1cce117adf9217d8e0bb846516fa1fcc525d",
       "kind": "record",
-      "inboundReferences": 22,
+      "inboundReferences": 24,
       "retentionOwner": "compatibility-archive",
       "disposition": "KEEP",
       "reason": "compatibility archive preserved by design"
@@ -1277,7 +1277,7 @@
       "bytes": 1433,
       "sha256": "153481272ecf518eb95db8e99162bdf3a1733fab3735a27a3c60a59167eb5060",
       "kind": "source",
-      "inboundReferences": 749,
+      "inboundReferences": 773,
       "retentionOwner": "compatibility-archive",
       "disposition": "KEEP",
       "reason": "compatibility archive preserved by design"
@@ -1797,7 +1797,7 @@
       "bytes": 1093,
       "sha256": "1e61a2e6fd7c77e0d3ea9076f1b6ee11d59b6247012eac5f56b9b4188b23f9f7",
       "kind": "source",
-      "inboundReferences": 52,
+      "inboundReferences": 55,
       "retentionOwner": "compatibility-archive",
       "disposition": "KEEP",
       "reason": "compatibility archive preserved by design"
@@ -2457,30 +2457,30 @@
       "bytes": 7434,
       "sha256": "747eddec807943bb76e2baaa677dc79d20967a31f44886705211f5ad13bfbeee",
       "kind": "source",
-      "inboundReferences": 14,
+      "inboundReferences": 13,
       "retentionOwner": "implementation-planning",
       "disposition": "KEEP",
-      "reason": "14 inbound reference(s)"
+      "reason": "13 inbound reference(s)"
     },
     {
       "path": "docs/implementation/MEDIA-BACKEND-FOUNDATION-DEEP-IMPLEMENTATION-2026-10-24.md",
       "bytes": 75319,
       "sha256": "3d14bbfe3efabce45ccb8b292465b8afa356b6af23dfd20c4326680cd5bd465c",
       "kind": "source",
-      "inboundReferences": 7,
+      "inboundReferences": 6,
       "retentionOwner": "implementation-planning",
       "disposition": "KEEP",
-      "reason": "7 inbound reference(s)"
+      "reason": "6 inbound reference(s)"
     },
     {
       "path": "docs/implementation/MEDIA-BACKEND-MODALITY-WAVE2-EXECUTION.md",
       "bytes": 505853,
       "sha256": "30d8bf2b2f518cfa244c94ce871b62a5dfead145fd0a8d3528e3c3d0a8fd84eb",
       "kind": "source",
-      "inboundReferences": 27,
+      "inboundReferences": 26,
       "retentionOwner": "implementation-planning",
       "disposition": "KEEP",
-      "reason": "27 inbound reference(s)"
+      "reason": "26 inbound reference(s)"
     },
     {
       "path": "docs/implementation/MEDIA-BACKEND-REMAINDER-SOURCE-COVERAGE.v1.json",
@@ -2497,20 +2497,20 @@
       "bytes": 134975,
       "sha256": "5ee98be61ecc52fe754078e04378cbdf55a8053d3d6ba3d00e6a48ad045a3c7e",
       "kind": "source",
-      "inboundReferences": 8,
+      "inboundReferences": 7,
       "retentionOwner": "implementation-planning",
       "disposition": "KEEP",
-      "reason": "8 inbound reference(s)"
+      "reason": "7 inbound reference(s)"
     },
     {
       "path": "docs/implementation/MEDIA-BACKEND-TERMINAL-QUALIFICATION-2026-10-30.md",
       "bytes": 85793,
       "sha256": "6e1489448b557c494341988200b81c5895792c6885a0facb65442daed604c232",
       "kind": "source",
-      "inboundReferences": 8,
+      "inboundReferences": 7,
       "retentionOwner": "implementation-planning",
       "disposition": "KEEP",
-      "reason": "8 inbound reference(s)"
+      "reason": "7 inbound reference(s)"
     },
     {
       "path": "docs/implementation/media-blocker-audit-domain-2026-10-08.json",
@@ -2567,10 +2567,10 @@
       "bytes": 12482002,
       "sha256": "a3c8b50b00d10d035a3000716911c624c8f3467d4acbd0c2814862655f632fd4",
       "kind": "derived",
-      "inboundReferences": 26,
+      "inboundReferences": 28,
       "retentionOwner": "implementation-planning",
       "disposition": "KEEP",
-      "reason": "26 inbound reference(s)"
+      "reason": "28 inbound reference(s)"
     },
     {
       "path": "docs/implementation/media-build-coverage-plan-2026-10-15.json",
@@ -2594,23 +2594,23 @@
     },
     {
       "path": "docs/implementation/MEDIA-BUILD-IMPLEMENTATION-PLAN.md",
-      "bytes": 248789,
-      "sha256": "ba62647856df0466f021b66e7441c75d4656d4be61c82b5954fed67eae94776a",
+      "bytes": 249698,
+      "sha256": "8274f951a626739e0e12d4ff47bc01f9bce3cadb25c0298939d2074481133312",
       "kind": "source",
-      "inboundReferences": 61,
+      "inboundReferences": 60,
       "retentionOwner": "implementation-planning",
       "disposition": "KEEP",
-      "reason": "61 inbound reference(s)"
+      "reason": "60 inbound reference(s)"
     },
     {
       "path": "docs/implementation/MEDIA-BUILD-WORK-PACKAGES.v1.json",
       "bytes": 19512812,
       "sha256": "a94a4423350d756ae8beed64d04784f2b85bc36cc76ee943af88e1e1e984194c",
       "kind": "derived",
-      "inboundReferences": 46,
+      "inboundReferences": 48,
       "retentionOwner": "implementation-planning",
       "disposition": "KEEP",
-      "reason": "46 inbound reference(s)"
+      "reason": "48 inbound reference(s)"
     },
     {
       "path": "docs/implementation/MEDIA-CANDIDATE-DECISIONS-CONSOLIDATED-2026-10-28.md",
@@ -2824,13 +2824,13 @@
     },
     {
       "path": "docs/implementation/media-integration-test-census.v1.json",
-      "bytes": 81445,
-      "sha256": "3a4c35606278285115c1a36e0de6c6302aec1516ea26dcdcd18a662fce7a331d",
+      "bytes": 166076,
+      "sha256": "e49594b1beab62aa685d8dabe9c5abb747a50b3b272cda65635d775a99a91a3b",
       "kind": "source",
-      "inboundReferences": 7,
+      "inboundReferences": 9,
       "retentionOwner": "implementation-planning",
       "disposition": "KEEP",
-      "reason": "7 inbound reference(s)"
+      "reason": "9 inbound reference(s)"
     },
     {
       "path": "docs/implementation/media-libs-common-census.v1.json",
@@ -3077,10 +3077,10 @@
       "bytes": 124680,
       "sha256": "8b945ff24a423ebed06fc80e11ac4657764d64324201111535c8285cbec11858",
       "kind": "source",
-      "inboundReferences": 5,
+      "inboundReferences": 6,
       "retentionOwner": "implementation-planning",
       "disposition": "KEEP",
-      "reason": "5 inbound reference(s)"
+      "reason": "6 inbound reference(s)"
     },
     {
       "path": "docs/implementation/MEDIA-REMAINING-OWNER-DISPOSITIONS-2026-10-31.v1.json",
@@ -3125,7 +3125,7 @@
     {
       "path": "docs/implementation/MEDIA-SURFACE-ROSTER-RECONCILIATION.v1.json",
       "bytes": 17082,
-      "sha256": "4b57a4df98c1abd381e14acc8ef19a6befb888a7909acd899ce7bddfc0e681bd",
+      "sha256": "bfd1fac97e77c6e0e8599f7b7f5b9e0ba37799c1e829f41583153a2ad312c6cd",
       "kind": "source",
       "inboundReferences": 11,
       "retentionOwner": "implementation-planning",
@@ -3187,20 +3187,20 @@
       "bytes": 98855,
       "sha256": "a751e799f41ac9cf4e309be8d78cc3ac7ecb32951db16305f3b12280466e8506",
       "kind": "source",
-      "inboundReferences": 9,
+      "inboundReferences": 8,
       "retentionOwner": "implementation-planning",
       "disposition": "KEEP",
-      "reason": "9 inbound reference(s)"
+      "reason": "8 inbound reference(s)"
     },
     {
       "path": "docs/implementation/MEDIA-WAVE2-COMPLETION-EXECUTION-2026-10-29.md",
       "bytes": 77611,
       "sha256": "58763dcc1bbcf631bec3a6104469ebe8b146e0180106c8eab4139e6bd0282971",
       "kind": "source",
-      "inboundReferences": 11,
+      "inboundReferences": 10,
       "retentionOwner": "implementation-planning",
       "disposition": "KEEP",
-      "reason": "11 inbound reference(s)"
+      "reason": "10 inbound reference(s)"
     },
     {
       "path": "docs/implementation/MEDIA-WAVE2-OWNER-IMPLEMENTATION-DIRECTIVE-2026-10-27.md",
@@ -3227,20 +3227,20 @@
       "bytes": 144658,
       "sha256": "cfd6ead5d9281f3505920e192c37ac0a17467e7f8b8271697cf27ad32134f0c4",
       "kind": "source",
-      "inboundReferences": 16,
+      "inboundReferences": 20,
       "retentionOwner": "implementation-planning",
       "disposition": "KEEP",
-      "reason": "16 inbound reference(s)"
+      "reason": "20 inbound reference(s)"
     },
     {
       "path": "docs/implementation/MEDIA-WAVE2-R10-OWNER-UNBLOCKED-EXECUTION.md",
       "bytes": 30683,
       "sha256": "898a5065a17b127a4ddc5971e92f3d257bf37ce2063069b659d4b5a5bed29a96",
       "kind": "source",
-      "inboundReferences": 5,
+      "inboundReferences": 4,
       "retentionOwner": "implementation-planning",
       "disposition": "KEEP",
-      "reason": "5 inbound reference(s)"
+      "reason": "4 inbound reference(s)"
     },
     {
       "path": "docs/implementation/MEDIA-WAVE2-R7-EXECUTION-SCHEDULE.json",
@@ -11914,8 +11914,8 @@
     },
     {
       "path": "docs/implementation/verification/pdp-1/lane-a-current-source-review.json",
-      "bytes": 73613,
-      "sha256": "a5d3f74e99d85508047d149ea9a2f92193b8a4b53dbeda5d30d64e1130271e14",
+      "bytes": 79733,
+      "sha256": "1bc39bf183323c816697fe41d41104c78cc2c229e43543f332c7849854425d70",
       "kind": "record",
       "inboundReferences": 4,
       "retentionOwner": "owner-review-provenance",
@@ -13797,10 +13797,10 @@
       "bytes": 54469,
       "sha256": "5fb64a8d18fcee202c5d02375d8876f5385cd7a9fa6aa603d90160d630e83ae0",
       "kind": "record",
-      "inboundReferences": 40,
+      "inboundReferences": 140,
       "retentionOwner": "owner-review-provenance",
       "disposition": "KEEP",
-      "reason": "40 inbound reference(s)"
+      "reason": "140 inbound reference(s)"
     },
     {
       "path": "docs/implementation/verification/pdp-38/responsive-reference-captures/review-transcript-medium-768.png",
