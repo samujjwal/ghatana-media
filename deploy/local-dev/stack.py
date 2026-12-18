@@ -5359,9 +5359,8 @@ def _caption_speech_environment(state: pathlib.Path, env: dict[str, str]) -> Non
     env["MEDIA_WHISPER_TINY_ROOT"] = str(state.resolve() / "whisper-tiny")
 
 
-@contextlib.contextmanager
-def _j16_recorder_tools(env: dict[str, str]):
-    """Stage missing host probes from the explicitly pinned, already local image."""
+def _validate_j16_recorder_configuration(env: dict[str, str]) -> None:
+    """Validate separate host render tools and the protected OCI recorder binding."""
     image = env.get("MEDIA_DEV_J16_RECORDER_IMAGE", "")
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
         raise StackError("J-16 requires an immutable MEDIA_DEV_J16_RECORDER_IMAGE")
@@ -5369,33 +5368,12 @@ def _j16_recorder_tools(env: dict[str, str]):
     pins = {tool: env.get(f"MEDIA_DEV_J16_RECORDER_{tool}_SHA256", "") for tool in tools}
     if any(not re.fullmatch(r"[a-f0-9]{64}", pin) for pin in pins.values()):
         raise StackError("J-16 requires both pinned recorder digests")
-    with tempfile.TemporaryDirectory(prefix="media-j16-recorder-") as temporary:
-        missing = [tool for tool in tools if not env.get(f"MEDIA_DEV_RENDER_{tool}")]
-        if missing:
-            container = _run(["docker", "create", "--pull=never", "--network", "none", "--read-only",
-                              "--entrypoint", "/bin/true", image], env=env, timeout=30).stdout.decode().strip()
-            if not re.fullmatch(r"[a-f0-9]{64}", container):
-                raise StackError("J-16 recorder staging did not return a container ID")
-            try:
-                for tool in missing:
-                    destination = pathlib.Path(temporary) / tool.lower()
-                    _run(["docker", "cp", f"{container}:/opt/media-recorder/{tool.lower()}", str(destination)],
-                         env=env, timeout=30)
-                    env[f"MEDIA_DEV_RENDER_{tool}"] = str(destination)
-            finally:
-                _run(["docker", "rm", container], env=env, timeout=30)
-        for tool in tools:
-            executable = pathlib.Path(env.get(f"MEDIA_DEV_RENDER_{tool}", ""))
-            if not executable.is_file() or not os.access(executable, os.X_OK):
-                raise StackError(f"J-16 requires the pinned recorder {tool} executable")
-            digest = hashlib.sha256()
-            with executable.open("rb") as source:
-                for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                    digest.update(chunk)
-            if digest.hexdigest() != pins[tool]:
-                raise StackError(f"J-16 recorder {tool} executable does not match its pin")
-            env[f"MEDIA_DEV_RENDER_{tool}"] = str(executable.resolve(strict=True))
-        yield
+    # These tools serve other host-side operations, including video frame extraction.
+    # The OCI fixture proves the separately pinned recorder tools inside the image.
+    for tool in tools:
+        executable = pathlib.Path(env.get(f"MEDIA_DEV_RENDER_{tool}", ""))
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            raise StackError(f"J-16 requires a host {tool} executable for media operations")
 
 
 @contextlib.contextmanager
@@ -5412,7 +5390,8 @@ def _j16_journey_environment(state: pathlib.Path, env: dict[str, str]):
         raise StackError("J-16 Kokoro staging helper is unavailable")
     staging = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(staging)
-    with _j16_recorder_tools(env), staging.stage_kokoro(MEDIA_ROOT, shared) as root:
+    _validate_j16_recorder_configuration(env)
+    with staging.stage_kokoro(MEDIA_ROOT, shared) as root:
         env.update(MEDIA_LOCAL_MODEL_ROOT=str(root), MEDIA_LOCAL_VISION_MODELS_ROOT=str(shared / "models"),
                    MEDIA_DEV_LICENSE_EVIDENCE_ROOT=str(MEDIA_ROOT.resolve()))
         yield

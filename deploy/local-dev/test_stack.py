@@ -298,9 +298,11 @@ class LocalStackTest(unittest.TestCase):
                     self.assertEqual(env["MEDIA_LOCAL_MODEL_ROOT"], str(root / "staged"))
                     self.assertEqual(env["MEDIA_DEV_J16_WHISPER_SMALL_ROOT"], str(root / "whisper-small"))
                     self.assertEqual(env["MEDIA_DEV_J16_LOCAL_OIDC"], "true")
+                self.assertEqual(env["MEDIA_DEV_RENDER_FFMPEG"], str(executable))
+                self.assertEqual(env["MEDIA_DEV_RENDER_FFPROBE"], str(executable))
                 self.assertFalse((root / "staged").exists())
-                env["MEDIA_DEV_J16_RECORDER_FFPROBE_SHA256"] = "0" * 64
-                with self.assertRaisesRegex(stack.StackError, "does not match"):
+                env["MEDIA_DEV_J16_RECORDER_FFPROBE_SHA256"] = "invalid"
+                with self.assertRaisesRegex(stack.StackError, "both pinned"):
                     with stack._j16_journey_environment(root, env):
                         self.fail("unverified recorder must not run")
 
@@ -314,47 +316,22 @@ class LocalStackTest(unittest.TestCase):
                 with stack._j16_journey_environment(pathlib.Path("/tmp/target"), {}):
                     self.fail("unbound image must not run")
 
-    def test_j16_stages_only_from_pinned_local_image_and_removes_owned_container(self):
-        payload = b"pinned tool"
-        pin = hashlib.sha256(payload).hexdigest()
-        env = {"MEDIA_DEV_J16_RECORDER_IMAGE": "sha256:" + "a" * 64,
-               "MEDIA_DEV_J16_RECORDER_FFMPEG_SHA256": pin,
-               "MEDIA_DEV_J16_RECORDER_FFPROBE_SHA256": pin}
-        container = "b" * 64
-        calls = []
-
-        def docker(args, **kwargs):
-            calls.append(args)
-            if args[1] == "create":
-                return subprocess.CompletedProcess(args, 0, container.encode(), b"")
-            if args[1] == "cp":
-                path = pathlib.Path(args[-1])
-                path.write_bytes(payload)
-                path.chmod(0o700)
-            return subprocess.CompletedProcess(args, 0, b"", b"")
-
-        with mock.patch.object(stack, "_run", side_effect=docker):
-            with stack._j16_recorder_tools(env):
-                staged = pathlib.Path(env["MEDIA_DEV_RENDER_FFMPEG"])
-                self.assertTrue(staged.is_file())
-            self.assertFalse(staged.exists())
-        self.assertIn("--pull=never", calls[0])
-        self.assertEqual(calls[-1], ["docker", "rm", container])
-
-        calls.clear()
-        env.pop("MEDIA_DEV_RENDER_FFMPEG")
-        env.pop("MEDIA_DEV_RENDER_FFPROBE")
-
-        def failing_copy(args, **kwargs):
-            if args[1] == "cp":
-                raise stack.StackError("copy failed")
-            return docker(args, **kwargs)
-
-        with mock.patch.object(stack, "_run", side_effect=failing_copy):
-            with self.assertRaisesRegex(stack.StackError, "copy failed"):
-                with stack._j16_recorder_tools(env):
-                    self.fail("failed copy must not run")
-        self.assertEqual(calls[-1], ["docker", "rm", container])
+    def test_j16_keeps_host_render_tools_separate_from_oci_recorder(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            host = pathlib.Path(temporary) / "host-ffmpeg"
+            host.write_bytes(b"host tool with PNG support")
+            host.chmod(0o700)
+            env = {"MEDIA_DEV_J16_RECORDER_IMAGE": "sha256:" + "a" * 64,
+                   "MEDIA_DEV_J16_RECORDER_FFMPEG_SHA256": "b" * 64,
+                   "MEDIA_DEV_J16_RECORDER_FFPROBE_SHA256": "c" * 64,
+                   "MEDIA_DEV_RENDER_FFMPEG": str(host), "MEDIA_DEV_RENDER_FFPROBE": str(host)}
+            original = dict(env)
+            with mock.patch.object(stack, "_run", side_effect=AssertionError("no host tool staging")):
+                stack._validate_j16_recorder_configuration(env)
+            self.assertEqual(original, env)
+            env.pop("MEDIA_DEV_RENDER_FFPROBE")
+            with self.assertRaisesRegex(stack.StackError, "host FFPROBE"):
+                stack._validate_j16_recorder_configuration(env)
 
     def test_journey_reports_allow_launcher_but_reject_other_packages(self):
         name = "com.ghatana.media.launcher.MediaLocalSpeechCanonicalToolIT"
