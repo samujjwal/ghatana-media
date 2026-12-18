@@ -14,6 +14,11 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -165,6 +170,66 @@ class CanonicalSttStreamObserverTest {
             assertThat(cancelled.finishes).isZero();
             assertThat(cancelled.closes).isEqualTo(1);
         }
+    }
+
+    @Test void cancellationSignalsInFlightPartialAndFinalBeforeWaitingForTheCallbackLock() throws Exception {
+        for (boolean duringFinal : List.of(false, true)) {
+            var entered = new CountDownLatch(1);
+            var closes = new AtomicInteger();
+            CanonicalSttStreamGateway gateway = (identity, id, token) -> new CanonicalSttStreamGateway.Session() {
+                public CanonicalSttStreamGateway.Source source() { return SOURCE; }
+                public Transcription accept(AudioChunk chunk) { throw new AssertionError("cancellation token required"); }
+                public Transcription finish() { throw new AssertionError("cancellation token required"); }
+                private Transcription waitForCancellation(java.util.function.BooleanSupplier cancelled) {
+                    entered.countDown();
+                    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    while (!cancelled.getAsBoolean() && System.nanoTime() < end) LockSupport.parkNanos(100_000);
+                    assertThat(cancelled.getAsBoolean()).isTrue();
+                    return Transcription.newBuilder().setText("must not be disclosed").setIsFinal(duringFinal).build();
+                }
+                public Transcription accept(AudioChunk chunk, java.util.function.BooleanSupplier cancelled) {
+                    return duringFinal ? null : waitForCancellation(cancelled);
+                }
+                public Transcription finish(java.util.function.BooleanSupplier cancelled) { return waitForCancellation(cancelled); }
+                public void close() { closes.incrementAndGet(); }
+            };
+            Response response = new Response();
+            var bound = new java.util.concurrent.atomic.AtomicReference<StreamObserver<AudioChunk>>();
+            VerifiedJwtContext.create("tenant-a", SUBJECT).run(() -> bound.set(
+                    CanonicalSttStreamObserver.bind(response, gateway, source -> true)));
+            var workers = Executors.newFixedThreadPool(2);
+            try {
+                var callback = workers.submit(() -> {
+                    bound.get().onNext(chunk(1));
+                    if (duringFinal) bound.get().onCompleted();
+                });
+                assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                var cancel = workers.submit(() -> bound.get().onError(Status.CANCELLED.asRuntimeException()));
+                callback.get(6, TimeUnit.SECONDS);
+                cancel.get(6, TimeUnit.SECONDS);
+                assertThat(response.values).isEmpty();
+                assertThat(response.completed).isFalse();
+                assertThat(closes.get()).isEqualTo(1);
+            } finally {
+                workers.shutdownNow();
+            }
+        }
+    }
+
+    @Test void cancelledTransportContextPreventsDispatchEvenBeforeOnError() {
+        Gateway gateway = new Gateway();
+        Response response = new Response();
+        var bound = new java.util.concurrent.atomic.AtomicReference<StreamObserver<AudioChunk>>();
+        try (var rpc = io.grpc.Context.ROOT.withCancellation()) {
+            rpc.run(() -> VerifiedJwtContext.create("tenant-a", SUBJECT).run(() -> bound.set(
+                    CanonicalSttStreamObserver.bind(response, gateway, source -> true))));
+            rpc.cancel(null);
+            bound.get().onNext(chunk(1));
+            bound.get().onCompleted();
+        }
+        assertThat(gateway.opens).isZero();
+        assertThat(response.values).isEmpty();
+        assertThat(response.completed).isFalse();
     }
 
     @Test void hostBindingRequiresVerifiedIdentityAndCurrentRights() {

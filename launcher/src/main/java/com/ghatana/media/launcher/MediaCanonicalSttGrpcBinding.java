@@ -489,22 +489,30 @@ public final class MediaCanonicalSttGrpcBinding {
             @Override public CanonicalSttStreamGateway.Source source() { return source; }
             @Override public boolean current() { return !closed && speechStream.currentExternal(); }
             @Override public Transcription accept(AudioChunk chunk) {
+                return accept(chunk, () -> false);
+            }
+            @Override public Transcription accept(AudioChunk chunk, java.util.function.BooleanSupplier cancelled) {
               try {
                 if (terminal || !streamId.equals(chunk.getSessionId()) || chunk.getSequence() != accepted + 1) {
                     throw Status.FAILED_PRECONDITION.asRuntimeException();
                 }
+                var call = MediaDevSpeechRuntime.streamCancellation();
                 String partial = speechStream.acceptExternalFrame(chunk.getSequence(), chunk.getTimestampMs(),
-                        chunk.getAudioData().toByteArray());
+                        chunk.getAudioData().toByteArray(), () -> cancelled.getAsBoolean() || call.isCancelled());
                 accepted++;
                 return partial == null ? null : Transcription.newBuilder().setText(partial).setSessionId(streamId)
                         .setAcceptedSequenceSnapshot(accepted).setRevision(Math.toIntExact(accepted)).build();
               } catch (RuntimeException failure) { throw streamFailure("frame", failure); }
             }
             @Override public Transcription finish() {
+                return finish(() -> false);
+            }
+            @Override public Transcription finish(java.util.function.BooleanSupplier cancelled) {
               try {
                 if (terminal) throw Status.FAILED_PRECONDITION.asRuntimeException();
                 terminal = true;
-                String text = speechStream.finishExternal();
+                var call = MediaDevSpeechRuntime.streamCancellation();
+                String text = speechStream.finishExternal(() -> cancelled.getAsBoolean() || call.isCancelled());
                 return Transcription.newBuilder().setText(text).setIsFinal(true).setSessionId(streamId)
                         .setAcceptedSequenceSnapshot(accepted).setRevision(Math.toIntExact(accepted + 1))
                         .setFinality(StreamFinality.STREAM_FINALITY_ACKNOWLEDGED).build();

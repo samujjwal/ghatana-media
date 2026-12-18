@@ -91,7 +91,7 @@ class MediaDevSpeechSynthesisAdmissionTest {
         assertThatThrownBy(() -> ledger.run("tenant", "owner", lane, "request", fingerprint, outputs -> "replay", () -> {
             dispatches.incrementAndGet();
             context.cancel(null);
-            MediaDevSpeechRuntime.requireSynthesisActive(cancellation, "request");
+            MediaDevSpeechRuntime.requireSpeechActive(cancellation, "request");
             return "unexpected";
         }, result -> java.util.List.of(), IllegalStateException::new))
                 .isInstanceOfSatisfying(MediaDevSpeechRuntime.SpeechRefusedException.class, failure -> {

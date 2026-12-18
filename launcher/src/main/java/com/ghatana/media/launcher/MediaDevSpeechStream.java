@@ -4,6 +4,7 @@ import com.ghatana.audio.streaming.AudioStreamSession;
 import com.ghatana.audio.streaming.CanonicalStreamFramePort;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.production.rendering.BoundedProcessRunner;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
@@ -212,11 +213,12 @@ final class MediaDevSpeechStream {
 
     void execute(EventSink sink) throws IOException {
         long started = nanoTime.getAsLong();
+        var cancellation = MediaDevSpeechRuntime.streamCancellation();
         int frames = (pcm.length + FRAME_BYTES - 1) / FRAME_BYTES;
         if (recoveredEos) {
             // EOS may have been acknowledged before the prior caller lost its response.
             // The final transcription may already have run, so recovery may only read the ledger.
-            finish(sink, true, started);
+            finish(sink, true, started, cancellation);
             return;
         }
         var current = binding();
@@ -248,7 +250,7 @@ final class MediaDevSpeechStream {
                             tenant, () -> {
                                 try {
                                     return runner.transcribe(PcmWav.encode(new PcmWav.Pcm(samples, SAMPLE_RATE)),
-                                            request.language(), remaining, () -> Thread.currentThread().isInterrupted());
+                                            request.language(), remaining, cancellation);
                                 } catch (LocalSpeechException failure) { throw unavailable(); }
                             });
                     remainingBudget(started);
@@ -264,11 +266,17 @@ final class MediaDevSpeechStream {
         current = liveBinding();
         remainingBudget(started);
         requireAck(port.endOfStreamWithFeedback(current, this::sourceCurrent), frames);
-        finish(sink, false, started);
+        finish(sink, false, started, cancellation);
     }
 
     /** Accept one exact source frame from a live gRPC connection. Wire sequences start at one. */
     String acceptExternalFrame(long wireSequence, long timestampMs, byte[] supplied) {
+        return acceptExternalFrame(wireSequence, timestampMs, supplied, MediaDevSpeechRuntime.streamCancellation());
+    }
+
+    String acceptExternalFrame(long wireSequence, long timestampMs, byte[] supplied,
+            BoundedProcessRunner.CancellationToken cancellation) {
+        MediaDevSpeechRuntime.requireSpeechActive(cancellation, request.requestId());
         int frames = (pcm.length + FRAME_BYTES - 1) / FRAME_BYTES;
         if (wireSequence != externalNext || wireSequence > frames || supplied == null) {
             throw replayRefused(ReplayRefusal.FRAME_ORDER);
@@ -308,7 +316,7 @@ final class MediaDevSpeechStream {
             throw replayRefused(ReplayRefusal.HEAD_CHANGED);
         }
         var feedback = port.offerWithFeedback(current, new AudioStreamSession.DecodedFrame(sequence,
-                timestampMs, expected, sourceRef, (long) sequence), this::sourceCurrent);
+                timestampMs, expected, sourceRef, (long) sequence), () -> !cancellation.isCancelled() && sourceCurrent());
         requireAck(feedback, sequence);
         if (feedback.backpressured()) throw new SpeechRefusedException(429, "STREAM_BACKPRESSURE",
                 "canonical stream is backpressured; reconcile the same stream");
@@ -325,10 +333,11 @@ final class MediaDevSpeechStream {
                     tenant, () -> {
                         try {
                             return runner.transcribe(PcmWav.encode(new PcmWav.Pcm(samples, SAMPLE_RATE)),
-                                    request.language(), remaining, () -> Thread.currentThread().isInterrupted());
+                                    request.language(), remaining, cancellation);
                         } catch (LocalSpeechException failure) { throw unavailable(); }
                     });
             remainingBudget(externalStartedNanos);
+            MediaDevSpeechRuntime.requireSpeechActive(cancellation, request.requestId());
             if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
             return result.text();
         } catch (MediaDevRenderAdmission.CapacityExhaustedException capacity) {
@@ -374,6 +383,11 @@ final class MediaDevSpeechStream {
 
     /** Finality requires every authoritative source frame, canonical EOS, and registered transcript readback. */
     String finishExternal() {
+        return finishExternal(MediaDevSpeechRuntime.streamCancellation());
+    }
+
+    String finishExternal(BoundedProcessRunner.CancellationToken cancellation) {
+        MediaDevSpeechRuntime.requireSpeechActive(cancellation, request.requestId());
         int frames = (pcm.length + FRAME_BYTES - 1) / FRAME_BYTES;
         if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
         if (externalNext != frames + 1L) throw bindingUnavailable();
@@ -382,10 +396,10 @@ final class MediaDevSpeechStream {
             var current = liveBinding();
             if (current.lastAcknowledgedSequence() != frames - 1L) throw bindingUnavailable();
             remainingBudget(externalStartedNanos);
-            requireAck(port.endOfStreamWithFeedback(current, this::sourceCurrent), frames);
+            requireAck(port.endOfStreamWithFeedback(current, () -> !cancellation.isCancelled() && sourceCurrent()), frames);
         }
         Map<String, Object> finalEvent = new java.util.LinkedHashMap<>();
-        try { finish(finalEvent::putAll, recoveredEos, externalStartedNanos); }
+        try { finish(finalEvent::putAll, recoveredEos, externalStartedNanos, cancellation); }
         catch (IOException impossible) { throw new IllegalStateException(impossible); }
         return (String) finalEvent.get("text");
     }
@@ -408,10 +422,12 @@ final class MediaDevSpeechStream {
         return remaining;
     }
 
-    private void finish(EventSink sink, boolean replayOnly, long started) throws IOException {
+    private void finish(EventSink sink, boolean replayOnly, long started,
+            BoundedProcessRunner.CancellationToken cancellation) throws IOException {
         if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
         // Stream ACK is not transcript finality. The existing speech ledger registers and reads back the final output.
-        var result = speech.transcribe(context, tenant, principal, request, replayOnly, remainingBudget(started));
+        var result = speech.transcribe(context, tenant, principal, request, replayOnly, remainingBudget(started), cancellation);
+        MediaDevSpeechRuntime.requireSpeechActive(cancellation, request.requestId());
         remainingBudget(started);
         if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
         sink.emit(Map.of("event", "final", "scope", "DEV_ONLY", "text", result.text(),

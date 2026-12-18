@@ -3,6 +3,7 @@ package com.ghatana.stt.grpc;
 import com.ghatana.audio.video.common.security.JwtServerInterceptor;
 import com.ghatana.stt.core.grpc.proto.AudioChunk;
 import com.ghatana.stt.core.grpc.proto.Transcription;
+import java.util.function.BooleanSupplier;
 
 /** Host-owned integration with the canonical Media stream, source and provider authorities. */
 public interface CanonicalSttStreamGateway {
@@ -28,8 +29,12 @@ public interface CanonicalSttStreamGateway {
         Source source();
         /** Return an actual provider result or null when no result is ready. Wire sequences start at 1. */
         Transcription accept(AudioChunk chunk);
+        /** Hosts with blocking providers should poll cancellation while processing. */
+        default Transcription accept(AudioChunk chunk, BooleanSupplier cancelled) { return accept(chunk); }
         /** Commit EOS and return a real final provider result. An ACK alone is insufficient. */
         Transcription finish();
+        /** Cancellation does not establish that a dispatched effect was rolled back. */
+        default Transcription finish(BooleanSupplier cancelled) { return finish(); }
         /** Release local resources without asserting cancellation or replay of an unknown effect. */
         @Override void close();
     }

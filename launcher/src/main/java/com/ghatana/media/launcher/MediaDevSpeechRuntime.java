@@ -615,6 +615,14 @@ public final class MediaDevSpeechRuntime {
     TranscriptionResult transcribe(MediaDevProjectRenderRuntime.RegistrationContext context,
                                    String tenantId, String principalId, TranscribeRequest request,
                                    boolean replayOnly, Duration remainingBudget) {
+        return transcribe(context, tenantId, principalId, request, replayOnly, remainingBudget,
+                BoundedProcessRunner.CancellationToken.NEVER);
+    }
+
+    TranscriptionResult transcribe(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                   String tenantId, String principalId, TranscribeRequest request,
+                                   boolean replayOnly, Duration remainingBudget,
+                                   BoundedProcessRunner.CancellationToken cancellation) {
         long started = System.nanoTime();
         MediaOperationDeadline deadline = remainingBudget == null ? null
                 : () -> remainingBudget.toNanos() - (System.nanoTime() - started);
@@ -624,7 +632,7 @@ public final class MediaDevSpeechRuntime {
         try {
             if (deadline != null) deadline.requireRemainingNanos();
             return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "speech_transcribe", tenantId,
-                    () -> transcribeAdmitted(context, tenantId, principalId, request, replayOnly, deadline));
+                    () -> transcribeAdmitted(context, tenantId, principalId, request, replayOnly, deadline, cancellation));
         } catch (MediaOperationDeadline.DeadlineExceededException expired) {
             throw new SpeechRefusedException(503, "SPEECH_TIMEOUT", "the stream exceeded its processing budget");
         }
@@ -645,7 +653,8 @@ public final class MediaDevSpeechRuntime {
     private TranscriptionResult transcribeAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
                                                    String tenantId, String principalId,
                                                    TranscribeRequest request, boolean replayOnly,
-                                                   MediaOperationDeadline deadline) {
+                                                   MediaOperationDeadline deadline,
+                                                   BoundedProcessRunner.CancellationToken cancellation) {
         context.authorize(MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE);
         LocalWhisperCppRunner runner = stt == null ? null : stt.runner();
         if (runner == null) {
@@ -680,7 +689,7 @@ public final class MediaDevSpeechRuntime {
         return ledger.run(tenantId, principalId, LANE_TRANSCRIBE, request.requestId(), fingerprint,
                 outputs -> replayTranscription(context, tenantId, principalId, outputs, source),
                 () -> produceTranscription(context, tenantId, principalId, request, runner, source, rights,
-                        deadline),
+                        deadline, cancellation),
                 result -> List.of(
                         new OutputRef("transcript", result.transcript().artifact().artifactId(),
                                 result.transcript().artifact().versionId()),
@@ -1020,7 +1029,8 @@ public final class MediaDevSpeechRuntime {
     private TranscriptionResult produceTranscription(MediaDevProjectRenderRuntime.RegistrationContext context,
                                                      String tenantId, String principalId, TranscribeRequest request,
                                                      LocalWhisperCppRunner runner, MediaArtifact source,
-                                                     SpeechRightsGate.Decision rights, MediaOperationDeadline deadline) {
+                                                     SpeechRightsGate.Decision rights, MediaOperationDeadline deadline,
+                                                     BoundedProcessRunner.CancellationToken cancellation) {
         ByteArrayOutputStream staged = new ByteArrayOutputStream((int) source.sizeBytes());
         try {
             runtime.copyArtifactContent(tenantId, principalId, MediaArtifactVersionReference.from(source), staged,
@@ -1050,11 +1060,12 @@ public final class MediaDevSpeechRuntime {
                 Duration remaining = Duration.ofNanos(remainingNanos);
                 if (remaining.compareTo(timeout) < 0) timeout = remaining;
             }
-            result = runner.transcribe(mono16k, request.language(), timeout,
-                    BoundedProcessRunner.CancellationToken.NEVER);
+            requireSpeechActive(cancellation, request.requestId());
+            result = runner.transcribe(mono16k, request.language(), timeout, cancellation);
         } catch (LocalSpeechException failure) {
             throw speechFailure(failure, request.requestId());
         }
+        requireSpeechActive(cancellation, request.requestId());
         if (!stt.install().stillCurrent()) {
             throw new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE",
                     "the local model changed during inference; the output was discarded");
@@ -1124,7 +1135,7 @@ public final class MediaDevSpeechRuntime {
                 tenantId, principalId, source.classification(), "stt-transcript",
                 request.requestId(), transcriptBytes, "application/json", "json",
                 "transcript-" + safeName(source.artifactId()), transcriptLineage, source,
-                BoundedProcessRunner.CancellationToken.NEVER);
+                cancellation);
 
         List<WebVttWriter.Cue> cues = new ArrayList<>();
         for (LocalWhisperCppRunner.Segment segment : timing.segments()) {
@@ -1142,7 +1153,7 @@ public final class MediaDevSpeechRuntime {
                 tenantId, principalId, source.classification(), "stt-webvtt",
                 request.requestId(), withRequestNote(WebVttWriter.write(cues), request.requestId()), "text/vtt", "vtt",
                 "captions-" + safeName(source.artifactId()), captionLineage, source,
-                BoundedProcessRunner.CancellationToken.NEVER);
+                cancellation);
         finalizeTranscriptionRights(context, source, transcript, captions);
         return new TranscriptionResult(transcript, captions, result.text(), cues.size());
     }
@@ -1337,7 +1348,7 @@ public final class MediaDevSpeechRuntime {
                                           String tenantId, String principalId, SynthesizeRequest request,
                                           LocalKokoroSynthesizer synthesizer, SpeechRightsGate.Decision rights,
                                           String key, String fingerprint, BoundedProcessRunner.CancellationToken cancellation) {
-        requireSynthesisActive(cancellation, request.requestId());
+        requireSpeechActive(cancellation, request.requestId());
         MediaDevSpeechSpool.Entry entry = spool.find(key).orElse(null);
         if (entry != null && !entry.fingerprint().equals(fingerprint)) {
             throw new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request"));
@@ -1354,7 +1365,7 @@ public final class MediaDevSpeechRuntime {
                 throw new SpeechRefusedException(deniedBeforeDispatch.status(), deniedBeforeDispatch.code(),
                         deniedBeforeDispatch.getMessage(), deniedBeforeDispatch.details(), true);
             }
-            requireSynthesisActive(cancellation, request.requestId());
+            requireSpeechActive(cancellation, request.requestId());
             final LocalKokoroSynthesizer.Synthesis result;
             try {
                 // Only stream calls carry a cancellable token. Unary synthesis retains its existing provider.
@@ -1391,7 +1402,7 @@ public final class MediaDevSpeechRuntime {
             context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
             requireCurrentStockVoice(context, ttsGate, tts, request.voice(), request.locale(),
                     "media.dev.speech.synthesize.v1", rights.evidenceRef());
-            requireSynthesisActive(cancellation, request.requestId());
+            requireSpeechActive(cancellation, request.requestId());
             entry = spool.put(key, fingerprint, result.wav(), lineage);
         }
         if (!rights.evidenceRef().equals(entry.lineage().get("rightsDecision"))
@@ -1400,14 +1411,14 @@ public final class MediaDevSpeechRuntime {
             throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE",
                     "the cached synthesis does not match the current authorization and model");
         }
-        requireSynthesisActive(cancellation, request.requestId());
+        requireSpeechActive(cancellation, request.requestId());
         return register(context, MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE,
                 tenantId, principalId, "INTERNAL", "tts-audio", request.requestId(), entry.wav(),
                 "audio/wav", "wav", "speech-" + request.voice(), entry.lineage(), null, cancellation);
     }
 
     /** A cancelled dispatch may have reached the worker, so retain the durable UNKNOWN fence. */
-    static void requireSynthesisActive(BoundedProcessRunner.CancellationToken cancellation, String requestId) {
+    static void requireSpeechActive(BoundedProcessRunner.CancellationToken cancellation, String requestId) {
         if (cancellation.isCancelled()) throw unknownSpeech(requestId, 503, "SPEECH_CANCELLED", "CANCELLED");
     }
 
@@ -1613,7 +1624,7 @@ public final class MediaDevSpeechRuntime {
                 (tenantId + "\u0000" + principalId + "\u0000" + requestId).getBytes(StandardCharsets.UTF_8));
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            requireSynthesisActive(cancellation, requestId);
+            requireSpeechActive(cancellation, requestId);
             registered = registrar.register(context, upload, idempotencyKey, bytes, () -> {
                 context.authorize(operationScope);
                 if (MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE.equals(operationScope)) {
@@ -1633,7 +1644,7 @@ public final class MediaDevSpeechRuntime {
                                 "the synthesis model changed before registration");
                     }
                 }
-                requireSynthesisActive(cancellation, requestId);
+                requireSpeechActive(cancellation, requestId);
             });
         } catch (SpeechRefusedException | MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException
                  | MediaDevProjectRenderRuntime.SourceVersionUnavailableException refusal) {

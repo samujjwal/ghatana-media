@@ -10,6 +10,7 @@ import io.grpc.stub.StreamObserver;
 
 import java.security.MessageDigest;
 import java.util.function.Predicate;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Binds one live RPC to one host-owned canonical session and rechecks rights on every effect. */
 public final class CanonicalSttStreamObserver implements StreamObserver<AudioChunk> {
@@ -22,6 +23,17 @@ public final class CanonicalSttStreamObserver implements StreamObserver<AudioChu
     private SttStreamSequenceValidator sequence;
     private byte[] token;
     private boolean terminal;
+    private final AtomicBoolean cancelled = new AtomicBoolean();
+    private final io.grpc.Context rpcContext = io.grpc.Context.current();
+
+    private boolean isCancelled() { return cancelled.get() || rpcContext.isCancelled(); }
+
+    private boolean stopIfCancelled() {
+        if (!isCancelled()) return false;
+        terminal = true;
+        release();
+        return true;
+    }
 
     /**
      * Bind a host-composed stream-only service to the verified interceptor identity. The host
@@ -73,7 +85,7 @@ public final class CanonicalSttStreamObserver implements StreamObserver<AudioChu
     }
 
     @Override public synchronized void onNext(AudioChunk chunk) {
-        if (terminal) return;
+        if (terminal || stopIfCancelled()) return;
         try {
             if (chunk == null || !chunk.getSessionId().matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
                     || chunk.getSequenceToken().isEmpty() || chunk.getSequenceToken().size() > 512
@@ -101,7 +113,8 @@ public final class CanonicalSttStreamObserver implements StreamObserver<AudioChu
                         chunk.getTimestampMs(), chunk.getAudioData().size());
             }
             if (!current()) return;
-            Transcription result = session.accept(chunk);
+            Transcription result = session.accept(chunk, this::isCancelled);
+            if (stopIfCancelled()) return;
             if (result != null) {
                 if (result.getIsFinal() || result.getOutcomeUnknown()) {
                     fail(Status.UNAVAILABLE.withDescription("STT_STREAM_OUTCOME_UNKNOWN"));
@@ -114,11 +127,13 @@ public final class CanonicalSttStreamObserver implements StreamObserver<AudioChu
             fail((invalid.failure() == SttStreamSequenceValidator.Failure.NOT_ADMITTED
                     ? Status.FAILED_PRECONDITION : Status.INVALID_ARGUMENT).withDescription("STT_STREAM_INPUT_INVALID"));
         } catch (RuntimeException failure) {
+            if (stopIfCancelled()) return;
             fail(safeStatus(failure));
         }
     }
 
     private boolean current() {
+        if (stopIfCancelled()) return false;
         if (!source.equals(session.source())) {
             fail(Status.FAILED_PRECONDITION.withDescription("STT_STREAM_SOURCE_CHANGED"));
             return false;
@@ -128,18 +143,19 @@ public final class CanonicalSttStreamObserver implements StreamObserver<AudioChu
             release();
             return false;
         }
-        return true;
+        return !stopIfCancelled();
     }
 
     @Override public synchronized void onCompleted() {
-        if (terminal) return;
+        if (terminal || stopIfCancelled()) return;
         if (session == null) {
             fail(Status.INVALID_ARGUMENT.withDescription("STT_STREAM_EMPTY"));
             return;
         }
         try {
             if (!current()) return;
-            Transcription result = session.finish();
+            Transcription result = session.finish(this::isCancelled);
+            if (stopIfCancelled()) return;
             if (result == null || !result.getIsFinal() || result.getOutcomeUnknown()) {
                 fail(Status.UNAVAILABLE.withDescription("STT_STREAM_OUTCOME_UNKNOWN"));
                 return;
@@ -150,16 +166,21 @@ public final class CanonicalSttStreamObserver implements StreamObserver<AudioChu
             release();
             response.onCompleted();
         } catch (RuntimeException failure) {
+            if (stopIfCancelled()) return;
             fail(safeStatus(failure));
         }
     }
 
     @Override public void onError(Throwable error) { cancel(); }
 
-    private synchronized void cancel() {
-        if (terminal) return;
-        terminal = true;
-        release();
+    private void cancel() {
+        // Signal the provider before waiting for an in-progress callback's lock.
+        cancelled.set(true);
+        synchronized (this) {
+            if (terminal) return;
+            terminal = true;
+            release();
+        }
     }
 
     private void fail(Status status) {

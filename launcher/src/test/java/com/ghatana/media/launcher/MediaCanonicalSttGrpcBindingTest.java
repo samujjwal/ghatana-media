@@ -137,8 +137,8 @@ class MediaCanonicalSttGrpcBindingTest {
                     return true;
                 } catch (RuntimeException denied) { return false; }
             });
-            when(speechStream.acceptExternalFrame(eq(1L), eq(0L), any())).thenReturn("partial");
-            when(speechStream.finishExternal()).thenReturn("final");
+            when(speechStream.acceptExternalFrame(eq(1L), eq(0L), any(), any())).thenReturn("partial");
+            when(speechStream.finishExternal(any())).thenReturn("final");
             var binding = new MediaCanonicalSttGrpcBinding(runtime, speech, verifier,
                     new MediaSharedWorkspaceMembership(gateway, clock));
             String name = InProcessServerBuilder.generateName();
@@ -241,7 +241,7 @@ class MediaCanonicalSttGrpcBindingTest {
             clearInvocations(speechStream);
             var revoked = call(channel, jwt, oidc, chunk, () -> allowed.set(false));
             assertThat(status(revoked)).isEqualTo(Status.Code.PERMISSION_DENIED);
-            verify(speechStream, never()).finishExternal();
+            verify(speechStream, never()).finishExternal(any());
         } finally {
             if (channel != null) channel.shutdownNow();
             if (server != null) server.shutdownNow();
