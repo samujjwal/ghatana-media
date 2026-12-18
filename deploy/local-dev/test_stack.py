@@ -247,14 +247,17 @@ class LocalStackTest(unittest.TestCase):
     def test_j05_requires_installed_dino_runtime(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
+            executable = root / "python-executable"
+            executable.write_text("#!/bin/sh\n")
+            executable.chmod(0o755)
             python = root / "python"
-            python.write_text("#!/bin/sh\n")
-            python.chmod(0o755)
+            python.symlink_to(executable)
             model = root / "model"
             model.mkdir()
             env = {"MEDIA_DINO_SMOKE_PYTHON": str(python), "MEDIA_DINO_SMOKE_MODEL_DIR": str(model)}
             stack._dino_tracking_test_environment(env)
             self.assertEqual(env["MEDIA_DINO_SMOKE_REPO"], str(stack.MEDIA_ROOT))
+            self.assertEqual(env["MEDIA_DINO_SMOKE_PYTHON"], str(python))
             self.assertEqual(env["MEDIA_DINO_SMOKE_MODEL_DIR"], str(model.resolve()))
             python.chmod(0o644)
             with self.assertRaisesRegex(stack.StackError, "installed DINO"):

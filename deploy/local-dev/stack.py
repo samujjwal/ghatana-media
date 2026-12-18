@@ -4708,7 +4708,8 @@ def _dino_tracking_test_environment(env: dict[str, str]) -> None:
         raise StackError("J-05 requires an installed DINO Python runtime and pinned model; "
                          "set MEDIA_DINO_SMOKE_PYTHON and MEDIA_DINO_SMOKE_MODEL_DIR")
     env["MEDIA_DINO_SMOKE_REPO"] = str(MEDIA_ROOT)
-    env["MEDIA_DINO_SMOKE_PYTHON"] = str(python.resolve())
+    # Preserve the venv executable path so Python can discover its pyvenv.cfg.
+    env["MEDIA_DINO_SMOKE_PYTHON"] = str(python.absolute())
     env["MEDIA_DINO_SMOKE_MODEL_DIR"] = str(model.resolve())
 
 
