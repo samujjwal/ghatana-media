@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import struct
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -35,6 +36,33 @@ def wav(samples, rate=24000):
 
 
 class ReanimatedFaceTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg tools unavailable")
+    def test_real_encode_preserves_exact_audio_and_caption_stream(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = GEN.ROOT / "examples/media-reference-pack/j16-animated-stock-v4/source.mp4"
+            audio = source.with_name("stock-speech.wav")
+            captions = root / "captions.srt"
+            captions.write_text("1\n00:00:00,000 --> 00:00:06,500\nSynthetic stock test\n")
+            baseline = root / "baseline.mp4"
+            ffmpeg = Path(shutil.which("ffmpeg")).resolve()
+            subprocess.run([str(ffmpeg), "-nostdin", "-v", "error", "-i", str(source), "-i", str(captions),
+                            "-map", "0:v", "-map", "0:a", "-map", "1:s", "-c:v", "copy", "-c:a", "copy",
+                            "-c:s", "mov_text", str(baseline)], check=True, timeout=30)
+            timing = root / "timing.json"
+            timing.write_text(json.dumps({"phoneticTiming": {"trackSha256": GEN.digest(audio.read_bytes())},
+                "sourceClock": {"source": {"sha256": GEN.SOURCE_V4_PCM_SHA},
+                                "sampleRate": GEN.RATE, "sampleFrames": GEN.SAMPLES}}))
+            output = root / "output"
+            record = GEN.generate(source, audio, timing, baseline, output, ffmpeg)
+            candidate = output / "candidate.mp4"
+            GEN.require_baseline_audio(ffmpeg, candidate, audio.read_bytes())
+            self.assertEqual(record["candidateSha256"], GEN.digest(candidate.read_bytes()))
+            self.assertEqual(json.loads((output / "provenance.json").read_text()), record)
+            streams = json.loads(subprocess.run([shutil.which("ffprobe"), "-v", "error", "-show_streams",
+                "-of", "json", str(candidate)], check=True, capture_output=True, text=True, timeout=30).stdout)["streams"]
+            self.assertEqual({stream["codec_type"] for stream in streams}, {"video", "audio", "subtitle"})
+
     @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg unavailable")
     def test_baseline_requires_exact_dub_pcm(self):
         with tempfile.TemporaryDirectory() as tmp:
