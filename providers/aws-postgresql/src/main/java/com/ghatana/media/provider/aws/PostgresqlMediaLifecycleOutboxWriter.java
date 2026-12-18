@@ -563,8 +563,24 @@ final class PostgresqlMediaLifecycleOutboxWriter {
         }
     }
 
-    private static void advanceWorkspaceAliasIndex(
+    static void advanceWorkspaceAliasIndex(
             Connection connection, String tenantId, String workspaceId, long nativePosition) throws SQLException {
+        // The normal case advances a contiguous index. The conditional update takes the row
+        // lock and rechecks the predicate after concurrent updates, in one round trip.
+        // Keep the existing locked path for initialization and gaps.
+        if (nativePosition > 0) {
+            try (PreparedStatement update = connection.prepareStatement(
+                    "UPDATE media_lifecycle_workspace_alias_index_state SET indexed_through_position=? "
+                            + "WHERE tenant_id=? AND workspace_id=? AND family_key=? "
+                            + "AND indexed_through_position=?")) {
+                update.setLong(1, nativePosition);
+                update.setString(2, tenantId);
+                update.setString(3, workspaceId);
+                update.setString(4, NATIVE_FAMILY);
+                update.setLong(5, nativePosition - 1);
+                if (update.executeUpdate() == 1) return;
+            }
+        }
         try (PreparedStatement lock = connection.prepareStatement(
                 "SELECT indexed_through_position FROM media_lifecycle_workspace_alias_index_state "
                         + "WHERE tenant_id=? AND workspace_id=? AND family_key=? FOR UPDATE")) {
