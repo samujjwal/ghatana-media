@@ -250,6 +250,30 @@ describe("DevProviderStatusPanel", () => {
     expect(panel.getAttribute("data-stale")).toBe("false");
   });
 
+  it.each(["expiry", "failed refresh"])("hides current qualification after %s", async (cause) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-14T12:00:00Z"));
+    observedAt = new Date().toISOString();
+    const get = vi.fn().mockResolvedValueOnce({ status: 200, body: catalog([row({ runtime: {
+      qualityQualification: "QUALIFIED", qualifiedLanguageTags: ["en"], autoLanguageQualified: true,
+      qualityQualificationValidUntil: "2026-11-14T12:00:20Z", modelLoaded: true,
+    } })]) }).mockRejectedValue(new DevProviderCatalogHostError("TRANSPORT_ERROR", 0, "no answer"));
+    render(React.createElement(DevProviderStatusPanel, { catalog: port(get), live: false }));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText("QUALIFIED")).toBeTruthy();
+    expect(screen.getByText("Qualified")).toBeTruthy();
+    if (cause === "expiry") {
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    } else {
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refresh now" })); });
+    }
+    expect(screen.queryByText("QUALIFIED")).toBeNull();
+    expect(screen.queryByText("Qualified")).toBeNull();
+    expect(screen.queryByText("Loaded")).toBeNull();
+    expect(screen.getAllByText("Unknown · refresh required")).toHaveLength(4);
+    expect(document.querySelector("tr[data-provider-id=whisper]")?.getAttribute("data-state")).toBe("UNKNOWN");
+  });
+
   it("never treats an absent, uncacheable or future freshness observation as current", async () => {
     expect(() => parseDevProviderCatalog({ ...(catalog() as object), cacheTtlSeconds: undefined })).toThrow(/TTL/u);
     const uncacheable = { ...(catalog() as object), cacheTtlSeconds: 0 };
@@ -278,7 +302,7 @@ describe("DevProviderStatusPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Refresh now" }));
 
     expect((await screen.findByRole("alert")).textContent).toMatch(/stale/u);
-    expect(screen.getByText("UNAVAILABLE")).toBeTruthy();
+    expect(screen.getByText("UNKNOWN")).toBeTruthy();
     expect(screen.queryByText("READY")).toBeNull();
     expect(screen.getByTestId("provider-announcement").textContent).not.toMatch(/changed.*to READY/u);
   });

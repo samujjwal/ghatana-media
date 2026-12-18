@@ -142,12 +142,12 @@ function ProviderStatusObservation({ catalog, refreshIntervalMs = 5000, live: in
     {view && <table aria-label="Local provider readiness" id="provider-table">
       <caption className="ps-sr-only">Observed readiness of each local provider</caption>
       <thead><tr><th scope="col">Provider</th><th scope="col">State</th><th scope="col">Reason</th><th scope="col">Licence</th><th scope="col">Device</th><th scope="col">Checked</th></tr></thead>
-      <tbody>{view.providers.map((provider) => <tr key={provider.providerId} data-provider-id={provider.providerId} data-state={stale && provider.state === "READY" ? "UNKNOWN" : provider.state}>
+      <tbody>{view.providers.map((provider) => <tr key={provider.providerId} data-provider-id={provider.providerId} data-state={stale ? "UNKNOWN" : provider.state}>
         <th scope="row">{label(provider)}<br /><span className="ps-kind">{provider.kind.replaceAll("_", " ").toLowerCase()}</span></th>
-        <td>{stale && provider.state === "READY"
+        <td>{stale
           ? <strong className="ps-state" data-state="UNKNOWN">UNKNOWN</strong>
           : <><strong className="ps-state" data-state={provider.state} title={describeDevProviderState(provider.state)}>{provider.state.replace("_", " ")}</strong><span className="ps-sr-only"> {describeDevProviderState(provider.state)}</span></>}</td>
-        <td>{stale && provider.state === "READY" ? "Last observation: " : ""}<code>{provider.reason}</code>{provider.detail ? <> <code>{provider.detail}</code></> : null}<br />{describeDevProviderReason(provider.reason)}</td>
+        <td>{stale ? "Last observation: " : ""}<code>{provider.reason}</code>{provider.detail ? <> <code>{provider.detail}</code></> : null}<br />{describeDevProviderReason(provider.reason)}</td>
         <td>{provider.licenseSpdx ?? "unknown"}{provider.noticeRequired ? " · notice required" : ""}</td>
         <td>{provider.deviceReported ? `${provider.deviceKind}${provider.deviceName ? ` · ${provider.deviceName}` : ""}` : "not reported"}</td>
         <td><time dateTime={provider.lastCheckedAt}>{provider.lastCheckedAt}</time></td>
@@ -159,19 +159,19 @@ function ProviderStatusObservation({ catalog, refreshIntervalMs = 5000, live: in
       <dl>
         <dt>Model</dt><dd>{provider.modelId ?? "none"}{provider.revision ? ` @ ${provider.revision}` : ""}</dd>
         <dt>Artifact admission</dt><dd>{provider.artifactAdmission ?? "not reported"}</dd>
-        <dt>Quality qualification</dt><dd>{provider.qualityQualification ?? "not reported"}</dd>
+        <dt>Quality qualification</dt><dd>{stale ? "Unknown · refresh required" : provider.qualityQualification ?? "not reported"}</dd>
         {provider.autoLanguageQualified !== null && <>
-          <dt>Qualified speech languages at observation</dt><dd>{provider.qualifiedLanguageTags.join(", ") || "none"}</dd>
-          <dt>Automatic language detection</dt><dd>{provider.autoLanguageQualified ? "Qualified" : "Not qualified"}</dd>
-          {provider.qualityQualificationValidUntil && <><dt>Earliest qualification expiry</dt>
+          <dt>Qualified speech languages at observation</dt><dd>{stale ? "Unknown · refresh required" : provider.qualifiedLanguageTags.join(", ") || "none"}</dd>
+          <dt>Automatic language detection</dt><dd>{stale ? "Unknown · refresh required" : provider.autoLanguageQualified ? "Qualified" : "Not qualified"}</dd>
+          {!stale && provider.qualityQualificationValidUntil && <><dt>Earliest qualification expiry</dt>
             <dd><time dateTime={provider.qualityQualificationValidUntil}>{provider.qualityQualificationValidUntil}</time></dd></>}
         </>}
-        {provider.modelLoaded !== null && <><dt>Model load state</dt><dd>{provider.modelLoaded ? "Loaded" : "Not loaded"}</dd></>}
+        {provider.modelLoaded !== null && <><dt>Model load state</dt><dd>{stale ? "Unknown · refresh required" : provider.modelLoaded ? "Loaded" : "Not loaded"}</dd></>}
         <dt>Production eligible</dt><dd>{provider.productionEligible ? "Yes" : "No"}</dd>
         <dt>Verified languages</dt><dd>{provider.verifiedLanguages.length ? provider.verifiedLanguages.join(", ") : "none listed"}</dd>
         <dt>Voice inventory</dt><dd>{provider.voices.length ? provider.voices.join(", ") : "none"}</dd>
         {provider.stockSynthesisPolicy !== null && <><dt>DEV stock synthesis policy</dt><dd>
-          {provider.stockSynthesisPolicy === "UNAVAILABLE" ? "Unavailable"
+          {stale ? "Unknown · refresh required" : provider.stockSynthesisPolicy === "UNAVAILABLE" ? "Unavailable"
             : `Compatible voices: ${provider.stockSynthesisPolicyCompatibleVoices.join(", ") || "none"}. Current actor and workspace authorization is still required.`}
         </dd></>}
         {provider.voiceCloning !== null && <><dt>Voice cloning</dt><dd>{provider.voiceCloning}</dd></>}
