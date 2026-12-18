@@ -4,6 +4,8 @@ import com.ghatana.audio.video.vision.image.BoundedImageDecoder;
 import com.ghatana.audio.video.vision.local.LocalModelAdmission;
 import com.ghatana.audio.video.vision.local.LocalVisionEngine;
 import com.ghatana.audio.video.vision.local.LocalVisionSidecarClient;
+import com.ghatana.audio.video.vision.local.GroundingDinoDetector;
+import com.ghatana.audio.video.vision.model.DetectionOptions;
 import com.ghatana.audio.video.vision.tracking.GreedyIouTracker;
 import com.ghatana.audio.video.vision.tracking.RegionOfInterest;
 import com.ghatana.audio.video.vision.tracking.SourceBox;
@@ -141,6 +143,7 @@ public final class MediaDevVisionTrackingRuntime {
     private final Path ffprobe;
     private final MediaDevRequestLedger ledger;
     private final MediaDevRightsRuntime derivedRightsRegistrar;
+    private GroundingDinoDetector devDino;
     static final String LANE_TRACK = "vision.track";
     static final String LANE_ROI = "vision.roi";
 
@@ -182,9 +185,32 @@ public final class MediaDevVisionTrackingRuntime {
             Map<String, String> environment, MediaDevRequestLedger ledger, MediaDevRightsRuntime derivedRightsRegistrar) {
         String ffmpeg = environment.get(MediaDevProjectRenderRuntime.FFMPEG_ENV);
         String ffprobe = environment.get(MediaDevProjectRenderRuntime.FFPROBE_ENV);
-        return new MediaDevVisionTrackingRuntime(runtime, vision,
+        MediaDevVisionTrackingRuntime tracking = new MediaDevVisionTrackingRuntime(runtime, vision,
                 ffmpeg == null || ffmpeg.isBlank() ? null : Path.of(ffmpeg),
                 ffprobe == null || ffprobe.isBlank() ? null : Path.of(ffprobe), ledger, derivedRightsRegistrar);
+        if (dinoTrackingSelected(environment)) {
+            tracking.withDevDino(MediaDevGroundingDinoComposition.detectorFrom(environment)
+                    .orElseThrow(() -> new IllegalArgumentException("DEV DINO tracking requires a configured detector")));
+        }
+        return tracking;
+    }
+
+    static boolean dinoTrackingSelected(Map<String, String> environment) {
+        String selection = environment.getOrDefault("MEDIA_DEV_GROUNDING_DINO_TRACKING", "false");
+        if (!selection.equals("true") && !selection.equals("false")) {
+            throw new IllegalArgumentException("MEDIA_DEV_GROUNDING_DINO_TRACKING must be true or false");
+        }
+        return selection.equals("true");
+    }
+
+    /** Explicit development selection. Production profiles cannot install this detector. */
+    MediaDevVisionTrackingRuntime withDevDino(GroundingDinoDetector detector) {
+        if (!"dev".equals(runtime.config().profile()) || runtime.config().productionLike()) {
+            throw new IllegalArgumentException("DEV DINO tracking requires the dev profile");
+        }
+        if (devDino != null) throw new IllegalStateException("DEV DINO tracking is already configured");
+        devDino = Objects.requireNonNull(detector, "detector");
+        return this;
     }
 
     boolean videoAvailable() { return ffmpeg != null && ffprobe != null; }
@@ -229,11 +255,20 @@ public final class MediaDevVisionTrackingRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.vision.track.v1", source.artifactId(),
                 source.versionId(), source.sha256(), request.maxFrames(), request.strideFrames(),
                 request.minIou(), request.maxMissedFrames());
-        if (replayOnly) return ledger.replayOnly(tenantId, principalId, LANE_TRACK, request.requestId(), fingerprint,
+        if (devDino != null) {
+            fingerprint = MediaDevRequestLedger.fingerprint("media.dev.vision.track.dino.v1", fingerprint,
+                    GroundingDinoDetector.IDENTITY.get("modelId"), GroundingDinoDetector.IDENTITY.get("revision"),
+                    GroundingDinoDetector.IDENTITY.get("fileSetSha256"), GroundingDinoDetector.IDENTITY.get("candidateConfigSha256"),
+                    GroundingDinoDetector.IDENTITY.get("candidateRuntimeSha256"), GroundingDinoDetector.IDENTITY.get("baseRuntimeSha256"),
+                    devDino.targetClass(), devDino.brokerBound(),
+                    Objects.toString(devDino.brokerImageId(), ""));
+        }
+        final String selectedFingerprint = fingerprint;
+        if (replayOnly) return ledger.replayOnly(tenantId, principalId, LANE_TRACK, request.requestId(), selectedFingerprint,
                 outputs -> replay(tenantId, principalId, outputs, resolution, LANE_TRACK),
                 () -> new MediaDevVisionRuntime.VisionRequestReusedException(
                         new IllegalArgumentException("requestId used with a different request")));
-        return ledger.run(tenantId, principalId, LANE_TRACK, request.requestId(), fingerprint,
+        return ledger.run(tenantId, principalId, LANE_TRACK, request.requestId(), selectedFingerprint,
                 outputs -> replay(tenantId, principalId, outputs, resolution, LANE_TRACK),
                 () -> produceTrack(context, tenantId, principalId, request, source, resolution),
                 result -> List.of(new OutputRef("result", result.artifact().artifactId(),
@@ -255,7 +290,11 @@ public final class MediaDevVisionTrackingRuntime {
                                                             String tenantId, String principalId, TrackRequest request,
                                                             MediaArtifact source, Resolution resolution) {
         LocalVisionEngine engine = vision.engine();
-        requireAdmitted(engine);
+        if (devDino == null) requireAdmitted(engine);
+        else if (!devDino.isInitialized()) {
+            throw new MediaDevVisionRuntime.VisionNotAdmittedException(
+                    GroundingDinoDetector.IDENTITY.get("modelId"), "SIDECAR_MODEL_IDENTITY_UNAVAILABLE");
+        }
         Path dir = privateTempDirectory();
         try {
             Path video = dir.resolve("in.bin");
@@ -285,7 +324,10 @@ public final class MediaDevVisionTrackingRuntime {
                     String sha = MediaDevProjectRenderRuntime.sha256Hex(image);
                     Map<String, Object> inference;
                     try {
-                        inference = engine.analyze(image, sha, Set.of("detect"));
+                        inference = devDino == null ? engine.analyze(image, sha, Set.of("detect"))
+                                : dinoInference(image, timeline.width(), timeline.height());
+                    } catch (com.ghatana.audio.video.vision.detection.VisionDetector.DetectionException unavailable) {
+                        throw new VisionOutcomeUnknownException(completed, sampled.size(), unavailable);
                     } catch (LocalVisionSidecarClient.SidecarUnavailableException unavailable) {
                         throw MediaDevVisionRuntime.sidecarOutage(unavailable, completed, sampled.size());
                     } catch (LocalVisionEngine.NotAdmittedException refusal) {
@@ -368,7 +410,7 @@ public final class MediaDevVisionTrackingRuntime {
         tracking.put("strideFrames", request.strideFrames());
         tracking.put("sampledFrameIndices", sampled);
         tracking.put("batchSize", BATCH_SIZE);
-        tracking.put("detector", "Florence-2 <OD>");
+        tracking.put("detector", devDino == null ? "Florence-2 <OD>" : "Grounding DINO single requested class");
         List<Map<String, Object>> trackViews = new ArrayList<>();
         for (GreedyIouTracker.Track track : tracks) {
             Map<String, Object> view = new LinkedHashMap<>();
@@ -421,7 +463,8 @@ public final class MediaDevVisionTrackingRuntime {
             MediaDevDerivedLicenseSupport.register(context, runtime, vision.rights(),
                     derivedRightsRegistrar == null ? null : derivedRightsRegistrar.authority(), derivedRightsRegistrar,
                     result.artifact(), List.of(new MediaDevDerivedLicenseSupport.Input(source, resolution)), LANE_TRACK,
-                    "FLORENCE_DETECTION_GREEDY_IOU", "florence-2/greedy-iou",
+                    devDino == null ? "FLORENCE_DETECTION_GREEDY_IOU" : "DEV_DINO_DETECTION_GREEDY_IOU",
+                    devDino == null ? "florence-2/greedy-iou" : "grounding-dino/greedy-iou",
                     MediaDevDerivedLicenseSupport.engineVersion(Objects.toString(model.get("revision"), "")),
                     transformation, MediaDevDerivedLicenseSupport.deadline(Duration.ofSeconds(30)));
         } catch (RuntimeException uncertain) {
@@ -429,6 +472,37 @@ public final class MediaDevVisionTrackingRuntime {
                     "the track artifact is durable but its exact derived-license record could not be confirmed");
         }
         return result;
+    }
+
+    /** Adapts the identity-checked, single-class DEV detector to the source-pixel tracking contract. */
+    private Map<String, Object> dinoInference(byte[] image, int width, int height) {
+        var options = DetectionOptions.builder().targetClasses(Set.of(devDino.targetClass()))
+                .maxDetections(GroundingDinoDetector.MAX_RESULTS).build();
+        List<Map<String, Object>> objects = new ArrayList<>();
+        for (var detection : devDino.detectObjects(image, options)) {
+            var box = detection.getBoundingBox();
+            if (box == null || !devDino.targetClass().equals(detection.getClassName())) {
+                throw new MediaDevVisionRuntime.VisionUnsupportedException("LOCAL_VISION_REJECTED",
+                        "the DEV detector returned an invalid class or box");
+            }
+            objects.add(Map.of("label", detection.getClassName(), "boundingBox", Map.of("x", box.getX(),
+                    "y", box.getY(), "width", box.getWidth(), "height", box.getHeight())));
+        }
+        Map<String, Object> model = new LinkedHashMap<>();
+        model.put("id", GroundingDinoDetector.IDENTITY.get("modelId"));
+        model.put("revision", GroundingDinoDetector.IDENTITY.get("revision"));
+        model.put("spdxLicense", "Apache-2.0");
+        model.put("fileSetSha256", GroundingDinoDetector.IDENTITY.get("fileSetSha256"));
+        model.put("candidateConfigSha256", GroundingDinoDetector.IDENTITY.get("candidateConfigSha256"));
+        model.put("candidateRuntimeSha256", GroundingDinoDetector.IDENTITY.get("candidateRuntimeSha256"));
+        model.put("baseRuntimeSha256", GroundingDinoDetector.IDENTITY.get("baseRuntimeSha256"));
+        model.put("qualification", "DEV_ONLY");
+        model.put("targetClass", devDino.targetClass());
+        model.put("maxResultsPerFrame", GroundingDinoDetector.MAX_RESULTS);
+        model.put("transport", devDino.brokerBound() ? "OCI_DEV_BROKER" : "LOOPBACK_DEV_SIDECAR");
+        if (devDino.brokerBound()) model.put("brokerImage", devDino.brokerImageId());
+        return Map.of("model", model, "input", Map.of("width", width, "height", height),
+                "results", Map.of("objects", objects));
     }
 
     // ------------------------------------------------------------------ ROI analysis
@@ -639,6 +713,10 @@ public final class MediaDevVisionTrackingRuntime {
 
     /** Florence admission is digest-verified now, before any byte is read (weights altered means withdrawn). */
     private static void requireAdmitted(LocalVisionEngine engine) {
+        if (engine == null) {
+            throw new MediaDevVisionRuntime.VisionNotAdmittedException(LocalVisionEngine.FLORENCE_MODEL_ID,
+                    "LOCAL_VISION_ENGINE_UNAVAILABLE");
+        }
         LocalModelAdmission.Admission admission = engine.florenceAdmission();
         if (!admission.qualified()) {
             throw new MediaDevVisionRuntime.VisionNotAdmittedException(LocalVisionEngine.FLORENCE_MODEL_ID,

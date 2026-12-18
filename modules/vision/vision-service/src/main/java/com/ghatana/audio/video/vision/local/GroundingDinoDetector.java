@@ -22,6 +22,8 @@ import java.util.Set;
  * This adapter grants no production, OCI or general-purpose detector qualification.
  */
 public final class GroundingDinoDetector implements VisionDetector {
+    /** The pinned capped-query configuration permits at most two detections per frame. */
+    public static final int MAX_RESULTS = 2;
     private static final Set<String> CLASSES = Set.of(
             "table", "dog", "flower", "candle", "lamp", "fork", "spoon", "knife", "vase", "guitar", "train", "piano");
     public static final Map<String, String> IDENTITY = Map.of(
@@ -69,7 +71,7 @@ public final class GroundingDinoDetector implements VisionDetector {
         return new CanonicalVisionMediaProcessingProvider(this,
                 broker == null ? "grounding-dino-tiny-dev" : "grounding-dino-oci-tiny-dev",
                 "a2bb814dd30d776dcf7e30523b00659f4f141c71:" + targetClass
-                        + (broker == null ? "" : ":" + brokerProfile + ":" + brokerImage), false, 2);
+                        + (broker == null ? "" : ":" + brokerProfile + ":" + brokerImage), false, MAX_RESULTS);
     }
 
     @Override
@@ -122,7 +124,7 @@ public final class GroundingDinoDetector implements VisionDetector {
                 throw new IllegalArgumentException("worker image dimensions do not match oriented source");
             }
             JsonNode detections = response.path("results").path("detect");
-            if (!detections.isArray() || detections.size() > 2) {
+            if (!detections.isArray() || detections.size() > MAX_RESULTS) {
                 throw new IllegalArgumentException("invalid worker detections");
             }
             List<DetectedObject> result = new ArrayList<>();

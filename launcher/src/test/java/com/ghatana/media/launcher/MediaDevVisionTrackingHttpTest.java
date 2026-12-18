@@ -64,12 +64,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class MediaDevVisionTrackingHttpTest {
     private static final String TENANT = "tenant-local";
-    private static final String PRINCIPAL = "principal-local";
+    static final String PRINCIPAL = "principal-local";
     private static final String SECRET = "test-only-dev-project-secret-at-least-32-bytes";
     private static final String PROXY_TOKEN = "proxy-fixed-token-0123456789abcdef";
     private static final java.time.Clock CLOCK =
             java.time.Clock.fixed(Instant.parse("2026-11-13T20:00:00Z"), java.time.ZoneOffset.UTC);
-    private static final Set<String> ALL = Set.of("media:project:dev:read", "media:project:dev:write",
+    static final Set<String> ALL = Set.of("media:project:dev:read", "media:project:dev:write",
             "media:artifact:read", "media:artifact:create");
     private static final ObjectMapper JSON = JsonMapper.builder().build();
     private static final String TRACKS = "/dev/v1/vision/tracks";
@@ -668,10 +668,10 @@ class MediaDevVisionTrackingHttpTest {
     private static double number(Object value) { return ((Number) value).doubleValue(); }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> obj(Object value) { return (Map<String, Object>) value; }
+    static Map<String, Object> obj(Object value) { return (Map<String, Object>) value; }
 
     @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> list(Object value) { return (List<Map<String, Object>>) value; }
+    static List<Map<String, Object>> list(Object value) { return (List<Map<String, Object>>) value; }
 
     private static Map<String, Object> roi(int x, int y, int width, int height) {
         Map<String, Object> roi = new LinkedHashMap<>();
@@ -767,12 +767,23 @@ class MediaDevVisionTrackingHttpTest {
         return serverWith(runtime, resolver, engine);
     }
 
-    private static HttpServer serverWith(MediaRuntime runtime, RightsConsentResolver resolver, LocalVisionEngine visionEngine)
+    static HttpServer serverWith(MediaRuntime runtime, RightsConsentResolver resolver, LocalVisionEngine visionEngine)
             throws Exception {
+        return serverWith(runtime, resolver, visionEngine, null);
+    }
+
+    static HttpServer serverWith(MediaRuntime runtime, RightsConsentResolver resolver, LocalVisionEngine visionEngine,
+                                 Map<String, String> dinoEnvironment) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        MediaDevVisionRuntime vision = new MediaDevVisionRuntime(runtime, visionEngine,
-                new MediaDevFfmpegFrameExtractor(ffmpeg, Duration.ofSeconds(60)), resolver);
-        vision.withTracking(new MediaDevVisionTrackingRuntime(runtime, vision, ffmpeg, ffprobe));
+        MediaDevVisionRuntime vision;
+        if (dinoEnvironment == null) {
+            vision = new MediaDevVisionRuntime(runtime, visionEngine,
+                    new MediaDevFfmpegFrameExtractor(ffmpeg, Duration.ofSeconds(60)), resolver);
+            vision.withTracking(new MediaDevVisionTrackingRuntime(runtime, vision, ffmpeg, ffprobe));
+        } else {
+            vision = MediaDevVisionRuntime.compose(runtime, dinoEnvironment, resolver,
+                    MediaDevRequestLedger.inMemory(), null).orElseThrow();
+        }
         MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, null, (MediaDevReviewRuntime) null)
                 .withDevVision(vision, MediaDevVisionHttpTest.fixtureRegistrationContextResolver(runtime));
         server.createContext("/", new MediaSecurityFilter(handler, "dev",
@@ -781,7 +792,7 @@ class MediaDevVisionTrackingHttpTest {
         return server;
     }
 
-    private static MediaRuntime runtime(Path root) {
+    static MediaRuntime runtime(Path root) {
         return new MediaRuntime(
                 new MediaRuntimeConfig(true, "dev", 8093, 8_388_608, 1_048_576, 8_388_608,
                         Duration.ofSeconds(2), 2, "", "", true, false, root),
@@ -791,7 +802,7 @@ class MediaDevVisionTrackingHttpTest {
                 List.of(new NoEffectProvider()), List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
     }
 
-    private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes)
+    static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes)
             throws Exception {
         String digest = sha256(bytes);
         var principal = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
@@ -828,7 +839,7 @@ class MediaDevVisionTrackingHttpTest {
         return result.toByteArray();
     }
 
-    private static String sha256(byte[] bytes) throws Exception {
+    static String sha256(byte[] bytes) throws Exception {
         return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
     }
 
@@ -839,15 +850,15 @@ class MediaDevVisionTrackingHttpTest {
         return content.toByteArray();
     }
 
-    private static Map<String, Object> readDocument(MediaRuntime runtime, String artifactId) throws Exception {
+    static Map<String, Object> readDocument(MediaRuntime runtime, String artifactId) throws Exception {
         return JSON.readValue(contentBytes(runtime, artifactId), new TypeReference<>() { });
     }
 
-    private static Map<String, Object> map(HttpResponse<byte[]> response) throws Exception {
+    static Map<String, Object> map(HttpResponse<byte[]> response) throws Exception {
         return JSON.readValue(response.body(), new TypeReference<>() { });
     }
 
-    private static HttpResponse<byte[]> get(HttpServer server, String path, String principal, Set<String> permissions)
+    static HttpResponse<byte[]> get(HttpServer server, String path, String principal, Set<String> permissions)
             throws Exception {
         return HttpClient.newHttpClient().send(HttpRequest.newBuilder(
                         URI.create("http://127.0.0.1:" + server.getAddress().getPort() + path))
@@ -855,7 +866,7 @@ class MediaDevVisionTrackingHttpTest {
                 .GET().build(), HttpResponse.BodyHandlers.ofByteArray());
     }
 
-    private static HttpResponse<byte[]> post(HttpServer server, String path, String principal, Set<String> permissions,
+    static HttpResponse<byte[]> post(HttpServer server, String path, String principal, Set<String> permissions,
                                              Map<String, Object> body) throws Exception {
         return HttpClient.newHttpClient().send(HttpRequest.newBuilder(
                         URI.create("http://127.0.0.1:" + server.getAddress().getPort() + path))

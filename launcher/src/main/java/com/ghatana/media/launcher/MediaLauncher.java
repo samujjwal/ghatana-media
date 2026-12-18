@@ -289,16 +289,9 @@ public final class MediaLauncher {
                                             finalDevRights, MediaDevReferenceVideoCodec.compose(environment)))
                                     .withDevRig(devRig)
                                     .withDevRegionEdit(finalDevRegionEdit)
-                                    .withDevVision(MediaLocalVisionComposition.engineFrom(environment)
-                                            .map(engine -> {
-                                                MediaDevVisionRuntime devVision = new MediaDevVisionRuntime(runtime, engine,
-                                                        MediaDevFfmpegFrameExtractor.from(environment),
-                                                        finalDevRights == null ? null : finalDevRights.resolver())
-                                                        .withLedger(finalDevLedger);
-                                                return devVision.withTracking(
-                                                        MediaDevVisionTrackingRuntime.compose(runtime, devVision, environment,
-                                                                finalDevLedger, finalDevRights));
-                                            }).orElse(null))
+                                    .withDevVision(MediaDevVisionRuntime.compose(runtime, environment,
+                                            finalDevRights == null ? null : finalDevRights.resolver(),
+                                            finalDevLedger, finalDevRights).orElse(null))
                                     .withDevProviderCatalog(environment);
             requireStartupReadiness(runtime);
             HttpHandler securedHandler = new MediaSecurityFilter(mediaHandler, config.profile(), runtime.transcodeAdmissionMetrics);

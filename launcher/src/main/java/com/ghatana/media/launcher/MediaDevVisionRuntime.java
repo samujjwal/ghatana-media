@@ -197,11 +197,32 @@ public final class MediaDevVisionRuntime {
     MediaDevVisionRuntime(MediaRuntime runtime, LocalVisionEngine engine,
                           LocalOpenModelVisionProvider.FrameExtractor frames, RightsConsentResolver rights,
                           MediaDevProjectRenderRuntime.OutputRegistrar registrar) {
+        this(runtime, engine, frames, rights, registrar, false);
+    }
+
+    private MediaDevVisionRuntime(MediaRuntime runtime, LocalVisionEngine engine,
+                          LocalOpenModelVisionProvider.FrameExtractor frames, RightsConsentResolver rights,
+                          MediaDevProjectRenderRuntime.OutputRegistrar registrar, boolean trackingOnly) {
         this.rights = rights == null ? RightsConsentResolver.unavailable() : rights;
         this.runtime = Objects.requireNonNull(runtime, "runtime");
-        this.engine = Objects.requireNonNull(engine, "engine");
+        this.engine = trackingOnly ? engine : Objects.requireNonNull(engine, "engine");
         this.frames = frames;
         this.registrar = Objects.requireNonNull(registrar, "registrar");
+    }
+
+    /** Compose the normal engine or an explicitly selected DEV-only tracking lane. */
+    static Optional<MediaDevVisionRuntime> compose(MediaRuntime runtime, Map<String, String> environment,
+            RightsConsentResolver rights, MediaDevRequestLedger ledger, MediaDevRightsRuntime derivedRights) {
+        boolean dino = MediaDevVisionTrackingRuntime.dinoTrackingSelected(environment);
+        var engine = MediaLocalVisionComposition.engineFrom(environment);
+        if (engine.isEmpty() && (!dino || !"dev".equals(runtime.config().profile()) || runtime.config().productionLike())) {
+            return Optional.empty();
+        }
+        MediaDevVisionRuntime vision = new MediaDevVisionRuntime(runtime, engine.orElse(null),
+                MediaDevFfmpegFrameExtractor.from(environment), rights,
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), engine.isEmpty()).withLedger(ledger);
+        return Optional.of(vision.withTracking(MediaDevVisionTrackingRuntime.compose(runtime, vision, environment,
+                ledger, derivedRights)));
     }
 
     private volatile MediaDevVisionTrackingRuntime tracking;
@@ -236,11 +257,12 @@ public final class MediaDevVisionRuntime {
     /** Admission summary for the DEV status route; never discloses paths or content. */
     public Map<String, Object> status() {
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("florence", admissionView(engine.florenceAdmission()));
-        out.put("qwen", admissionView(engine.qwenAdmission()));
-        out.put("sidecarHealthy", engine.sidecarHealthy());
+        Map<String, Object> unavailable = Map.of("state", "NOT_CONFIGURED", "reason", "LOCAL_VISION_ENGINE_UNAVAILABLE");
+        out.put("florence", engine == null ? unavailable : admissionView(engine.florenceAdmission()));
+        out.put("qwen", engine == null ? unavailable : admissionView(engine.qwenAdmission()));
+        out.put("sidecarHealthy", engine != null && engine.sidecarHealthy());
         out.put("rightsAuthority", Map.of("resolverId", rights.resolverId(), "ready", rights.ready(),
-                "scope", Scope.PROCESSING.name(), "productionReady", engine.rights().productionReady(),
+                "scope", Scope.PROCESSING.name(), "productionReady", engine != null && engine.rights().productionReady(),
                 "reason", rights.ready() ? "ATTESTATION_REQUIRED_PER_SOURCE_VERSION" : "RIGHTS_AUTHORITY_UNAVAILABLE"));
         out.put("frameExtractionAvailable", frames != null);
         out.put("videoTrackingAvailable", tracking != null && tracking.videoAvailable());
@@ -354,6 +376,10 @@ public final class MediaDevVisionRuntime {
                                  Resolution resolution, long frameTimeMs, String kind, Set<String> tasks,
                                  String question) {
         LocalVisionEngine.requireNoOcrTask(tasks);
+        if (engine == null) {
+            throw new VisionNotAdmittedException(question == null ? LocalVisionEngine.FLORENCE_MODEL_ID : LocalVisionEngine.QWEN_MODEL_ID,
+                    "LOCAL_VISION_ENGINE_UNAVAILABLE");
+        }
         if (source.sizeBytes() > MAX_SOURCE_BYTES) {
             throw new VisionUnsupportedException("VISION_LIMIT_EXCEEDED", "source exceeds the byte ceiling");
         }

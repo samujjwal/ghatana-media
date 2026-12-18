@@ -1,7 +1,9 @@
 package com.ghatana.media.launcher;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -9,6 +11,22 @@ import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 
 class MediaDevGroundingDinoCompositionTest {
     private static final String TOKEN = "isolated-test-sidecar-token-123456789";
+
+    @Test
+    void trackingSelectionRejectsInvalidValuesWithoutFlorence(@TempDir Path directory) {
+        var runtime = MediaDevVisionTrackingHttpTest.runtime(directory);
+        try {
+            assertThat(MediaDevVisionRuntime.compose(runtime, Map.of(), null, MediaDevRequestLedger.inMemory(), null)).isEmpty();
+            for (String invalid : new String[]{"", "TRUE", "yes"}) {
+                assertThatIllegalArgumentException().isThrownBy(() -> MediaDevVisionRuntime.compose(runtime,
+                        Map.of("MEDIA_DEV_GROUNDING_DINO_TRACKING", invalid), null, MediaDevRequestLedger.inMemory(), null));
+            }
+            assertThatIllegalArgumentException().isThrownBy(() -> MediaDevVisionRuntime.compose(runtime,
+                    Map.of("MEDIA_DEV_GROUNDING_DINO_TRACKING", "true"), null, MediaDevRequestLedger.inMemory(), null));
+        } finally {
+            runtime.close();
+        }
+    }
 
     @Test
     void brokerRequiresAnExclusiveCompletePinnedDevBinding() {
