@@ -9,6 +9,9 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.tools.testing.EventloopTestBase;
 import com.ghatana.toolruntime.DefaultToolExecutor;
@@ -29,6 +32,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.crypto.KeyGenerator;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -124,12 +129,35 @@ final class MediaCanonicalDelegatedToolHostTest extends EventloopTestBase {
         var grants = new FileMediaDelegationGrantStore(directory.resolve("grants"));
         String tool = AudioVideoToolHandlerFactory.TOOL_ID_STT;
         issue(grants, tool, "speech.transcribe", "av1_source");
+        var completedJobs = new ConcurrentHashMap<String, ProcessingJob>();
+        var rightsRevoked = new AtomicBoolean();
         when(runtime.submit(any(), eq(actor), eq("workspace"), eq("user-bearer"))).thenAnswer(call -> {
             ProcessingJobRequest request = call.getArgument(0);
-            return new ProcessingJob("job", request.requestId(), "tenant", "owner", "source", request.jobType(),
+            if (!completedJobs.isEmpty()) rightsRevoked.set(true);
+            var job = new ProcessingJob("job", request.requestId(), "tenant", "owner", "source", request.jobType(),
                     "test-provider", JobStatus.COMPLETED, now, now, now, Map.of("text", "fixture transcript"),
                     null, 1, request.expectedArtifactVersion(), "sha256:" + "b".repeat(64));
+            completedJobs.put(request.requestId(), job);
+            return job;
         });
+        when(runtime.jobByRequestId(anyString(), eq(actor))).thenAnswer(call ->
+                Optional.ofNullable(completedJobs.get(call.getArgument(0))));
+        when(runtime.resolveSourceAuthorization(eq("tenant"), eq("owner"), eq("source"), any(), any(), anyString(), eq(actor)))
+                .thenAnswer(call -> {
+                    if (rightsRevoked.get()) return new MediaSourceAuthorizationContracts.Decision(
+                            MediaSourceAuthorizationContracts.Status.REVOKED, null);
+                    var version = (com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion) call.getArgument(3);
+                    var type = (com.ghatana.media.runtime.MediaRuntimeContracts.JobType) call.getArgument(4);
+                    var purpose = (String) call.getArgument(5);
+                    var evidence = new MediaSourceAuthorizationContracts.Evidence("authority", "decision", "tenant",
+                            "owner", "owner", "source", version, digest, type.name(), purpose, "test-provider", "v1",
+                            ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, Set.of(type.name().toLowerCase(java.util.Locale.ROOT)),
+                            Set.of("local"), Set.of(ProviderDataRetention.NONE), "rights", "policy", "policy-v1",
+                            MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                            MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                            "", "clock", 0, now.minusSeconds(1), now.plusSeconds(600), "av1_source");
+                    return new MediaSourceAuthorizationContracts.Decision(MediaSourceAuthorizationContracts.Status.ALLOWED, evidence);
+                });
         var approval = mock(ApprovalGateway.class);
         var monitor = mock(ToolExecutionMonitor.class);
         var policy = mock(ToolPolicyEvaluator.class);
@@ -145,11 +173,17 @@ final class MediaCanonicalDelegatedToolHostTest extends EventloopTestBase {
                     "sourceArtifactVersion", "sha256:" + digest));
             var completed = runPromise(() -> host.execute(request, actor, context), Duration.ofSeconds(10));
             assertThat(completed.status()).as("%s", completed.failure()).isEqualTo(ToolExecutionStatus.SUCCESS);
+            var second = new ToolExecutionEnvelope("second-invocation", request.toolId(), request.toolVersion(),
+                    request.callerAgentId(), request.callerReleaseId(), request.tenantId(), request.actionClass(),
+                    request.requestSchemaVersion(), request.input(), now);
+            var withheld = runPromise(() -> host.execute(second, actor, context), Duration.ofSeconds(10));
+            assertThat(withheld.status()).isEqualTo(ToolExecutionStatus.DENIED);
+            assertThat(withheld.output()).isNull();
             assertThat(grants.revoke("grant-" + tool, Instant.now())).isTrue();
             var denied = runPromise(() -> host.execute(request, actor, context), Duration.ofSeconds(10));
             assertThat(denied.status()).isEqualTo(ToolExecutionStatus.DENIED);
             assertThat(denied.output()).isNull();
-            verify(runtime, times(1)).submit(any(), eq(actor), eq("workspace"), eq("user-bearer"));
+            verify(runtime, times(2)).submit(any(), eq(actor), eq("workspace"), eq("user-bearer"));
         }
     }
 }

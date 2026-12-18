@@ -371,6 +371,18 @@ public final class MediaToolExecutionBinder {
         // dispatch/completion ambiguity retains that fence, preventing replay.
         return AgentToolInput.dispatch(delegate, boundEnvelope, contract)
                 .map(result -> finishIfTerminal(result, identity, boundEnvelope, authenticated))
+                .then(result -> {
+                    if (workspaceId == null || result.status() != ToolExecutionStatus.SUCCESS) {
+                        return Promise.of(result);
+                    }
+                    // A newly completed job can outlive its source authorization.
+                    // Preserve its durable outcome, then use the same current
+                    // authority check required for disclosure on replay.
+                    if (revalidator == null) {
+                        return Promise.ofException(new InvocationReplayDeniedException());
+                    }
+                    return revalidateSuccess(boundEnvelope, contract, authenticated, identity, () -> Promise.of(result));
+                })
                 .mapException(failure -> {
                     if (failure instanceof OutcomeUnknownException) return failure;
                     // Keep the dispatch failure as the cause for operator diagnostics; it never reaches a result.
