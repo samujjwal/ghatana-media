@@ -29,6 +29,8 @@ class PiperConfiguredVoiceTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> ConfiguredVoiceId.requireSelection(configured, configured, Locale.forLanguageTag("ne")))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> ConfiguredVoiceId.requireSelection(configured, configured, Locale.UK))
+                .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> ConfiguredVoiceId.requireSelection(" ", configured, null))
                 .isInstanceOf(IllegalArgumentException.class);
     }

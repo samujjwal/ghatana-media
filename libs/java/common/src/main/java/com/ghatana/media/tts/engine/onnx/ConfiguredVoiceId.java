@@ -18,7 +18,8 @@ final class ConfiguredVoiceId {
     /** A missing selection uses the loaded voice. Explicit selections must match it. */
     static void requireSelection(String requestedId, String configuredId, Locale language) {
         if (requestedId != null) require(requestedId, configuredId);
-        if (language != null && !"en".equals(language.getLanguage())) {
+        // The loaded Piper phonemizer supports generic English and en-US.
+        if (language != null && !Locale.ENGLISH.equals(language) && !Locale.US.equals(language)) {
             throw new IllegalArgumentException("Language is not supported by the configured Piper voice");
         }
     }

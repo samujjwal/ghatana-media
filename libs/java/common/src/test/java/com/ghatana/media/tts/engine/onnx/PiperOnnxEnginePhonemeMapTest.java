@@ -31,6 +31,7 @@ class PiperOnnxEnginePhonemeMapTest {
                 .containsExactlyElementsOf(englishVoices);
         assertThat(PiperOnnxEngine.filterVoicesByLanguage(englishVoices, Locale.forLanguageTag("ne-NP")))
                 .isEmpty();
+        assertThat(PiperOnnxEngine.filterVoicesByLanguage(englishVoices, Locale.UK)).isEmpty();
         assertThatThrownBy(() -> PiperOnnxEngine.filterVoicesByLanguage(englishVoices, null))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessageContaining("language");
