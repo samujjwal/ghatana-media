@@ -152,6 +152,8 @@ function browserHarness(options: {
   encode?: (bytes: Uint8Array, signal: AbortSignal) => Promise<CameraFrameRead>;
   bindStarted?: () => void;
   bindGate?: Promise<void>;
+  closeStarted?: () => void;
+  closeGate?: Promise<void>;
   rejectCodecClose?: boolean;
   rejectPermissionSubscribe?: boolean;
   malformedPermissionUnsubscribe?: boolean;
@@ -192,7 +194,9 @@ function browserHarness(options: {
         encode: options.encode ?? (async (bytes) => ({ bytes: Uint8Array.from(bytes) })),
         close() {
           codecCloses++;
+          options.closeStarted?.();
           if (options.rejectCodecClose) throw new Error("codec cleanup failed");
+          return options.closeGate;
         },
       };
     },
@@ -333,6 +337,23 @@ describe("CameraCaptureAdapter", () => {
     await expectCode(pending, "CONSENT_REVOKED");
     await session.close();
     expect(h.counts()).toEqual({ deviceOpens: 1, deviceStops: 1, codecCloses: 1 });
+  });
+
+  it("releases the camera on revocation while codec cleanup is still pending", async () => {
+    let startClose!: () => void;
+    let finishClose!: () => void;
+    const closeStarted = new Promise<void>((resolve) => { startClose = resolve; });
+    const closeGate = new Promise<void>((resolve) => { finishClose = resolve; });
+    const h = browserHarness({ closeStarted: startClose, closeGate });
+    const session = await h.adapter.openSession(request);
+    h.setPermission("REVOKED");
+    try {
+      await closeStarted;
+      expect(h.counts()).toEqual({ deviceOpens: 1, deviceStops: 1, codecCloses: 1 });
+    } finally {
+      finishClose();
+      await session.close();
+    }
   });
 
   it("rejects an oversized browser device buffer before codec work", async () => {

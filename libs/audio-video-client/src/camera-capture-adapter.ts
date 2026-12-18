@@ -243,8 +243,13 @@ export class BrowserCameraMediaDevicePort implements CameraMediaDevicePort {
           try { signal.removeEventListener("abort", abortHost); } catch { failed = true; }
           try { unsubscribe?.(); } catch { failed = true; }
           unsubscribe = null;
-          try { await boundCodec.close(); } catch { failed = true; }
-          try { await stopDevice(); } catch { failed = true; }
+          // A codec bridge can stall while closing. Release the physical
+          // device independently so it cannot remain active during that wait.
+          const cleanup = await Promise.allSettled([
+            stopDevice(),
+            Promise.resolve().then(() => boundCodec.close()),
+          ]);
+          if (cleanup.some((result) => result.status === "rejected")) failed = true;
           if (failed) throw new Error("camera stream cleanup failed");
         });
         return stopPromise;

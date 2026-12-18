@@ -9,6 +9,7 @@
 import { describeContentFailure, readVerifiedContent } from "@audio-video/ui/screens";
 import { createDevArtifactContentClient } from "./dev-artifact-content-client";
 import { appendCapturedSamples, FRAME_SAMPLES, trailingSamplesOmittedMessage } from "./dev-live-frameizer.mjs";
+import { withLiveRequestDeadline } from "./dev-live-request-deadline.mjs";
 import { configureDevOidcConnection } from "./dev-oidc-connection";
 import type { OidcSession } from "./oidc-login";
 
@@ -17,6 +18,7 @@ const RATE = 48_000;
 const FRAME_BYTES = FRAME_SAMPLES * 2;
 const MAX_BATCH_FRAMES = 40;
 const SEND_INTERVAL_MS = 200;
+const REQUEST_TIMEOUT_MS = 10_000;
 
 const byId = <T extends HTMLElement>(id: string): T => {
   const node = document.getElementById(id);
@@ -68,19 +70,22 @@ class HostFailure extends Error {
 async function call(method: "GET" | "POST", path: string, body?: BodyInit, contentType?: string, extra?: Record<string, string>): Promise<{ status: number; json: any }> {
   const owner = connection;
   if (!owner) throw new HostFailure({ status: 0, code: "NOT_CONNECTED", message: "Sign in with the configured identity provider first." });
-  const token = await owner.accessToken();
-  if (!token) throw new HostFailure({ status: 0, code: "NOT_CONNECTED", message: "The signed-in identity is no longer active." });
-  const headers: Record<string, string> = { Authorization: `Bearer ${token}`, Accept: "application/json", ...extra };
-  if (contentType) headers["Content-Type"] = contentType;
-  const response = await fetch(`${origin}${path}`, {
-    method, headers, body, credentials: "omit", redirect: "error", cache: "no-store", signal: owner.controller.signal,
+  return withLiveRequestDeadline(owner.controller.signal, REQUEST_TIMEOUT_MS, async (signal) => {
+    const token = await owner.accessToken();
+    signal.throwIfAborted();
+    if (!token) throw new HostFailure({ status: 0, code: "NOT_CONNECTED", message: "The signed-in identity is no longer active." });
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}`, Accept: "application/json", ...extra };
+    if (contentType) headers["Content-Type"] = contentType;
+    const response = await fetch(`${origin}${path}`, {
+      method, headers, body, credentials: "omit", redirect: "error", cache: "no-store", signal,
+    });
+    let json: any = null;
+    try { json = await response.json(); } catch { signal.throwIfAborted(); }
+    if (!response.ok) {
+      throw new HostFailure({ status: response.status, code: json?.error?.code ?? "HTTP_ERROR", message: json?.error?.message ?? `The host answered ${response.status}.` });
+    }
+    return { status: response.status, json };
   });
-  let json: any = null;
-  try { json = await response.json(); } catch { /* typed below */ }
-  if (!response.ok) {
-    throw new HostFailure({ status: response.status, code: json?.error?.code ?? "HTTP_ERROR", message: json?.error?.message ?? `The host answered ${response.status}.` });
-  }
-  return { status: response.status, json };
 }
 
 interface Live {
