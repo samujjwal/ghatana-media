@@ -724,6 +724,19 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         this.processingProviders = MediaMultimodalComposition.compose(this, processingProviders, multimodalAuthority);
         this.streamingProviders = List.copyOf(streamingProviders);
         this.concurrency = new Semaphore(config.maximumConcurrentJobs(), true);
+        io.micrometer.core.instrument.Gauge.builder("media.runtime.jobs.concurrency.limit", config,
+                        MediaRuntimeConfig::maximumConcurrentJobs)
+                .description("Configured global job concurrency limit").register(metricsRegistry);
+        io.micrometer.core.instrument.Gauge.builder("media.runtime.jobs.per_tenant.limit", config,
+                        MediaRuntimeConfig::maximumConcurrentJobsPerTenant)
+                .description("Configured per-tenant job concurrency limit; zero means unlimited")
+                .register(metricsRegistry);
+        io.micrometer.core.instrument.Gauge.builder("media.runtime.jobs.permits.available", concurrency,
+                        Semaphore::availablePermits)
+                .description("Currently available global job concurrency permits").register(metricsRegistry);
+        io.micrometer.core.instrument.Gauge.builder("media.runtime.capture.sessions.active", activeStreams, Map::size)
+                .description("Locally tracked active audio, video and multimodal stream sessions")
+                .register(metricsRegistry);
         this.transcodeActivationScheduler = new MediaTranscodeActivationScheduler(
                 Math.min(4, config.maximumConcurrentJobs()), 256, transcodeAdmissionMetrics);
         bindDelegatedProviderCapabilities(this.processingProviders, config.productionLike());

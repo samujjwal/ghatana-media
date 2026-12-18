@@ -107,6 +107,15 @@ final class MediaDevRenderAdmission {
         this.registry = Objects.requireNonNull(registry, "registry");
         this.global = new Semaphore(globalLimit);
         this.perTenantLimit = perTenantLimit;
+        Gauge.builder("media.dev.output.concurrency.limit", this, admission -> globalLimit)
+                .description("Configured DEV output admission limit; zero means no per-tenant limit")
+                .tag("scope", "global").register(registry);
+        Gauge.builder("media.dev.output.concurrency.limit", this, admission -> admission.perTenantLimit)
+                .description("Configured DEV output admission limit; zero means no per-tenant limit")
+                .tag("scope", "tenant").register(registry);
+        Gauge.builder("media.dev.output.permits.available", global, Semaphore::availablePermits)
+                .description("Currently available global DEV output admission permits")
+                .register(registry);
         for (String lane : new String[] {LANE_RENDER, LANE_CREATIVE}) {
             AtomicInteger value = new AtomicInteger();
             inFlight.put(lane, value);

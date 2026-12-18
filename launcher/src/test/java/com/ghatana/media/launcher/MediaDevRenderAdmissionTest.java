@@ -25,6 +25,47 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MediaDevRenderAdmissionTest {
 
     @Test
+    void exportsConfiguredLimitsAndLivePermitsWithoutTenantLabels() {
+        var registry = new SimpleMeterRegistry();
+        try {
+            var admission = new MediaDevRenderAdmission(registry, 3, 2);
+            assertThat(registry.get("media.dev.output.concurrency.limit").tag("scope", "global").gauge().value())
+                    .isEqualTo(3);
+            assertThat(registry.get("media.dev.output.concurrency.limit").tag("scope", "tenant").gauge().value())
+                    .isEqualTo(2);
+            var available = registry.get("media.dev.output.permits.available").gauge();
+            try (var permit = admission.acquire("render", "mp4", "private-tenant")) {
+                assertThat(available.value()).isEqualTo(2);
+                assertThat(registry.getMeters()).allSatisfy(meter ->
+                        assertThat(meter.getId().getTags().toString()).doesNotContain("private-tenant"));
+            }
+            assertThat(available.value()).isEqualTo(3);
+        } finally {
+            registry.close();
+        }
+    }
+
+    @Test
+    void runtimeScrapeExposesActualCapacityWithoutSourceIdentities(@org.junit.jupiter.api.io.TempDir Path root) {
+        try (var runtime = MediaDevProjectRenderHttpTest.runtime(root, 3, 2)) {
+            String scrape = runtime.prometheusMetrics();
+            assertThat(scrape)
+                    .contains("media_runtime_jobs_concurrency_limit 2.0")
+                    .contains("media_runtime_jobs_per_tenant_limit")
+                    .contains("media_runtime_jobs_permits_available 2.0")
+                    .contains("media_runtime_capture_sessions_active 0.0")
+                    .contains("media_dev_output_concurrency_limit{scope=\"global\"} 3.0")
+                    .contains("media_dev_output_concurrency_limit{scope=\"tenant\"} 2.0")
+                    .doesNotContain("private-tenant");
+            try (var permit = runtime.devAdmission().acquire("render", "mp4", "private-tenant")) {
+                assertThat(runtime.prometheusMetrics())
+                        .contains("media_dev_output_permits_available 2.0").doesNotContain("private-tenant");
+            }
+            assertThat(runtime.prometheusMetrics()).contains("media_dev_output_permits_available 3.0");
+        }
+    }
+
+    @Test
     void globalPoolAdmitsExactlyTheBoundAndRejectsWithoutRunningWork() throws Exception {
         MediaDevRenderAdmission admission = new MediaDevRenderAdmission(new SimpleMeterRegistry(), 2, 0);
         CountDownLatch inside = new CountDownLatch(2);
