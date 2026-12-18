@@ -69,11 +69,11 @@ def verify(state: Path, username: str):
     playwright = stack.MEDIA_ROOT / "node_modules/playwright/index.mjs"
     if not vite.is_file() or not playwright.is_file():
         raise stack.StackError("the installed Vite and Playwright packages are required")
-    vite_version = stack._load_json(vite.resolve().parent.parent / "package.json")["version"]
-    subject = stack._env_values(state).get("MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT", "")
+    vite_version = json.loads((vite.resolve().parent.parent / "package.json").read_bytes())["version"]
+    subject = stack._env_values(state).get("MEDIA_LICENSE_REGISTRAR_SUBJECT", "")
     if not subject:
         raise stack.StackError("the selected target has no pinned license registrar")
-    stack._assert_license_registrar_token(state, subject)
+    stack._assert_product_license_registrar_token(state, subject)
     token = owner_token(env)
     browser_env = {k: v for k, v in env.items() if not k.startswith("MEDIA_J05_")}
     browser_env.update({
@@ -120,10 +120,10 @@ def verify(state: Path, username: str):
                 or reopened.get("dinoModel") != created["dinoModel"]):
             raise stack.StackError("the J-05 reopened output differs from the created output")
         record("readback")
-        stack._assert_license_registrar_token(state, subject)
+        stack._assert_product_license_registrar_token(state, subject)
         env.update(MEDIA_J05_SOURCE_ID=binding["artifactId"],
                    MEDIA_J05_SOURCE_VERSION=binding["artifactVersionId"],
-                   MEDIA_J05_REGISTRAR_SECRET_FILE=str(state / "secrets/media-license-source-registrar-client-secret"))
+                   MEDIA_J05_REGISTRAR_SECRET_FILE=str(state / "secrets/media-product-license-registrar-client-secret"))
         # Save intent before the irreversible request in case its response is lost.
         record("revocation-requested")
         stack._run(["node", TEST + "prepare-j05-source.mjs", "--revoke"],

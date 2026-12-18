@@ -70,49 +70,42 @@ async function run() {
   const actual = await call('/dev/v1/artifacts/' + encodeURIComponent(artifactId) + '/content?' + query,
     'GET', undefined, 206, { Range: 'bytes=0-' + (bytes.length - 1) });
   assert.equal(sha(actual), digest);
-  if (['--register', '--revoke'].includes(process.argv[2])) {
-    // The existing scoped registrar owns registration. Never send its credential to Media.
+  if (process.argv[2] === '--revoke') {
+    // Upload completion registers the license through the product registrar.
+    // Its separate credential is used only to revoke that exact product-owned grant.
     const path = process.env.MEDIA_J05_REGISTRAR_SECRET_FILE;
     const stat = lstatSync(path);
     assert.ok(stat.isFile() && (stat.mode & 0o077) === 0, 'private registrar credential required');
     const auth = await fetch(issuer + '/protocol/openid-connect/token', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
-      body: new URLSearchParams({ grant_type: 'client_credentials', client_id: 'media-license-source-registrar',
+      body: new URLSearchParams({ grant_type: 'client_credentials', client_id: 'media-license-registrar',
         client_secret: readFileSync(path, 'utf8').trim() }),
     });
     assert.equal(auth.status, 200, 'scoped registrar authentication');
     const registrar = (await auth.json()).access_token;
     assert.ok(typeof registrar === 'string' && registrar.length > 16);
-    if (process.argv[2] === '--register') {
-      const registered = await call('/dev/v1/rights/license-registrations', 'POST', {
-        catalogEntryId: catalogId, artifactId, artifactVersionId,
-      }, [200, 201], { Authorization: 'Bearer ' + registrar });
-      assert.equal(registered.artifactId, artifactId);
-      assert.equal(registered.artifactVersionId, artifactVersionId);
-      assert.equal(registered.contentSha256, digest);
-    } else {
-      const path = '/dev/v1/rights/artifacts/' + encodeURIComponent(artifactId) + '/versions/'
-        + encodeURIComponent(artifactVersionId) + '/attestations';
-      const rights = await call(path);
-      assert.equal(rights.processingAdmissionByPurpose['vision.track'].verdict, 'ADMITTED');
-      const matches = rights.attestations.filter(a => a.origin === 'VERIFIED_LICENSE'
-        && a.artifactId === artifactId && a.artifactVersionId === artifactVersionId
-        && a.contentSha256 === digest && a.licenseProvenance?.catalogEntryId === catalogId);
-      assert.equal(matches.length, 1, 'one exact J-05 license is required');
-      assert.equal(matches[0].revocation, null);
-      assert.deepEqual(rights.processingAdmissionByPurpose['vision.track'].attestationIds,
-        [matches[0].attestationId], 'only the dedicated license may admit this source');
-      const revoked = await call('/dev/v1/rights/license-registrations/'
-        + encodeURIComponent(matches[0].attestationId) + '/revoke', 'POST',
-        { reason: 'J-05 installed DEV tracking rights-revocation verification' }, 200,
-        { Authorization: 'Bearer ' + registrar });
-      assert.equal(revoked.attestationId, matches[0].attestationId);
-      assert.equal(revoked.status, 'REVOKED');
-      const after = await call(path);
-      assert.equal(after.processingAdmissionByPurpose['vision.track'].verdict, 'REVOKED');
-    }
+    const rightsPath = '/dev/v1/rights/artifacts/' + encodeURIComponent(artifactId) + '/versions/'
+      + encodeURIComponent(artifactVersionId) + '/attestations';
+    const rights = await call(rightsPath);
+    assert.equal(rights.processingAdmissionByPurpose['vision.track'].verdict, 'ADMITTED');
+    const matches = rights.attestations.filter(a => a.origin === 'VERIFIED_LICENSE'
+      && a.artifactId === artifactId && a.artifactVersionId === artifactVersionId
+      && a.contentSha256 === digest && a.licenseProvenance?.catalogEntryId === catalogId);
+    assert.equal(matches.length, 1, 'one exact J-05 license is required');
+    assert.equal(matches[0].revocation, null);
+    assert.deepEqual(rights.processingAdmissionByPurpose['vision.track'].attestationIds,
+      [matches[0].attestationId], 'only the dedicated license may admit this source');
+    const revoked = await call('/api/v1/rights/verified-license-registrations/'
+      + encodeURIComponent(matches[0].attestationId) + '/revoke', 'POST',
+      { catalogEntryId: catalogId, artifactId, artifactVersionId,
+        reason: 'J-05 installed DEV tracking rights-revocation verification' }, 200,
+      { Authorization: 'Bearer ' + registrar });
+    assert.equal(revoked.attestationId, matches[0].attestationId);
+    assert.equal(revoked.status, 'REVOKED');
+    const after = await call(rightsPath);
+    assert.equal(after.processingAdmissionByPurpose['vision.track'].verdict, 'REVOKED');
   }
-  if (['--verify', '--register'].includes(process.argv[2])) {
+  if (process.argv[2] === '--verify') {
     const rights = await call('/dev/v1/rights/artifacts/' + encodeURIComponent(artifactId) + '/versions/'
       + encodeURIComponent(artifactVersionId) + '/attestations');
     for (const purpose of ['vision.track']) {

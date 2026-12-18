@@ -56,13 +56,9 @@ def prepare(state: Path, username: str, verify: bool = False) -> dict:
 
     env["MEDIA_J05_SOURCE_ID"] = binding["artifactId"]
     env["MEDIA_J05_SOURCE_VERSION"] = binding["artifactVersionId"]
-    if not verify:
-        subject = stack._env_values(state).get("MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT", "")
-        if not subject:
-            raise stack.StackError("the selected target has no pinned license registrar")
-        stack._assert_license_registrar_token(state, subject)
-        env["MEDIA_J05_REGISTRAR_SECRET_FILE"] = str(state / "secrets/media-license-source-registrar-client-secret")
-    observed = client("--verify" if verify else "--register")
+    # Completion automatically registers the exact license through the product registrar.
+    # The separate DEV registrar cannot replay that product-owned attestation.
+    observed = client("--verify")
     if any(observed.get(key) != binding.get(key) for key in ("artifactId", "artifactVersionId", "sha256")):
         raise stack.StackError("J-05 registered source differs from its saved binding")
     return binding
