@@ -19,8 +19,9 @@ def main():
     parser.add_argument("--alignment-only", action="store_true", help="run only the real Spanish Whisper alignment test")
     parser.add_argument("--authorized-dub-only", action="store_true", help="run the real authorized Spanish dub HTTP integration test")
     parser.add_argument("--render-only", action="store_true", help="run only the real Kokoro authored-face render and activity diagnostic")
+    parser.add_argument("--j16-animated-only", action="store_true", help="preflight and run the real J16 animated journey")
     args = parser.parse_args()
-    if sum((args.alignment_only, args.authorized_dub_only, args.render_only)) > 1:
+    if sum((args.alignment_only, args.authorized_dub_only, args.render_only, args.j16_animated_only)) > 1:
         parser.error("select at most one focused test")
     repo = Path(__file__).resolve().parents[2]
     shared = args.shared_root.resolve()
@@ -61,6 +62,23 @@ def main():
             if generated.get(key) != manifest.get(key):
                 raise ValueError("isolated manifest differs from installed " + key)
         environment = dict(os.environ, MEDIA_DEV_KOKORO_TIMING_ROOT=str(root), MEDIA_DEV_KOKORO_SHARED_ROOT=str(shared))
+        if args.j16_animated_only:
+            # The J16 OCI fixture mounts the repository and the selected model root.
+            # Keep the vision models in the shared read-only cache and use the
+            # current-worker manifest only for Kokoro.
+            environment.update(MEDIA_LOCAL_MODEL_ROOT=str(root),
+                               MEDIA_LOCAL_VISION_MODELS_ROOT=str(shared / "models"),
+                               MEDIA_DEV_LICENSE_EVIDENCE_ROOT=str(repo))
+            project = ":services:media:integration-tests:test"
+            fixture = "com.ghatana.media.integration.MediaDevTranslatedDubbedVideoIT."
+            gradle = [str(repo / "gradlew"), project, "-Pghatana.media.compositeScope=FOCUSED",
+                      "-Pghatana.media.focusedModules=runtime-integration", "--offline", "--max-workers=1", "--no-daemon"]
+            preflight = subprocess.run([*gradle, "--tests", fixture + "protectedRecorderOciPreflight"],
+                                       cwd=repo, env=environment)
+            if preflight.returncode:
+                return preflight.returncode
+            return subprocess.run([*gradle, "--tests", fixture + "authorizedSpanishDubRendersThePinnedAnimatedFace"],
+                                  cwd=repo, env=environment).returncode
         tasks = ([":services:media:launcher:test", "--tests", "com.ghatana.media.launcher.MediaDevKokoroDubTimingLiveTest.realWorkerProjectsEnglishWordsAndRendersSpanishPredictedMouths"]
                  if args.render_only else [":services:media:launcher:test", "--tests", "com.ghatana.media.launcher.MediaDevTranslationDubbingHttpTest.realAuthorizedSpanishDubRegistersBoundWordEstimates"]
                  if args.authorized_dub_only else [":services:media:modules:speech:stt-service:test", "--tests", "com.ghatana.stt.local.WhisperWordAlignmentTest",

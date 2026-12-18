@@ -2,7 +2,6 @@ package com.ghatana.media.launcher;
 
 import tools.jackson.databind.JsonNode;
 
-import javax.imageio.ImageIO;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.RenderingHints;
@@ -117,21 +116,23 @@ final class MediaDevDubFaceRenderer {
         Path work = output.getParent();
         var timeline = MediaDevDubVideoMuxer.timeline(ffprobe, baseline, work, authorize);
         if (timeline.width() != 640 || timeline.height() != 360 || timeline.frames().size() != FRAMES) throw invalid();
-        Path images = Files.createDirectory(work.resolve("face-poses"));
-        Map<Integer, BufferedImage> patches = new java.util.HashMap<>();
-        for (int i = 0; i < poses.length; i++) {
-            BufferedImage patch = patches.computeIfAbsent(poses[i], MediaDevDubFaceRenderer::patch);
-            if (!ImageIO.write(patch, "png", images.resolve(String.format(java.util.Locale.ROOT, "frame-%04d.png", i)).toFile())) {
-                throw invalid();
+        Path images = work.resolve("face-poses.yuva");
+        Map<Integer, byte[]> patches = new java.util.HashMap<>();
+        // Supply planar YUVA directly. The protected toolchain's RGB conversion
+        // can corrupt chroma on this static build, and it has no PNG decoder.
+        try (var frames = new java.io.BufferedOutputStream(Files.newOutputStream(images))) {
+            for (int pose : poses) {
+                frames.write(patches.computeIfAbsent(pose, value -> planarOverlay(patch(value))));
             }
         }
         authorize.run();
         List<String> command = new ArrayList<>(List.of(ffmpeg.toString(), "-nostdin", "-v", "error",
                 "-protocol_whitelist", "file,pipe", "-f", "mov", "-i", baseline.toString(),
-                "-framerate", Integer.toString(FPS), "-i", images.resolve("frame-%04d.png").toString(),
+                "-f", "rawvideo", "-pixel_format", "yuva420p", "-video_size", "64x40", "-framerate",
+                Integer.toString(FPS), "-i", images.toString(),
                 "-filter_complex_threads", "1", "-filter_complex", "[0:v:0][1:v:0]overlay=288:198:shortest=1[v]",
                 "-map", "[v]", "-map", "0:a:0", "-map", "0:s:0", "-map_metadata", "-1", "-map_chapters", "-1",
-                "-c:v", "libx264", "-threads:v", "1", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:v", "mpeg4", "-threads:v", "1", "-q:v", "2", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough",
                 "-c:a", "copy", "-c:s", "copy", "-metadata", "comment=media.dev.dub.animate:" + provenance,
                 "-movflags", "+faststart", "-f", "mp4", "-y", output.toString()));
         MediaDevDubVideoMuxer.run(command, work, authorize, output, MediaDevDubVideoMuxer.MAX_OUTPUT_BYTES, 1024);
@@ -157,6 +158,30 @@ final class MediaDevDubFaceRenderer {
                 "authoredMouthPixelReadback", "MATCHED",
                 "frameCount", FRAMES, "framesPerSecond", FPS, "poseBasis", "KOKORO_PREDICTED_TOKEN_DURATIONS",
                 "visualSyncQualification", "NOT_ESTABLISHED");
+    }
+
+    /** Convert the opaque authored patch to limited-range planar YUVA420. */
+    private static byte[] planarOverlay(BufferedImage image) {
+        final int width = 64, height = 40, pixels = width * height, chroma = pixels / 4;
+        byte[] frame = new byte[pixels + 2 * chroma + pixels];
+        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+            int color = image.getRGB(x, y);
+            int r = (color >> 16) & 255, g = (color >> 8) & 255, b = color & 255;
+            frame[y * width + x] = (byte) (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16);
+        }
+        for (int y = 0; y < height; y += 2) for (int x = 0; x < width; x += 2) {
+            int r = 0, g = 0, b = 0;
+            for (int dy = 0; dy < 2; dy++) for (int dx = 0; dx < 2; dx++) {
+                int color = image.getRGB(x + dx, y + dy);
+                r += (color >> 16) & 255; g += (color >> 8) & 255; b += color & 255;
+            }
+            r /= 4; g /= 4; b /= 4;
+            int at = (y / 2) * (width / 2) + x / 2;
+            frame[pixels + at] = (byte) (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
+            frame[pixels + chroma + at] = (byte) (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+        }
+        java.util.Arrays.fill(frame, pixels + 2 * chroma, frame.length, (byte) 255);
+        return frame;
     }
 
     /** Check decoded mouth masks with a one-pixel allowance for video compression. */

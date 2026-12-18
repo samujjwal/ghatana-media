@@ -4,7 +4,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
 
-import javax.imageio.ImageIO;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -90,7 +89,7 @@ class MediaDevDubFaceRendererTest {
     }
 
     @Test void rendersPinnedFaceThroughRealFfmpegWithoutChangingAudioOrClock() throws Exception {
-        Path ffmpeg = Path.of("/usr/bin/ffmpeg"), ffprobe = Path.of("/usr/bin/ffprobe");
+        Path ffmpeg = testTool("FFMPEG", "/usr/bin/ffmpeg"), ffprobe = testTool("FFPROBE", "/usr/bin/ffprobe");
         assumeTrue(Files.isExecutable(ffmpeg) && Files.isExecutable(ffprobe));
         Path root = Path.of("").toAbsolutePath();
         Path relative = Path.of("examples/media-reference-pack");
@@ -117,13 +116,26 @@ class MediaDevDubFaceRendererTest {
         assertEquals("MATCHED", measured.get("videoTimelineReadback"));
         assertEquals("MATCHED", measured.get("authoredMouthPixelReadback"));
         assertEquals("NOT_ESTABLISHED", measured.get("visualSyncQualification"));
-        Path frame = work.resolve("decoded.png");
-        MediaDevDubVideoMuxer.run(List.of(ffmpeg.toString(), "-nostdin", "-v", "error", "-ss", "0.1", "-i",
-                output.toString(), "-frames:v", "1", "-y", frame.toString()), work, () -> {}, frame, 1024 * 1024, 1024);
-        var actual = ImageIO.read(frame.toFile());
-        assertEquals(640, actual.getWidth());
+        byte[] frame = MediaDevDubVideoMuxer.run(List.of(ffmpeg.toString(), "-nostdin", "-v", "error", "-ss", "0.1", "-i",
+                output.toString(), "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"),
+                work, () -> {}, null, 0, 640 * 360 * 3);
+        assertEquals(640 * 360 * 3, frame.length);
         // The authored open mouth occupies pixels outside the neutral closed pose.
-        int rgb = actual.getRGB(320, 211);
-        assertTrue(((rgb >> 16) & 255) < 120 && ((rgb >> 8) & 255) < 100);
+        int offset = (211 * 640 + 320) * 3;
+        assertTrue((frame[offset] & 255) < 120 && (frame[offset + 1] & 255) < 100);
+    }
+
+    /** Optional test-only binary selection, with an exact digest for each extracted recorder tool. */
+    private static Path testTool(String name, String defaultPath) throws Exception {
+        String path = System.getenv("MEDIA_DEV_TEST_RECORDER_" + name);
+        String digest = System.getenv("MEDIA_DEV_TEST_RECORDER_" + name + "_SHA256");
+        if (path == null && digest == null) return Path.of(defaultPath);
+        assertNotNull(path);
+        assertNotNull(digest);
+        assertTrue(digest.matches("[0-9a-f]{64}"));
+        Path selected = Path.of(path);
+        assertTrue(selected.isAbsolute());
+        assertEquals(digest, MediaDevProjectRenderRuntime.sha256Hex(Files.readAllBytes(selected)));
+        return selected;
     }
 }

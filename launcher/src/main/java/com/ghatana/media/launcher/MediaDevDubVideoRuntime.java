@@ -148,6 +148,7 @@ final class MediaDevDubVideoRuntime {
             MediaArtifact video, MediaArtifact source, MediaArtifact timing, MediaDevDubbingRuntime.Dub dub,
             List<MediaDevDubSupport.Rights> rights, Object clock, Runnable authorize, boolean animate) {
         Path work = null;
+        String stage = "SOURCE_READBACK";
         try {
             authorize.run();
             work = Files.createTempDirectory("media-dev-dub-video-");
@@ -162,13 +163,18 @@ final class MediaDevDubVideoRuntime {
             if (animate) {
                 Path baseline = work.resolve("mux.mp4");
                 var document = support.readDocument(context.tenantId(), context.principalId(), timing);
+                stage = "PREDICTED_POSE_VALIDATION";
                 MediaDevDubFaceRenderer.poses(document, dub.audio().artifact().sha256());
+                stage = "SOURCE_MUX";
                 Map<String, Object> mux = muxer.mux(videoFile, sourceFile, audioFile, captionsFile, baseline, provenance, authorize);
+                stage = "ANIMATED_RENDER_READBACK";
                 Map<String, Object> rendered = muxer.animate(videoFile, baseline, audioFile, document, output, authorize, provenance);
                 measurements = Map.of("sourceMux", mux, "animation", rendered);
             } else {
+                stage = "SOURCE_MUX";
                 measurements = muxer.mux(videoFile, sourceFile, audioFile, captionsFile, output, provenance, authorize);
             }
+            stage = "OUTPUT_READBACK";
             Map<String, Object> lineage = new LinkedHashMap<>();
             lineage.put("dubVideoSchema", animate ? ANIMATE_SCHEMA : SCHEMA);
             lineage.put("scope", "DEV_ONLY");
@@ -190,7 +196,8 @@ final class MediaDevDubVideoRuntime {
                     "video/mp4", "mp4", animate ? "dub-animated-video" : "dub-video", purpose, lineage, authorize);
         } catch (IOException failure) {
             throw new MediaDevSpeechRuntime.SpeechRefusedException(422, "DUB_VIDEO_MUX_UNAVAILABLE",
-                    "the bounded protected mux or independent readback could not complete; nothing was registered");
+                    "the bounded protected mux or independent readback could not complete; nothing was registered",
+                    Map.of("stage", stage));
         } finally {
             if (work != null) try (var files = Files.walk(work)) {
                 files.sorted(Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
