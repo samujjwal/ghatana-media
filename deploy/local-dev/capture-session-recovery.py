@@ -3,6 +3,7 @@
 import argparse
 import json
 import re
+import runpy
 import subprocess
 from pathlib import Path
 
@@ -19,7 +20,10 @@ def container_id(state, shared):
 
 
 def run(state, shared, username, consent):
-    stack._check_execution_target(state, shared, pin=False)
+    # Bind both listeners, containers, database and image identities before the
+    # browser signs in or sends a bearer token. Reuse the video installer's check.
+    verify_owner_target = runpy.run_path(str(HERE / "capture-video-target.py"))["verify_owner_target"]
+    verify_owner_target(state, shared)
     values = stack._env_values(state)
     stack._capture_grpc_overrides(state, values)
     stack._capture_source_overrides(state, values)
