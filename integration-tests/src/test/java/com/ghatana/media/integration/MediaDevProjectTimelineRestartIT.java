@@ -689,15 +689,30 @@ class MediaDevProjectTimelineRestartIT {
             Map<String, String> environment, String tenant, String principal, String workspaceId,
             String artifactId, String versionId, String sourceSha256, String provenanceRef, String run)
             throws Exception {
+        provisionTimelineSourceRights(environment, tenant, principal, workspaceId, artifactId, versionId,
+                sourceSha256, provenanceRef, run, false);
+    }
+
+    /** Isolated integration fixture only, with optional exact-source render permission. */
+    static void provisionTimelineSourceRights(
+            Map<String, String> environment, String tenant, String principal, String workspaceId,
+            String artifactId, String versionId, String sourceSha256, String provenanceRef, String run,
+            boolean includeRender) throws Exception {
         var authenticatedFixtureOwner = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
                 tenant, principal, Instant.now());
         var attachPair = new OperationPurposePair(MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
                 MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE);
+        var pairs = new java.util.HashSet<>(Set.of(attachPair));
+        if (includeRender) {
+            pairs.add(new OperationPurposePair(MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION,
+                    MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE));
+        }
         var request = new MediaSourceRightsAdministration.RegisterRequest(
                 tenant, principal, artifactId, versionId, sourceSha256, principal,
                 MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                 MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
-                "", Set.of(attachPair.operation()), Set.of(attachPair.purpose()), Set.of(attachPair),
+                "", pairs.stream().map(OperationPurposePair::operation).collect(java.util.stream.Collectors.toSet()),
+                pairs.stream().map(OperationPurposePair::purpose).collect(java.util.stream.Collectors.toSet()), pairs,
                 Set.of("local"), Set.of(ProviderDataRetention.NONE),
                 "test-fixture:synthetic-nonhuman-source:" + run, provenanceRef,
                 Instant.now().plus(Duration.ofHours(2)), "test-fixture:synthetic-source-rights:" + run, workspaceId);
@@ -710,7 +725,7 @@ class MediaDevProjectTimelineRestartIT {
             assertThat(registered.sourceWorkspaceId()).isEqualTo(workspaceId);
             assertThat(registered.sourceVersion()).isEqualTo(versionId);
             assertThat(registered.sourceSha256()).isEqualTo(sourceSha256);
-            assertThat(registered.allowedOperationPurposePairs()).containsExactly(attachPair);
+            assertThat(registered.allowedOperationPurposePairs()).containsExactlyInAnyOrderElementsOf(pairs);
             assertThat(registered.provenanceRef()).isEqualTo(provenanceRef);
             assertThat(registered.revoked()).isFalse();
         }

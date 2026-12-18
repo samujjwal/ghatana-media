@@ -1,5 +1,7 @@
 package com.ghatana.media.integration;
 
+import com.ghatana.media.launcher.MediaDevProjectTimelineRuntime;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -21,6 +23,7 @@ import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -49,8 +52,6 @@ class MediaDevExplorerRenderReviewLiveIT {
     void explorerRendersAssignsReviewerDecidesAsReviewerGoesStaleAndReadsBackAcrossLauncherRestart() throws Exception {
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-explorer-rr-" + run;
-        String principal = "media-dev-explorer-rr-" + run;
-        String reviewer = "media-dev-explorer-reviewer-" + run;
         String bucket = "media-dev-explorer-rr-" + run;
         String schema = "media_dev_explorer_rr_" + run;
         int port;
@@ -59,6 +60,7 @@ class MediaDevExplorerRenderReviewLiveIT {
         Path log = Files.createTempFile("media-dev-explorer-rr-process-", ".log");
         Process launcher = null;
         Process browser = null;
+        MediaDevReviewIdentities identities = null;
         boolean passed = false;
         try {
             try (S3Client s3 = s3(LOCALSTACK)) {
@@ -69,6 +71,15 @@ class MediaDevExplorerRenderReviewLiveIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            identities = new MediaDevReviewIdentities(POSTGRES, services, tenant, run, Set.of(
+                    "media.operation-slice.list-projects.v1", "media.operation-slice.create-project.v1",
+                    "media.operation-slice.begin-upload.v1", "media.operation-slice.append-upload-chunk.v1",
+                    "media.operation-slice.complete-upload.v1", "media.operation.project-timeline.read.v1",
+                    "media.operation.project-timeline.write.v1", "media.operation.action.submit-render.v1"));
+            identities.configure(environment);
+            String principal = identities.uploader;
+            String reviewer = identities.reviewer;
+            String workspace = MediaDevProjectTimelineRuntime.developmentWorkspaceId(tenant, principal);
             environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true"); // Test fixture requires core readiness.
             environment.put("MEDIA_DEV_REVIEW_ENABLED", "true");
             Path destinationDir = Files.createTempDirectory("media-dev-live-export-");
@@ -82,15 +93,18 @@ class MediaDevExplorerRenderReviewLiveIT {
                 environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg);
                 environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe);
             }
-            String token = issueDevToken(tenant, principal, "media:delivery:dev:export", "media:delivery:dev:read");
-            // A second DEV_ONLY identity: the owner assigns it for APPROVAL and it acts in its own browser context.
-            String reviewerToken = issueDevToken(tenant, reviewer);
+            String token = identities.token(principal, "media:delivery:dev:export", "media:delivery:dev:read");
+            // Distinct signed test identities exercise assignment without claiming human approval.
+            String reviewerToken = identities.token(reviewer);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
+            identities.selectWorkspace(port);
 
             byte[] png = solidPng(0xffff0000);
             String pngSha = sha256(png);
             String sourceId = upload(port, tenant, principal, token, run, "frame-" + run + ".png", "image/png", png);
+            StoredArtifact source = storedArtifact(POSTGRES, tenant, principal, sourceId);
+            assertThat(source.sha256()).isEqualTo(pngSha);
 
             Path repoRoot = findMediaRepoRoot();
             Path script = repoRoot.resolve("apps/media-experience-explorer/test/dev-render-review-live-browser.mjs");
@@ -109,6 +123,7 @@ class MediaDevExplorerRenderReviewLiveIT {
             env.put("MEDIA_DEV_RENDER_REVIEW_BROWSER_REVIEWER_TOKEN", reviewerToken);
             env.put("MEDIA_DEV_RENDER_REVIEW_BROWSER_REVIEWER_PRINCIPAL", reviewer);
             env.put("MEDIA_DEV_RENDER_REVIEW_BROWSER_ARTIFACT_ID", sourceId);
+            env.put("MEDIA_DEV_RENDER_REVIEW_BROWSER_ARTIFACT_VERSION_ID", source.versionId());
             env.put("MEDIA_DEV_RENDER_REVIEW_BROWSER_ARTIFACT_SHA256", pngSha);
             env.put("MEDIA_DEV_RENDER_REVIEW_FORMAT", mp4 ? "mp4" : "gif");
             env.put("MEDIA_DEV_RENDER_REVIEW_BROWSER_DESTINATION_ID", "dev-local-directory");
@@ -122,9 +137,53 @@ class MediaDevExplorerRenderReviewLiveIT {
                     new InputStreamReader(browser.getInputStream(), StandardCharsets.UTF_8));
                     BufferedWriter input = new BufferedWriter(
                             new OutputStreamWriter(browser.getOutputStream(), StandardCharsets.UTF_8))) {
+                JsonNode attach = readBrowserEvent(browser, output, "sourceAuthorizationNeeded", log);
+                assertThat(attach.path("artifactId").asString()).isEqualTo(sourceId);
+                assertThat(attach.path("artifactVersionId").asString()).isEqualTo(source.versionId());
+                assertThat(attach.path("artifactSha256").asString()).isEqualTo(pngSha);
+                String attachProject = requiredField(attach, "projectId");
+                String attachTimeline = requiredField(attach, "timelineId");
+                String attachHead = requiredField(attach, "expectedHeadRevisionId");
+                String attachSemantic = requiredField(attach, "timelineSemanticVersionId");
+                stopLauncher(launcher);
+                launcher = null;
+                String provenance = "test-fixture:j21-synthetic-png:" + run;
+                MediaDevProjectTimelineRestartIT.provisionTimelineSourceRights(environment, tenant, principal,
+                        workspace, sourceId, source.versionId(), pngSha, provenance, run, true);
+                Path policy = services.resolve("j21-source-use-policy.json");
+                MediaDevProjectTimelineRestartIT.writeTimelineSourceUsePolicy(policy, environment, run, tenant,
+                        principal, workspace, attachProject, attachHead, attachTimeline, attachSemantic,
+                        sourceId, source.versionId(), pngSha, provenance, "attach");
+                launcher = startLauncher(classpath, environment, log);
+                awaitReady(launcher, port);
+                identities.selectWorkspace(port);
+                input.write("source-authorized\n");
+                input.flush();
+
+                JsonNode renderAuthorization = readBrowserEvent(browser, output, "renderAuthorizationNeeded", log);
+                assertThat(requiredField(renderAuthorization, "projectId")).isEqualTo(attachProject);
+                assertThat(requiredField(renderAuthorization, "timelineId")).isEqualTo(attachTimeline);
+                assertThat(requiredField(renderAuthorization, "artifactId")).isEqualTo(sourceId);
+                assertThat(requiredField(renderAuthorization, "artifactVersionId")).isEqualTo(source.versionId());
+                assertThat(requiredField(renderAuthorization, "artifactSha256")).isEqualTo(pngSha);
+                String renderHead = requiredField(renderAuthorization, "expectedHeadRevisionId");
+                String renderSemantic = requiredField(renderAuthorization, "timelineSemanticVersionId");
+                assertThat(renderHead).isNotEqualTo(attachHead);
+                stopLauncher(launcher);
+                launcher = null;
+                writeRenderPolicy(policy, environment, run, tenant, principal, workspace, attachProject,
+                        renderHead, attachTimeline, renderSemantic, sourceId, source.versionId(), pngSha, provenance);
+                launcher = startLauncher(classpath, environment, log);
+                awaitReady(launcher, port);
+                identities.selectWorkspace(port);
+                input.write("render-authorized\n");
+                input.flush();
+
                 JsonNode created = readBrowserEvent(browser, output, "created", log);
                 String projectId = created.path("projectId").asString();
                 String renderId = created.path("renderId").asString();
+                String renderArtifactId = requiredField(created, "renderArtifactId");
+                String renderArtifactVersionId = requiredField(created, "renderArtifactVersionId");
                 String renderSha = created.path("renderSha").asString();
                 String caseId = created.path("reviewCaseId").asString();
                 String renderedRevisionId = created.path("renderedRevisionId").asString();
@@ -133,7 +192,8 @@ class MediaDevExplorerRenderReviewLiveIT {
                 assertThat(created.path("editedRevisionId").asString()).isNotEqualTo(renderedRevisionId);
 
                 // The registered render artifact exists exactly once before the restart.
-                StoredArtifact before = storedArtifact(POSTGRES, tenant, principal, renderId);
+                StoredArtifact before = storedArtifact(POSTGRES, tenant, principal, renderArtifactId);
+                assertThat(before.versionId()).isEqualTo(renderArtifactVersionId);
                 assertThat(before.contentType()).isEqualTo(expectedType);
                 assertThat(before.sha256()).isEqualTo(renderSha);
                 assertThat(countArtifacts(tenant, principal, expectedType))
@@ -143,6 +203,7 @@ class MediaDevExplorerRenderReviewLiveIT {
                 launcher = null;
                 launcher = startLauncher(classpath, environment, log);
                 awaitReady(launcher, port);
+                identities.selectWorkspace(port);
                 input.write("host-restarted\n");
                 input.flush();
 
@@ -166,6 +227,7 @@ class MediaDevExplorerRenderReviewLiveIT {
                 // Independent host readback after the restart.
                 JsonNode render = get(port, tenant, token, "/dev/v1/projects/" + projectId + "/renders/" + renderId, 200);
                 assertThat(render.path("artifact").path("sha256").asString()).isEqualTo(renderSha);
+                assertThat(render.path("artifact").path("artifactId").asString()).isEqualTo(renderArtifactId);
                 assertThat(render.path("lineage").path("revisionId").asString()).isEqualTo(renderedRevisionId);
                 JsonNode reviewCase = get(port, tenant, token, "/dev/v1/reviews/" + caseId, 200);
                 assertThat(reviewCase.toString()).contains("STALE");
@@ -192,7 +254,8 @@ class MediaDevExplorerRenderReviewLiveIT {
                 assertThat(reviewerDecision).as("the only decision was recorded by the assigned reviewer").isTrue();
 
                 // Exactly one durable render artifact row and matching S3 object.
-                StoredArtifact after = storedArtifact(POSTGRES, tenant, principal, renderId);
+                StoredArtifact after = storedArtifact(POSTGRES, tenant, principal, renderArtifactId);
+                assertThat(after.versionId()).isEqualTo(renderArtifactVersionId);
                 assertThat(after.sha256()).isEqualTo(renderSha);
                 assertThat(sha256(s3Bytes(LOCALSTACK, bucket, after))).isEqualTo(renderSha);
                 assertThat(countArtifacts(tenant, principal, expectedType)).isEqualTo(1);
@@ -204,10 +267,41 @@ class MediaDevExplorerRenderReviewLiveIT {
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
             dropSchema(POSTGRES, schema);
             deleteBucket(LOCALSTACK, bucket);
+            if (identities != null) identities.close();
             if (passed) Files.deleteIfExists(log);
             else System.err.println("Explorer render/review live failure log retained at " + log);
             deleteTree(services);
         }
+    }
+
+    private static String requiredField(JsonNode event, String field) {
+        String value = event.path(field).asString();
+        assertThat(value).as("browser event field %s", field).isNotBlank();
+        return value;
+    }
+
+    /** Install an exact, test-only render policy for the revision produced by the clip edit. */
+    private static void writeRenderPolicy(Path policy, Map<String, String> environment, String run,
+            String tenant, String principal, String workspace, String project, String head,
+            String timeline, String semantic, String source, String version, String sha, String provenance)
+            throws Exception {
+        var conditions = new HashMap<>(MediaDevProjectTimelineRestartIT.timelineSourceUseConditions(
+                principal, workspace, project, timeline, head, semantic, source, version, sha, provenance,
+                "MEDIA_SOURCE_ARTIFACT", source));
+        conditions.put("operation", MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION);
+        conditions.put("purpose", MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE);
+        conditions.put("effectMode", "WORKSPACE_BOUND_PROCESSING");
+        conditions.put("providerId", MediaSourceAuthorizationContracts.PROJECT_RENDER_PROVIDER);
+        conditions.put("providerVersion", MediaSourceAuthorizationContracts.PROJECT_RENDER_PROVIDER_VERSION);
+        var rule = MediaDevProjectTimelineRestartIT.timelineSourceUseRule(
+                "test-j21-render-" + run, tenant, "MEDIA_SOURCE_ARTIFACT", source, "READ", conditions);
+        byte[] snapshot = JSON.writeValueAsBytes(Map.of(
+                "schemaVersion", "media.policy-snapshot.v1", "source", "test-fixture:exact-synthetic-j21-render",
+                "version", "test-j21-render-" + run, "rules", java.util.List.of(rule)));
+        Files.write(policy, snapshot);
+        environment.put("MEDIA_SOURCE_AUTHORIZATION_AUTHORITY_ID", "postgresql-media-source-authorization");
+        environment.put("MEDIA_POLICY_SNAPSHOT_PATH", policy.toAbsolutePath().toString());
+        environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(snapshot));
     }
 
     private static int countArtifacts(String tenant, String principal, String contentType) throws Exception {

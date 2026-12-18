@@ -18,11 +18,18 @@ final class MediaDevReviewIdentities implements AutoCloseable {
     final String uploader, reviewer, intruder, confirmer;
 
     MediaDevReviewIdentities(PostgreSQLContainer<?> postgres, Path services, String tenant, String run) throws Exception {
+        this(postgres, services, tenant, run, java.util.Set.of());
+    }
+
+    MediaDevReviewIdentities(PostgreSQLContainer<?> postgres, Path services, String tenant, String run,
+            java.util.Set<String> additionalScopes) throws Exception {
         this.tenant = tenant;
         String uploaderSubject = "test-principal-uploader-" + run;
+        var scopes = new java.util.HashSet<>(additionalScopes);
+        scopes.add("media.operation.artifact.derive.v1");
         auth = new MediaDevIssuerHeadlessAuthFixture(postgres, services.resolve("shared-auth"),
                 UUID.randomUUID().toString().replace("-", ""), tenant, uploaderSubject,
-                java.util.Set.of("media.operation.artifact.derive.v1"));
+                scopes);
         uploader = principal(uploaderSubject);
         reviewer = principal("test-principal-reviewer-" + run);
         intruder = principal("test-principal-intruder-" + run);
