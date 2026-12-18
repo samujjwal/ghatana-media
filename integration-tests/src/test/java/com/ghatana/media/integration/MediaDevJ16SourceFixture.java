@@ -30,6 +30,8 @@ final class MediaDevJ16SourceFixture implements AutoCloseable {
     static final String TENANT = "media-local";
     static final String AUDIO_CATALOG = "media-verified-generated-j16-stock-speech-project-v1";
     static final String VIDEO_CATALOG = "media-verified-generated-j16-animated-video-project-v3";
+    static final String ANIMATION_AUDIO_CATALOG = "media-verified-generated-j16-animation-speech-v4";
+    static final String ANIMATION_VIDEO_CATALOG = "media-verified-generated-j16-animation-face-v4";
     record Source(byte[] wav, byte[] mp4) { }
 
     private final PostgreSQLContainer<?> postgres;
@@ -208,6 +210,18 @@ final class MediaDevJ16SourceFixture implements AutoCloseable {
         if (!sha256(wav).equals("1ce6942625a39df70e2663907111cc661a542127fa86a67abfd55a888e7d5fbe")
                 || !sha256(mp4).equals("b6ccabfd2382b2756e9eacd35ee470751965dafdbfc365d19b65fcb649b2b774")) {
             throw new AssertionError("J16 pinned source changed");
+        }
+        return new Source(wav, mp4);
+    }
+
+    /** Exact v4 artifacts admitted by the source-bound animated-dub route. */
+    static Source animatedSource() throws Exception {
+        Path dir = repositoryRoot().resolve("examples/media-reference-pack/j16-animated-stock-v4");
+        byte[] wav = Files.readAllBytes(dir.resolve("stock-speech.wav"));
+        byte[] mp4 = Files.readAllBytes(dir.resolve("source.mp4"));
+        if (!sha256(wav).equals("ba21aa680fa6aec37873c49f4a0c9ac58285e1128f321bc65bbfab124ac01fc5")
+                || !sha256(mp4).equals("5c0dea9cb2ab1217d6714175bfaa3946933ec06ac32871da53df66a918d896a6")) {
+            throw new AssertionError("J16 pinned animated source changed");
         }
         return new Source(wav, mp4);
     }

@@ -16,13 +16,20 @@ public final class MediaDevJ16CatalogPreflight {
         require(catalog, "media-verified-generated-j16-animated-video-project-v3",
                 "b6ccabfd2382b2756e9eacd35ee470751965dafdbfc365d19b65fcb649b2b774",
                 "media.project.source-asset.attach", "media.project.render");
+        require(catalog, "media-verified-generated-j16-animation-speech-v4",
+                "ba21aa680fa6aec37873c49f4a0c9ac58285e1128f321bc65bbfab124ac01fc5",
+                "transcription", "media.dev.translation.translate.v1", "media.dev.dub.create.v1",
+                "media.dev.dub.animate.v1");
+        require(catalog, "media-verified-generated-j16-animation-face-v4",
+                "5c0dea9cb2ab1217d6714175bfaa3946933ec06ac32871da53df66a918d896a6",
+                "media.dev.dub.animate.v1");
     }
 
     private static void require(MediaDevVerifiedLicenseCatalog catalog, String id, String sha256, String... purposes) {
         var entry = catalog.entry(id);
         if (entry == null || !sha256.equals(entry.preparedArtifactSha256())
                 || !entry.allowedProcessingPurposes().containsAll(java.util.Set.of(purposes))) {
-            throw new IllegalArgumentException("J16 catalog lacks the exact pinned source or project purposes: " + id);
+            throw new IllegalArgumentException("J16 catalog lacks the exact pinned source or processing purposes: " + id);
         }
     }
 }

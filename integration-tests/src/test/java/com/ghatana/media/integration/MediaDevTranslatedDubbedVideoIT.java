@@ -212,6 +212,77 @@ class MediaDevTranslatedDubbedVideoIT {
 
     private record ProjectBinding(String project, String revision, String timelineVersion) { }
 
+    @Test
+    void authorizedSpanishDubRendersThePinnedAnimatedFace() throws Exception {
+        requireProtectedMuxTools();
+        try (Live live = Live.start(true)) {
+            var source = MediaDevJ16SourceFixture.animatedSource();
+            String audio = live.upload("animated-narration.wav", "audio/wav", source.wav());
+            String video = live.upload("animated-source.mp4", "video/mp4", source.mp4());
+            String audioVersion = storedArtifact(POSTGRES, live.tenant, live.owner, audio).versionId();
+            String videoVersion = storedArtifact(POSTGRES, live.tenant, live.owner, video).versionId();
+            String audioRights = live.fixture.register(live.port, audio, audioVersion,
+                    MediaDevJ16SourceFixture.ANIMATION_AUDIO_CATALOG);
+            live.fixture.register(live.port, video, videoVersion, MediaDevJ16SourceFixture.ANIMATION_VIDEO_CATALOG);
+
+            JsonNode stt = live.ownerPost("/dev/v1/speech/transcriptions", Map.of("requestId", "animated-stt-" + live.run,
+                    "artifactId", audio, "artifactVersionId", audioVersion, "language", "en"), 201);
+            assertSelectedWhisper(stt);
+            JsonNode transcript = stt.path("transcript").path("artifact");
+            JsonNode translated = live.ownerPost("/dev/v1/translations", translateBody("animated-tr-" + live.run,
+                    transcript.path("artifactId").asString(), transcript.path("artifactVersionId").asString(), "en", "es"), 201);
+            JsonNode translation = translated.path("translation").path("artifact");
+            JsonNode dub = live.ownerPost("/dev/v1/dubs", dubBody("animated-dub-" + live.run,
+                    translation.path("artifactId").asString(), translation.path("artifactVersionId").asString(), "ef_dora",
+                    "ALLOW_SPILL"), 201);
+            JsonNode timing = dub.path("outputs").path("timing").path("artifact");
+            JsonNode dubbedAudio = dub.path("outputs").path("audio").path("artifact");
+            assertThat(dub.path("timing").path("phoneticTiming").path("trackSha256").asString())
+                    .isEqualTo(dubbedAudio.path("sha256").asString());
+
+            JsonNode recognized = live.ownerPost("/dev/v1/speech/transcriptions", Map.of(
+                    "requestId", "animated-stt-es-" + live.run, "artifactId", dubbedAudio.path("artifactId").asString(),
+                    "artifactVersionId", dubbedAudio.path("artifactVersionId").asString(), "language", "es"), 201);
+            assertSelectedWhisper(recognized);
+            List<String> translatedText = new ArrayList<>();
+            for (JsonNode segment : translated.path("segments")) translatedText.add(segment.path("text").asString());
+            double wer = wer(String.join(" ", translatedText), recognized.path("text").asString());
+            System.out.println("J16_ANIMATED_DUB_WER=" + wer);
+            assertThat(wer).isLessThanOrEqualTo(DUB_WER_MAX);
+
+            Map<String, Object> request = Map.of("requestId", "animated-video-" + live.run,
+                    "videoArtifactId", video, "videoArtifactVersionId", videoVersion,
+                    "timingArtifactId", timing.path("artifactId").asString(),
+                    "timingArtifactVersionId", timing.path("artifactVersionId").asString());
+            JsonNode rendered = live.ownerPost("/dev/v1/dubs/animate", request, 201);
+            JsonNode output = rendered.path("video");
+            JsonNode artifact = output.path("artifact");
+            JsonNode lineage = output.path("lineage");
+            assertThat(rendered.path("reviewStatus").asString()).isEqualTo("UNREVIEWED");
+            assertThat(lineage.path("source").path("artifactVersionId").asString()).isEqualTo(videoVersion);
+            assertThat(lineage.path("parent").path("artifactVersionId").asString()).isEqualTo(timing.path("artifactVersionId").asString());
+            JsonNode animation = lineage.path("measurements").path("animation");
+            assertThat(animation.path("authoredMouthPixelReadback").asString()).isEqualTo("MATCHED");
+            assertThat(animation.path("audioReadback").asString()).isEqualTo("MATCHED");
+            assertThat(animation.path("captionReadback").asString()).isEqualTo("MATCHED");
+            assertThat(animation.path("visualSyncQualification").asString()).isEqualTo("NOT_ESTABLISHED");
+            String id = artifact.path("artifactId").asString();
+            byte[] bytes = s3Bytes(LOCALSTACK, live.bucket, storedArtifact(POSTGRES, live.tenant, live.owner, id));
+            assertThat(sha256(bytes)).isEqualTo(artifact.path("sha256").asString());
+            assertThat(stream(probe(bytes, "mp4"), "subtitle").path("codec_name").asString()).isEqualTo("mov_text");
+
+            live.restart();
+            assertThat(live.ownerGet("/dev/v1/dubs/animate/" + id, 200).path("video").path("lineage")).isEqualTo(lineage);
+            assertThat(live.ownerPost("/dev/v1/dubs/animate", request, 200).path("video").path("artifact")
+                    .path("artifactId").asString()).isEqualTo(id);
+            live.fixture.revoke(live.port, audioRights);
+            HttpResponse<String> revoked = live.owner("POST", "/dev/v1/dubs/animate", request);
+            assertThat(revoked.statusCode()).as(revoked.body()).isEqualTo(403);
+            assertThat(revoked.body()).contains("RIGHTS_DECISION_REVOKED");
+            live.passed = true;
+        }
+    }
+
     private static ProjectBinding videoProject(Live live, String video, String version, String audio,
                                                String audioVersion, String name) throws Exception {
         JsonNode project = live.ownerPost("/dev/v1/projects", Map.of("selectedAuthorizedWorkspaceId", live.fixture.workspace,
