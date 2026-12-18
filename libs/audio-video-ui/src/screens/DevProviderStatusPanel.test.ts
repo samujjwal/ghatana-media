@@ -29,6 +29,25 @@ const catalog = (providers: unknown[] = [row()]): unknown => ({
 const port = (get: DevProviderCatalogPort["get"]): DevProviderCatalogPort => ({ get });
 
 describe("parseDevProviderCatalog", () => {
+  it("requires exact unexpired language evidence for a qualified speech observation", () => {
+    const until = new Date(Date.parse(observedAt) + 30_000).toISOString();
+    const qualified = row({ verifiedLanguages: ["en-US", "ne"], runtime: {
+      qualityQualification: "QUALIFIED", qualifiedLanguageTags: ["en-US"],
+      autoLanguageQualified: false, qualityQualificationValidUntil: until,
+    } });
+    expect(parseDevProviderCatalog(catalog([qualified])).providers[0]).toMatchObject({
+      qualifiedLanguageTags: ["en-US"], autoLanguageQualified: false, qualityQualificationValidUntil: until,
+    });
+    expect(() => parseDevProviderEntry(row({ runtime: { qualityQualification: "QUALIFIED" } }))).toThrow(/qualification/u);
+    expect(() => parseDevProviderEntry(row({ runtime: {
+      qualityQualification: "QUALIFIED", qualifiedLanguageTags: ["ne"], qualityQualificationValidUntil: until,
+    } }))).toThrow(/qualification/u);
+    expect(() => parseDevProviderCatalog(catalog([row({ runtime: {
+      qualityQualification: "QUALIFIED", qualifiedLanguageTags: ["en"],
+      qualityQualificationValidUntil: observedAt,
+    } })]))).toThrow(/expired/u);
+  });
+
   it("keeps production eligibility false and retains the outage diagnosis despite an inconsistent DEV flag", () => {
     const view = parseDevProviderCatalog(catalog([row(), row({ providerId: "kokoro", state: "UNAVAILABLE", reason: "WORKER_NOT_RUNNING", productionEligible: true })]));
     expect(view.providers.map((p) => p.state)).toEqual(["READY", "UNAVAILABLE"]);

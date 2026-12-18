@@ -150,6 +150,12 @@ function ProviderStatusObservation({ catalog, refreshIntervalMs = 5000, live: in
         <dt>Model</dt><dd>{provider.modelId ?? "none"}{provider.revision ? ` @ ${provider.revision}` : ""}</dd>
         <dt>Artifact admission</dt><dd>{provider.artifactAdmission ?? "not reported"}</dd>
         <dt>Quality qualification</dt><dd>{provider.qualityQualification ?? "not reported"}</dd>
+        {provider.autoLanguageQualified !== null && <>
+          <dt>Qualified speech languages at observation</dt><dd>{provider.qualifiedLanguageTags.join(", ") || "none"}</dd>
+          <dt>Automatic language detection</dt><dd>{provider.autoLanguageQualified ? "Qualified" : "Not qualified"}</dd>
+          {provider.qualityQualificationValidUntil && <><dt>Earliest qualification expiry</dt>
+            <dd><time dateTime={provider.qualityQualificationValidUntil}>{provider.qualityQualificationValidUntil}</time></dd></>}
+        </>}
         {provider.modelLoaded !== null && <><dt>Model load state</dt><dd>{provider.modelLoaded ? "Loaded" : "Not loaded"}</dd></>}
         <dt>Production eligible</dt><dd>{provider.productionEligible ? "Yes" : "No"}</dd>
         <dt>Verified languages</dt><dd>{provider.verifiedLanguages.length ? provider.verifiedLanguages.join(", ") : "none listed"}</dd>

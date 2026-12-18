@@ -40,6 +40,9 @@ export interface DevProviderEntry {
   readonly deviceReported: boolean;
   readonly artifactAdmission: string | null;
   readonly qualityQualification: string | null;
+  readonly qualifiedLanguageTags: readonly string[];
+  readonly autoLanguageQualified: boolean | null;
+  readonly qualityQualificationValidUntil: string | null;
   readonly modelLoaded: boolean | null;
   readonly voiceCloning: string | null;
   readonly stockSynthesisPolicy: "DEV_SCOPED_AUTHORIZATION_REQUIRED" | "UNAVAILABLE" | null;
@@ -94,6 +97,20 @@ export function parseDevProviderEntry(raw: unknown): DevProviderEntry {
     || (compatibleVoices.length > 0 && stockPolicy !== "DEV_SCOPED_AUTHORIZATION_REQUIRED")) {
     throw new TypeError("stock synthesis policy voices do not match the provider inventory");
   }
+  const verifiedLanguages = row.verifiedLanguages === undefined ? [] : strings(row.verifiedLanguages, "verifiedLanguages");
+  const qualifiedLanguageTags = runtime.qualifiedLanguageTags === undefined ? []
+    : strings(runtime.qualifiedLanguageTags, "runtime.qualifiedLanguageTags");
+  const qualityQualification = optionalText(runtime.qualityQualification, "runtime.qualityQualification", 64);
+  const qualificationUntil = optionalText(runtime.qualityQualificationValidUntil, "runtime.qualityQualificationValidUntil", 64);
+  const autoLanguageQualified = typeof runtime.autoLanguageQualified === "boolean" ? runtime.autoLanguageQualified : null;
+  if (new Set(qualifiedLanguageTags.map((tag) => tag.toLowerCase())).size !== qualifiedLanguageTags.length
+    || qualifiedLanguageTags.some((tag) => !verifiedLanguages.some((language) => language.toLowerCase() === tag.toLowerCase()))
+    || (qualifiedLanguageTags.length > 0 && (qualityQualification !== "QUALIFIED"
+      || qualificationUntil === null || !Number.isFinite(Date.parse(qualificationUntil))))
+    || (row.kind === "SPEECH_TO_TEXT" && qualityQualification === "QUALIFIED" && qualifiedLanguageTags.length === 0)
+    || (autoLanguageQualified === true && qualifiedLanguageTags.length === 0)) {
+    throw new TypeError("invalid exact-language qualification");
+  }
   return {
     providerId: text(row.providerId, "providerId", 64),
     kind: text(row.kind, "kind", 64),
@@ -106,13 +123,16 @@ export function parseDevProviderEntry(raw: unknown): DevProviderEntry {
     licenseNotice: optionalText(license.notice, "license.notice", 4000),
     noticeRequired: typeof license.noticeRequired === "boolean" ? license.noticeRequired : null,
     digests,
-    verifiedLanguages: row.verifiedLanguages === undefined ? [] : strings(row.verifiedLanguages, "verifiedLanguages"),
+    verifiedLanguages,
     voices,
     deviceKind: typeof device.kind === "string" ? device.kind : "UNREPORTED",
     deviceName: typeof device.name === "string" ? device.name : "",
     deviceReported: device.reported === true,
     artifactAdmission: optionalText(runtime.artifactAdmission, "runtime.artifactAdmission", 128),
-    qualityQualification: optionalText(runtime.qualityQualification, "runtime.qualityQualification", 64),
+    qualityQualification,
+    qualifiedLanguageTags,
+    autoLanguageQualified,
+    qualityQualificationValidUntil: qualificationUntil,
     modelLoaded: typeof runtime.modelLoaded === "boolean" ? runtime.modelLoaded : null,
     voiceCloning: optionalText(runtime.voiceCloning, "runtime.voiceCloning", 64),
     stockSynthesisPolicy: stockPolicy,
@@ -134,6 +154,10 @@ export function parseDevProviderCatalog(body: unknown): DevProviderCatalogView {
   const providers = root.providers.map((row) => {
     const parsed = parseDevProviderEntry(row);
     if (parsed.lastCheckedAt !== checkedAt) throw new TypeError("provider observation belongs to another catalog snapshot");
+    if (parsed.qualityQualificationValidUntil !== null
+      && Date.parse(parsed.qualityQualificationValidUntil) <= Date.parse(checkedAt)) {
+      throw new TypeError("language qualification expired before the catalog observation");
+    }
     if (seen.has(parsed.providerId)) throw new TypeError("duplicate provider id");
     seen.add(parsed.providerId);
     return parsed;

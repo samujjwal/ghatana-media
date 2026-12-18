@@ -85,6 +85,20 @@ test('J-06 combines installed grounding with DI-unavailable and attestation deni
   assert.equal(j06.testMethods[1].needsFfmpeg, true);
 });
 
+test('J-03 and J-25 include the canonical real speech host paths', () => {
+  const { errors, selectors } = check(manifest);
+  assert.deepEqual(errors, []);
+  const stt = 'com.ghatana.media.integration.MediaDevCanonicalSttUnaryIT.exactLicensedSourcePublishesOnceAndRevocationDeniesReplay';
+  const tools = 'com.ghatana.media.launcher.MediaLocalSpeechCanonicalToolIT.agentSpeechToolsRunRealLocalModelsThroughTheCanonicalJobAndTranscriptStores';
+  assert.ok(selectors.get('J-03').includes(stt));
+  assert.ok(selectors.get('J-25').includes(tools));
+  assert.equal(manifest.journeys.find(({ id }) => id === 'J-03').requiresVerifiedLicenseCatalog, true);
+  assert.equal(manifest.journeys.find(({ id }) => id === 'J-25').requiresVerifiedLicenseCatalog, true);
+  assert.equal(selectors.get('J-25').filter((selector) => selector === tools).length, 1);
+  assert.ok(selectors.get('J-25').includes(
+    'com.ghatana.media.integration.MediaDevAgentDelegationIT.unavailableDelegationAndUnknownInvocationRetryNeverDispatchAgain'));
+});
+
 test('J-08 selects the licensed positive, browser, and fault methods', () => {
   const { errors, selectors } = check(manifest);
   assert.deepEqual(errors, []);
@@ -107,6 +121,25 @@ test('J-08 selects the licensed positive, browser, and fault methods', () => {
   assert.deepEqual(j08.testMethods.map(({ needsChromium, needsNode, needsFfmpeg }) =>
     [needsChromium ?? false, needsNode ?? false, needsFfmpeg ?? true]),
   [[true, true, true], [false, false, true], [false, false, true]]);
+});
+
+test('reference, rig and spatial journeys select their own exact cross-surface methods', () => {
+  const { errors, selectors } = check(manifest);
+  assert.deepEqual(errors, []);
+  const prefix = 'com.ghatana.media.integration.';
+  assert.deepEqual(selectors.get('J-10'), [
+    `${prefix}MediaDevExplorerReferenceSceneLiveIT.explorerRegistersReferencesGeneratesVerifiedScenesAndShowsTypedRefusalsInChromium`,
+    `${prefix}MediaDevReferenceSceneIT.realLauncherComposesRightsCheckedReferenceScenesMeasuresContinuityAndSurvivesTheFaultSuite`,
+  ]);
+  assert.deepEqual(selectors.get('J-13'), [
+    `${prefix}MediaDevExplorerRigLiveIT.explorerAuthorsRigRendersPlaysTheVerifiedMp4InChromiumAndShowsJointAnglesAndTypedRefusals`,
+    `${prefix}MediaDevRigRenderIT.realLauncherRendersRigWithIndependentlyVerifiedKinematicsGlbAndPixelsAndSurvivesTheFaultSuite`,
+    `${prefix}MediaDevRigRenderIT.hostedStudioVerifiesExactJ13RigInWebGl`,
+  ]);
+  assert.deepEqual(selectors.get('J-28'), [
+    `${prefix}MediaDevSpatialInteractiveIT.exportsGenuineEquirectangularVideoWithExactSpatialMetadataAndRefusesEverythingElse`,
+    `${prefix}MediaDevSpatialInteractiveIT.exportsASandboxedBranchingDemoAndAChromiumVerifiesItsBehaviourAndRefusals`,
+  ]);
 });
 
 test('J-11 selects region edit journeys across Explorer, launcher and Studio', () => {
@@ -477,9 +510,10 @@ test('selection formatter prints every selector for a journey', () => {
   const { selectors } = check(manifest);
   const result = formatSelection(selectors, 'J-03');
   assert.equal(result.exitCode, 0);
-  assert.equal(result.stdout,
-    '--tests com.ghatana.media.integration.MediaDevCaptionJourneyIT '
-      + '--tests com.ghatana.media.integration.MediaDevExplorerCaptionCorrectionLiveIT');
+  assert.equal(result.stdout, testArgs(selectors.get('J-03')).join(' '));
+  assert.equal(selectors.get('J-03').length, 7);
+  assert.ok(result.stdout.includes(
+    '--tests com.ghatana.media.integration.MediaDevCanonicalSttUnaryIT.exactLicensedSourcePublishesOnceAndRevocationDeniesReplay'));
 });
 
 test('selection formatter supports all and cpu-only aliases case-insensitively', () => {

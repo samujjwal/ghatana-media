@@ -52,7 +52,8 @@ export interface DevVoiceSynthesisPort {
   streamSynthesize?(request: DevVoiceSynthesisRequest, onProgress: (sampleCount: number) => void): Promise<DevVoiceHostResponse>;
   /** Read a completed stream without starting synthesis. */
   replayStreamSynthesis?(request: DevVoiceSynthesisRequest, onProgress: (sampleCount: number) => void): Promise<DevVoiceHostResponse>;
-  readOutput?(artifactId: string): Promise<DevVoiceHostResponse>;
+  /** Read a saved output, optionally pinned to its opaque artifact version. */
+  readOutput?(artifactId: string, artifactVersionId?: string): Promise<DevVoiceHostResponse>;
   /** Optional exact-version content read; without it the result cannot be played or saved on this page. */
   readArtifactContent?: DevArtifactContentReader["readArtifactContent"];
   /** Optional host action; without it the panel states that this host has no timeline. */

@@ -270,7 +270,7 @@ TEST_SELECTOR_TIMEOUT_SECONDS = {
 SOAK_TEST_SELECTORS = {"first-use-soak", "first-use-soak-smoke", "first-use-soak-setup"}
 JOURNEY_SELECTOR_PATTERN = re.compile(r"J-(?:0[1-9]|[12][0-9]|30)\Z")
 JOURNEY_TEST_FILTER_PATTERN = re.compile(
-    r"(com\.ghatana\.media\.integration\.[A-Za-z_$][A-Za-z0-9_$]*)"
+    r"(com\.ghatana\.media\.(?:integration|launcher)\.[A-Za-z_$][A-Za-z0-9_$]*)"
     r"(?:\.([A-Za-z_$][A-Za-z0-9_$]*))?\Z")
 
 OWNER_SCOPES = [
@@ -3648,6 +3648,9 @@ def _capture_grpc_overrides(state: pathlib.Path, env: dict[str, str]) -> list[st
                 value = settings.pop(kind + "_" + field, "")
                 if not re.fullmatch(r"[A-Za-z0-9._~:/@%+,-]+", value):
                     raise StackError("missing or invalid capture pin " + kind + "_" + field)
+            start = settings.pop(kind + "_SEQUENCE_START", "0")
+            if not re.fullmatch(r"0|[1-9][0-9]{0,9}", start) or int(start) > 2147483646:
+                raise StackError("invalid capture pin " + kind + "_SEQUENCE_START")
             files.append("compose.capture-grpc-" + kind.lower() + ".yml")
     if settings or len(files) == 1:
         raise StackError("unknown capture setting or missing source pins")
@@ -5122,6 +5125,13 @@ def run_test(selector: str, *, offline: bool = True, state: pathlib.Path | None 
     print(f"Selector {selector}: {outcome}; JUnit tests={tests}, skipped=0, failures=0, errors=0.")
 
 
+def _caption_speech_environment(state: pathlib.Path, env: dict[str, str]) -> None:
+    """Pass the selected, verified private Tiny bundle to real caption speech tests."""
+    if not _whisper_tiny_overrides(state):
+        raise StackError("Caption journeys require the selected private verified Whisper Tiny bundle")
+    env["MEDIA_WHISPER_TINY_ROOT"] = str(state.resolve() / "whisper-tiny")
+
+
 def run_journey_test(selection: str, *, offline: bool = True, state: pathlib.Path) -> None:
     """Run one manifest-validated journey under the same managed host lock and JUnit admission as fixed selectors."""
     selectors, requires_verified_license_catalog = _journey_test_selectors(selection)
@@ -5135,7 +5145,12 @@ def run_journey_test(selection: str, *, offline: bool = True, state: pathlib.Pat
         _j06_installed_environment(state, env)
     elif requires_verified_license_catalog:
         _licensed_source_test_environment(
-            state, env, include_product_license_registrar=selection in {"J-07", "J-17", "J-19"})
+            state, env, include_product_license_registrar=selection in {"J-03", "J-07", "J-17", "J-19", "J-25"})
+    if selection in {"J-03", "J-25"}:
+        _caption_speech_environment(state, env)
+    if selection == "J-13":
+        # The selected hosted Studio method requires its explicit browser opt-in.
+        env["MEDIA_J13_STUDIO_BROWSER"] = "true"
     _execute_journey_selection(selection, selectors, env, offline=offline)
 
 
@@ -5170,6 +5185,8 @@ def run_journey_batch(selections: list[str], *, offline: bool = True, state: pat
     if needs_catalog:
         _licensed_source_test_environment(state, env,
             include_product_license_registrar=bool(set(selections) & {"J-07", "J-17", "J-19"}))
+    if "J-13" in selections:
+        env["MEDIA_J13_STUDIO_BROWSER"] = "true"
     _execute_journey_selection(",".join(selections), _journey_union(plans), env, offline=offline,
                                journey_plans=dict(zip(selections, plans)))
 

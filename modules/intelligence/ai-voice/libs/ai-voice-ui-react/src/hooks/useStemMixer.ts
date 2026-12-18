@@ -53,6 +53,8 @@ export interface UseStemMixerResult {
   /** Resume a suspended browser AudioContext after user interaction. */
   readonly resumeAudioContext: () => Promise<void>;
   readonly audioGraphAvailable: boolean;
+  /** Whether the browser can apply stereo pan to registered elements. */
+  readonly stereoPanAvailable: boolean;
 }
 
 const STEM_TYPES: readonly StemType[] = [
@@ -132,8 +134,13 @@ export function useStemMixer(
   const masterGainRef = useRef<GainNode | null>(null);
   const nodesRef = useRef(new Map<StemType, StemAudioNodes>());
   const registeredElementsRef = useRef(new WeakSet<HTMLMediaElement>());
+  const masterVolumeRef = useRef(state.masterVolume);
+  masterVolumeRef.current = state.masterVolume;
   const [audioGraphAvailable] = useState(
     () => typeof window !== "undefined" && "AudioContext" in window,
+  );
+  const [stereoPanAvailable] = useState(
+    () => typeof window !== "undefined" && typeof window.AudioContext?.prototype.createStereoPanner === "function",
   );
 
   const ensureAudioGraph = useCallback((): {
@@ -144,6 +151,7 @@ export function useStemMixer(
     if (!audioContextRef.current) {
       const context = new AudioContext();
       const masterGainNode = context.createGain();
+      masterGainNode.gain.value = clamp(masterVolumeRef.current, 0, 2);
       masterGainNode.connect(context.destination);
       audioContextRef.current = context;
       masterGainRef.current = masterGainNode;
@@ -282,6 +290,9 @@ export function useStemMixer(
 
   const registerStemElement = useCallback(
     (stemType: StemType, element: HTMLMediaElement): (() => void) => {
+      if (nodesRef.current.has(stemType)) {
+        throw new Error("This stem already has a connected media element.");
+      }
       const graph = ensureAudioGraph();
       if (!graph) {
         return () => undefined;
@@ -313,7 +324,10 @@ export function useStemMixer(
       registeredElementsRef.current.add(element);
 
       const settings = state.stems[stemType] ?? defaultStemSettings;
-      gain.gain.value = settings.muted ? 0 : clamp(settings.volume, 0, 2);
+      const hasSolo = STEM_TYPES.some((type) => state.stems[type]?.solo);
+      gain.gain.value = settings.muted || (hasSolo && !settings.solo) ? 0 : clamp(settings.volume, 0, 2);
+      element.muted = false;
+      element.volume = 1;
       if (panner) panner.pan.value = clamp(settings.pan, -1, 1);
 
       return () => {
@@ -362,5 +376,6 @@ export function useStemMixer(
     registerStemElement,
     resumeAudioContext,
     audioGraphAvailable,
+    stereoPanAvailable,
   };
 }

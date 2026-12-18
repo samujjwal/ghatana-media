@@ -262,6 +262,21 @@ try {
   await position.press("ArrowRight");
   assert.ok(Number(await position.inputValue()) > 0, "keyboard seeking changes the verified clip position");
   assert.ok(await audio.evaluate((element) => element.currentTime > 0), "the slider seeks the same audio element");
+  // The optional mix is attached to this verified element, not a substitute clip.
+  await result.getByRole("button", { name: "Enable voice mix controls" }).press("Enter");
+  const mute = result.getByRole("button", { name: "Mute voice preview" });
+  await mute.waitFor();
+  await mute.press("Enter");
+  assert.equal(await mute.getAttribute("aria-pressed"), "true");
+  await mute.press("Enter");
+  assert.equal(await mute.getAttribute("aria-pressed"), "false");
+  const volume = result.getByRole("slider", { name: "Voice preview volume" });
+  await volume.press("Home");
+  await volume.press("ArrowRight");
+  assert.ok(Number(await volume.inputValue()) > 0 && Number(await volume.inputValue()) < 1);
+  await volume.press("Home");
+  await volume.press("ArrowRight");
+  assert.equal(await result.getByRole("slider", { name: "Voice preview pan" }).count(), 1);
   const playback = await audio.evaluate(async (element) => {
     const duration = element.duration;
     element.muted = true;
@@ -437,7 +452,7 @@ try {
   // 7. Responsive: a phone viewport has no horizontal scroll and keeps comfortable touch targets.
   await page.setViewportSize({ width: 375, height: 812 });
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-  const phraseLayout = await page.locator(".voice-synthesis fieldset").evaluate((fieldset) => {
+  const phraseLayout = await page.locator(".voice-synthesis fieldset:has(select)").evaluate((fieldset) => {
     const rect = fieldset.getBoundingClientRect();
     const select = fieldset.querySelector("select");
     const selectRect = select?.getBoundingClientRect();

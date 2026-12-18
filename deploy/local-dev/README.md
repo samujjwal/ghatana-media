@@ -547,6 +547,10 @@ absent to disable capture.
   multimodal, audio and video operations.
   Use literal values without quoting or shell substitution. Pins accept ASCII
   letters, digits and `._~:/@%+,-`.
+- Each selected modality may also set `SEQUENCE_START` to its indexed source's
+  exact initial Media sequence. It defaults to 0 and must be a canonical decimal
+  from 0 through 2147483646. The source index must leave room for every frame
+  and the terminal offer. A changed start cannot resume an existing session.
 
 Provision the peer trust roots, client certificate chain and private client key
 as `media-capture-grpc-trust-roots.pem`, `media-capture-grpc-client-cert.pem`

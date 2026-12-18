@@ -1153,6 +1153,25 @@ describe("VoiceSynthesisPanel", () => {
     for (const target of ariaTargets) expect(uniqueIds.has(target)).toBe(true);
   });
 
+  it("reopens only the requested opaque voice version", async () => {
+    const read = vi.fn(() => ok(200, synthBody()));
+    await mounted(fakePort({ readOutput: read }));
+    fireEvent.change(screen.getByLabelText("Synthesis artifact ID"), { target: { value: "art-1" } });
+    const version = screen.getByLabelText("Artifact version ID (optional)");
+    fireEvent.change(version, { target: { value: "invalid version" } });
+    const reopen = screen.getByRole("button", { name: "Reopen synthesis" });
+    expect((reopen as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(version, { target: { value: "av1_other" } });
+    fireEvent.click(reopen);
+    await waitFor(() => expect(screen.getByText(/different voice artifact version/u)).toBeTruthy());
+    expect(read).toHaveBeenLastCalledWith("art-1", "av1_other");
+    expect(document.querySelector("[data-synthesis-result]")).toBeNull();
+    fireEvent.change(version, { target: { value: "av1_test_voice" } });
+    fireEvent.click(reopen);
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+    expect(read).toHaveBeenLastCalledWith("art-1", "av1_test_voice");
+  });
+
   it("drops a late saved clip across lock and unlock and requires an explicit new read", async () => {
     const first = deferred<DevVoiceHostResponse>();
     const read = vi.fn().mockImplementationOnce(() => first.promise).mockImplementation(() => ok(200, synthBody()));

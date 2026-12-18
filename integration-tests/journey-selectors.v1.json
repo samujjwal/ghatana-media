@@ -615,6 +615,26 @@
       "needsChromium": false,
       "needsNode": false,
       "needsFfmpeg": true
+    },
+    "com.ghatana.media.integration.MediaDevCanonicalSttUnaryIT": {
+      "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevCanonicalSttUnaryIT.java",
+      "tagIntegration": true,
+      "disabled": false,
+      "hasTestMethod": true,
+      "needsLocalModel": true,
+      "needsChromium": false,
+      "needsNode": false,
+      "needsFfmpeg": false
+    },
+    "com.ghatana.media.launcher.MediaLocalSpeechCanonicalToolIT": {
+      "file": "integration-tests/src/test/java/com/ghatana/media/launcher/MediaLocalSpeechCanonicalToolIT.java",
+      "tagIntegration": true,
+      "disabled": false,
+      "hasTestMethod": true,
+      "needsLocalModel": true,
+      "needsChromium": false,
+      "needsNode": false,
+      "needsFfmpeg": true
     }
   },
   "journeys": [
@@ -705,10 +725,11 @@
       "taskId": "media.dev.outcome-transcript-to-reviewed-captions",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 2,
+      "selectorCount": 7,
       "classes": [
         "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
-        "com.ghatana.media.integration.MediaDevExplorerCaptionCorrectionLiveIT"
+        "com.ghatana.media.integration.MediaDevExplorerCaptionCorrectionLiveIT",
+        "com.ghatana.media.integration.MediaDevCanonicalSttUnaryIT"
       ],
       "cpuOnly": false,
       "needsLocalModel": true,
@@ -723,7 +744,38 @@
       ],
       "evidenceEmpty": false,
       "evidenceNamesNotInIntegrationTree": [],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
+          "method": "licensedStockSpeechProducesReviewableExactSourceCaptionWithoutApproval"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
+          "method": "realAudioBecomesAnExactReviewedCaptionButRenderStaysBlockedWithoutWorkspaceSourceAuthority"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
+          "method": "revokedRightsBeforeTranscriptionAreRefusedWithNoEffectAcrossRestart"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
+          "method": "rightsRevokedBetweenTheMachineAndTheCorrectedVersionRefuseTheCorrectionAcrossRestart"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
+          "method": "killedWhisperWorkerIsReportedUnknownNeverSuccessAndTheRetryIsIdempotentByRequestId"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevExplorerCaptionCorrectionLiveIT",
+          "method": "explorerCorrectsRealWhisperCaptionsByKeyboardRetriesUnknownMeetsConflictAndAssignedReviewerAcceptsAcrossRestart"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevCanonicalSttUnaryIT",
+          "method": "exactLicensedSourcePublishesOnceAndRevocationDeniesReplay"
+        }
+      ],
+      "requiresVerifiedLicenseCatalog": true
     },
     {
       "id": "J-04",
@@ -917,26 +969,33 @@
       "taskId": "media.dev.outcome-reference-continuity",
       "taskState": "VERIFIED",
       "runnable": true,
-      "selectorCount": 5,
+      "selectorCount": 2,
       "classes": [
         "com.ghatana.media.integration.MediaDevExplorerReferenceSceneLiveIT",
-        "com.ghatana.media.integration.MediaDevExplorerRigLiveIT",
-        "com.ghatana.media.integration.MediaDevReferenceSceneIT",
-        "com.ghatana.media.integration.MediaDevRigRenderIT",
-        "com.ghatana.media.integration.MediaDevSpatialInteractiveIT"
+        "com.ghatana.media.integration.MediaDevReferenceSceneIT"
       ],
       "cpuOnly": true,
       "needsLocalModel": false,
       "needsChromium": true,
       "needsNode": true,
-      "needsFfmpeg": true,
+      "needsFfmpeg": false,
       "faultKinds": [
         "denial",
         "restartKill"
       ],
       "evidenceEmpty": false,
       "evidenceNamesNotInIntegrationTree": [],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevExplorerReferenceSceneLiveIT",
+          "method": "explorerRegistersReferencesGeneratesVerifiedScenesAndShowsTypedRefusalsInChromium"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevReferenceSceneIT",
+          "method": "realLauncherComposesRightsCheckedReferenceScenesMeasuresContinuityAndSurvivesTheFaultSuite"
+        }
+      ]
     },
     {
       "id": "J-11",
@@ -1012,13 +1071,10 @@
       "taskId": "media.dev.outcome-three-dimensional-animation",
       "taskState": "VERIFIED",
       "runnable": true,
-      "selectorCount": 5,
+      "selectorCount": 3,
       "classes": [
-        "com.ghatana.media.integration.MediaDevExplorerReferenceSceneLiveIT",
         "com.ghatana.media.integration.MediaDevExplorerRigLiveIT",
-        "com.ghatana.media.integration.MediaDevReferenceSceneIT",
-        "com.ghatana.media.integration.MediaDevRigRenderIT",
-        "com.ghatana.media.integration.MediaDevSpatialInteractiveIT"
+        "com.ghatana.media.integration.MediaDevRigRenderIT"
       ],
       "cpuOnly": true,
       "needsLocalModel": false,
@@ -1033,7 +1089,22 @@
       ],
       "evidenceEmpty": false,
       "evidenceNamesNotInIntegrationTree": [],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevExplorerRigLiveIT",
+          "method": "explorerAuthorsRigRendersPlaysTheVerifiedMp4InChromiumAndShowsJointAnglesAndTypedRefusals"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevRigRenderIT",
+          "method": "realLauncherRendersRigWithIndependentlyVerifiedKinematicsGlbAndPixelsAndSurvivesTheFaultSuite"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevRigRenderIT",
+          "method": "hostedStudioVerifiesExactJ13RigInWebGl",
+          "needsChromium": true
+        }
+      ]
     },
     {
       "id": "J-14",
@@ -1454,11 +1525,12 @@
       "taskId": "media.dev.outcome-authorized-agent-outcome",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 3,
+      "selectorCount": 12,
       "classes": [
         "com.ghatana.media.integration.MediaDevAgentDelegationIT",
         "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
-        "com.ghatana.media.integration.MediaDevVoiceSynthesisJourneyIT"
+        "com.ghatana.media.integration.MediaDevVoiceSynthesisJourneyIT",
+        "com.ghatana.media.launcher.MediaLocalSpeechCanonicalToolIT"
       ],
       "cpuOnly": false,
       "needsLocalModel": true,
@@ -1472,11 +1544,62 @@
         "unknownAmbiguity",
         "restartKill"
       ],
+      "requiresVerifiedLicenseCatalog": true,
       "evidenceEmpty": false,
       "evidenceNamesNotInIntegrationTree": [
         "AgentOutcomeAdmissionScenarioTest"
       ],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevAgentDelegationIT",
+          "method": "unavailableDelegationAndUnknownInvocationRetryNeverDispatchAgain"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevAgentDelegationIT",
+          "method": "threeToolsDelegateToTheRealLauncherAndCanonicalMultimodalRefusesDispatch"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
+          "method": "licensedStockSpeechProducesReviewableExactSourceCaptionWithoutApproval"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
+          "method": "realAudioBecomesAnExactReviewedCaptionButRenderStaysBlockedWithoutWorkspaceSourceAuthority"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
+          "method": "revokedRightsBeforeTranscriptionAreRefusedWithNoEffectAcrossRestart"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
+          "method": "rightsRevokedBetweenTheMachineAndTheCorrectedVersionRefuseTheCorrectionAcrossRestart"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
+          "method": "killedWhisperWorkerIsReportedUnknownNeverSuccessAndTheRetryIsIdempotentByRequestId"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevVoiceSynthesisJourneyIT",
+          "method": "stockVoiceAudioPersistsWhileTimelineAttachmentFailsClosedWithoutWorkspaceSourceAuthority"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevVoiceSynthesisJourneyIT",
+          "method": "deniedLocaleVoiceReferenceAndLikenessAndSyntheticHumanAttestationAreRefusedWithNoEffect"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevVoiceSynthesisJourneyIT",
+          "method": "alteredWeightsWithdrawTheProfileWithNoEffectAndRestoringThemReadmitsIt"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevVoiceSynthesisJourneyIT",
+          "method": "aKilledWorkerOrLauncherIsUnknownNeverSuccessAndTheRetryIsIdempotentByRequestId"
+        },
+        {
+          "class": "com.ghatana.media.launcher.MediaLocalSpeechCanonicalToolIT",
+          "method": "agentSpeechToolsRunRealLocalModelsThroughTheCanonicalJobAndTranscriptStores"
+        }
+      ]
     },
     {
       "id": "J-26",
@@ -1522,12 +1645,8 @@
       "taskId": "media.dev.outcome-spatial-interactive-delivery",
       "taskState": "VERIFIED",
       "runnable": true,
-      "selectorCount": 5,
+      "selectorCount": 2,
       "classes": [
-        "com.ghatana.media.integration.MediaDevExplorerReferenceSceneLiveIT",
-        "com.ghatana.media.integration.MediaDevExplorerRigLiveIT",
-        "com.ghatana.media.integration.MediaDevReferenceSceneIT",
-        "com.ghatana.media.integration.MediaDevRigRenderIT",
         "com.ghatana.media.integration.MediaDevSpatialInteractiveIT"
       ],
       "cpuOnly": true,
@@ -1540,7 +1659,17 @@
       ],
       "evidenceEmpty": false,
       "evidenceNamesNotInIntegrationTree": [],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevSpatialInteractiveIT",
+          "method": "exportsGenuineEquirectangularVideoWithExactSpatialMetadataAndRefusesEverythingElse"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevSpatialInteractiveIT",
+          "method": "exportsASandboxedBranchingDemoAndAChromiumVerifiesItsBehaviourAndRefusals"
+        }
+      ]
     },
     {
       "id": "J-29",

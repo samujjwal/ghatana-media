@@ -194,13 +194,44 @@ class LocalStackTest(unittest.TestCase):
     def test_journey_batch_rejects_installed_or_resource_dependent_runs(self):
         requirements = {"needsLocalModel": False, "needsChromium": False, "needsNode": False,
                         "needsFfmpeg": False, "requiresVerifiedLicenseCatalog": False}
-        for journey, changes in (("J-06", {}), ("J-23", {}), ("J-02", {"needsLocalModel": True})):
+        for journey, changes in (("J-06", {}), ("J-23", {}), ("J-02", {"needsLocalModel": True}),
+                                 ("J-03", {"needsLocalModel": True}), ("J-25", {"needsLocalModel": True})):
             with self.subTest(journey=journey, changes=changes), mock.patch.object(
                     stack, "_journey_test_plan", return_value=((("sample", "test"),), {**requirements, **changes})), \
                     mock.patch.object(stack, "_execute_journey_selection") as execute:
                 with self.assertRaisesRegex(stack.StackError, "separate"):
-                    stack.run_journey_batch([journey, "J-03"], state=pathlib.Path("/tmp/target"))
+                    stack.run_journey_batch([journey, "J-01"], state=pathlib.Path("/tmp/target"))
                 execute.assert_not_called()
+
+    def test_caption_journeys_bind_private_verified_tiny_and_product_registrar(self):
+        state = pathlib.Path("/tmp/selected-media-target")
+        env = {}
+        with mock.patch.object(stack, "_whisper_tiny_overrides", return_value=[]) as verify:
+            with self.assertRaisesRegex(stack.StackError, "verified Whisper Tiny"):
+                stack._caption_speech_environment(state, env)
+            verify.assert_called_once_with(state)
+            self.assertNotIn("MEDIA_WHISPER_TINY_ROOT", env)
+        with mock.patch.object(stack, "_whisper_tiny_overrides", return_value=["-f", "verified"]):
+            stack._caption_speech_environment(state, env)
+        self.assertEqual(env["MEDIA_WHISPER_TINY_ROOT"], str(state / "whisper-tiny"))
+        with (mock.patch.object(stack, "_journey_test_selectors", return_value=((("sample", "test"),), True)),
+              mock.patch.object(stack, "_gradle_environment", return_value={}),
+              mock.patch.object(stack, "_licensed_source_test_environment") as license_env,
+              mock.patch.object(stack, "_caption_speech_environment") as speech_env,
+              mock.patch.object(stack, "_execute_journey_selection") as execute):
+            for selection in ("J-03", "J-25"):
+                stack.run_journey_test(selection, state=state)
+            self.assertEqual(license_env.call_count, 2)
+            license_env.assert_called_with(state, {}, include_product_license_registrar=True)
+            self.assertEqual(speech_env.call_count, 2)
+            speech_env.assert_called_with(state, {})
+            self.assertEqual(execute.call_count, 2)
+
+    def test_journey_reports_allow_launcher_but_reject_other_packages(self):
+        name = "com.ghatana.media.launcher.MediaLocalSpeechCanonicalToolIT"
+        self.assertEqual(stack._journey_report_path(name).name, f"TEST-{name}.xml")
+        with self.assertRaises(stack.StackError):
+            stack._journey_report_path("com.ghatana.media.other.UntrustedIT")
 
     def test_j23_journey_uses_managed_clip_binding(self):
         env = {}
@@ -225,6 +256,23 @@ class LocalStackTest(unittest.TestCase):
                                         journey_plans={"J-01": plans[0][0], "J-02": plans[1][0]})
         with self.assertRaisesRegex(stack.StackError, "distinct"):
             stack.run_journey_batch(["J-01", "J-01"], state=pathlib.Path("/tmp/target"))
+
+    def test_j13_hosted_browser_is_enabled_only_for_its_selected_journey(self):
+        state = pathlib.Path("/tmp/target")
+        for selection in ("J-10", "J-13", "J-28"):
+            env = {}
+            with (mock.patch.object(stack, "_journey_test_selectors", return_value=((("sample", "test"),), False)),
+                  mock.patch.object(stack, "_gradle_environment", return_value=env),
+                  mock.patch.object(stack, "_execute_journey_selection")):
+                stack.run_journey_test(selection, state=state)
+            self.assertEqual(env.get("MEDIA_J13_STUDIO_BROWSER"), "true" if selection == "J-13" else None)
+        requirements = {"needsLocalModel": False, "requiresVerifiedLicenseCatalog": False}
+        env = {}
+        with (mock.patch.object(stack, "_journey_test_plan", return_value=((("sample", "test"),), requirements)),
+              mock.patch.object(stack, "_gradle_environment", return_value=env),
+              mock.patch.object(stack, "_execute_journey_selection")):
+            stack.run_journey_batch(["J-10", "J-13"], state=state)
+        self.assertEqual(env["MEDIA_J13_STUDIO_BROWSER"], "true")
 
     def test_journey_batch_attributes_only_selected_fresh_cases(self):
         name = "com.ghatana.media.integration.SampleIT"
@@ -417,6 +465,20 @@ class LocalStackTest(unittest.TestCase):
             for value in ("0", "129", "-1", "invalid"):
                 with self.assertRaises(stack.StackError):
                     stack._capture_grpc_overrides(state, {**env, "MEDIA_CAPTURE_GRPC_BATCH_FRAMES": value})
+
+    def test_capture_grpc_sequence_start_is_scoped_and_bounded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp)
+            env = self._capture_target(state, ("AUDIO", "VIDEO"))
+            for value in ("0", "8", "2147483646"):
+                args = stack._capture_grpc_overrides(state, {**env, "MEDIA_CAPTURE_GRPC_VIDEO_SEQUENCE_START": value})
+                files = [pathlib.Path(arg) for arg in args[1::2]]
+                self.assertIn("MEDIA_CAPTURE_GRPC_VIDEO_SEQUENCE_START", files[-1].read_text())
+            for value in ("-1", "01", "2147483647", "invalid", ""):
+                with self.assertRaises(stack.StackError):
+                    stack._capture_grpc_overrides(state, {**env, "MEDIA_CAPTURE_GRPC_VIDEO_SEQUENCE_START": value})
+            with self.assertRaises(stack.StackError):
+                stack._capture_grpc_overrides(state, {**env, "MEDIA_CAPTURE_GRPC_MULTIMODAL_SEQUENCE_START": "8"})
 
     def test_capture_grpc_refuses_unprotected_key_symlink_and_missing_pem(self):
         with tempfile.TemporaryDirectory() as temp:

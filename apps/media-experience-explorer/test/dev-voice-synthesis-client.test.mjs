@@ -195,6 +195,21 @@ test("timeline mutation retries replay bounded request ids after ambiguous respo
   }
 });
 
+test("reopening a voice output sends the selected opaque version", async () => {
+  const requests = { createProject: [], createTimeline: [], editTimeline: [] };
+  const createClient = await loadClient(null, requests);
+  const urls = [];
+  const client = createClient({ origin: "http://127.0.0.1:4173", bearerToken: () => "token", fetch: async (url, init) => {
+    urls.push(new URL(url));
+    return { ok: true, status: 200, json: async () => ({}) };
+  } });
+  await client.readOutput("audio", "av1_original");
+  await client.readOutput("audio");
+  assert.equal(urls[0].pathname, "/dev/v1/speech/outputs/audio");
+  assert.equal(urls[0].searchParams.get("versionId"), "av1_original");
+  assert.equal(urls[1].search, "");
+});
+
 test("voice placement replay refuses replaced sources and moved clips without overwriting", async () => {
   const requests = { createProject: [], createTimeline: [], editTimeline: [], timelines: [] };
   const createClient = await loadClient(null, requests);

@@ -289,7 +289,7 @@ export function createDevVoiceSynthesisClient(options: {
     replaySynthesis: (request) => call("POST", "/dev/v1/speech/syntheses/replay", request, true),
     streamSynthesize: (request, onProgress) => streamSynthesize(request, onProgress),
     replayStreamSynthesis: (request, onProgress) => streamSynthesize(request, onProgress, true),
-    readOutput: (id) => call("GET", `/dev/v1/speech/outputs/${encodeURIComponent(id)}`, undefined, false),
+    readOutput: (id, versionId) => call("GET", `/dev/v1/speech/outputs/${encodeURIComponent(id)}${versionId ? `?versionId=${encodeURIComponent(versionId)}` : ""}`, undefined, false),
     readArtifactContent,
     addToTimeline,
     readTimelinePlacement,

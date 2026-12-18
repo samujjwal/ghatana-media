@@ -86,6 +86,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, onIn
   const [pending, setPending] = React.useState<"synthesize" | "read" | null>(null);
   const [streamSamples, setStreamSamples] = React.useState<number | null>(null);
   const [outputId, setOutputId] = React.useState("");
+  const [outputVersionId, setOutputVersionId] = React.useState("");
   const [failure, setFailure] = React.useState<VoiceFailure | null>(null);
   const [formErrors, setFormErrors] = React.useState<Partial<Record<FormField, string>>>({});
   const [shown, setShown] = React.useState<Synthesis | null>(null);
@@ -130,6 +131,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, onIn
       setPending(null);
       setStreamSamples(null);
       setOutputId("");
+      setOutputVersionId("");
       setFailure(null);
       setFormErrors({});
       setShown(null);
@@ -262,6 +264,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, onIn
   };
   const disabled = locked || pending !== null || placement.phase === "pending" || !usable;
   const validOutputId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(outputId.trim());
+  const validOutputVersion = !outputVersionId.trim() || OPAQUE_ID.test(outputVersionId.trim());
   const errorId = (field: FormField): string => scopedId(`voice-${field}-error`);
   const clearFormErrors = (...fields: FormField[]): void => {
     setFormErrors((current) => {
@@ -388,13 +391,18 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, onIn
 
   const reopen = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
-    if (locked || pending || placement.phase === "pending" || !validOutputId || !voice.readOutput) return;
+    if (locked || pending || placement.phase === "pending" || !validOutputId || !validOutputVersion || !voice.readOutput) return;
     const owner = voice;
     const generation = interactionGeneration.current;
     setPending("read"); setFailure(null); setShown(null); setResultStale(false); setPlacement({ phase: "idle" });
     try {
       const id = outputId.trim();
-      const view = parseVoiceSynthesisView(await owner.readOutput!(id), id);
+      const versionId = outputVersionId.trim();
+      const response = versionId ? await owner.readOutput!(id, versionId) : await owner.readOutput!(id);
+      const view = parseVoiceSynthesisView(response, id);
+      if (versionId && view.artifact.artifactVersionId !== versionId) {
+        throw new DevVoiceHostError("INVALID_RESPONSE", response.status, "The host returned a different voice artifact version.");
+      }
       if (ownsInteraction(owner, generation)) setShown({ view, via: "reopened", requestId: view.requestId ?? id, scope: "text" });
     } catch (error) {
       if (ownsInteraction(owner, generation)) setFailure({
@@ -553,7 +561,11 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, onIn
       <div className="voice-field"><label htmlFor={scopedId("voice-output-id")}>Synthesis artifact ID</label>
         <input id={scopedId("voice-output-id")} value={outputId} onChange={(event) => { invalidateResult(); setOutputId(event.currentTarget.value); }}
           maxLength={128} autoComplete="off" disabled={locked || pending !== null || placement.phase === "pending"} /></div>
-      <p><button type="submit" disabled={locked || pending !== null || placement.phase === "pending" || !validOutputId}>Reopen synthesis</button></p>
+      <div className="voice-field"><label htmlFor={scopedId("voice-output-version")}>Artifact version ID (optional)</label>
+        <input id={scopedId("voice-output-version")} value={outputVersionId}
+          onChange={(event) => { invalidateResult(); setOutputVersionId(event.currentTarget.value); }}
+          maxLength={128} autoComplete="off" disabled={locked || pending !== null || placement.phase === "pending"} /></div>
+      <p><button type="submit" disabled={locked || pending !== null || placement.phase === "pending" || !validOutputId || !validOutputVersion}>Reopen synthesis</button></p>
     </form>}
 
     <p role="status" aria-live="polite" aria-atomic="true" data-synthesis-status>
