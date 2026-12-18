@@ -704,6 +704,27 @@ Restart the selected target through `stack.py up` when ready. Live capture
 still requires a separately authorized canonical session and current consent
 authority. Staging alone establishes neither a live session nor qualification.
 
+### Bound DEV capture recovery
+
+The J-29 recovery runner requires an already installed, sealed VIDEO index
+authorized for the `capture` purpose, a dedicated current capture consent for
+the target principal, and `MEDIA_CAPTURE_GRPC_BATCH_VIDEO_FRAMES=1` in the
+bound target configuration. The source rights and consent must be established
+through their respective authorized workflows. This runner recreates only the
+bound Media service and revokes the supplied dedicated consent.
+
+```sh
+python3 deploy/local-dev/capture-session-recovery.py \
+  --state-dir /absolute/private/target --owner-username media-owner \
+  --consent-id DEDICATED_CONSENT_ID \
+  --recreate-bound-media --revoke-dedicated-consent
+```
+
+The private checkpoint contains the stream token. Preserve it if an operation
+is interrupted and inspect the outcome before any further action. The runner
+refuses to replay an ambiguous mutation or overwrite an existing checkpoint.
+The deployed recovery path requires a live authorized target to verify.
+
 ### Private signed-ACK receiver
 
 For an isolated, bound local target, provision and start the private receiver
