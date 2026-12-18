@@ -36,6 +36,9 @@ if (mediaAgentToolsGrpc) {
 
 application {
     mainClass.set("com.ghatana.media.launcher.MediaLauncher")
+    // The JDK HTTP server writes headers and bodies separately. Disable Nagle's
+    // algorithm so small control-plane responses do not wait for delayed ACKs.
+    applicationDefaultJvmArgs = listOf("-Dsun.net.httpserver.nodelay=true")
 }
 
 // The modality server is part of the launcher distribution so its ServiceLoader lookup

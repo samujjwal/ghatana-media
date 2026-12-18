@@ -20,6 +20,16 @@ The compact view reads OPEN tasks, owner paths, engineering approval scope, dire
 
 ### Current checkpoint
 
+The packaged launcher now enables TCP_NODELAY for the JDK HTTP server. A
+loopback probe of small responses measured approximately 41 ms median before
+the option and 0.5 ms after it. The managed install succeeded and the isolated
+DEV capacity run still served only 2/30 tier-1 admissions, with 28 client-shed
+arrivals and no unresolved outcomes. Status p95 was 7.21 ms and admission p95
+was 160.23 ms. Initial delegation creation and resolution averaged 50.8 ms and
+51.7 ms respectively across three observations. The target was stopped after
+restoration. No tier qualified, and the transport probe does not establish
+capacity qualification.
+
 Changes through `5efcba1b9` are pushed. Native Whisper timing and the real Kokoro-to-Whisper round trip passed with scoped DEV fixture rights. The tier-1 diagnostic still served 2/30 admissions. Its final candidate recorded initial delegation creation at 55.4 ms and resolve at 62.9 ms mean across three observations. All cancellation outcomes and temporary-role restoration were verified. No tier qualified.
 
 The next engineering investigation is the authenticated delegation round trip and the durable hold-to-cancel cycle. Preserve the 20 ms arrivals, exact persisted binding, live revocation checks, terminal cancellation proof and original tier sizes. Do not overlap source revalidation across a slow delegation check without an equivalent final revocation check. Production rights, qualified providers, assigned-human review, independent custody and physical permissions remain separate authorities. Record any newly available evidence against the exact affected tasks.

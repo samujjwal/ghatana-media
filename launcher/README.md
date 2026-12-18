@@ -29,11 +29,13 @@ runtime readiness fails closed.
 With the normal `MEDIA_*` configuration set, start the installed runtime on Linux with:
 
 ```bash
-java -cp "$MEDIA_INSTALL/lib/*" com.ghatana.media.launcher.MediaLauncher
+java -Dsun.net.httpserver.nodelay=true -cp "$MEDIA_INSTALL/lib/*" com.ghatana.media.launcher.MediaLauncher
 ```
 
 This uses the installed application and provider libraries. The generated
-`bin/launcher` script uses the same packaged classpath.
+`bin/launcher` script uses the same packaged classpath and enables TCP_NODELAY
+for the JDK HTTP server. The JVM option avoids delayed acknowledgements on
+small control-plane responses.
 
 Canonical transcode admission records bounded stage histograms under
 `media.transcode.admission.duration`. The `gateway_queue` stage measures the
