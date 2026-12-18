@@ -4,6 +4,7 @@ import time
 import unittest
 import json
 import hashlib
+import re
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -728,6 +729,14 @@ class CapacityProfileTest(unittest.TestCase):
 
 
 class AdmissionMetricsTest(unittest.TestCase):
+    def test_stage_inventory_matches_media_timer(self):
+        source = (Path(__file__).resolve().parents[2] /
+                  "launcher/src/main/java/com/ghatana/media/launcher/MediaTranscodeAdmissionMetrics.java").read_text()
+        enum = re.search(r"enum Stage\s*\{([^}]+)\}", source)
+        self.assertIsNotNone(enum)
+        stages = tuple(stage.strip().lower() for stage in enum.group(1).split(","))
+        self.assertEqual(profile.ADMISSION_STAGES, stages)
+
     @staticmethod
     def scrape(count=2, seconds=.02, first_bucket=1):
         lines = []
@@ -753,6 +762,7 @@ class AdmissionMetricsTest(unittest.TestCase):
             self.assertEqual(profile.admission_delta(after, invalid), {"state": "NOT_MEASURED"})
         unchanged = profile.admission_delta(before, before)
         self.assertIsNone(unchanged["stages"]["rights"]["p95UpperBoundMs"])
+        self.assertEqual(result["stages"]["activation_queue"]["observations"], 4)
 
     def test_rejects_missing_duplicate_and_unbounded_labels(self):
         text = self.scrape()
