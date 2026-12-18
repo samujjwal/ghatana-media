@@ -532,8 +532,8 @@
       "disabled": false,
       "hasTestMethod": true,
       "needsLocalModel": true,
-      "needsChromium": false,
-      "needsNode": false,
+      "needsChromium": true,
+      "needsNode": true,
       "needsFfmpeg": true
     },
     "com.ghatana.media.integration.MediaDevVisionTrackingLiveIT": {
