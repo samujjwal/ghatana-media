@@ -11049,7 +11049,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     private void refreshWorkflowGauges() {
         Instant observedAt = Instant.now();
-        refreshProviderProfileMetrics();
+        // Serialize capability snapshots without holding the runtime lifecycle lock.
+        synchronized (workflowMetrics) {
+            refreshProviderProfileMetrics();
+        }
         try {
             long queueDepth = jobStore.countByStatus(JobStatus.ACCEPTED);
             long unknownBacklog = jobStore.countByStatus(JobStatus.OUTCOME_UNKNOWN);
@@ -11107,6 +11110,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         providerId);
                 continue;
             }
+            Set<MediaWorkflowMetrics.ProviderModel> present = new java.util.HashSet<>();
             for (MediaModalityContracts.CapabilityProfile profile : profiles) {
                 if (profile.modelVersions().isEmpty()) continue;
                 MediaWorkflowMetrics.Modality modality = switch (profile.modality()) {
@@ -11124,6 +11128,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     case UNAVAILABLE -> MediaWorkflowMetrics.ProviderReadiness.UNAVAILABLE;
                 };
                 for (String modelRevision : profile.modelVersions()) {
+                    present.add(new MediaWorkflowMetrics.ProviderModel(modality, profile.providerVersion(),
+                            profile.modality().name().toLowerCase(java.util.Locale.ROOT), modelRevision));
                     try {
                         // Only the owning provider can supply a measured, source-linked
                         // observation for this exact model. Missing, stale or mismatched
@@ -11162,6 +11168,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     }
                 }
             }
+            // A successful nonempty snapshot can still withdraw one model while retaining others.
+            // Clear only omitted models, including their measured quality rows.
+            workflowMetrics.markMissingProviderModels(providerId, present, pollStartedAt);
         }
     }
 

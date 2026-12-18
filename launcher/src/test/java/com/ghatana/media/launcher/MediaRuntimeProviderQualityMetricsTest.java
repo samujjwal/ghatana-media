@@ -204,6 +204,43 @@ class MediaRuntimeProviderQualityMetricsTest {
     }
 
     @Test
+    void withdrawingOneModelClearsOnlyItsReadinessAndQualityUntilFreshlyChecked() throws Exception {
+        var provider = new QualityProvider(Instant.now().minusSeconds(10));
+        provider.modelVersions = Set.of("model-r1", "model-r2");
+        provider.perModelQuality = true;
+        try (var runtime = runtime(provider)) {
+            String initial = runtime.prometheusMetrics();
+            assertThat(modelLine(initial, "media_provider_profile_readiness", "model-r1")).endsWith(" 1.0");
+            assertThat(modelLine(initial, "media_provider_quality_measured_value", "model-r2")).endsWith(" 0.2");
+
+            provider.modelVersions = Set.of("model-r1");
+            String withdrawn = runtime.prometheusMetrics();
+            assertThat(modelLine(withdrawn, "media_provider_profile_readiness", "model-r1")).endsWith(" 1.0");
+            assertThat(modelLine(withdrawn, "media_provider_quality_measured_value", "model-r1")).endsWith(" 0.2");
+            assertThat(modelLine(withdrawn, "media_provider_profile_readiness", "model-r2")).endsWith(" NaN");
+            assertThat(modelLine(withdrawn, "media_provider_quality_observation_timestamp_seconds", "model-r2"))
+                    .endsWith(" NaN");
+            assertThat(modelLine(withdrawn, "media_provider_quality_measured_value", "model-r2")).endsWith(" NaN");
+
+            provider.modelVersions = Set.of("model-r1", "model-r2");
+            String stale = runtime.prometheusMetrics();
+            assertThat(modelLine(stale, "media_provider_profile_readiness", "model-r2")).endsWith(" NaN");
+            assertThat(modelLine(stale, "media_provider_quality_measured_value", "model-r2")).endsWith(" NaN");
+
+            provider.checkedAt = Instant.now();
+            String restored = runtime.prometheusMetrics();
+            assertThat(modelLine(restored, "media_provider_profile_readiness", "model-r2")).endsWith(" 1.0");
+            assertThat(modelLine(restored, "media_provider_quality_measured_value", "model-r2")).endsWith(" 0.2");
+        }
+    }
+
+    private static String modelLine(String scrape, String metric, String revision) {
+        return scrape.lines().filter(line -> line.startsWith(metric + "{"))
+                .filter(line -> line.contains("model_revision=\"" + revision + "\""))
+                .findFirst().orElseThrow();
+    }
+
+    @Test
     void mismatchedProviderProfileIdentityIsNotExportedAsQualityEvidence() throws Exception {
         var provider = new QualityProvider(Instant.now());
         provider.profileProviderId = "foreign-provider";
@@ -312,6 +349,8 @@ class MediaRuntimeProviderQualityMetricsTest {
         private volatile List<MediaModalityContracts.ProviderQualityObservation> rows = List.of();
         private volatile boolean failProfiles;
         private volatile boolean returnEmptyProfiles;
+        private volatile boolean perModelQuality;
+        private volatile Set<String> modelVersions = Set.of("model-r1");
         private volatile String profileProviderId = "quality-test";
         private volatile String profileProviderVersion = "quality-test-v1";
 
@@ -338,19 +377,27 @@ class MediaRuntimeProviderQualityMetricsTest {
             return List.of(new MediaModalityContracts.CapabilityProfile(
                     profileProviderId, profileProviderVersion, JobType.SPEECH_TO_TEXT,
                     Set.of("pcm_s16le"), Set.of("wav"), Set.of(16_000), 0, 0,
-                    Set.of("model-r1"), Set.of("local"), ProcessingBoundary.LOCAL,
+                    modelVersions, Set.of("local"), ProcessingBoundary.LOCAL,
                     false, false, false, health,
                     MediaModalityContracts.DegradationPolicy.LOCAL_DIAGNOSTIC_ONLY,
                     MediaModalityContracts.ExecutionBounds.defaults()));
         }
         @Override public Optional<MediaModalityContracts.ProviderQualityObservation> qualityObservation(
                 JobType modality, String modelRevision) {
+            if (perModelQuality) return Optional.of(modelQuality(modelRevision));
             return Optional.ofNullable(source);
         }
         @Override public List<MediaModalityContracts.ProviderQualityObservation> qualityObservations(
                 JobType modality, String modelRevision) {
+            if (perModelQuality) return List.of(modelQuality(modelRevision));
             return rows.isEmpty() ? MediaProcessingProvider.super.qualityObservations(modality, modelRevision)
                     : rows;
+        }
+        private MediaModalityContracts.ProviderQualityObservation modelQuality(String modelRevision) {
+            return new MediaModalityContracts.ProviderQualityObservation(
+                    "quality-test", "quality-test-v1", JobType.SPEECH_TO_TEXT, modelRevision,
+                    MediaModalityContracts.ProviderQualityObservation.Metric.WER, 0.2,
+                    checkedAt.minusSeconds(15), "a".repeat(64));
         }
     }
 }

@@ -269,7 +269,11 @@ public final class MediaWorkflowMetrics {
         private final AtomicReference<Double> observationConflict = new AtomicReference<>(Double.NaN);
         private ProviderProfileObservation latestObservation;
         private boolean latestObservationConflicted;
+        private Instant absentAt;
     }
+
+    /** Identity of one model in a provider's complete capability snapshot. */
+    public record ProviderModel(Modality modality, String providerVersion, String modelProfile, String modelRevision) { }
 
     public MediaWorkflowMetrics(MeterRegistry registry, String service) {
         this.registry = registry;
@@ -579,6 +583,10 @@ public final class MediaWorkflowMetrics {
                 recordRejectedObservation("media.provider.profile.observation.rejected");
                 return false;
             }
+            if (gauges.absentAt != null && !observation.checkedAt().isAfter(gauges.absentAt)) {
+                recordRejectedObservation("media.provider.profile.observation.rejected");
+                return false;
+            }
             ProviderProfileObservation latest = gauges.latestObservation;
             if (latest != null && observation.checkedAt().isBefore(latest.checkedAt())) {
                 recordRejectedObservation("media.provider.profile.observation.rejected");
@@ -653,6 +661,38 @@ public final class MediaWorkflowMetrics {
                         key.providerId(), key.providerVersion(), key.modelRevision());
                 ProviderQualityRefresh refresh = providerQualityRefreshes.get(group);
                 if (refresh == null || !refresh.checkedAt().isAfter(observedAt)) value.set(Double.NaN);
+            });
+        }
+    }
+
+    /** Invalidate models omitted from a complete provider snapshot, retaining their last check time. */
+    public void markMissingProviderModels(String providerId, Set<ProviderModel> present, Instant observedAt) {
+        if (providerId == null || present == null || observedAt == null) return;
+        providerProfiles.forEach((key, gauges) -> {
+            if (!key.providerId().equals(providerId) || present.contains(new ProviderModel(
+                    key.modality(), key.providerVersion(), key.modelProfile(), key.modelRevision()))) return;
+            synchronized (gauges) {
+                Instant fence = observedAt;
+                if (gauges.latestObservation != null && gauges.latestObservation.checkedAt().isAfter(fence)) {
+                    fence = gauges.latestObservation.checkedAt();
+                }
+                if (gauges.absentAt == null || fence.isAfter(gauges.absentAt)) gauges.absentAt = fence;
+                gauges.readiness.set(Double.NaN);
+                gauges.qualityObservedAt.set(Double.NaN);
+            }
+        });
+        synchronized (providerQualityLock) {
+            providerQualityRefreshes.forEach((group, refresh) -> {
+                if (!group.providerId().equals(providerId) || present.stream().anyMatch(model ->
+                        model.modality() == group.modality() && model.providerVersion().equals(group.providerVersion())
+                                && model.modelRevision().equals(group.modelRevision()))) return;
+                Instant fence = refresh.checkedAt().isAfter(observedAt) ? refresh.checkedAt() : observedAt;
+                providerQualityRefreshes.put(group, new ProviderQualityRefresh(fence, Map.of(), true));
+                providerQualitySeries.forEach((key, value) -> {
+                    if (key.modality() == group.modality() && key.providerId().equals(providerId)
+                            && key.providerVersion().equals(group.providerVersion())
+                            && key.modelRevision().equals(group.modelRevision())) value.set(Double.NaN);
+                });
             });
         }
     }
