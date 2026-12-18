@@ -67,7 +67,7 @@ public final class GrpcApiConsumerSmoke {
                 Set.of("ProcessMultimodal", "AnalyzeVideoWithAudio", "GenerateDescription", "AnalyzeCrossModal",
                         "GetInsights", "LoadModel", "UnloadModel", "ListModels", "GetStatus", "HealthCheck"),
                 Map.of());
-        require(rpcCount == 45, "Expected the current source/API denominator of 45 RPCs but found " + rpcCount);
+        require(rpcCount == 46, "Expected the current source/API denominator of 46 RPCs but found " + rpcCount);
 
         // Touch the canonical file descriptors too, proving message descriptors are present.
         require(SttServiceProto.getDescriptor().getServices().size() == 1, "STT proto descriptor missing");
