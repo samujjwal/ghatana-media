@@ -16,6 +16,7 @@ class CapacityRoleLifecycleTest(unittest.TestCase):
         self.state = Path(temp.name)
         gate = self.state / "transcode-spool/fault-gates"
         gate.mkdir(parents=True, mode=0o700)
+        gate.parent.chmod(0o700)
         self.target = {"targetBindingRef": "sha256:" + "a" * 64}
         self.facts = {"targetBindingRef": self.target["targetBindingRef"], "tenantId": "media-local",
                       "principalId": "owner", "workspaceId": "workspace", "sha256": "b" * 64}
@@ -84,6 +85,22 @@ class CapacityRoleLifecycleTest(unittest.TestCase):
         self.assertEqual(self.roles, self.base)
         self.assertEqual(self.events, ["identity-base", "read", "grant", "read", "identity-cancel", "run", "revoke", "read"])
         self.assertEqual(json.loads((self.state / "capacity-profile-result.json").read_text()), result)
+
+    def test_fresh_target_creates_private_gate_before_execution(self):
+        gate = self.state / "transcode-spool/fault-gates"
+        gate.rmdir()
+        result = profile.execute(self.state, Path("shared"))
+        self.assertTrue(result["qualified"])
+        self.assertEqual(gate.stat().st_mode & 0o777, 0o700)
+
+    def test_unsafe_spool_is_rejected_before_grant(self):
+        spool = self.state / "transcode-spool"
+        (spool / "fault-gates").rmdir()
+        spool.rmdir()
+        spool.symlink_to(self.state, target_is_directory=True)
+        with self.assertRaisesRegex(profile.stack.StackError, "private transcode spool"):
+            profile.execute(self.state, Path("shared"))
+        self.assertNotIn("grant", self.events)
 
     def test_unexpected_base_roles_refuse_before_grant(self):
         self.roles.add("media:job:cancel")

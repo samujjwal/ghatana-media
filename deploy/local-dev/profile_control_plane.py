@@ -1353,7 +1353,12 @@ def execute(state, shared):
     if (facts.get("targetBindingRef") != target["targetBindingRef"] or facts.get("tenantId") != "media-local"
             or not re.fullmatch(r"[0-9a-f]{64}", facts.get("sha256", ""))):
         raise stack.StackError("exact bound transcode source required")
-    gate = state / "transcode-spool/fault-gates"
+    spool = state / "transcode-spool"
+    if (spool.is_symlink() or not spool.is_dir() or spool.stat().st_uid != os.getuid()
+            or spool.stat().st_mode & 0o077):
+        raise stack.StackError("private transcode spool required")
+    gate = spool / "fault-gates"
+    gate.mkdir(mode=0o700, exist_ok=True)
     if gate.is_symlink() or not gate.is_dir() or gate.stat().st_uid != os.getuid() or gate.stat().st_mode & 0o077:
         raise stack.StackError("private transcode gate directory required")
     legacy_hold = gate / ("hold-before-effect-" + facts["sha256"][:16])
