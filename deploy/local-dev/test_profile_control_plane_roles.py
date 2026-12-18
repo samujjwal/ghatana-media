@@ -39,6 +39,7 @@ class CapacityRoleLifecycleTest(unittest.TestCase):
                                               return_value=("/owned-policy", "a" * 64)))
         self.stack.enter_context(patch.object(profile, "require_installed_hold"))
         self.installed_policy = self.stack.enter_context(patch.object(profile, "require_installed_policy"))
+        self.pool = self.stack.enter_context(patch.object(profile, "pool_snapshot", return_value=("instance", {})))
         self.stack.enter_context(patch.object(profile, "require_host_capacity"))
         self.stack.enter_context(patch.object(profile, "require_idle"))
         self.profile_check = self.stack.enter_context(patch.object(profile, "require_current_profile"))
@@ -95,6 +96,15 @@ class CapacityRoleLifecycleTest(unittest.TestCase):
         self.profile_check.side_effect = profile.stack.StackError("profile expired")
         with self.assertRaisesRegex(profile.stack.StackError, "profile expired"):
             profile.execute(self.state, Path("shared"))
+        self.assertEqual(self.events, [])
+        profile.archive_recovered_journal.assert_not_called()
+        profile._execute_profile.assert_not_called()
+
+    def test_missing_required_pool_snapshot_stops_before_any_work(self):
+        self.pool.return_value = None
+        with self.assertRaisesRegex(profile.stack.StackError, "pool telemetry"):
+            profile.execute(self.state, Path("shared"))
+        self.pool.assert_called_once_with("container")
         self.assertEqual(self.events, [])
         profile.archive_recovered_journal.assert_not_called()
         profile._execute_profile.assert_not_called()

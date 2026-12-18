@@ -551,7 +551,9 @@ read-only mount and digest before temporary cancellation access, on each
 tier and after restoration. It requires one current profile approval for
 the exact configuration, schema, limits and private destination before a
 restart and again on each recreated service. Overlapping approvals fail this
-check. The launcher still checks authority on every submission.
+check. Missing PostgreSQL pool histograms stop the run before any temporary
+role change. Each tier still needs fresh, process-bound telemetry, and the
+launcher checks authority on every submission.
 
 For an expired, previously approved local profile, the existing
 `python3 deploy/local-dev/transcode_target.py --state "$MEDIA_LOCAL_DEV_HOME" --shared ../ghatana-shared renew-decision`

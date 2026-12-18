@@ -1524,6 +1524,11 @@ def execute(state, shared):
     installed = stack._verify_installed_dispatch(state, shared)
     require_installed_hold(installed["media"], state)
     require_installed_policy(state, installed["media"], policy)
+    # Missing checkout histograms make every tier unqualifiable. Detect an old
+    # installation before taking cancellation access or replacing the service.
+    # The in-tier snapshots below still bind deltas to each new container.
+    if pool_snapshot(installed["media"]) is None:
+        raise stack.StackError("required PostgreSQL pool telemetry unavailable on the installed launcher")
     facts = stack._load_json(state / "transcode-source.json")
     if (facts.get("targetBindingRef") != target["targetBindingRef"] or facts.get("tenantId") != "media-local"
             or not re.fullmatch(r"[0-9a-f]{64}", facts.get("sha256", ""))):
