@@ -60,8 +60,8 @@ function sameBinding(left: PreparationBinding, right: PreparationBinding): boole
 }
 
 /** Stable, bounded request identity for one exact project revision. */
-function requestIdFor(tenantId: string, principalId: string, projectId: string, revisionId: string): string {
-  const input = `${tenantId}\u0000${principalId}\u0000${projectId}\u0000${revisionId}`;
+function requestIdFor(tenantId: string, principalId: string, projectId: string, revisionId: string, generated: boolean): string {
+  const input = `${tenantId}\u0000${principalId}\u0000${projectId}\u0000${revisionId}\u0000${generated ? "generated" : "original"}`;
   let first = 0x811c9dc5;
   let second = 0x9e3779b9;
   for (let index = 0; index < input.length; index += 1) {
@@ -124,13 +124,15 @@ export function J18PreparationInspector(props: J18PreparationInspectorProps): Re
     && props.project.tenantId === props.revision.tenantId;
   const accessTokenSourceAvailable = (props.accessToken !== null && props.accessToken.trim().length > 0)
     || props.getAccessToken !== undefined;
-  const verifiedCallerAvailable = props.tenantId !== null && props.principalId !== null && accessTokenSourceAvailable;
+  const verifiedCallerAvailable = props.tenantId !== null && props.principalId !== null && accessTokenSourceAvailable
+    && props.tenantId === props.project.tenantId;
 
   React.useEffect(() => {
     requestEpoch.current += 1;
     activeRequest.current?.abort();
     activeRequest.current = null;
     setState({ kind: "idle" });
+    setGeneratedCreative(false);
     return () => {
       requestEpoch.current += 1;
       activeRequest.current?.abort();
@@ -143,13 +145,13 @@ export function J18PreparationInspector(props: J18PreparationInspectorProps): Re
   const inspect = async (): Promise<void> => {
     const tenantId = props.tenantId;
     const principalId = props.principalId;
-    if (!exactCurrentRevision || tenantId === null || principalId === null || !accessTokenSourceAvailable) return;
+    if (!exactCurrentRevision || tenantId === null || principalId === null || !verifiedCallerAvailable) return;
     activeRequest.current?.abort();
     const controller = new AbortController();
     activeRequest.current = controller;
     const epoch = ++requestEpoch.current;
     const requestedBinding = binding;
-    const requestId = requestIdFor(tenantId, principalId, props.project.projectId, props.revision.revisionId);
+    const requestId = requestIdFor(tenantId, principalId, props.project.projectId, props.revision.revisionId, generatedCreative);
     const isCurrent = (): boolean => requestEpoch.current === epoch
       && !controller.signal.aborted
       && sameBinding(currentBinding.current, requestedBinding);
@@ -197,7 +199,7 @@ export function J18PreparationInspector(props: J18PreparationInspectorProps): Re
     </label>
     {generatedCreative && <p>Machine-authored artwork does not satisfy the PXD-299 owner overlay.</p>}
     {!exactCurrentRevision && <p role="status" aria-live="polite"><strong>DEV_ONLY · NOT_ADMITTED</strong> Preparation is unavailable because the selected revision is not the current project head.</p>}
-    {!verifiedCallerAvailable && <p role="status" aria-live="polite"><strong>DEV_ONLY · NOT_ADMITTED</strong> Preparation is unavailable until the authenticated caller and access-token provider are configured.</p>}
+    {!verifiedCallerAvailable && <p role="status" aria-live="polite"><strong>DEV_ONLY · NOT_ADMITTED</strong> Preparation is unavailable until the authenticated caller and access-token provider are configured for the project tenant.</p>}
     <button type="button" onClick={() => void inspect()} disabled={!exactCurrentRevision || !verifiedCallerAvailable || visibleState.kind === "loading"}
       aria-busy={visibleState.kind === "loading"}>
       {visibleState.kind === "loading" ? "Checking exact revision…" : "Inspect exact revision preparation"}

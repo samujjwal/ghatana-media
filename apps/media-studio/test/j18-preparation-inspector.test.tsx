@@ -102,6 +102,32 @@ describe("J18 preparation inspector", () => {
     expect(prepare.mock.calls[0]?.[5]).toMatchObject({ creativeProfile: "generated" });
   });
 
+  it("keeps profile-specific read identities separate and resets the choice on a caller change", async () => {
+    const prepare = vi.fn<PreparationMethod>(async (_projectId, _revisionId, requestId) =>
+      preparedFor(project, revision, "principal-a", requestId));
+    const props = { client: makeClient(prepare), accessToken: "token-a", tenantId: "tenant-a", principalId: "principal-a", project, revision };
+    const view = render(<J18PreparationInspector {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "Inspect exact revision preparation" }));
+    await screen.findByText(/Read-only preparation returned for exact revision/u);
+    fireEvent.change(screen.getByRole("combobox", { name: "Creative source profile" }), { target: { value: "generated" } });
+    fireEvent.click(screen.getByRole("button", { name: "Inspect exact revision preparation" }));
+    await screen.findByText(/Read-only preparation returned for exact revision/u);
+    expect(prepare.mock.calls[0]?.[2]).not.toBe(prepare.mock.calls[1]?.[2]);
+    view.rerender(<J18PreparationInspector {...props} accessToken="token-b" principalId="principal-b" />);
+    expect((screen.getByRole("combobox", { name: "Creative source profile" }) as HTMLSelectElement).value).toBe("original");
+    expect(screen.queryByText(/Read-only preparation returned for exact revision/u)).toBeNull();
+  });
+
+  it("does not request a project revision for a different authenticated tenant", () => {
+    const prepare = vi.fn<PreparationMethod>();
+    render(<J18PreparationInspector client={makeClient(prepare)} accessToken="token-b"
+      tenantId="tenant-b" principalId="principal-b" project={project} revision={revision} />);
+    const button = screen.getByRole("button", { name: "Inspect exact revision preparation" });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(button);
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
   it("uses a bounded stable request for the exact selected project revision", async () => {
     const prepare = vi.fn<PreparationMethod>(async (_projectId, _revisionId, requestId) => preparedFor(project, revision, "principal-a", requestId));
     const props = {
