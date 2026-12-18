@@ -233,7 +233,7 @@ class MediaDevExplorerRenderReviewLiveIT {
                 assertThat(reviewCase.toString()).contains("STALE");
                 assertThat(reviewCase.toString()).contains("COMMENT").contains("ACCEPT");
                 assertThat(reviewCase.path("reviewState").path("status").asString())
-                        .isEqualTo("DEV_ASSIGNED_REVIEWER_ACCEPT_STALE");
+                        .isEqualTo("IDP_VERIFIED_REVIEWER_ACCEPT_STALE");
                 assertThat(reviewCase.path("reviewState").path("establishesApproval").asBoolean()).isFalse();
                 assertThat(reviewCase.path("reviewState").path("humanReviewApproval").asBoolean()).isFalse();
                 assertThat(reviewCase.path("assignments")).hasSize(1);
@@ -245,7 +245,7 @@ class MediaDevExplorerRenderReviewLiveIT {
                 boolean reviewerDecision = false;
                 for (JsonNode record : reviewCase.path("records")) {
                     if ("DECISION".equals(record.path("kind").asString())) {
-                        assertThat(record.path("recordedAs").asString()).isEqualTo("DEV_ASSIGNED_REVIEWER_ACCEPT");
+                        assertThat(record.path("recordedAs").asString()).isEqualTo("IDP_VERIFIED_REVIEWER_ACCEPT");
                         assertThat(record.path("scope").asString()).isEqualTo("APPROVAL");
                         assertThat(record.path("principalId").asString()).isEqualTo(reviewer);
                         reviewerDecision = true;
