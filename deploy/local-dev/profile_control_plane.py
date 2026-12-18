@@ -352,6 +352,22 @@ class Backend:
             self.halted.set()
             raise
 
+    @staticmethod
+    def require_terminal_cancellation(observed, command):
+        # A job can also be cancelled by a different caller. Only this exact
+        # fenced request and a proven no-effect outcome release a held lane.
+        result = observed.get("result")
+        cancellation = result.get("cancellationRequest") if isinstance(result, dict) else None
+        version = observed.get("version")
+        if (observed.get("status") != "CANCELLED" or type(version) is not int
+                or version <= command["expectedJobVersion"] or not isinstance(cancellation, dict)
+                or cancellation.get("requestId") != command["requestId"]
+                or type(cancellation.get("expectedJobVersion")) is not int
+                or cancellation["expectedJobVersion"] != command["expectedJobVersion"]
+                or cancellation.get("state") != "CANCELLED"
+                or cancellation.get("providerOutcome") != "NO_EFFECT_PROVEN"):
+            raise RuntimeError("terminal cancellation projection differs from the request")
+
     def _cancel(self, job):
         terminal_readback = None
         with self.lock:
@@ -360,9 +376,9 @@ class Backend:
             observed = {"status": "RUNNING", "version": held[2]}
         else:
             observed = self.get_job(job, purpose="cleanupReadback")
-        if observed.get("status") == "CANCELLED":
-            pass
-        elif observed.get("status") == "RUNNING":
+        if observed.get("status") == "RUNNING":
+            if type(observed.get("version")) is not int or not 1 <= observed["version"] < 2**53:
+                raise RuntimeError("held job has no valid version for cancellation")
             with self.lock:
                 if job["jobId"] in self.cancel_pending:
                     raise RuntimeError("previous cancellation outcome is unknown; do not resend")
@@ -386,12 +402,7 @@ class Backend:
                 if not isinstance(projected, dict):
                     raise RuntimeError("terminal cancellation projection is unavailable")
                 self.require_job_identity(job, projected)
-                cancellation = (projected.get("result") or {}).get("cancellationRequest")
-                version = projected.get("version")
-                if (projected.get("status") != "CANCELLED" or type(version) is not int
-                        or version <= observed["version"] or not isinstance(cancellation, dict)
-                        or cancellation.get("requestId") != request_id or cancellation.get("state") != "CANCELLED"):
-                    raise RuntimeError("terminal cancellation projection differs from the request")
+                self.require_terminal_cancellation(projected, command)
                 terminal_readback = projected
         else:
             raise RuntimeError("held job has unexpected finality")
@@ -400,6 +411,7 @@ class Backend:
         while terminal_readback is None:
             observed = self.get_job(job, purpose="cleanupReadback")
             if observed.get("status") == "CANCELLED":
+                self.require_terminal_cancellation(observed, command)
                 break
             if observed.get("status") != "RUNNING" or time.monotonic() >= deadline:
                 raise RuntimeError("cancellation readback is not terminal")

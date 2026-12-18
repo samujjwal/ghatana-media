@@ -42,8 +42,10 @@ class CapacityProfileTest(unittest.TestCase):
         backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, cancel_response)
         backend.owned["job-1"] = job
         backend.held_versions["job-1"] = ("request-1", "fingerprint", 7)
-        with patch.object(backend, "get_job", side_effect=[{"status": "RUNNING"}, {"status": "RUNNING"},
-                                                          {"status": "CANCELLED"}]), \
+        terminal = {"status": "CANCELLED", "version": 9, "result": {"cancellationRequest": {
+            "state": "CANCELLED", "requestId": "pxd296-cancel-job-1", "expectedJobVersion": 7,
+            "providerOutcome": "NO_EFFECT_PROVEN"}}}
+        with patch.object(backend, "get_job", side_effect=[{"status": "RUNNING"}, {"status": "RUNNING"}, terminal]), \
                 patch.object(profile.time, "sleep") as sleep:
             backend.cancel(job)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [.005, .01])
@@ -191,6 +193,9 @@ class CapacityProfileTest(unittest.TestCase):
             self.assertEqual(headers["Idempotency-Key"], body["requestId"])
             self.assertEqual(body["expectedJobVersion"], job["version"])
             job["status"] = "CANCELLED"
+            job["version"] += 1
+            job["result"] = {"cancellationRequest": {
+                **body, "state": "CANCELLED", "providerOutcome": "NO_EFFECT_PROVEN"}}
             (self.gate / ("qualification-" + job["jobId"])).unlink()
             return {"state": "CANCEL_REQUESTED", "requestId": body["requestId"],
                     "cancellationRequestId": body["requestId"], "jobId": job["jobId"]}
@@ -226,9 +231,6 @@ class CapacityProfileTest(unittest.TestCase):
                     result = self.call(token, path, method, body, expected, headers)
                     if path.endswith("/cancel"):
                         job = dict(self.jobs[result["jobId"]])
-                        job["version"] += 1
-                        job["result"] = {"cancellationRequest": {
-                            "requestId": body["requestId"], "state": "CANCELLED"}}
                         if mismatch == "fingerprint":
                             job["requestFingerprint"] = "different"
                         elif mismatch == "request":
@@ -250,6 +252,55 @@ class CapacityProfileTest(unittest.TestCase):
                         backend.cancel(job)
                     self.assertTrue(backend.halted.is_set())
                     self.assertIn(job["jobId"], backend.cancel_pending)
+
+    def test_direct_and_polled_terminal_require_the_same_cancellation_proof(self):
+        for direct in (True, False):
+            for mismatch in ("missing", "request", "version", "expected", "boolean", "state", "effect"):
+                with self.subTest(direct=direct, mismatch=mismatch):
+                    self.jobs.clear()
+                    journal = Journal()
+                    def call(token, path, method="GET", body=None, expected=200, headers=None):
+                        result = self.call(token, path, method, body, expected, headers)
+                        if path.endswith("/cancel"):
+                            job = self.jobs[result["jobId"]]
+                            cancellation = job["result"]["cancellationRequest"]
+                            if mismatch == "missing":
+                                del job["result"]
+                            elif mismatch == "version":
+                                job["version"] = body["expectedJobVersion"]
+                            else:
+                                cancellation.update({
+                                    "request": {"requestId": "other"},
+                                    "expected": {"expectedJobVersion": body["expectedJobVersion"] + 1},
+                                    "boolean": {"expectedJobVersion": True},
+                                    "state": {"state": "CANCEL_REQUESTED"},
+                                    "effect": {"providerOutcome": "UNKNOWN"},
+                                }[mismatch])
+                            if direct:
+                                result.update(currentJobState="CANCELLED", job=job)
+                        return result
+                    backend = profile.Backend(self.facts, lambda: "token", self.gate, journal, call)
+                    job, _ = backend.submit()
+                    with self.assertRaisesRegex(RuntimeError, "projection differs"):
+                        backend.cancel(job)
+                    with self.assertRaisesRegex(RuntimeError, "do not resend"):
+                        backend.cancel(job)
+                    self.assertIn(job["jobId"], backend.owned)
+                    self.assertTrue(backend.halted.is_set())
+                    self.assertEqual(backend.request_counts()["cleanupCancel"], 1)
+                    self.assertEqual(journal.events[-1]["state"], "CANCEL_SUBMITTING")
+
+    def test_invalid_or_already_cancelled_hold_never_dispatches(self):
+        for status, version in (("CANCELLED", 3), ("RUNNING", True), ("RUNNING", 0), ("RUNNING", 2**53)):
+            with self.subTest(status=status, version=version):
+                backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, self.call)
+                job, _ = backend.submit()
+                backend.held_versions.clear()
+                self.jobs[job["jobId"]].update(status=status, version=version)
+                with self.assertRaises(RuntimeError):
+                    backend.cancel(job)
+                self.assertIn(job["jobId"], backend.owned)
+                self.assertEqual(backend.request_counts()["cleanupCancel"], 0)
 
     def test_stale_hold_version_does_not_retry_cancellation(self):
         backend = profile.Backend(self.facts, lambda: "token", self.gate, self.journal, self.call)
