@@ -15,7 +15,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,13 +36,16 @@ if (preservation.deletionApproved !== false || preservation.externalArchiveVerif
   || !Array.isArray(preservation.artifacts) || preservation.total !== preservation.artifacts.length) {
   throw new Error("historical preservation decision is malformed or no longer fail-closed");
 }
-const pinnedCandidates = new Set();
+const pinnedCandidates = new Map();
 for (const item of preservation.artifacts) {
   if (item.deleteApproved !== false || item.preservation !== "KEEP_IN_MAIN_PENDING_VERIFIED_IMMUTABLE_OFF_MAIN_COPY"
     || typeof item.path !== "string" || !inventorySet.has(item.path)) {
     throw new Error("historical preservation pin is not a tracked, deletion-unapproved candidate");
   }
-  pinnedCandidates.add(item.path);
+  if (!lstatSync(resolve(root, item.path)).isFile()) {
+    throw new Error("historical preservation pin is not a regular file: " + item.path);
+  }
+  pinnedCandidates.set(item.path, item);
 }
 if (pinnedCandidates.size !== preservation.total) {
   throw new Error("historical preservation pins contain duplicate paths");
@@ -128,9 +131,15 @@ let totalBytes = 0;
 for (const path of inventory) {
   const abs = resolve(root, path);
   const buf = readFileSync(abs);
-  const size = statSync(abs).size;
+  const size = buf.length;
   totalBytes += size;
   const sha256 = createHash("sha256").update(buf).digest("hex");
+  const pin = pinnedCandidates.get(path);
+  // A refresh may update reference counts, but must never bless changed preservation bytes.
+  if (pin && (pin.bytes !== size || pin.sha256 !== sha256
+      || pin.gitBlobSha !== createHash("sha1").update(`blob ${size}\0`).update(buf).digest("hex"))) {
+    throw new Error("historical preservation identity mismatch: " + path);
+  }
   const refs = inbound.get(path) ?? 0;
   const c = classify(path, size, refs);
   rows.push({

@@ -62,3 +62,36 @@ test('inventory --check is read-only and detects stale tracked bytes', (t) => {
   assert.match(staleCheck.stderr, /HISTORICAL_INVENTORY_STALE/u);
   assert.equal(digest(readFileSync(outputPath)), currentDigest);
 });
+
+test('neither checking nor regenerating can accept changed preservation bytes', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'media-inventory-pin-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ['scripts', 'docs/implementation', 'docs/development']) {
+    mkdirSync(path.join(root, dir), { recursive: true });
+  }
+  copyFileSync(generator, path.join(root, 'scripts/media-historical-artifact-inventory.mjs'));
+  const file = 'docs/implementation/retained-note.md';
+  const original = Buffer.from('retained\n');
+  writeFileSync(path.join(root, file), original);
+  execFileSync('git', ['init', '--quiet'], { cwd: root });
+  execFileSync('git', ['add', file], { cwd: root });
+  const pin = { path: file, deleteApproved: false, preservation: 'KEEP_IN_MAIN_PENDING_VERIFIED_IMMUTABLE_OFF_MAIN_COPY',
+    bytes: original.length, sha256: digest(original),
+    gitBlobSha: execFileSync('git', ['hash-object', file], { cwd: root, encoding: 'utf8' }).trim() };
+  const setPin = (change) => writeFileSync(path.join(root, 'docs/development/historical-content-preservation.json'),
+    JSON.stringify({ deletionApproved: false, externalArchiveVerified: false, total: 1, artifacts: [{ ...pin, ...change }] }));
+  setPin({});
+  assert.equal(run(root).status, 0);
+  const output = path.join(root, 'docs/implementation/historical-artifact-inventory.v1.json');
+  const before = readFileSync(output);
+  for (const change of [{ bytes: 0 }, { sha256: 'a'.repeat(64) }, { gitBlobSha: 'a'.repeat(40) }, {}]) {
+    setPin(change);
+    if (!Object.keys(change).length) writeFileSync(path.join(root, file), 'replaced\n');
+    for (const args of [[], ['--check']]) {
+      const result = run(root, ...args);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /historical preservation identity mismatch/u);
+      assert.deepEqual(readFileSync(output), before);
+    }
+  }
+});

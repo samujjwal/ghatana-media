@@ -1,7 +1,7 @@
 {
   "schemaVersion": "media.historical-artifact-inventory/v1",
   "summary": {
-    "generated": "2026-12-18T05:36:40.764Z",
+    "generated": "2026-12-18T19:27:53.549Z",
     "historicalPrefixes": [
       "docs/implementation/",
       "archive/",
@@ -37,7 +37,7 @@
       "bytes": 1408,
       "sha256": "725c77c742bd5f4905046d8780ce2eaebf04202b739a1699327c7f2100b13efc",
       "kind": "source",
-      "inboundReferences": 773,
+      "inboundReferences": 777,
       "retentionOwner": "compatibility-archive",
       "disposition": "KEEP",
       "reason": "compatibility archive preserved by design"
@@ -1277,7 +1277,7 @@
       "bytes": 1433,
       "sha256": "153481272ecf518eb95db8e99162bdf3a1733fab3735a27a3c60a59167eb5060",
       "kind": "source",
-      "inboundReferences": 773,
+      "inboundReferences": 777,
       "retentionOwner": "compatibility-archive",
       "disposition": "KEEP",
       "reason": "compatibility archive preserved by design"
@@ -11557,10 +11557,10 @@
       "bytes": 3738,
       "sha256": "e2f661dc303ad94f15d0c06be967d90cd7f9d1fda6ad425307ef7ceb4fdbabcb",
       "kind": "record",
-      "inboundReferences": 12,
+      "inboundReferences": 13,
       "retentionOwner": "owner-review-provenance",
       "disposition": "KEEP",
-      "reason": "12 inbound reference(s)"
+      "reason": "13 inbound reference(s)"
     },
     {
       "path": "docs/implementation/verification/media-experience-browser-audit-2026-10-08/screenshots/candidate-edit-captions-desktop.png",
@@ -11677,10 +11677,10 @@
       "bytes": 4102,
       "sha256": "517efff559a2851ac325519c255cd1f571c3547f7eaa48070fede374fa1c27cd",
       "kind": "record",
-      "inboundReferences": 3,
+      "inboundReferences": 4,
       "retentionOwner": "owner-review-provenance",
       "disposition": "KEEP",
-      "reason": "3 inbound reference(s)"
+      "reason": "4 inbound reference(s)"
     },
     {
       "path": "docs/implementation/verification/media-owner-execution-2026-10-08/client.log",
@@ -13797,10 +13797,10 @@
       "bytes": 54469,
       "sha256": "5fb64a8d18fcee202c5d02375d8876f5385cd7a9fa6aa603d90160d630e83ae0",
       "kind": "record",
-      "inboundReferences": 140,
+      "inboundReferences": 152,
       "retentionOwner": "owner-review-provenance",
       "disposition": "KEEP",
-      "reason": "140 inbound reference(s)"
+      "reason": "152 inbound reference(s)"
     },
     {
       "path": "docs/implementation/verification/pdp-38/responsive-reference-captures/review-transcript-medium-768.png",
