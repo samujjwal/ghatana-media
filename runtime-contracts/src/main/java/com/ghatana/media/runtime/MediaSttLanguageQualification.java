@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Per-language STT qualification registry (MED-07: English and Nepali are admitted separately).
@@ -43,13 +44,11 @@ public final class MediaSttLanguageQualification {
             }
         }
 
-        boolean admits(MediaSpeechToTextAdmission.Profile profile, String requestedTag, Instant now) {
-            return status == Status.QUALIFIED
-                    && languageTag.equals(requestedTag.toLowerCase(Locale.ROOT))
+        boolean matches(MediaSpeechToTextAdmission.Profile profile, String requestedTag) {
+            return languageTag.equals(requestedTag.toLowerCase(Locale.ROOT))
                     && profileId.equals(profile.profileId())
                     && profileVersion.equals(profile.profileVersion())
-                    && configurationDigest.equals(profile.configurationDigest())
-                    && !now.isBefore(evaluatedAt) && now.isBefore(validUntil);
+                    && configurationDigest.equals(profile.configurationDigest());
         }
     }
 
@@ -64,8 +63,31 @@ public final class MediaSttLanguageQualification {
         public static Registry empty() { return EMPTY; }
 
         public boolean admits(MediaSpeechToTextAdmission.Profile profile, String languageTag, Instant now) {
-            if (profile == null || languageTag == null || languageTag.isBlank() || now == null) return false;
-            return entries.stream().anyMatch(entry -> entry.admits(profile, languageTag, now));
+            return validUntil(profile, languageTag, now).isPresent();
+        }
+
+        /** Current decision expires at the next decision boundary or its own expiry. */
+        public Optional<Instant> validUntil(MediaSpeechToTextAdmission.Profile profile, String languageTag, Instant now) {
+            if (profile == null || languageTag == null || languageTag.isBlank() || now == null) return Optional.empty();
+            Instant latest = null;
+            Instant next = null;
+            for (Entry entry : entries) {
+                if (!entry.matches(profile, languageTag)) continue;
+                if (entry.evaluatedAt().isAfter(now)) {
+                    if (next == null || entry.evaluatedAt().isBefore(next)) next = entry.evaluatedAt();
+                } else if (latest == null || entry.evaluatedAt().isAfter(latest)) {
+                    latest = entry.evaluatedAt();
+                }
+            }
+            if (latest == null) return Optional.empty();
+            Instant end = next;
+            for (Entry entry : entries) {
+                if (!entry.matches(profile, languageTag) || !entry.evaluatedAt().equals(latest)) continue;
+                // A later denial or an expired decision never revives an older qualification.
+                if (entry.status() != Status.QUALIFIED || !now.isBefore(entry.validUntil())) return Optional.empty();
+                if (end == null || entry.validUntil().isBefore(end)) end = entry.validUntil();
+            }
+            return Optional.ofNullable(end);
         }
     }
 

@@ -112,6 +112,25 @@ class MediaSttLanguageAdmissionTest {
     }
 
     @Test
+    void laterDecisionRevokesWithoutRevivingOlderQualification() {
+        Entry qualified = new Entry("ne", Status.QUALIFIED, "profile-a", "v1", CONFIG,
+                "urn:test:qualified", NOW.minusSeconds(10), NOW.plusSeconds(100));
+        Entry revoked = new Entry("ne", Status.NOT_QUALIFIED, "profile-a", "v1", CONFIG,
+                "urn:test:withdrawn", NOW.plusSeconds(5), NOW.plusSeconds(10));
+        Entry renewed = new Entry("ne", Status.QUALIFIED, "profile-a", "v1", CONFIG,
+                "urn:test:renewed", NOW.plusSeconds(20), NOW.plusSeconds(30));
+        Registry registry = new Registry(List.of(renewed, qualified, revoked));
+        assertThat(registry.validUntil(PROFILE, "ne", NOW)).contains(NOW.plusSeconds(5));
+        assertThat(registry.admits(PROFILE, "ne", NOW.plusSeconds(5))).isFalse();
+        assertThat(registry.admits(PROFILE, "ne", NOW.plusSeconds(11))).isFalse();
+        assertThat(registry.admits(PROFILE, "ne", NOW.plusSeconds(20))).isTrue();
+        assertThat(registry.admits(PROFILE, "ne", NOW.plusSeconds(30))).isFalse();
+        var conflict = new Entry("ne", Status.NOT_QUALIFIED, "profile-a", "v1", CONFIG,
+                "urn:test:conflict", qualified.evaluatedAt(), NOW.plusSeconds(100));
+        assertThat(new Registry(List.of(qualified, conflict)).admits(PROFILE, "ne", NOW)).isFalse();
+    }
+
+    @Test
     void autoDetectionRequiresEveryEmittableLanguageToBeQualified() {
         Instant until = NOW.plusSeconds(3600);
         Registry partial = new Registry(List.of(entry("en-US", Status.QUALIFIED, until)));

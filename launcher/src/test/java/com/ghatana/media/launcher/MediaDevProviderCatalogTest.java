@@ -168,6 +168,13 @@ class MediaDevProviderCatalogTest {
         assertThat(full.languages()).containsExactly("en-US", "ne");
         assertThat(full.autoQualified()).isTrue();
         assertThat(full.validUntil()).isEqualTo(now.plusSeconds(5));
+        var withdrawn = new MediaSttLanguageQualification.Entry("en-US", MediaSttLanguageQualification.Status.NOT_QUALIFIED,
+                "profile", "v2", profile.configurationDigest(), "fixture:withdrawal", now.plusSeconds(2), now.plusSeconds(3));
+        var history = new MediaSttLanguageQualification.Registry(List.of(en, withdrawn));
+        var before = MediaDevProviderCatalog.qualifiedLanguages(profile, "whisper", "v1", history, now);
+        assertThat(before.validUntil()).isEqualTo(now.plusSeconds(2));
+        assertThat(MediaDevProviderCatalog.qualifiedLanguages(profile, "whisper", "v1", history, now.plusSeconds(2))
+                .languages()).isEmpty();
     }
 
     @Test

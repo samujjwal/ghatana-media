@@ -598,9 +598,7 @@ final class MediaDevProviderCatalog {
         Set<String> languages = new TreeSet<>();
         Instant earliestExpiry = null;
         for (String language : profile.supportedLanguageTags()) {
-            Instant latestExpiry = registry.entries().stream()
-                    .filter(entry -> new MediaSttLanguageQualification.Registry(List.of(entry)).admits(profile, language, now))
-                    .map(MediaSttLanguageQualification.Entry::validUntil).max(Instant::compareTo).orElse(null);
+            Instant latestExpiry = registry.validUntil(profile, language, now).orElse(null);
             if (latestExpiry != null) {
                 languages.add(language);
                 if (earliestExpiry == null || latestExpiry.isBefore(earliestExpiry)) earliestExpiry = latestExpiry;
