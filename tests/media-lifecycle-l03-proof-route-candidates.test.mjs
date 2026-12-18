@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { enumerateExpectedMediaObligations } from '../scripts/lib/media-obligation-denominator-audit.mjs';
 import { fileURLToPath } from 'node:url';
 import { validateMediaClosureInputState } from '../scripts/lib/media-closure-preflight.mjs';
+import { readProductDefinitionObligations } from '../scripts/lib/media-product-definition-obligations.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const parseYaml=createRequire(new URL('../../ghatana-tools/package.json',import.meta.url))('yaml').parse;
@@ -133,7 +134,7 @@ function assertTranscriptionSubmissionSourceDefinitionRemainsUnrouted(candidates
 }
 
 test('records exact current source-obligation observer/oracle gap and source-resolvable candidates only', () => {
-  const obligations = readJson('config/closure/media-product-definition/obligations.json');
+  const obligations = readProductDefinitionObligations(root);
   const candidates = readJson('config/closure/media-product-definition/l03-proof-route-candidates.json');
   assert.deepEqual(sourcePopulation.issues, []);
   assert.deepEqual(obligations.map(({id})=>id).sort(),sourcePopulation.records.map(({obligationId})=>obligationId).sort());
@@ -165,7 +166,7 @@ test('records exact current source-obligation observer/oracle gap and source-res
 test('documents why current L-02 simulation links do not yet have L-03 observer/oracle routes', () => {
   const links = readJson('config/closure/media-product-definition/l02-source-case-links.json');
   const candidates = readJson('config/closure/media-product-definition/l03-proof-route-candidates.json');
-  const obligations = readJson('config/closure/media-product-definition/obligations.json');
+  const obligations = readProductDefinitionObligations(root);
   const producerFiles = fs.readdirSync(path.join(root, 'scripts/conformance/evidence-definitions/producers'));
   const criteriaFiles = fs.readdirSync(path.join(root, 'scripts/conformance/evidence-definitions/criteria'));
   const producers = producerFiles.map((file) => readJson(`scripts/conformance/evidence-definitions/producers/${file}`));
@@ -301,7 +302,7 @@ test('transcription submission source assertions cannot become provider routes o
 });
 
 test('rejects empty, missing, stale-source, or unreviewed candidate route records', () => {
-  const obligations = readJson('config/closure/media-product-definition/obligations.json');
+  const obligations = readProductDefinitionObligations(root);
   const candidates = readJson('config/closure/media-product-definition/l03-proof-route-candidates.json');
   assert.throws(() => validateCandidateRoutes([], obligations), /must not be empty/u);
   const missing = structuredClone(candidates.routes);
@@ -324,7 +325,7 @@ test('candidate records cannot promote Media Lifecycle inputs to ready or closur
     program: readJson('config/closure/media-product-definition/phase-program.json'),
     surface: readJson('config/closure/media-product-definition/surface.json'),
     binding: readJson('config/closure/media-product-definition/phase-binding.json'),
-    obligations: readJson('config/closure/media-product-definition/obligations.json'),
+    obligations: readProductDefinitionObligations(root),
     pending: readJson('config/closure/media-product-definition/pending-decisions.json'),
   };
   const result = validateMediaClosureInputState(input);

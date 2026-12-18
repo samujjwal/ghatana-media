@@ -5,10 +5,11 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 const parseYaml = createRequire(new URL('../../ghatana-tools/package.json', import.meta.url))('yaml').parse;
 import { enumerateExpectedMediaObligations } from '../scripts/lib/media-obligation-denominator-audit.mjs';
+import { readProductDefinitionObligations } from '../scripts/lib/media-product-definition-obligations.mjs';
 const componentContracts = parseYaml(fs.readFileSync('.product-experience/pdp-2-design-interface-system/component-contracts.yaml', 'utf8')).components;
 
 const proposal = JSON.parse(fs.readFileSync('config/closure/media-product-definition/l02-source-case-links.json', 'utf8'));
-const obligations = JSON.parse(fs.readFileSync('config/closure/media-product-definition/obligations.json', 'utf8'));
+const obligations = readProductDefinitionObligations(process.cwd());
 const simulationPackage = JSON.parse(fs.readFileSync('libs/media-experience-simulation/package.json', 'utf8'));
 const expectedPopulation = enumerateExpectedMediaObligations({root:process.cwd(),parseYaml});
 const obligationIds = obligations.map(({ id }) => id);

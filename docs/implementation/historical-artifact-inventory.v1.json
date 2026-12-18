@@ -1,21 +1,21 @@
 {
   "schemaVersion": "media.historical-artifact-inventory/v1",
   "summary": {
-    "generated": "2026-12-18T19:27:53.549Z",
+    "generated": "2026-12-18T19:43:37.517Z",
     "historicalPrefixes": [
       "docs/implementation/",
       "archive/",
       "docs/migration/"
     ],
-    "totalTrackedHistoricalFiles": 1447,
-    "totalTrackedHistoricalBytes": 1020164847,
+    "totalTrackedHistoricalFiles": 1448,
+    "totalTrackedHistoricalBytes": 1030782974,
     "byDisposition": {
-      "KEEP": 1405,
+      "KEEP": 1406,
       "EXTERNAL_ARCHIVE": 42
     },
     "byKind": {
       "record": 466,
-      "source": 178,
+      "source": 179,
       "derived": 803
     },
     "unclassified": 0,
@@ -37,7 +37,7 @@
       "bytes": 1408,
       "sha256": "725c77c742bd5f4905046d8780ce2eaebf04202b739a1699327c7f2100b13efc",
       "kind": "source",
-      "inboundReferences": 777,
+      "inboundReferences": 779,
       "retentionOwner": "compatibility-archive",
       "disposition": "KEEP",
       "reason": "compatibility archive preserved by design"
@@ -1277,7 +1277,7 @@
       "bytes": 1433,
       "sha256": "153481272ecf518eb95db8e99162bdf3a1733fab3735a27a3c60a59167eb5060",
       "kind": "source",
-      "inboundReferences": 777,
+      "inboundReferences": 779,
       "retentionOwner": "compatibility-archive",
       "disposition": "KEEP",
       "reason": "compatibility archive preserved by design"
@@ -3124,8 +3124,8 @@
     },
     {
       "path": "docs/implementation/MEDIA-SURFACE-ROSTER-RECONCILIATION.v1.json",
-      "bytes": 17082,
-      "sha256": "bfd1fac97e77c6e0e8599f7b7f5b9e0ba37799c1e829f41583153a2ad312c6cd",
+      "bytes": 34174,
+      "sha256": "b8eb3e0ce63d42b3c09b8764e29393bd39615d309cfa7ab4fa48dd92776cca09",
       "kind": "source",
       "inboundReferences": 11,
       "retentionOwner": "implementation-planning",
@@ -3181,6 +3181,16 @@
       "retentionOwner": "implementation-planning",
       "disposition": "KEEP",
       "reason": "10 inbound reference(s)"
+    },
+    {
+      "path": "docs/implementation/MEDIA-W3-PDP0-SOURCE-CASE-MAP.v1.json",
+      "bytes": 10601035,
+      "sha256": "6bad8c19f7df9c9502f3b3b75f3946e5c2e3ec6067d313cbb310ced80db33191",
+      "kind": "source",
+      "inboundReferences": 2,
+      "retentionOwner": "implementation-planning",
+      "disposition": "KEEP",
+      "reason": "2 inbound reference(s)"
     },
     {
       "path": "docs/implementation/MEDIA-WAVE2-ACTIVE-EXECUTION.md",

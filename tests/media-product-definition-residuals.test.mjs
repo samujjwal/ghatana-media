@@ -11,6 +11,7 @@ import {
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
+import { readProductDefinitionObligations } from '../scripts/lib/media-product-definition-obligations.mjs';
 
 test("current parity census includes owner intents, adapter-required methods and legacy reads without widening acceptance", () => {
   const parity = buildMediaProductDefinitionResidualReport().operationParity;
@@ -172,7 +173,7 @@ test("residual report validates exact projection dispositions and pinned sources
     { id: "shared-artifact-binding", status: "EXTERNAL_PENDING" },
     { id: "conformance-and-specialist-review", status: "INDEPENDENT_PENDING" },
   ]);
-  const obligations = JSON.parse(readFileSync(resolve(root, "config/closure/media-product-definition/obligations.json"), "utf8"));
+  const obligations = readProductDefinitionObligations(root);
   assert.equal(report.lifecycle.obligationCount, obligations.length);
   assert.equal(report.lifecycle.totalProofRoutes, obligations.length);
   assert.equal(report.lifecycle.obligationsMissingCaseIds.length, obligations.filter(record => !(record.caseIds?.length)).length);

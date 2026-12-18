@@ -7,8 +7,8 @@
     "sourcePath": "config/closure/media-product-definition/l02-source-case-links.json",
     "reviewedLinkCount": 65,
     "reviewedObligationCount": 44,
-    "obligationDenominator": 8664,
-    "unmappedObligationCount": 8620,
+    "obligationDenominator": 8749,
+    "unmappedObligationCount": 8705,
     "candidateRouteCount": 0,
     "status": "NO_CASE_SPECIFIC_OBSERVER_OR_ORACLE_CANDIDATE_IDENTIFIED",
     "missingSemantics": [
@@ -18,7 +18,7 @@
       "Local test execution does not establish an admitted Lifecycle observer, independent review, runtime behavior, rendered accessibility, or qualified production/browser observation. Native case admission and Lifecycle binding remain deferred.",
       "The source-only transcription-submission assertions in tests/media-transcription-submission-definition.test.mjs are not declared by a registered case-specific Evidence Generator producer, observer or oracle. Request acceptance definitions and their adversarial metadata checks do not establish a qualified recognition provider, runtime dispatch observation or native proof route."
     ],
-    "authoritativeAssignments": "UNCHANGED_ZERO_OF_8664"
+    "authoritativeAssignments": "UNCHANGED_ZERO_OF_8749"
   },
   "routes": [
     {
@@ -111,7 +111,7 @@
       "sourceDigests": {
         "producer": "sha256:a24e034766954739851ae5ad799d0e103dc69fa9396b9f848210d24e361fcab6",
         "criteria": "sha256:2f387e8b7c730a354bb5f08b7530de240cbec63bf22969afdcd444d8498c19a7",
-        "test": "sha256:c98863ec149d50f6945abf57f21fe261a1afe21eaaaf0af3f0838b8a28f9dab8"
+        "test": "sha256:03c07638685e01ffdbaffd6397c62cfeb9955f0aa0d0fb24865b7a8b63036ce7"
       },
       "caseDependency": "L-02_CASE_ID_AND_EXECUTION_BINDING_NOT_ADMITTED",
       "independentReview": "NOT_RUN",
@@ -158,6 +158,15 @@
             "producer": "sha256:a24e034766954739851ae5ad799d0e103dc69fa9396b9f848210d24e361fcab6",
             "criteria": "sha256:2f387e8b7c730a354bb5f08b7530de240cbec63bf22969afdcd444d8498c19a7",
             "test": "sha256:e0a69a3f292c2a723c9a031d82f503be1dbe9e6c1be8dc5a78aa28646cd41500"
+          },
+          "status": "SUPERSEDED_SOURCE_FINGERPRINTS"
+        },
+        {
+          "recordedAt": "2026-10-08",
+          "sourceDigests": {
+            "producer": "sha256:a24e034766954739851ae5ad799d0e103dc69fa9396b9f848210d24e361fcab6",
+            "criteria": "sha256:2f387e8b7c730a354bb5f08b7530de240cbec63bf22969afdcd444d8498c19a7",
+            "test": "sha256:c98863ec149d50f6945abf57f21fe261a1afe21eaaaf0af3f0838b8a28f9dab8"
           },
           "status": "SUPERSEDED_SOURCE_FINGERPRINTS"
         }
@@ -192,7 +201,7 @@
       "sourceDigests": {
         "producer": "sha256:a24e034766954739851ae5ad799d0e103dc69fa9396b9f848210d24e361fcab6",
         "criteria": "sha256:2f387e8b7c730a354bb5f08b7530de240cbec63bf22969afdcd444d8498c19a7",
-        "test": "sha256:c98863ec149d50f6945abf57f21fe261a1afe21eaaaf0af3f0838b8a28f9dab8"
+        "test": "sha256:03c07638685e01ffdbaffd6397c62cfeb9955f0aa0d0fb24865b7a8b63036ce7"
       },
       "caseDependency": "L-02_CASE_ID_AND_EXECUTION_BINDING_NOT_ADMITTED",
       "independentReview": "NOT_RUN",
@@ -239,6 +248,15 @@
             "producer": "sha256:a24e034766954739851ae5ad799d0e103dc69fa9396b9f848210d24e361fcab6",
             "criteria": "sha256:2f387e8b7c730a354bb5f08b7530de240cbec63bf22969afdcd444d8498c19a7",
             "test": "sha256:e0a69a3f292c2a723c9a031d82f503be1dbe9e6c1be8dc5a78aa28646cd41500"
+          },
+          "status": "SUPERSEDED_SOURCE_FINGERPRINTS"
+        },
+        {
+          "recordedAt": "2026-10-08",
+          "sourceDigests": {
+            "producer": "sha256:a24e034766954739851ae5ad799d0e103dc69fa9396b9f848210d24e361fcab6",
+            "criteria": "sha256:2f387e8b7c730a354bb5f08b7530de240cbec63bf22969afdcd444d8498c19a7",
+            "test": "sha256:c98863ec149d50f6945abf57f21fe261a1afe21eaaaf0af3f0838b8a28f9dab8"
           },
           "status": "SUPERSEDED_SOURCE_FINGERPRINTS"
         }
@@ -273,7 +291,7 @@
       "sourceDigests": {
         "producer": "sha256:a24e034766954739851ae5ad799d0e103dc69fa9396b9f848210d24e361fcab6",
         "criteria": "sha256:2f387e8b7c730a354bb5f08b7530de240cbec63bf22969afdcd444d8498c19a7",
-        "test": "sha256:c98863ec149d50f6945abf57f21fe261a1afe21eaaaf0af3f0838b8a28f9dab8"
+        "test": "sha256:03c07638685e01ffdbaffd6397c62cfeb9955f0aa0d0fb24865b7a8b63036ce7"
       },
       "caseDependency": "L-02_CASE_ID_AND_EXECUTION_BINDING_NOT_ADMITTED",
       "independentReview": "NOT_RUN",
@@ -320,6 +338,15 @@
             "producer": "sha256:a24e034766954739851ae5ad799d0e103dc69fa9396b9f848210d24e361fcab6",
             "criteria": "sha256:2f387e8b7c730a354bb5f08b7530de240cbec63bf22969afdcd444d8498c19a7",
             "test": "sha256:e0a69a3f292c2a723c9a031d82f503be1dbe9e6c1be8dc5a78aa28646cd41500"
+          },
+          "status": "SUPERSEDED_SOURCE_FINGERPRINTS"
+        },
+        {
+          "recordedAt": "2026-10-08",
+          "sourceDigests": {
+            "producer": "sha256:a24e034766954739851ae5ad799d0e103dc69fa9396b9f848210d24e361fcab6",
+            "criteria": "sha256:2f387e8b7c730a354bb5f08b7530de240cbec63bf22969afdcd444d8498c19a7",
+            "test": "sha256:c98863ec149d50f6945abf57f21fe261a1afe21eaaaf0af3f0838b8a28f9dab8"
           },
           "status": "SUPERSEDED_SOURCE_FINGERPRINTS"
         }

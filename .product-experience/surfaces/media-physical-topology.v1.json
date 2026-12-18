@@ -11,7 +11,7 @@
   "config/route-manifest.json",
   ".product-experience/surface-registry.yaml"
  ],
- "activeManifestCandidateCount": 28,
+ "activeManifestCandidateCount": 38,
  "manifestCandidates": [
   {
    "surfaceId": "media.physical.adapters-agent-tools-media",
@@ -3585,6 +3585,1292 @@
     "media.surface.capture-adapters"
    ],
    "consumerMappingState": "MAPPED"
+  },
+  {
+   "surfaceId": "media.physical.modules-production-animation",
+   "sourcePath": "modules/production/animation",
+   "manifestPath": "modules/production/animation/build.gradle.kts",
+   "buildSystem": "gradle",
+   "buildCoordinate": {
+    "standaloneProjectPath": ":services:media:modules:production:animation",
+    "monorepoProjectPath": ":media:modules:production:animation",
+    "coordinateKind": "Gradle project path; settings.gradle.kts assigns mode-dependent prefix"
+   },
+   "deployability": "LIBRARY_OR_TOOL",
+   "owner": "media-runtime",
+   "publicBoundaryRef": "modules/production/animation/src/main",
+   "disposition": "SUPPORT_ONLY",
+   "dispositionRationale": "Derived from source, pending owner review. config/development/media-feature-surface-acceptance.v1.json components[] classifies modules/production/animation as SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE under media.composition.creation-composition-and-delivery. Register tasks whose `where` names it (docs/development/remaining-work.json): VERIFIED: media.dev.animation-2d-renderer. Gradle project dependencies on this module: launcher/build.gradle.kts:147, integration-tests/build.gradle.kts:35, modules/integration-tests/build.gradle.kts:15; example builds: examples/media-creative-preview/build.gradle.kts. This states build/register facts only; it does not claim runtime admission or acceptance.",
+   "phaseApplicability": {
+    "PDP-0": {
+     "disposition": "APPLICABLE",
+     "authorityRef": ".product-experience/pdp-0-product-truth/capabilities.yaml",
+     "capabilityFamilyIds": [
+      "media.animation",
+      "media.animation.editing",
+      "media.animation.output"
+     ],
+     "capabilityIntentIds": [
+      "media.animation.2d",
+      "media.animation.3d",
+      "media.animation.camera",
+      "media.animation.character",
+      "media.animation.constraint",
+      "media.animation.drive.audio",
+      "media.animation.drive.physics",
+      "media.animation.drive.pose",
+      "media.animation.drive.speech",
+      "media.animation.editing.blend",
+      "media.animation.editing.curve.edit",
+      "media.animation.editing.keyframe.insert",
+      "media.animation.editing.keyframe.remove",
+      "media.animation.editing.layer",
+      "media.animation.editing.playback-scrub",
+      "media.animation.editing.select",
+      "media.animation.editing.temporal-snap",
+      "media.animation.editing.track.mute",
+      "media.animation.editing.track.solo",
+      "media.animation.editing.undo-redo.versioned",
+      "media.animation.facial-expression",
+      "media.animation.gaze",
+      "media.animation.interpolation-easing",
+      "media.animation.inverse-kinematics",
+      "media.animation.keyframe",
+      "media.animation.light",
+      "media.animation.lip",
+      "media.animation.material",
+      "media.animation.morph-target",
+      "media.animation.motion-capture.extract",
+      "media.animation.motion.retarget",
+      "media.animation.output.accessibility.semantic-timeline",
+      "media.animation.output.output.composited-video",
+      "media.animation.output.output.exchange-package",
+      "media.animation.output.output.interactive-scene",
+      "media.animation.output.output.reusable-clip",
+      "media.animation.output.output.vector-raster-frames",
+      "media.animation.particle",
+      "media.animation.path",
+      "media.animation.procedural",
+      "media.animation.skeletal",
+      "media.animation.vector"
+     ],
+     "requirementIds": [
+      "MEDIA-REQ-CAP-ANIMATION",
+      "MEDIA-REQ-CAP-ANIMATION-EDITING",
+      "MEDIA-REQ-CAP-ANIMATION-OUTPUT"
+     ],
+     "rationale": "Authored capability scope only: capability records in docs/development/capability-implementation-crosswalk.v1.json whose verifiedTaskRefs or blockingTaskRefs cite a register task whose `where` names modules/production/animation (media.dev.animation-2d-renderer). The link is task citation, not an implementation or admission claim; leaf-level ownership beyond these citations is not established; owner crosswalk required.",
+     "intentIds": [
+      "media.intent.animate"
+     ]
+    },
+    "PDP-1": {
+     "disposition": "REFERENCED_ONLY",
+     "authorityRef": ".product-experience/pdp-1-domain-data/domain-objects.yaml",
+     "operationAuthorityRef": ".product-experience/pdp-1-domain-data/operations.yaml",
+     "operationIds": [],
+     "rationale": "Operation IDs not established; owner crosswalk required (no record in operations.yaml names modules/production/animation). Domain objects listed only where domain-objects.yaml sourceRefs name this module. No domain object sourceRef names this module; domain object IDs not established; owner crosswalk required.",
+     "domainObjectIds": []
+    },
+    "PDP-2": {
+     "disposition": "NOT_APPLICABLE",
+     "authorityRefs": [
+      ".product-experience/pdp-2-design-interface-system/api/",
+      ".product-experience/pdp-2-design-interface-system/sdk/",
+      ".product-experience/pdp-2-design-interface-system/gui/"
+     ],
+     "rationale": "Source classification only: media-feature-surface-acceptance.v1.json marks modules/production/animation SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; no PDP-2 file names this module. A direct PDP-2 contract for it is not established; owner crosswalk required."
+    },
+    "PDP-3": {
+     "disposition": "TOOLING_OR_SUPPORT",
+     "authorityRefs": [
+      ".product-experience/pdp-3-product-experience/screen-registry.yaml",
+      ".product-experience/pdp-3-product-experience/journey-registry.yaml",
+      ".product-experience/pdp-3-product-experience/cli/command-registry.yaml",
+      ".product-experience/pdp-3-product-experience/grpc/"
+     ],
+     "rationale": "Existing screens, journeys, commands and RPC experience contracts remain canonical; this node is a discovery/ownership binding, not a copied experience. Journey IDs from direct source citations: J-12: .product-experience/pdp-0-product-truth/journey-catalog.yaml:452 (J-12 evidenceRefs name AnimationJ12LocalPreviewSliceTest in this module). Screen IDs not established; owner crosswalk required.",
+     "journeyIds": [
+      "J-12"
+     ],
+     "screenIds": []
+    }
+   },
+   "consumerSurfaceRefs": [],
+   "consumerMappingState": "NO_DIRECT_CONSUMER_SUPPORT_ONLY"
+  },
+  {
+   "surfaceId": "media.physical.modules-production-audio-mixing",
+   "sourcePath": "modules/production/audio-mixing",
+   "manifestPath": "modules/production/audio-mixing/build.gradle.kts",
+   "buildSystem": "gradle",
+   "buildCoordinate": {
+    "standaloneProjectPath": ":services:media:modules:production:audio-mixing",
+    "monorepoProjectPath": ":media:modules:production:audio-mixing",
+    "coordinateKind": "Gradle project path; settings.gradle.kts assigns mode-dependent prefix"
+   },
+   "deployability": "LIBRARY_OR_TOOL",
+   "owner": "media-runtime",
+   "publicBoundaryRef": "modules/production/audio-mixing/src/main",
+   "disposition": "SUPPORT_ONLY",
+   "dispositionRationale": "Derived from source, pending owner review. config/development/media-feature-surface-acceptance.v1.json components[] classifies modules/production/audio-mixing as SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE under media.composition.creation-composition-and-delivery. Register tasks whose `where` names it (docs/development/remaining-work.json): VERIFIED: media.dev.audio-repair-and-comparison, media.dev.foley-stems-mix-master. Gradle project dependencies on this module: launcher/build.gradle.kts:150, modules/integration-tests/build.gradle.kts:17; example builds: examples/media-creative-preview/build.gradle.kts. This states build/register facts only; it does not claim runtime admission or acceptance.",
+   "phaseApplicability": {
+    "PDP-0": {
+     "disposition": "APPLICABLE",
+     "authorityRef": ".product-experience/pdp-0-product-truth/capabilities.yaml",
+     "capabilityFamilyIds": [
+      "media.audio.analysis",
+      "media.enhance.audio",
+      "media.master.audio"
+     ],
+     "capabilityIntentIds": [
+      "media.audio.analysis.analyze.channels",
+      "media.audio.analysis.analyze.phase",
+      "media.audio.analysis.analyze.spectral",
+      "media.audio.analysis.assess.intelligibility",
+      "media.audio.analysis.assess.timing",
+      "media.audio.analysis.detect.beat-onset",
+      "media.audio.analysis.detect.clipping",
+      "media.audio.analysis.detect.silence",
+      "media.audio.analysis.diagnose.source-separation",
+      "media.audio.analysis.measure.loudness",
+      "media.audio.analysis.measure.noise",
+      "media.audio.analysis.measure.peaks",
+      "media.audio.analysis.segment.content-kind",
+      "media.enhance.audio.acoustic-echo-cancellation",
+      "media.enhance.audio.audio-super-resolution",
+      "media.enhance.audio.background-removal",
+      "media.enhance.audio.bandwidth-extension",
+      "media.enhance.audio.channel-repair",
+      "media.enhance.audio.declick",
+      "media.enhance.audio.declip",
+      "media.enhance.audio.decrackle",
+      "media.enhance.audio.deecho",
+      "media.enhance.audio.deessing",
+      "media.enhance.audio.dehum",
+      "media.enhance.audio.dereverberation",
+      "media.enhance.audio.music-vocal-separation",
+      "media.enhance.audio.noise-suppression",
+      "media.enhance.audio.phase-repair",
+      "media.enhance.audio.plosive-reduction",
+      "media.enhance.audio.sample-rate-conversion",
+      "media.enhance.audio.source-separation",
+      "media.enhance.audio.speaker-separation",
+      "media.enhance.audio.speech-enhancement",
+      "media.enhance.audio.speech-separation",
+      "media.enhance.audio.stem-separation",
+      "media.enhance.audio.wind-reduction",
+      "media.master.audio.duck-sidechain",
+      "media.master.audio.dynamic-compression",
+      "media.master.audio.equalize",
+      "media.master.audio.fade-crossfade",
+      "media.master.audio.limit",
+      "media.master.audio.multiband-compression",
+      "media.master.audio.phase-noise-floor-analyze",
+      "media.master.audio.room-match",
+      "media.master.audio.stereo-width",
+      "media.master.audio.true-peak-loudness-control"
+     ],
+     "requirementIds": [
+      "MEDIA-REQ-CAP-AUDIO-ANALYSIS",
+      "MEDIA-REQ-CAP-ENHANCE-AUDIO",
+      "MEDIA-REQ-CAP-MASTER-AUDIO"
+     ],
+     "rationale": "Authored capability scope only: capability records in docs/development/capability-implementation-crosswalk.v1.json whose verifiedTaskRefs or blockingTaskRefs cite a register task whose `where` names modules/production/audio-mixing (media.dev.audio-repair-and-comparison, media.dev.foley-stems-mix-master). The link is task citation, not an implementation or admission claim; leaf-level ownership beyond these citations is not established; owner crosswalk required.",
+     "intentIds": [
+      "media.intent.edit",
+      "media.intent.improve",
+      "media.intent.understand"
+     ]
+    },
+    "PDP-1": {
+     "disposition": "REFERENCED_ONLY",
+     "authorityRef": ".product-experience/pdp-1-domain-data/domain-objects.yaml",
+     "operationAuthorityRef": ".product-experience/pdp-1-domain-data/operations.yaml",
+     "operationIds": [],
+     "rationale": "Operation IDs not established; owner crosswalk required (no record in operations.yaml names modules/production/audio-mixing). Domain objects listed only where domain-objects.yaml sourceRefs name this module. No domain object sourceRef names this module; domain object IDs not established; owner crosswalk required.",
+     "domainObjectIds": []
+    },
+    "PDP-2": {
+     "disposition": "NOT_APPLICABLE",
+     "authorityRefs": [
+      ".product-experience/pdp-2-design-interface-system/api/",
+      ".product-experience/pdp-2-design-interface-system/sdk/",
+      ".product-experience/pdp-2-design-interface-system/gui/"
+     ],
+     "rationale": "Source classification only: media-feature-surface-acceptance.v1.json marks modules/production/audio-mixing SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; no PDP-2 file names this module. A direct PDP-2 contract for it is not established; owner crosswalk required."
+    },
+    "PDP-3": {
+     "disposition": "TOOLING_OR_SUPPORT",
+     "authorityRefs": [
+      ".product-experience/pdp-3-product-experience/screen-registry.yaml",
+      ".product-experience/pdp-3-product-experience/journey-registry.yaml",
+      ".product-experience/pdp-3-product-experience/cli/command-registry.yaml",
+      ".product-experience/pdp-3-product-experience/grpc/"
+     ],
+     "rationale": "Existing screens, journeys, commands and RPC experience contracts remain canonical; this node is a discovery/ownership binding, not a copied experience. Journey IDs not established; owner crosswalk required. Screen IDs not established; owner crosswalk required.",
+     "journeyIds": [],
+     "screenIds": []
+    }
+   },
+   "consumerSurfaceRefs": [],
+   "consumerMappingState": "NO_DIRECT_CONSUMER_SUPPORT_ONLY"
+  },
+  {
+   "surfaceId": "media.physical.modules-production-delivery",
+   "sourcePath": "modules/production/delivery",
+   "manifestPath": "modules/production/delivery/build.gradle.kts",
+   "buildSystem": "gradle",
+   "buildCoordinate": {
+    "standaloneProjectPath": ":services:media:modules:production:delivery",
+    "monorepoProjectPath": ":media:modules:production:delivery",
+    "coordinateKind": "Gradle project path; settings.gradle.kts assigns mode-dependent prefix"
+   },
+   "deployability": "LIBRARY_OR_TOOL",
+   "owner": "media-runtime",
+   "publicBoundaryRef": "modules/production/delivery/src/main",
+   "disposition": "SUPPORT_ONLY",
+   "dispositionRationale": "Derived from source, pending owner review. config/development/media-feature-surface-acceptance.v1.json components[] classifies modules/production/delivery as SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE under media.composition.creation-composition-and-delivery. Register tasks whose `where` names it (docs/development/remaining-work.json): VERIFIED: media.dev.delivery-export-destination-ack, media.dev.offline-reconnect. Gradle project dependencies on this module: launcher/build.gradle.kts:146, providers/aws-postgresql/build.gradle.kts:26, modules/integration-tests/build.gradle.kts:18. This states build/register facts only; it does not claim runtime admission or acceptance.",
+   "phaseApplicability": {
+    "PDP-0": {
+     "disposition": "APPLICABLE",
+     "authorityRef": ".product-experience/pdp-0-product-truth/capabilities.yaml",
+     "capabilityFamilyIds": [
+      "media.deliver"
+     ],
+     "capabilityIntentIds": [
+      "media.deliver.compatibility-fallback",
+      "media.deliver.download",
+      "media.deliver.encode",
+      "media.deliver.export",
+      "media.deliver.interactive-scene-bundle",
+      "media.deliver.master",
+      "media.deliver.package",
+      "media.deliver.posters",
+      "media.deliver.profile.archival",
+      "media.deliver.profile.broadcast",
+      "media.deliver.profile.cinematic",
+      "media.deliver.profile.interactive",
+      "media.deliver.profile.named",
+      "media.deliver.profile.podcast",
+      "media.deliver.profile.social",
+      "media.deliver.profile.web",
+      "media.deliver.provenance-manifest",
+      "media.deliver.publish-governed",
+      "media.deliver.renditions.adaptive-bitrate",
+      "media.deliver.renditions.aspect-ratio",
+      "media.deliver.renditions.resolution",
+      "media.deliver.stream",
+      "media.deliver.subtitles",
+      "media.deliver.thumbnails",
+      "media.deliver.transcode",
+      "media.deliver.transcripts"
+     ],
+     "requirementIds": [
+      "MEDIA-REQ-CAP-DELIVER"
+     ],
+     "rationale": "Authored capability scope only: capability records in docs/development/capability-implementation-crosswalk.v1.json whose verifiedTaskRefs or blockingTaskRefs cite a register task whose `where` names modules/production/delivery (media.dev.delivery-export-destination-ack, media.dev.offline-reconnect). The link is task citation, not an implementation or admission claim; leaf-level ownership beyond these citations is not established; owner crosswalk required.",
+     "intentIds": [
+      "media.intent.deliver"
+     ]
+    },
+    "PDP-1": {
+     "disposition": "REFERENCED_ONLY",
+     "authorityRef": ".product-experience/pdp-1-domain-data/domain-objects.yaml",
+     "operationAuthorityRef": ".product-experience/pdp-1-domain-data/operations.yaml",
+     "operationIds": [],
+     "rationale": "Operation IDs not established; owner crosswalk required (no record in operations.yaml names modules/production/delivery). Domain objects listed only where domain-objects.yaml sourceRefs name this module. No domain object sourceRef names this module; domain object IDs not established; owner crosswalk required.",
+     "domainObjectIds": []
+    },
+    "PDP-2": {
+     "disposition": "NOT_APPLICABLE",
+     "authorityRefs": [
+      ".product-experience/pdp-2-design-interface-system/api/",
+      ".product-experience/pdp-2-design-interface-system/sdk/",
+      ".product-experience/pdp-2-design-interface-system/gui/"
+     ],
+     "rationale": "Source classification only: media-feature-surface-acceptance.v1.json marks modules/production/delivery SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; no PDP-2 file names this module. A direct PDP-2 contract for it is not established; owner crosswalk required."
+    },
+    "PDP-3": {
+     "disposition": "TOOLING_OR_SUPPORT",
+     "authorityRefs": [
+      ".product-experience/pdp-3-product-experience/screen-registry.yaml",
+      ".product-experience/pdp-3-product-experience/journey-registry.yaml",
+      ".product-experience/pdp-3-product-experience/cli/command-registry.yaml",
+      ".product-experience/pdp-3-product-experience/grpc/"
+     ],
+     "rationale": "Existing screens, journeys, commands and RPC experience contracts remain canonical; this node is a discovery/ownership binding, not a copied experience. Journey IDs not established; owner crosswalk required. Screen IDs not established; owner crosswalk required.",
+     "journeyIds": [],
+     "screenIds": []
+    }
+   },
+   "consumerSurfaceRefs": [],
+   "consumerMappingState": "NO_DIRECT_CONSUMER_SUPPORT_ONLY"
+  },
+  {
+   "surfaceId": "media.physical.modules-production-dubbing",
+   "sourcePath": "modules/production/dubbing",
+   "manifestPath": "modules/production/dubbing/build.gradle.kts",
+   "buildSystem": "gradle",
+   "buildCoordinate": {
+    "standaloneProjectPath": ":services:media:modules:production:dubbing",
+    "monorepoProjectPath": ":media:modules:production:dubbing",
+    "coordinateKind": "Gradle project path; settings.gradle.kts assigns mode-dependent prefix"
+   },
+   "deployability": "LIBRARY_OR_TOOL",
+   "owner": "media-runtime",
+   "publicBoundaryRef": "modules/production/dubbing/src/main",
+   "disposition": "SUPPORT_ONLY",
+   "dispositionRationale": "Derived from source, pending owner review. config/development/media-feature-surface-acceptance.v1.json components[] classifies modules/production/dubbing as SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE under media.composition.speech-and-caption-workflows. Register tasks whose `where` names it (docs/development/remaining-work.json): OPEN: media.dev.dubbing-and-translation. No Gradle project dependency on this module was found in any build.gradle.kts. This states build/register facts only; it does not claim runtime admission or acceptance.",
+   "phaseApplicability": {
+    "PDP-0": {
+     "disposition": "APPLICABLE",
+     "authorityRef": ".product-experience/pdp-0-product-truth/capabilities.yaml",
+     "capabilityFamilyIds": [
+      "media.sync"
+     ],
+     "capabilityIntentIds": [
+      "media.sync.drift-detect-correct",
+      "media.sync.dub-subtitle-voiceover-time",
+      "media.sync.lip-synchronize",
+      "media.sync.phoneme-viseme-align",
+      "media.sync.sample-accurate-av-map",
+      "media.sync.scene-beat-music-align",
+      "media.sync.speaker-face-associate"
+     ],
+     "requirementIds": [
+      "MEDIA-REQ-CAP-SYNC"
+     ],
+     "rationale": "Authored capability scope only: capability records in docs/development/capability-implementation-crosswalk.v1.json whose verifiedTaskRefs or blockingTaskRefs cite a register task whose `where` names modules/production/dubbing (media.dev.dubbing-and-translation). The link is task citation, not an implementation or admission claim; leaf-level ownership beyond these citations is not established; owner crosswalk required.",
+     "intentIds": [
+      "media.intent.create",
+      "media.intent.edit"
+     ]
+    },
+    "PDP-1": {
+     "disposition": "REFERENCED_ONLY",
+     "authorityRef": ".product-experience/pdp-1-domain-data/domain-objects.yaml",
+     "operationAuthorityRef": ".product-experience/pdp-1-domain-data/operations.yaml",
+     "operationIds": [],
+     "rationale": "Operation IDs not established; owner crosswalk required (no record in operations.yaml names modules/production/dubbing). Domain objects listed only where domain-objects.yaml sourceRefs name this module. No domain object sourceRef names this module; domain object IDs not established; owner crosswalk required.",
+     "domainObjectIds": []
+    },
+    "PDP-2": {
+     "disposition": "NOT_APPLICABLE",
+     "authorityRefs": [
+      ".product-experience/pdp-2-design-interface-system/api/",
+      ".product-experience/pdp-2-design-interface-system/sdk/",
+      ".product-experience/pdp-2-design-interface-system/gui/"
+     ],
+     "rationale": "Source classification only: media-feature-surface-acceptance.v1.json marks modules/production/dubbing SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; no PDP-2 file names this module. A direct PDP-2 contract for it is not established; owner crosswalk required."
+    },
+    "PDP-3": {
+     "disposition": "TOOLING_OR_SUPPORT",
+     "authorityRefs": [
+      ".product-experience/pdp-3-product-experience/screen-registry.yaml",
+      ".product-experience/pdp-3-product-experience/journey-registry.yaml",
+      ".product-experience/pdp-3-product-experience/cli/command-registry.yaml",
+      ".product-experience/pdp-3-product-experience/grpc/"
+     ],
+     "rationale": "Existing screens, journeys, commands and RPC experience contracts remain canonical; this node is a discovery/ownership binding, not a copied experience. Journey IDs not established; owner crosswalk required. Screen IDs not established; owner crosswalk required.",
+     "journeyIds": [],
+     "screenIds": []
+    }
+   },
+   "consumerSurfaceRefs": [],
+   "consumerMappingState": "NO_DIRECT_CONSUMER_SUPPORT_ONLY"
+  },
+  {
+   "surfaceId": "media.physical.modules-production-rendering",
+   "sourcePath": "modules/production/rendering",
+   "manifestPath": "modules/production/rendering/build.gradle.kts",
+   "buildSystem": "gradle",
+   "buildCoordinate": {
+    "standaloneProjectPath": ":services:media:modules:production:rendering",
+    "monorepoProjectPath": ":media:modules:production:rendering",
+    "coordinateKind": "Gradle project path; settings.gradle.kts assigns mode-dependent prefix"
+   },
+   "deployability": "LIBRARY_OR_TOOL",
+   "owner": "media-runtime",
+   "publicBoundaryRef": "modules/production/rendering/src/main",
+   "disposition": "SUPPORT_ONLY",
+   "dispositionRationale": "Derived from source, pending owner review. config/development/media-feature-surface-acceptance.v1.json components[] classifies modules/production/rendering as SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE under media.composition.creation-composition-and-delivery. Register tasks whose `where` names it (docs/development/remaining-work.json): VERIFIED: media.dev.recorder-mux-and-final-artifact, media.dev.video-restoration-and-comparison, media.dev.reference-guided-generation, media.dev.multitrack-composition-render, media.dev.quality-comparison-and-optimization, media.dev.spatial-and-interactive-export. Gradle project dependencies on this module: launcher/build.gradle.kts:148, integration-tests/build.gradle.kts:33, modules/integration-tests/build.gradle.kts:19, modules/vision/vision-service/build.gradle.kts:72, modules/speech/tts-service/build.gradle.kts:39, modules/speech/stt-service/build.gradle.kts:39. This states build/register facts only; it does not claim runtime admission or acceptance.",
+   "phaseApplicability": {
+    "PDP-0": {
+     "disposition": "APPLICABLE",
+     "authorityRef": ".product-experience/pdp-0-product-truth/capabilities.yaml",
+     "capabilityFamilyIds": [
+      "media.animation.output",
+      "media.color",
+      "media.compose",
+      "media.deliver",
+      "media.enhance.image",
+      "media.enhance.video",
+      "media.generate.audio",
+      "media.generate.image",
+      "media.generate.spatial",
+      "media.generate.video",
+      "media.quality",
+      "media.quality.audio",
+      "media.quality.image",
+      "media.quality.video"
+     ],
+     "capabilityIntentIds": [
+      "media.animation.output.accessibility.semantic-timeline",
+      "media.animation.output.output.composited-video",
+      "media.animation.output.output.exchange-package",
+      "media.animation.output.output.interactive-scene",
+      "media.animation.output.output.reusable-clip",
+      "media.animation.output.output.vector-raster-frames",
+      "media.color.colorspace-gamut-convert",
+      "media.color.contrast",
+      "media.color.curves",
+      "media.color.exposure",
+      "media.color.hdr-grade",
+      "media.color.highlight-shadow-recover",
+      "media.color.lut",
+      "media.color.sdr-hdr-convert",
+      "media.color.selective-color",
+      "media.color.shot-match",
+      "media.color.skin-tone-preserve",
+      "media.color.temperature",
+      "media.color.tint",
+      "media.color.tone-map",
+      "media.color.white-balance",
+      "media.compose.exact-typography-logo-brand",
+      "media.compose.multitrack-timeline",
+      "media.compose.render-manifest",
+      "media.compose.reusable-composition",
+      "media.compose.safe-area",
+      "media.compose.scene-storyboard-assemble",
+      "media.compose.titles-credits-lower-thirds",
+      "media.compose.track.video-audio-caption-overlay",
+      "media.compose.transition",
+      "media.deliver.compatibility-fallback",
+      "media.deliver.download",
+      "media.deliver.encode",
+      "media.deliver.export",
+      "media.deliver.interactive-scene-bundle",
+      "media.deliver.master",
+      "media.deliver.package",
+      "media.deliver.posters",
+      "media.deliver.profile.archival",
+      "media.deliver.profile.broadcast",
+      "media.deliver.profile.cinematic",
+      "media.deliver.profile.interactive",
+      "media.deliver.profile.named",
+      "media.deliver.profile.podcast",
+      "media.deliver.profile.social",
+      "media.deliver.profile.web",
+      "media.deliver.provenance-manifest",
+      "media.deliver.publish-governed",
+      "media.deliver.renditions.adaptive-bitrate",
+      "media.deliver.renditions.aspect-ratio",
+      "media.deliver.renditions.resolution",
+      "media.deliver.stream",
+      "media.deliver.subtitles",
+      "media.deliver.thumbnails",
+      "media.deliver.transcode",
+      "media.deliver.transcripts",
+      "media.enhance.image.chromatic-aberration",
+      "media.enhance.image.color-recovery",
+      "media.enhance.image.compression-repair",
+      "media.enhance.image.damage-restoration",
+      "media.enhance.image.deband",
+      "media.enhance.image.deblock",
+      "media.enhance.image.deblur",
+      "media.enhance.image.dehaze",
+      "media.enhance.image.denoise",
+      "media.enhance.image.dering",
+      "media.enhance.image.detail-restoration",
+      "media.enhance.image.exposure",
+      "media.enhance.image.face-restoration",
+      "media.enhance.image.gamut-conversion",
+      "media.enhance.image.hdr-recovery",
+      "media.enhance.image.jpeg-repair",
+      "media.enhance.image.lens-distortion",
+      "media.enhance.image.scratch-restoration",
+      "media.enhance.image.sharpen",
+      "media.enhance.image.super-resolution",
+      "media.enhance.image.texture-restoration",
+      "media.enhance.image.tone-conversion",
+      "media.enhance.image.vignette-correction",
+      "media.enhance.image.white-balance",
+      "media.enhance.video.compression-repair",
+      "media.enhance.video.deflicker",
+      "media.enhance.video.deinterlace",
+      "media.enhance.video.frame-rate-conversion",
+      "media.enhance.video.frame-repair",
+      "media.enhance.video.grain.adjust",
+      "media.enhance.video.interpolation",
+      "media.enhance.video.inverse-telecine-cadence",
+      "media.enhance.video.motion-blur-synthesis",
+      "media.enhance.video.rolling-shutter",
+      "media.enhance.video.spatiotemporal-super-resolution",
+      "media.enhance.video.stabilize",
+      "media.enhance.video.temporal-consistency",
+      "media.enhance.video.temporal-deblur",
+      "media.enhance.video.temporal-denoise",
+      "media.generate.audio.ambience",
+      "media.generate.audio.audio-to-audio",
+      "media.generate.audio.foley",
+      "media.generate.audio.music",
+      "media.generate.audio.music.continue",
+      "media.generate.audio.music.vary",
+      "media.generate.audio.sound-effect",
+      "media.generate.audio.stem.generate",
+      "media.generate.audio.text-to-audio",
+      "media.generate.audio.video-to-audio",
+      "media.generate.image.condition.depth",
+      "media.generate.image.condition.edge",
+      "media.generate.image.condition.pose",
+      "media.generate.image.condition.segmentation",
+      "media.generate.image.control.palette",
+      "media.generate.image.control.reference",
+      "media.generate.image.control.style",
+      "media.generate.image.image-to-image",
+      "media.generate.image.layout-to-image",
+      "media.generate.image.multi-reference",
+      "media.generate.image.reference",
+      "media.generate.image.sketch-to-image",
+      "media.generate.image.text-to-image",
+      "media.generate.spatial.asset.create-3d",
+      "media.generate.spatial.compose-3d",
+      "media.generate.spatial.create.360-media",
+      "media.generate.spatial.create.spatial-audio",
+      "media.generate.spatial.generate.novel-view",
+      "media.generate.spatial.image-to-3d",
+      "media.generate.spatial.reconstruct.camera",
+      "media.generate.spatial.reconstruct.depth",
+      "media.generate.spatial.reconstruct.multiview",
+      "media.generate.spatial.relight-3d",
+      "media.generate.spatial.representation.gaussian-splatting-adapter",
+      "media.generate.spatial.representation.nerf-adapter",
+      "media.generate.spatial.text-to-3d",
+      "media.generate.video.drive.audio",
+      "media.generate.video.drive.speech",
+      "media.generate.video.image-to-video",
+      "media.generate.video.keyframe.end",
+      "media.generate.video.keyframe.intermediate",
+      "media.generate.video.keyframe.start",
+      "media.generate.video.reference-video",
+      "media.generate.video.text-image-to-video",
+      "media.generate.video.text-to-video",
+      "media.generate.video.video-to-video",
+      "media.quality.audio.audio.assess-authorized-speaker-similarity",
+      "media.quality.audio.audio.assess-clipping",
+      "media.quality.audio.audio.assess-distortion",
+      "media.quality.audio.audio.assess-intelligibility",
+      "media.quality.audio.audio.assess-loudness",
+      "media.quality.audio.audio.assess-naturalness",
+      "media.quality.audio.audio.assess-noise",
+      "media.quality.audio.audio.assess-phase",
+      "media.quality.audio.audio.assess-separation-leakage",
+      "media.quality.audio.audio.assess-spectral",
+      "media.quality.audio.audio.assess-true-peak",
+      "media.quality.bounded-optimize",
+      "media.quality.compare",
+      "media.quality.diagnose",
+      "media.quality.image.image.assess-blur",
+      "media.quality.image.image.assess-color",
+      "media.quality.image.image.assess-compression",
+      "media.quality.image.image.assess-exposure",
+      "media.quality.image.image.assess-identity-consistency",
+      "media.quality.image.image.assess-noise",
+      "media.quality.image.image.assess-perceptual-quality",
+      "media.quality.image.image.assess-structural-reference-fidelity",
+      "media.quality.inspect",
+      "media.quality.rank",
+      "media.quality.recommend",
+      "media.quality.repair-plan",
+      "media.quality.video.video.assess-av-sync",
+      "media.quality.video.video.assess-camera-continuity",
+      "media.quality.video.video.assess-encoding",
+      "media.quality.video.video.assess-flicker",
+      "media.quality.video.video.assess-frame-artifacts",
+      "media.quality.video.video.assess-geometry-continuity",
+      "media.quality.video.video.assess-identity-consistency",
+      "media.quality.video.video.assess-lip-sync",
+      "media.quality.video.video.assess-motion",
+      "media.quality.video.video.assess-object-continuity",
+      "media.quality.video.video.assess-qualified-physical-plausibility",
+      "media.quality.video.video.assess-temporal-consistency"
+     ],
+     "requirementIds": [
+      "MEDIA-REQ-CAP-ANIMATION-OUTPUT",
+      "MEDIA-REQ-CAP-COLOR",
+      "MEDIA-REQ-CAP-COMPOSE",
+      "MEDIA-REQ-CAP-DELIVER",
+      "MEDIA-REQ-CAP-ENHANCE-IMAGE",
+      "MEDIA-REQ-CAP-ENHANCE-VIDEO",
+      "MEDIA-REQ-CAP-GENERATE-AUDIO",
+      "MEDIA-REQ-CAP-GENERATE-IMAGE",
+      "MEDIA-REQ-CAP-GENERATE-SPATIAL",
+      "MEDIA-REQ-CAP-GENERATE-VIDEO",
+      "MEDIA-REQ-CAP-QUALITY",
+      "MEDIA-REQ-CAP-QUALITY-AUDIO",
+      "MEDIA-REQ-CAP-QUALITY-IMAGE",
+      "MEDIA-REQ-CAP-QUALITY-VIDEO"
+     ],
+     "rationale": "Authored capability scope only: capability records in docs/development/capability-implementation-crosswalk.v1.json whose verifiedTaskRefs or blockingTaskRefs cite a register task whose `where` names modules/production/rendering (media.dev.multitrack-composition-render, media.dev.quality-comparison-and-optimization, media.dev.recorder-mux-and-final-artifact, media.dev.reference-guided-generation, media.dev.spatial-and-interactive-export, media.dev.video-restoration-and-comparison). The link is task citation, not an implementation or admission claim; leaf-level ownership beyond these citations is not established; owner crosswalk required.",
+     "intentIds": [
+      "media.intent.animate",
+      "media.intent.create",
+      "media.intent.deliver",
+      "media.intent.edit",
+      "media.intent.improve",
+      "media.intent.understand"
+     ]
+    },
+    "PDP-1": {
+     "disposition": "REFERENCED_ONLY",
+     "authorityRef": ".product-experience/pdp-1-domain-data/domain-objects.yaml",
+     "operationAuthorityRef": ".product-experience/pdp-1-domain-data/operations.yaml",
+     "operationIds": [],
+     "rationale": "Operation IDs not established; owner crosswalk required (no record in operations.yaml names modules/production/rendering). Domain objects listed only where domain-objects.yaml sourceRefs name this module. No domain object sourceRef names this module; domain object IDs not established; owner crosswalk required.",
+     "domainObjectIds": []
+    },
+    "PDP-2": {
+     "disposition": "NOT_APPLICABLE",
+     "authorityRefs": [
+      ".product-experience/pdp-2-design-interface-system/api/",
+      ".product-experience/pdp-2-design-interface-system/sdk/",
+      ".product-experience/pdp-2-design-interface-system/gui/"
+     ],
+     "rationale": "Source classification only: media-feature-surface-acceptance.v1.json marks modules/production/rendering SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; no PDP-2 file names this module. A direct PDP-2 contract for it is not established; owner crosswalk required."
+    },
+    "PDP-3": {
+     "disposition": "TOOLING_OR_SUPPORT",
+     "authorityRefs": [
+      ".product-experience/pdp-3-product-experience/screen-registry.yaml",
+      ".product-experience/pdp-3-product-experience/journey-registry.yaml",
+      ".product-experience/pdp-3-product-experience/cli/command-registry.yaml",
+      ".product-experience/pdp-3-product-experience/grpc/"
+     ],
+     "rationale": "Existing screens, journeys, commands and RPC experience contracts remain canonical; this node is a discovery/ownership binding, not a copied experience. Journey IDs not established; owner crosswalk required. Screen IDs not established; owner crosswalk required.",
+     "journeyIds": [],
+     "screenIds": []
+    }
+   },
+   "consumerSurfaceRefs": [],
+   "consumerMappingState": "NO_DIRECT_CONSUMER_SUPPORT_ONLY"
+  },
+  {
+   "surfaceId": "media.physical.modules-production-review",
+   "sourcePath": "modules/production/review",
+   "manifestPath": "modules/production/review/build.gradle.kts",
+   "buildSystem": "gradle",
+   "buildCoordinate": {
+    "standaloneProjectPath": ":services:media:modules:production:review",
+    "monorepoProjectPath": ":media:modules:production:review",
+    "coordinateKind": "Gradle project path; settings.gradle.kts assigns mode-dependent prefix"
+   },
+   "deployability": "LIBRARY_OR_TOOL",
+   "owner": "media-runtime",
+   "publicBoundaryRef": "modules/production/review/src/main",
+   "disposition": "SUPPORT_ONLY",
+   "dispositionRationale": "Derived from source, pending owner review. config/development/media-feature-surface-acceptance.v1.json components[] classifies modules/production/review as SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE under media.composition.creation-composition-and-delivery. Register tasks whose `where` names it (docs/development/remaining-work.json): VERIFIED: media.dev.versioned-review-and-approval. Gradle project dependencies on this module: launcher/build.gradle.kts:149, providers/aws-postgresql/build.gradle.kts:27, modules/integration-tests/build.gradle.kts:20. This states build/register facts only; it does not claim runtime admission or acceptance.",
+   "phaseApplicability": {
+    "PDP-0": {
+     "disposition": "APPLICABLE",
+     "authorityRef": ".product-experience/pdp-0-product-truth/capabilities.yaml",
+     "capabilityFamilyIds": [
+      "media.project"
+     ],
+     "capabilityIntentIds": [
+      "media.project.archive",
+      "media.project.branch",
+      "media.project.collaborate",
+      "media.project.composition.update",
+      "media.project.create",
+      "media.project.derived-asset.attach",
+      "media.project.duplicate",
+      "media.project.inspect",
+      "media.project.organize",
+      "media.project.restore",
+      "media.project.review",
+      "media.project.search",
+      "media.project.settings.update",
+      "media.project.source-asset.attach",
+      "media.project.update",
+      "media.project.version"
+     ],
+     "requirementIds": [
+      "MEDIA-REQ-CAP-PROJECT"
+     ],
+     "rationale": "Authored capability scope only: capability records in docs/development/capability-implementation-crosswalk.v1.json whose verifiedTaskRefs or blockingTaskRefs cite a register task whose `where` names modules/production/review (media.dev.versioned-review-and-approval). The link is task citation, not an implementation or admission claim; leaf-level ownership beyond these citations is not established; owner crosswalk required.",
+     "intentIds": [
+      "media.intent.create",
+      "media.intent.edit",
+      "media.intent.restore-project",
+      "media.intent.review-exact-version"
+     ]
+    },
+    "PDP-1": {
+     "disposition": "REFERENCED_ONLY",
+     "authorityRef": ".product-experience/pdp-1-domain-data/domain-objects.yaml",
+     "operationAuthorityRef": ".product-experience/pdp-1-domain-data/operations.yaml",
+     "operationIds": [],
+     "rationale": "Operation IDs not established; owner crosswalk required (no record in operations.yaml names modules/production/review). Domain objects listed only where domain-objects.yaml sourceRefs name this module. No domain object sourceRef names this module; domain object IDs not established; owner crosswalk required.",
+     "domainObjectIds": []
+    },
+    "PDP-2": {
+     "disposition": "NOT_APPLICABLE",
+     "authorityRefs": [
+      ".product-experience/pdp-2-design-interface-system/api/",
+      ".product-experience/pdp-2-design-interface-system/sdk/",
+      ".product-experience/pdp-2-design-interface-system/gui/"
+     ],
+     "rationale": "Source classification only: media-feature-surface-acceptance.v1.json marks modules/production/review SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; no PDP-2 file names this module. A direct PDP-2 contract for it is not established; owner crosswalk required."
+    },
+    "PDP-3": {
+     "disposition": "TOOLING_OR_SUPPORT",
+     "authorityRefs": [
+      ".product-experience/pdp-3-product-experience/screen-registry.yaml",
+      ".product-experience/pdp-3-product-experience/journey-registry.yaml",
+      ".product-experience/pdp-3-product-experience/cli/command-registry.yaml",
+      ".product-experience/pdp-3-product-experience/grpc/"
+     ],
+     "rationale": "Existing screens, journeys, commands and RPC experience contracts remain canonical; this node is a discovery/ownership binding, not a copied experience. Journey IDs from direct source citations: J-21: modules/production/review/README.md:79,102 (README cites the J-21 source contract and journey-contracts/review-exact-version-and-recheck-changes.yaml). Screen IDs not established; owner crosswalk required.",
+     "journeyIds": [
+      "J-21"
+     ],
+     "screenIds": []
+    }
+   },
+   "consumerSurfaceRefs": [],
+   "consumerMappingState": "NO_DIRECT_CONSUMER_SUPPORT_ONLY"
+  },
+  {
+   "surfaceId": "media.physical.modules-production-simulation",
+   "sourcePath": "modules/production/simulation",
+   "manifestPath": "modules/production/simulation/build.gradle.kts",
+   "buildSystem": "gradle",
+   "buildCoordinate": {
+    "standaloneProjectPath": ":services:media:modules:production:simulation",
+    "monorepoProjectPath": ":media:modules:production:simulation",
+    "coordinateKind": "Gradle project path; settings.gradle.kts assigns mode-dependent prefix"
+   },
+   "deployability": "LIBRARY_OR_TOOL",
+   "owner": "media-runtime",
+   "publicBoundaryRef": "modules/production/simulation/src/main",
+   "disposition": "SUPPORT_ONLY",
+   "dispositionRationale": "Derived from source, pending owner review. config/development/media-feature-surface-acceptance.v1.json components[] classifies modules/production/simulation as SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE under media.composition.creation-composition-and-delivery. Register tasks whose `where` names it (docs/development/remaining-work.json): VERIFIED: media.dev.scientific-simulation-engine, media.dev.simulation-semantic-validation, media.dev.outcome-scientific-simulation, media.dev.outcome-validated-simulation-pass. Gradle project dependencies on this module: launcher/build.gradle.kts:151, modules/integration-tests/build.gradle.kts:21; example builds: examples/media-creative-preview/build.gradle.kts. This states build/register facts only; it does not claim runtime admission or acceptance.",
+   "phaseApplicability": {
+    "PDP-0": {
+     "disposition": "APPLICABLE",
+     "authorityRef": ".product-experience/pdp-0-product-truth/capabilities.yaml",
+     "capabilityFamilyIds": [
+      "media.simulation",
+      "media.simulation.output"
+     ],
+     "capabilityIntentIds": [
+      "media.simulation.agent",
+      "media.simulation.camera-experiment",
+      "media.simulation.cloth",
+      "media.simulation.collision",
+      "media.simulation.constraint",
+      "media.simulation.crowd",
+      "media.simulation.educational-demo",
+      "media.simulation.fire",
+      "media.simulation.fluid",
+      "media.simulation.human-motion",
+      "media.simulation.kinematics",
+      "media.simulation.lighting-experiment",
+      "media.simulation.output.contacts",
+      "media.simulation.output.depth",
+      "media.simulation.output.measurements",
+      "media.simulation.output.motion-vectors",
+      "media.simulation.output.normals",
+      "media.simulation.output.object-ids",
+      "media.simulation.output.optical-flow",
+      "media.simulation.output.physical-events",
+      "media.simulation.output.rgb",
+      "media.simulation.output.segmentation",
+      "media.simulation.output.timestamped-state",
+      "media.simulation.particle",
+      "media.simulation.procedural-world",
+      "media.simulation.rigid-body",
+      "media.simulation.robotics",
+      "media.simulation.rope",
+      "media.simulation.scientific-demo",
+      "media.simulation.smoke",
+      "media.simulation.soft-body",
+      "media.simulation.synthetic-data",
+      "media.simulation.vehicle"
+     ],
+     "requirementIds": [
+      "MEDIA-REQ-CAP-SIMULATION",
+      "MEDIA-REQ-CAP-SIMULATION-OUTPUT"
+     ],
+     "rationale": "Authored capability scope only: capability records in docs/development/capability-implementation-crosswalk.v1.json whose verifiedTaskRefs or blockingTaskRefs cite a register task whose `where` names modules/production/simulation (media.dev.outcome-scientific-simulation, media.dev.outcome-validated-simulation-pass, media.dev.scientific-simulation-engine, media.dev.simulation-semantic-validation). The link is task citation, not an implementation or admission claim; leaf-level ownership beyond these citations is not established; owner crosswalk required.",
+     "intentIds": [
+      "media.intent.simulate"
+     ]
+    },
+    "PDP-1": {
+     "disposition": "REFERENCED_ONLY",
+     "authorityRef": ".product-experience/pdp-1-domain-data/domain-objects.yaml",
+     "operationAuthorityRef": ".product-experience/pdp-1-domain-data/operations.yaml",
+     "operationIds": [],
+     "rationale": "Operation IDs not established; owner crosswalk required (no record in operations.yaml names modules/production/simulation). Domain objects listed only where domain-objects.yaml sourceRefs name this module. No domain object sourceRef names this module; domain object IDs not established; owner crosswalk required.",
+     "domainObjectIds": []
+    },
+    "PDP-2": {
+     "disposition": "NOT_APPLICABLE",
+     "authorityRefs": [
+      ".product-experience/pdp-2-design-interface-system/api/",
+      ".product-experience/pdp-2-design-interface-system/sdk/",
+      ".product-experience/pdp-2-design-interface-system/gui/"
+     ],
+     "rationale": "Source classification only: media-feature-surface-acceptance.v1.json marks modules/production/simulation SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; no PDP-2 file names this module. A direct PDP-2 contract for it is not established; owner crosswalk required."
+    },
+    "PDP-3": {
+     "disposition": "TOOLING_OR_SUPPORT",
+     "authorityRefs": [
+      ".product-experience/pdp-3-product-experience/screen-registry.yaml",
+      ".product-experience/pdp-3-product-experience/journey-registry.yaml",
+      ".product-experience/pdp-3-product-experience/cli/command-registry.yaml",
+      ".product-experience/pdp-3-product-experience/grpc/"
+     ],
+     "rationale": "Existing screens, journeys, commands and RPC experience contracts remain canonical; this node is a discovery/ownership binding, not a copied experience. Journey IDs from direct source citations: J-14: docs/development/remaining-work.json journeys[J-14].taskId=media.dev.outcome-scientific-simulation whose where names modules/production/simulation | J-15: docs/development/remaining-work.json journeys[J-15].taskId=media.dev.outcome-validated-simulation-pass whose where names this module; also .product-experience/pdp-0-product-truth/journey-catalog.yaml:629 (J-15 evidenceRefs name SimulationSemanticValidator). Screen IDs not established; owner crosswalk required.",
+     "journeyIds": [
+      "J-14",
+      "J-15"
+     ],
+     "screenIds": []
+    }
+   },
+   "consumerSurfaceRefs": [],
+   "consumerMappingState": "NO_DIRECT_CONSUMER_SUPPORT_ONLY"
+  },
+  {
+   "surfaceId": "media.physical.modules-production-spatial",
+   "sourcePath": "modules/production/spatial",
+   "manifestPath": "modules/production/spatial/build.gradle.kts",
+   "buildSystem": "gradle",
+   "buildCoordinate": {
+    "standaloneProjectPath": ":services:media:modules:production:spatial",
+    "monorepoProjectPath": ":media:modules:production:spatial",
+    "coordinateKind": "Gradle project path; settings.gradle.kts assigns mode-dependent prefix"
+   },
+   "deployability": "LIBRARY_OR_TOOL",
+   "owner": "media-runtime",
+   "publicBoundaryRef": "modules/production/spatial/src/main",
+   "disposition": "SUPPORT_ONLY",
+   "dispositionRationale": "Derived from source, pending owner review. config/development/media-feature-surface-acceptance.v1.json components[] classifies modules/production/spatial as SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE under media.composition.creation-composition-and-delivery. Register tasks whose `where` names it (docs/development/remaining-work.json): VERIFIED: media.dev.animation-3d-rig-and-spatial, media.dev.spatial-and-interactive-export. Gradle project dependencies on this module: launcher/build.gradle.kts:152; example builds: examples/media-creative-preview/build.gradle.kts. This states build/register facts only; it does not claim runtime admission or acceptance.",
+   "phaseApplicability": {
+    "PDP-0": {
+     "disposition": "APPLICABLE",
+     "authorityRef": ".product-experience/pdp-0-product-truth/capabilities.yaml",
+     "capabilityFamilyIds": [
+      "media.animation",
+      "media.animation.output",
+      "media.deliver",
+      "media.generate.spatial"
+     ],
+     "capabilityIntentIds": [
+      "media.animation.2d",
+      "media.animation.3d",
+      "media.animation.camera",
+      "media.animation.character",
+      "media.animation.constraint",
+      "media.animation.drive.audio",
+      "media.animation.drive.physics",
+      "media.animation.drive.pose",
+      "media.animation.drive.speech",
+      "media.animation.facial-expression",
+      "media.animation.gaze",
+      "media.animation.interpolation-easing",
+      "media.animation.inverse-kinematics",
+      "media.animation.keyframe",
+      "media.animation.light",
+      "media.animation.lip",
+      "media.animation.material",
+      "media.animation.morph-target",
+      "media.animation.motion-capture.extract",
+      "media.animation.motion.retarget",
+      "media.animation.output.accessibility.semantic-timeline",
+      "media.animation.output.output.composited-video",
+      "media.animation.output.output.exchange-package",
+      "media.animation.output.output.interactive-scene",
+      "media.animation.output.output.reusable-clip",
+      "media.animation.output.output.vector-raster-frames",
+      "media.animation.particle",
+      "media.animation.path",
+      "media.animation.procedural",
+      "media.animation.skeletal",
+      "media.animation.vector",
+      "media.deliver.compatibility-fallback",
+      "media.deliver.download",
+      "media.deliver.encode",
+      "media.deliver.export",
+      "media.deliver.interactive-scene-bundle",
+      "media.deliver.master",
+      "media.deliver.package",
+      "media.deliver.posters",
+      "media.deliver.profile.archival",
+      "media.deliver.profile.broadcast",
+      "media.deliver.profile.cinematic",
+      "media.deliver.profile.interactive",
+      "media.deliver.profile.named",
+      "media.deliver.profile.podcast",
+      "media.deliver.profile.social",
+      "media.deliver.profile.web",
+      "media.deliver.provenance-manifest",
+      "media.deliver.publish-governed",
+      "media.deliver.renditions.adaptive-bitrate",
+      "media.deliver.renditions.aspect-ratio",
+      "media.deliver.renditions.resolution",
+      "media.deliver.stream",
+      "media.deliver.subtitles",
+      "media.deliver.thumbnails",
+      "media.deliver.transcode",
+      "media.deliver.transcripts",
+      "media.generate.spatial.asset.create-3d",
+      "media.generate.spatial.compose-3d",
+      "media.generate.spatial.create.360-media",
+      "media.generate.spatial.create.spatial-audio",
+      "media.generate.spatial.generate.novel-view",
+      "media.generate.spatial.image-to-3d",
+      "media.generate.spatial.reconstruct.camera",
+      "media.generate.spatial.reconstruct.depth",
+      "media.generate.spatial.reconstruct.multiview",
+      "media.generate.spatial.relight-3d",
+      "media.generate.spatial.representation.gaussian-splatting-adapter",
+      "media.generate.spatial.representation.nerf-adapter",
+      "media.generate.spatial.text-to-3d"
+     ],
+     "requirementIds": [
+      "MEDIA-REQ-CAP-ANIMATION",
+      "MEDIA-REQ-CAP-ANIMATION-OUTPUT",
+      "MEDIA-REQ-CAP-DELIVER",
+      "MEDIA-REQ-CAP-GENERATE-SPATIAL"
+     ],
+     "rationale": "Authored capability scope only: capability records in docs/development/capability-implementation-crosswalk.v1.json whose verifiedTaskRefs or blockingTaskRefs cite a register task whose `where` names modules/production/spatial (media.dev.animation-3d-rig-and-spatial, media.dev.spatial-and-interactive-export). The link is task citation, not an implementation or admission claim; leaf-level ownership beyond these citations is not established; owner crosswalk required.",
+     "intentIds": [
+      "media.intent.animate",
+      "media.intent.create",
+      "media.intent.deliver"
+     ]
+    },
+    "PDP-1": {
+     "disposition": "REFERENCED_ONLY",
+     "authorityRef": ".product-experience/pdp-1-domain-data/domain-objects.yaml",
+     "operationAuthorityRef": ".product-experience/pdp-1-domain-data/operations.yaml",
+     "operationIds": [],
+     "rationale": "Operation IDs not established; owner crosswalk required (no record in operations.yaml names modules/production/spatial). Domain objects listed only where domain-objects.yaml sourceRefs name this module. No domain object sourceRef names this module; domain object IDs not established; owner crosswalk required.",
+     "domainObjectIds": []
+    },
+    "PDP-2": {
+     "disposition": "NOT_APPLICABLE",
+     "authorityRefs": [
+      ".product-experience/pdp-2-design-interface-system/api/",
+      ".product-experience/pdp-2-design-interface-system/sdk/",
+      ".product-experience/pdp-2-design-interface-system/gui/"
+     ],
+     "rationale": "Source classification only: media-feature-surface-acceptance.v1.json marks modules/production/spatial SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; no PDP-2 file names this module. A direct PDP-2 contract for it is not established; owner crosswalk required."
+    },
+    "PDP-3": {
+     "disposition": "TOOLING_OR_SUPPORT",
+     "authorityRefs": [
+      ".product-experience/pdp-3-product-experience/screen-registry.yaml",
+      ".product-experience/pdp-3-product-experience/journey-registry.yaml",
+      ".product-experience/pdp-3-product-experience/cli/command-registry.yaml",
+      ".product-experience/pdp-3-product-experience/grpc/"
+     ],
+     "rationale": "Existing screens, journeys, commands and RPC experience contracts remain canonical; this node is a discovery/ownership binding, not a copied experience. Journey IDs from direct source citations: J-13: .product-experience/pdp-0-product-truth/journey-catalog.yaml:503-504 (J-13 evidenceRefs name SpatialRigEngine and AnimationJ13LocalScenarioSliceTest in this module). Screen IDs not established; owner crosswalk required.",
+     "journeyIds": [
+      "J-13"
+     ],
+     "screenIds": []
+    }
+   },
+   "consumerSurfaceRefs": [],
+   "consumerMappingState": "NO_DIRECT_CONSUMER_SUPPORT_ONLY"
+  },
+  {
+   "surfaceId": "media.physical.modules-production-timeline",
+   "sourcePath": "modules/production/timeline",
+   "manifestPath": "modules/production/timeline/build.gradle.kts",
+   "buildSystem": "gradle",
+   "buildCoordinate": {
+    "standaloneProjectPath": ":services:media:modules:production:timeline",
+    "monorepoProjectPath": ":media:modules:production:timeline",
+    "coordinateKind": "Gradle project path; settings.gradle.kts assigns mode-dependent prefix"
+   },
+   "deployability": "LIBRARY_OR_TOOL",
+   "owner": "media-runtime",
+   "publicBoundaryRef": "modules/production/timeline/src/main",
+   "disposition": "SUPPORT_ONLY",
+   "dispositionRationale": "Derived from source, pending owner review. config/development/media-feature-surface-acceptance.v1.json components[] classifies modules/production/timeline as SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE under media.composition.creation-composition-and-delivery. Register tasks whose `where` names it (docs/development/remaining-work.json): VERIFIED: media.dev.project-timeline-engine, media.dev.storyboard-and-shot-plan, media.dev.reference-guided-generation, media.dev.tracked-region-reversible-edits. Gradle project dependencies on this module: launcher/build.gradle.kts:145, providers/aws-postgresql/build.gradle.kts:25, providers/aws-postgresql/build.gradle.kts:50, modules/integration-tests/build.gradle.kts:16; example builds: examples/media-storyboard-draft/build.gradle.kts, examples/media-reference-guided-draft/build.gradle.kts. This states build/register facts only; it does not claim runtime admission or acceptance.",
+   "phaseApplicability": {
+    "PDP-0": {
+     "disposition": "APPLICABLE",
+     "authorityRef": ".product-experience/pdp-0-product-truth/capabilities.yaml",
+     "capabilityFamilyIds": [
+      "media.animation",
+      "media.animation.editing",
+      "media.compose",
+      "media.edit",
+      "media.generate.audio",
+      "media.generate.image",
+      "media.generate.spatial",
+      "media.generate.video",
+      "media.project",
+      "media.recipe.template"
+     ],
+     "capabilityIntentIds": [
+      "media.animation.2d",
+      "media.animation.3d",
+      "media.animation.camera",
+      "media.animation.character",
+      "media.animation.constraint",
+      "media.animation.drive.audio",
+      "media.animation.drive.physics",
+      "media.animation.drive.pose",
+      "media.animation.drive.speech",
+      "media.animation.editing.blend",
+      "media.animation.editing.curve.edit",
+      "media.animation.editing.keyframe.insert",
+      "media.animation.editing.keyframe.remove",
+      "media.animation.editing.layer",
+      "media.animation.editing.playback-scrub",
+      "media.animation.editing.select",
+      "media.animation.editing.temporal-snap",
+      "media.animation.editing.track.mute",
+      "media.animation.editing.track.solo",
+      "media.animation.editing.undo-redo.versioned",
+      "media.animation.facial-expression",
+      "media.animation.gaze",
+      "media.animation.interpolation-easing",
+      "media.animation.inverse-kinematics",
+      "media.animation.keyframe",
+      "media.animation.light",
+      "media.animation.lip",
+      "media.animation.material",
+      "media.animation.morph-target",
+      "media.animation.motion-capture.extract",
+      "media.animation.motion.retarget",
+      "media.animation.particle",
+      "media.animation.path",
+      "media.animation.procedural",
+      "media.animation.skeletal",
+      "media.animation.vector",
+      "media.compose.exact-typography-logo-brand",
+      "media.compose.multitrack-timeline",
+      "media.compose.render-manifest",
+      "media.compose.reusable-composition",
+      "media.compose.safe-area",
+      "media.compose.scene-storyboard-assemble",
+      "media.compose.titles-credits-lower-thirds",
+      "media.compose.track.video-audio-caption-overlay",
+      "media.compose.transition",
+      "media.edit.background-remove",
+      "media.edit.background-replace",
+      "media.edit.colorize",
+      "media.edit.face-correction",
+      "media.edit.hand-correction",
+      "media.edit.inpaint",
+      "media.edit.matte",
+      "media.edit.object-remove",
+      "media.edit.object-replace",
+      "media.edit.outpaint",
+      "media.edit.propagate-keyframe-mask-effect",
+      "media.edit.recolor",
+      "media.edit.region-correction",
+      "media.edit.relight",
+      "media.edit.retime-slow-motion-speed-ramp",
+      "media.edit.shot-color-match",
+      "media.edit.smart-crop-auto-reframe",
+      "media.edit.style-transfer",
+      "media.generate.audio.ambience",
+      "media.generate.audio.audio-to-audio",
+      "media.generate.audio.foley",
+      "media.generate.audio.music",
+      "media.generate.audio.music.continue",
+      "media.generate.audio.music.vary",
+      "media.generate.audio.sound-effect",
+      "media.generate.audio.stem.generate",
+      "media.generate.audio.text-to-audio",
+      "media.generate.audio.video-to-audio",
+      "media.generate.image.condition.depth",
+      "media.generate.image.condition.edge",
+      "media.generate.image.condition.pose",
+      "media.generate.image.condition.segmentation",
+      "media.generate.image.control.palette",
+      "media.generate.image.control.reference",
+      "media.generate.image.control.style",
+      "media.generate.image.image-to-image",
+      "media.generate.image.layout-to-image",
+      "media.generate.image.multi-reference",
+      "media.generate.image.reference",
+      "media.generate.image.sketch-to-image",
+      "media.generate.image.text-to-image",
+      "media.generate.spatial.asset.create-3d",
+      "media.generate.spatial.compose-3d",
+      "media.generate.spatial.create.360-media",
+      "media.generate.spatial.create.spatial-audio",
+      "media.generate.spatial.generate.novel-view",
+      "media.generate.spatial.image-to-3d",
+      "media.generate.spatial.reconstruct.camera",
+      "media.generate.spatial.reconstruct.depth",
+      "media.generate.spatial.reconstruct.multiview",
+      "media.generate.spatial.relight-3d",
+      "media.generate.spatial.representation.gaussian-splatting-adapter",
+      "media.generate.spatial.representation.nerf-adapter",
+      "media.generate.spatial.text-to-3d",
+      "media.generate.video.drive.audio",
+      "media.generate.video.drive.speech",
+      "media.generate.video.image-to-video",
+      "media.generate.video.keyframe.end",
+      "media.generate.video.keyframe.intermediate",
+      "media.generate.video.keyframe.start",
+      "media.generate.video.reference-video",
+      "media.generate.video.text-image-to-video",
+      "media.generate.video.text-to-video",
+      "media.generate.video.video-to-video",
+      "media.project.archive",
+      "media.project.branch",
+      "media.project.collaborate",
+      "media.project.composition.update",
+      "media.project.create",
+      "media.project.derived-asset.attach",
+      "media.project.duplicate",
+      "media.project.inspect",
+      "media.project.organize",
+      "media.project.restore",
+      "media.project.review",
+      "media.project.search",
+      "media.project.settings.update",
+      "media.project.source-asset.attach",
+      "media.project.update",
+      "media.project.version",
+      "media.recipe.specification.compile",
+      "media.recipe.template.architectural-scene",
+      "media.recipe.template.character-gesture-animation",
+      "media.recipe.template.infographic",
+      "media.recipe.template.interactive-lesson",
+      "media.recipe.template.physics-math-explainer",
+      "media.recipe.template.product-demonstration",
+      "media.recipe.template.scientific-visualization",
+      "media.recipe.template.synthetic-dataset",
+      "media.recipe.template.training-scenario"
+     ],
+     "requirementIds": [
+      "MEDIA-REQ-CAP-ANIMATION",
+      "MEDIA-REQ-CAP-ANIMATION-EDITING",
+      "MEDIA-REQ-CAP-COMPOSE",
+      "MEDIA-REQ-CAP-EDIT",
+      "MEDIA-REQ-CAP-GENERATE-AUDIO",
+      "MEDIA-REQ-CAP-GENERATE-IMAGE",
+      "MEDIA-REQ-CAP-GENERATE-SPATIAL",
+      "MEDIA-REQ-CAP-GENERATE-VIDEO",
+      "MEDIA-REQ-CAP-PROJECT",
+      "MEDIA-REQ-CAP-RECIPE-TEMPLATE"
+     ],
+     "rationale": "Authored capability scope only: capability records in docs/development/capability-implementation-crosswalk.v1.json whose verifiedTaskRefs or blockingTaskRefs cite a register task whose `where` names modules/production/timeline (media.dev.project-timeline-engine, media.dev.reference-guided-generation, media.dev.storyboard-and-shot-plan, media.dev.tracked-region-reversible-edits). The link is task citation, not an implementation or admission claim; leaf-level ownership beyond these citations is not established; owner crosswalk required.",
+     "intentIds": [
+      "media.intent.animate",
+      "media.intent.create",
+      "media.intent.edit",
+      "media.intent.improve",
+      "media.intent.restore-project",
+      "media.intent.review-exact-version",
+      "media.intent.simulate"
+     ]
+    },
+    "PDP-1": {
+     "disposition": "REFERENCED_ONLY",
+     "authorityRef": ".product-experience/pdp-1-domain-data/domain-objects.yaml",
+     "operationAuthorityRef": ".product-experience/pdp-1-domain-data/operations.yaml",
+     "operationIds": [],
+     "rationale": "Operation IDs not established; owner crosswalk required (no record in operations.yaml names modules/production/timeline). Domain objects listed only where domain-objects.yaml sourceRefs name this module.",
+     "domainObjectIds": [
+      "media.domain.scene-plan"
+     ]
+    },
+    "PDP-2": {
+     "disposition": "NOT_APPLICABLE",
+     "authorityRefs": [
+      ".product-experience/pdp-2-design-interface-system/api/",
+      ".product-experience/pdp-2-design-interface-system/sdk/",
+      ".product-experience/pdp-2-design-interface-system/gui/"
+     ],
+     "rationale": "Source classification only: media-feature-surface-acceptance.v1.json marks modules/production/timeline SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; no PDP-2 file names this module. A direct PDP-2 contract for it is not established; owner crosswalk required."
+    },
+    "PDP-3": {
+     "disposition": "TOOLING_OR_SUPPORT",
+     "authorityRefs": [
+      ".product-experience/pdp-3-product-experience/screen-registry.yaml",
+      ".product-experience/pdp-3-product-experience/journey-registry.yaml",
+      ".product-experience/pdp-3-product-experience/cli/command-registry.yaml",
+      ".product-experience/pdp-3-product-experience/grpc/"
+     ],
+     "rationale": "Existing screens, journeys, commands and RPC experience contracts remain canonical; this node is a discovery/ownership binding, not a copied experience. Journey IDs not established; owner crosswalk required. Screen IDs not established; owner crosswalk required.",
+     "journeyIds": [],
+     "screenIds": []
+    }
+   },
+   "consumerSurfaceRefs": [],
+   "consumerMappingState": "NO_DIRECT_CONSUMER_SUPPORT_ONLY"
+  },
+  {
+   "surfaceId": "media.physical.providers-security-scanner",
+   "sourcePath": "providers/security-scanner",
+   "manifestPath": "providers/security-scanner/package.json",
+   "buildSystem": "npm",
+   "buildCoordinate": {
+    "packageName": "@ghatana-media/security-scanner-provider",
+    "coordinateKind": "package.json name"
+   },
+   "deployability": "LIBRARY_OR_TOOL",
+   "owner": "media-runtime",
+   "publicBoundaryRef": "providers/security-scanner/src",
+   "disposition": "SUPPORT_ONLY",
+   "dispositionRationale": "Derived from source, pending owner review. config/development/media-feature-surface-acceptance.v1.json components[] classifies providers/security-scanner as SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE under media.composition.ingestion-and-versioned-artifacts. providers/security-scanner/README.md states it is an optional provider adapter for the Shared DocumentContentScanPort, that nothing in Media runtime, artifact storage or audio/video code imports it, and that production admission is NOT_ADMITTED. config/provider-qualification/requirements.json providers.security-scanner (task MED-05) lists the evidence still required. No register task `where` names it. Build and register facts only; no admission or acceptance is claimed.",
+   "phaseApplicability": {
+    "PDP-0": {
+     "disposition": "NO_IMPLEMENTATION_ADMITTED",
+     "authorityRef": ".product-experience/pdp-0-product-truth/capabilities.yaml",
+     "capabilityFamilyIds": [],
+     "capabilityIntentIds": [],
+     "requirementIds": [],
+     "rationale": "Capability mapping not established; owner crosswalk required (no capability record cites a register task naming this provider and no crosswalk evidenceRef names it). README states production admission NOT_ADMITTED.",
+     "intentIds": []
+    },
+    "PDP-1": {
+     "disposition": "REFERENCED_ONLY",
+     "authorityRef": ".product-experience/pdp-1-domain-data/domain-objects.yaml",
+     "operationAuthorityRef": ".product-experience/pdp-1-domain-data/operations.yaml",
+     "operationIds": [],
+     "rationale": "Operation and domain object IDs not established; owner crosswalk required (neither operations.yaml nor domain-objects.yaml names this provider).",
+     "domainObjectIds": []
+    },
+    "PDP-2": {
+     "disposition": "NOT_APPLICABLE",
+     "authorityRefs": [
+      ".product-experience/pdp-2-design-interface-system/api/",
+      ".product-experience/pdp-2-design-interface-system/sdk/",
+      ".product-experience/pdp-2-design-interface-system/gui/"
+     ],
+     "rationale": "Source classification only: media-feature-surface-acceptance.v1.json marks providers/security-scanner SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; no PDP-2 file names it. A direct PDP-2 contract for it is not established; owner crosswalk required."
+    },
+    "PDP-3": {
+     "disposition": "TOOLING_OR_SUPPORT",
+     "authorityRefs": [
+      ".product-experience/pdp-3-product-experience/screen-registry.yaml",
+      ".product-experience/pdp-3-product-experience/journey-registry.yaml",
+      ".product-experience/pdp-3-product-experience/cli/command-registry.yaml",
+      ".product-experience/pdp-3-product-experience/grpc/"
+     ],
+     "rationale": "Existing screens, journeys, commands and RPC experience contracts remain canonical; this node is a discovery/ownership binding, not a copied experience. Journey and screen IDs not established; owner crosswalk required.",
+     "journeyIds": [],
+     "screenIds": []
+    }
+   },
+   "consumerSurfaceRefs": [],
+   "consumerMappingState": "NO_DIRECT_CONSUMER_SUPPORT_ONLY"
   }
  ],
  "archivedManifestLocations": [
@@ -4130,7 +5416,8 @@
     "media.physical.modules-infrastructure-messaging",
     "media.physical.modules-infrastructure-cache",
     "media.physical.providers-aws-postgresql",
-    "media.physical.adapters-ledger"
+    "media.physical.adapters-ledger",
+    "media.physical.providers-security-scanner"
    ],
    "phaseApplicability": {
     "PDP-0": {
@@ -4279,7 +5566,8 @@
       "media.physical.modules-infrastructure-messaging",
       "media.physical.modules-infrastructure-cache",
       "media.physical.providers-aws-postgresql",
-      "media.physical.adapters-ledger"
+      "media.physical.adapters-ledger",
+      "media.physical.providers-security-scanner"
      ],
      "meaning": "Versioned intake, artifact identity, provenance and governed output boundaries across runtime and contract owners.",
      "status": "SOURCE_PLANNING_ONLY"
@@ -4429,7 +5717,8 @@
     "media.physical.modules-speech-stt-service",
     "media.physical.modules-speech-tts-service",
     "media.physical.modules-audio-streaming",
-    "media.physical.modules-intelligence-speech-libs-speech-audio-rust"
+    "media.physical.modules-intelligence-speech-libs-speech-audio-rust",
+    "media.physical.modules-production-dubbing"
    ],
    "phaseApplicability": {
     "PDP-0": {
@@ -4571,7 +5860,8 @@
       "media.physical.modules-speech-stt-service",
       "media.physical.modules-speech-tts-service",
       "media.physical.modules-audio-streaming",
-      "media.physical.modules-intelligence-speech-libs-speech-audio-rust"
+      "media.physical.modules-intelligence-speech-libs-speech-audio-rust",
+      "media.physical.modules-production-dubbing"
      ],
      "meaning": "Transcription, authorized synthesis, versioned transcript/caption review, and job integration.",
      "status": "SOURCE_PLANNING_ONLY"
@@ -4726,7 +6016,15 @@
     "media.physical.modules-infrastructure-messaging",
     "media.physical.libs-audio-video-types",
     "media.physical.libs-audio-video-client",
-    "media.physical.libs-audio-video-ui"
+    "media.physical.libs-audio-video-ui",
+    "media.physical.modules-production-animation",
+    "media.physical.modules-production-audio-mixing",
+    "media.physical.modules-production-delivery",
+    "media.physical.modules-production-rendering",
+    "media.physical.modules-production-review",
+    "media.physical.modules-production-simulation",
+    "media.physical.modules-production-spatial",
+    "media.physical.modules-production-timeline"
    ],
    "phaseApplicability": {
     "PDP-0": {
@@ -4945,7 +6243,15 @@
       "media.physical.modules-infrastructure-messaging",
       "media.physical.libs-audio-video-types",
       "media.physical.libs-audio-video-client",
-      "media.physical.libs-audio-video-ui"
+      "media.physical.libs-audio-video-ui",
+      "media.physical.modules-production-animation",
+      "media.physical.modules-production-audio-mixing",
+      "media.physical.modules-production-delivery",
+      "media.physical.modules-production-rendering",
+      "media.physical.modules-production-review",
+      "media.physical.modules-production-simulation",
+      "media.physical.modules-production-spatial",
+      "media.physical.modules-production-timeline"
      ],
      "meaning": "Media creation, composition, quality and delivery outcomes across source artifacts, jobs, and consumer contracts.",
      "status": "SOURCE_PLANNING_ONLY"

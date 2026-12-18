@@ -2,6 +2,8 @@
   "private": true,
   "packageManager": "pnpm@10.33.0",
   "scripts": {
+    "gtool": "node scripts/run-gtool.mjs",
+    "test:gtool-launcher": "node --test tests/media-run-gtool.test.mjs",
     "generate:closure-build": "node scripts/generate-media-closure-build.mjs",
     "check:closure-build": "node scripts/generate-media-closure-build.mjs --check",
     "test:closure-build": "node --test tests/media-closure-build-generator.test.mjs",

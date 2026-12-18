@@ -9,7 +9,7 @@ import {
 } from './lib/media-w3-source-case-map.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const outputRef = 'config/closure/media-product-definition/w3-pdp0-source-case-map.json';
+const outputRef = 'docs/implementation/MEDIA-W3-PDP0-SOURCE-CASE-MAP.v1.json';
 const parseYaml = parseMediaW3YamlFromWorkspace(root);
 const result = buildMediaW3SourceCaseMap({ root, parseYaml });
 validateMediaW3SourceCaseMap(result, { root, parseYaml, expected: result });

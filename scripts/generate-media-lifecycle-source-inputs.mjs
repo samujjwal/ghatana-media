@@ -6,6 +6,9 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { enumerateExpectedMediaObligations } from './lib/media-obligation-denominator-audit.mjs';
 import { MEDIA_SOURCE_PDP_PHASES, readMediaSourcePhaseMapping } from './lib/media-closure-phase-map.mjs';
+import {
+  LEGACY_OBLIGATIONS_PATH, obligationShardPaths, readProductDefinitionObligations, shardProductDefinitionObligations,
+} from './lib/media-product-definition-obligations.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const rootIndex = process.argv.indexOf('--root');
@@ -14,8 +17,10 @@ const requireTools = createRequire(path.resolve(repositoryRoot, '../ghatana-tool
 const { parse } = requireTools('yaml');
 const base = 'config/closure/media-product-definition';
 const readJson = (relativePath) => JSON.parse(fs.readFileSync(path.join(root, relativePath), 'utf8'));
-const writeJson = (relativePath, value) => fs.writeFileSync(
-  path.join(root, relativePath), `${JSON.stringify(value, null, 2)}\n`);
+const writeJson = (relativePath, value) => {
+  fs.mkdirSync(path.dirname(path.join(root, relativePath)), { recursive: true });
+  fs.writeFileSync(path.join(root, relativePath), `${JSON.stringify(value, null, 2)}\n`);
+};
 const stableJson = (value) => `${JSON.stringify(value, null, 2)}\n`;
 const sourceDigests = new Map();
 const observedDigest = (relativePath) => `sha256:${crypto.createHash('sha256')
@@ -31,7 +36,7 @@ for (const [sourcePath, fingerprint] of Object.entries(enumeration.sourceDigests
 if (enumeration.issues.length) {
   throw new Error(`Cannot enumerate closure source inputs: ${JSON.stringify(enumeration.issues)}`);
 }
-const obligations = readJson(`${base}/obligations.json`);
+const obligations = readProductDefinitionObligations(root);
 const program = readJson(`${base}/phase-program.json`);
 const sourcePhaseToClosurePhaseId = readMediaSourcePhaseMapping(program);
 const history = readJson(`${base}/historical-obligation-supersessions.json`);
@@ -192,15 +197,20 @@ for (const route of l03.routes) {
 }
 
 const outputs = new Map([
-  [`${base}/obligations.json`, merged],
+  ...[...shardProductDefinitionObligations(merged)].map(([relativePath, rows]) => [relativePath, rows]),
   [`${base}/phase-program.json`, program],
   [`${base}/phase-binding.json`, binding],
   [`${base}/surface.json`, surface],
   [`${base}/l02-source-case-links.json`, l02],
   [`${base}/l03-proof-route-candidates.json`, l03],
 ]);
-const drift = [...outputs].filter(([relativePath, value]) =>
-  fs.readFileSync(path.join(root, relativePath), 'utf8') !== stableJson(value));
+const readIfPresent = (relativePath) => (fs.existsSync(path.join(root, relativePath))
+  ? fs.readFileSync(path.join(root, relativePath), 'utf8') : null);
+const drift = [...outputs].filter(([relativePath, value]) => readIfPresent(relativePath) !== stableJson(value));
+// Shards that no longer correspond to a generated shard, and the retired single-file form, are drift too.
+const staleObligationFiles = [...obligationShardPaths(root), LEGACY_OBLIGATIONS_PATH]
+  .filter((relativePath) => !outputs.has(relativePath) && fs.existsSync(path.join(root, relativePath)));
+for (const relativePath of staleObligationFiles) drift.push([relativePath, null]);
 // Every identity and fingerprint must describe the same source cut. Refuse all
 // writes when a concurrent edit invalidates that cut; never publish mixed inputs.
 for (const [sourcePath, fingerprint] of sourceDigests) {
@@ -214,7 +224,10 @@ if (process.argv.includes('--check')) {
     console.log('Lifecycle source inputs are current.');
   }
 } else {
-  for (const [relativePath, value] of drift) writeJson(relativePath, value);
+  for (const [relativePath, value] of drift) {
+    if (value === null) fs.rmSync(path.join(root, relativePath));
+    else writeJson(relativePath, value);
+  }
 }
 
 console.log(JSON.stringify({

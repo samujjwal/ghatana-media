@@ -11,6 +11,7 @@ import {
   enumerateExpectedMediaObligations,
   getMediaSourceEnumerationDescriptors,
 } from '../scripts/lib/media-obligation-denominator-audit.mjs';
+import { LEGACY_OBLIGATIONS_PATH, OBLIGATION_SHARD_DIRECTORY, readProductDefinitionObligations } from '../scripts/lib/media-product-definition-obligations.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const generator = path.join(repo, 'scripts/generate-media-lifecycle-source-inputs.mjs');
@@ -92,6 +93,12 @@ function fixture() {
   return { root, put, readSource, writeSource, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 
+// Fixtures edit obligations through the retired single-file form, which the generator and readers still accept.
+function replaceObligations(root, obligations) {
+  fs.rmSync(path.join(root, OBLIGATION_SHARD_DIRECTORY), { recursive: true, force: true });
+  fs.writeFileSync(path.join(root, LEGACY_OBLIGATIONS_PATH), `${JSON.stringify(obligations, null, 2)}\n`);
+}
+
 function run(root, ...args) {
   return spawnSync(process.execPath, [generator, '--root', root, ...args], { encoding: 'utf8' });
 }
@@ -112,7 +119,7 @@ function snapshot(root) {
 function generatedObligationCount(f) {
   const result = run(f.root);
   assert.equal(result.status, 0, result.stderr);
-  return JSON.parse(fs.readFileSync(path.join(f.root, 'config/closure/media-product-definition/obligations.json'), 'utf8')).length;
+  return readProductDefinitionObligations(f.root).length;
 }
 
 test('generator refuses duplicate source identities without modifying closure inputs', () => {
@@ -149,7 +156,7 @@ test('singleton normative contracts have exact anchors and reject array or anony
   const f = fixture();
   try {
     assert.equal(run(f.root).status, 0);
-    const obligations = JSON.parse(fs.readFileSync(path.join(f.root, 'config/closure/media-product-definition/obligations.json'), 'utf8'));
+    const obligations = readProductDefinitionObligations(f.root);
     const context = obligations.find(record => record.extensions['media-source'].sourceRef.endsWith('/agent-tools/conventions.yaml#/mediaOwnedToolDefinitionContracts/hostInvocationContext'));
     assert.equal(context.extensions['media-source'].sourceRef,
       '.product-experience/pdp-2-design-interface-system/agent-tools/conventions.yaml#/mediaOwnedToolDefinitionContracts/hostInvocationContext');
@@ -177,10 +184,9 @@ test('check mode detects stale source fingerprints and output drift without writ
     f.writeSource(source, document);
     const generate = run(f.root);
     assert.equal(generate.status, 0, generate.stderr);
-    const obligationPath = path.join(f.root, 'config/closure/media-product-definition/obligations.json');
-    const obligations = JSON.parse(fs.readFileSync(obligationPath, 'utf8'));
+    const obligations = readProductDefinitionObligations(f.root);
     obligations[0].extensions['media-source'].sourceDigest = `sha256:${'0'.repeat(64)}`;
-    fs.writeFileSync(obligationPath, `${JSON.stringify(obligations, null, 2)}\n`);
+    replaceObligations(f.root, obligations);
     const before = snapshot(f.root);
     const check = run(f.root, '--check');
     assert.notEqual(check.status, 0);
@@ -202,7 +208,7 @@ test('generator maps source PDP groups to distinct Lifecycle phase identities', 
     const result = run(f.root);
     assert.equal(result.status, 0, result.stderr);
     const base = path.join(f.root, 'config/closure/media-product-definition');
-    const obligations = JSON.parse(fs.readFileSync(path.join(base, 'obligations.json'), 'utf8'));
+    const obligations = readProductDefinitionObligations(f.root);
     const generated = obligations.find(({ id }) => id.endsWith('requirement.phase-map-fixture'));
     assert.ok(generated);
     assert.deepEqual(generated.phaseSemantics, {
@@ -226,8 +232,7 @@ test('generator retires stale source obligations only with explicit supersession
     assert.equal(run(f.root).status, 0);
 
     const base = path.join(f.root, 'config/closure/media-product-definition');
-    const obligationPath = path.join(base, 'obligations.json');
-    const obligations = JSON.parse(fs.readFileSync(obligationPath, 'utf8'));
+    const obligations = readProductDefinitionObligations(f.root);
     const retired = obligations.find(({ id }) => id.endsWith('requirement.retired-fixture'));
     assert.ok(retired);
     document.requirements = [];
@@ -244,7 +249,7 @@ test('generator retires stale source obligations only with explicit supersession
     fs.writeFileSync(historyPath, `${JSON.stringify(history, null, 2)}\n`);
     const generated = run(f.root);
     assert.equal(generated.status, 0, generated.stderr);
-    const active = JSON.parse(fs.readFileSync(obligationPath, 'utf8'));
+    const active = readProductDefinitionObligations(f.root);
     assert.equal(active.some(({ id }) => id === retired.id), false);
   } finally { f.cleanup(); }
 });
@@ -262,7 +267,7 @@ test('source-owned nested wire schemas have their own obligations and exact pare
     f.writeSource(source, document);
     const generated = run(f.root);
     assert.equal(generated.status, 0, generated.stderr);
-    const obligations = JSON.parse(fs.readFileSync(path.join(f.root, 'config/closure/media-product-definition/obligations.json'), 'utf8'));
+    const obligations = readProductDefinitionObligations(f.root);
     assert.equal(obligations.length, baselineCount + 2);
     const wire = obligations.find(r => r.id.endsWith('media.operation-wire-schema.fixture'));
     assert.ok(wire, 'the independently normative wire contract is not hidden in its parent operation');
@@ -283,7 +288,7 @@ test('effective leaf wire, output type and modality policies enter the proof den
     f.writeSource(source, document);
     const generated = run(f.root);
     assert.equal(generated.status, 0, generated.stderr);
-    const obligations = JSON.parse(fs.readFileSync(path.join(f.root, 'config/closure/media-product-definition/obligations.json'), 'utf8'));
+    const obligations = readProductDefinitionObligations(f.root);
     assert.equal(obligations.length, baselineCount + 3);
     for (const [id, collection] of [['fixture.leaf-wire', 'records'], ['fixture.pass-output', 'outputTypes/records'], ['fixture.video-only', 'mediaTypePolicies/records']]) {
       const obligation = obligations.find(row => row.id.endsWith(id));
@@ -304,7 +309,7 @@ test('nested step definitions remain distinct obligations without inventing case
     f.put(source, 'journeys:\n  - journeyId: J-01\n    steps:\n      - id: J01-1\n        canonicalBindings:\n          semanticDefinitionId: media.step-semantic-definition.j01-1.v1\n      - id: J01-2\n        canonicalBindings:\n          semanticDefinitionId: media.step-semantic-definition.j01-2.v1\n');
     const generated = run(f.root);
     assert.equal(generated.status, 0, generated.stderr);
-    const obligations = JSON.parse(fs.readFileSync(path.join(f.root, 'config/closure/media-product-definition/obligations.json'), 'utf8'));
+    const obligations = readProductDefinitionObligations(f.root);
     assert.equal(obligations.length, baselineCount + 2);
     const stepObligations = obligations.filter(obligation => obligation.extensions['media-source'].sourceRef.startsWith(`${source}#/journeys/`));
     assert.equal(stepObligations.length, 2);

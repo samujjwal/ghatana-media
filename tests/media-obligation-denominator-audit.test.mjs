@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { auditMediaObligationDenominator, enumerateExpectedMediaObligations } from '../scripts/lib/media-obligation-denominator-audit.mjs';
+import { readProductDefinitionObligations } from '../scripts/lib/media-product-definition-obligations.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const requireTools = createRequire(path.resolve(root, '../ghatana-tools/package.json'));
@@ -15,7 +16,7 @@ const { parse } = requireTools('yaml');
 const readJson = (relative) => JSON.parse(fs.readFileSync(path.join(root, relative), 'utf8'));
 const input = () => ({
   root,
-  obligations: readJson('config/closure/media-product-definition/obligations.json'),
+  obligations: readProductDefinitionObligations(root),
   program: readJson('config/closure/media-product-definition/phase-program.json'),
   binding: readJson('config/closure/media-product-definition/phase-binding.json'),
   surface: readJson('config/closure/media-product-definition/surface.json'),
@@ -43,7 +44,7 @@ test('audits the exact current source denominator, phase counts, memberships, an
 });
 
 test('refreshes the nine operation-source fingerprints only after their semantic impact is reconciled', () => {
-  const obligations = readJson('config/closure/media-product-definition/obligations.json');
+  const obligations = readProductDefinitionObligations(root);
   const operations = parse(fs.readFileSync(path.join(root, '.product-experience/pdp-1-domain-data/operations.yaml'), 'utf8'));
   const reviewedCommit = 'd99baf7b5df806ed8c528ce1ad4bd90f8640434c';
   const historicalOperationText = execFileSync('git', ['show', `${reviewedCommit}:.product-experience/pdp-1-domain-data/operations.yaml`], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
@@ -77,7 +78,7 @@ test('refreshes the nine operation-source fingerprints only after their semantic
   const p001Record = directCriteria.records.find(({ taskId }) => taskId === 'P0-01');
   const currentP001 = p001Record?.currentSourceReview;
   assert.equal(currentP001?.status, 'APPROVED_CURRENT_SOURCE_REVIEW');
-  assert.equal(currentP001?.decisionRef, '.product-experience/decision-log.md#PXD-223');
+  assert.equal(currentP001?.decisionRef, '.product-experience/decision-log.md#PXD-225'); // PXD-223 reconciled P0-01 on 2026-10-22; the register's current review now binds the later PXD-225 (decision log lines 2859+), which preserves PXD-223's slice reconciliation.
   assert.equal(p001Record?.currentCorrectiveReview?.decisionRef, '.product-experience/decision-log.md#PXD-216');
   const historicalP106 = directCriteria.records.find(({ taskId }) => taskId === 'P0-01')
     ?.historicalCorrectiveReviews.find(({ decisionRef }) => decisionRef === '.product-experience/decision-log.md#PXD-106');
@@ -119,13 +120,14 @@ test('refreshes the nine operation-source fingerprints only after their semantic
   assert.match(finalDelta.reviewedCapabilityEvidence.impact, /no capability-leaf operation binding/u);
 });
 
-test('thirteen individual source slices add obligations but no case, observer, oracle, or admission claims', () => {
-  const obligations = readJson('config/closure/media-product-definition/obligations.json');
+test('individual source slices add obligations but no case, observer, oracle, or admission claims', () => {
+  const obligations = readProductDefinitionObligations(root);
   const operations = parse(fs.readFileSync(path.join(root, '.product-experience/pdp-1-domain-data/operations.yaml'), 'utf8'));
   const records = operations.individualOperationContracts.records;
   const ids = records.map(({ id }) => id);
-  assert.equal(records.length, 13);
-  assert.equal(new Set(ids).size, 13);
+  // 14 slices: the thirteen reviewed on 2026-10-23 plus retry-job, added in 4fa2cf31d (2026-12-04); every slice has its own obligation checked below.
+  assert.equal(records.length, 14);
+  assert.equal(new Set(ids).size, 14);
   for (const record of records) {
     assert.ok(record.sourceRef, `${record.id} cites a source route`);
     assert.ok(record.sourceBounds, `${record.id} scopes its source claims`);
@@ -154,7 +156,7 @@ test('thirteen individual source slices add obligations but no case, observer, o
 test('PDP-2 obligation fingerprints change only after exact source-record impact is recorded', () => {
   const ledger = readJson('.product-experience/pdp-0-product-truth/implementation-status-2026-10-07.json');
   const impacts = new Map(ledger.source_pin_impact_reconciliations.map((item) => [item.path, item]));
-  const obligations = readJson('config/closure/media-product-definition/obligations.json');
+  const obligations = readProductDefinitionObligations(root);
   for (const sourcePath of [
     '.product-experience/pdp-2-design-interface-system/component-contracts.yaml',
     '.product-experience/pdp-2-design-interface-system/media-token-aliases.yaml',
@@ -239,7 +241,7 @@ test('PDP-2 obligation fingerprints change only after exact source-record impact
 });
 
 test('PXD-032 adds only the required source-proposal obligation for the progress-indicator contract', () => {
-  const obligations = readJson('config/closure/media-product-definition/obligations.json');
+  const obligations = readProductDefinitionObligations(root);
   const item = obligations.find(({ id }) => id === 'media.pdp-2.requirement.media.component.progress-indicator');
   assert.ok(item);
   assert.equal(item.disposition, 'REQUIRED');
@@ -318,5 +320,32 @@ test('same-process source audits cannot reuse a removed or changed normative rec
     const third = enumerateExpectedMediaObligations({root:temporaryRoot, parseYaml:parse});
     assert.ok(!third.records.some(record => record.recordId === 'media.predicate.replacement'));
     assert.ok(third.issues.some(issue => issue.code === 'SOURCE_ENUMERATION_MISSING' && issue.detail.includes(relative)));
+  } finally { fs.rmSync(temporaryRoot, {recursive:true, force:true}); }
+});
+
+test('a prose string child is a descriptor, not an anonymous embedded record', () => {
+  const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'media-source-audit-descriptor-'));
+  const relative = '.product-experience/pdp-1-domain-data/operations.yaml';
+  const file = path.join(temporaryRoot, relative);
+  fs.mkdirSync(path.dirname(file), {recursive:true});
+  try {
+    fs.writeFileSync(file, [
+      'ownerDefinedOperationContracts:',
+      '  records:',
+      '    - id: media.operation.prose.v1',
+      '      ownerWireSchema: openapi wire contracts described in prose',
+      '    - id: media.operation.embedded.v1',
+      '      ownerWireSchema:',
+      '        id: media.operation-wire-schema.embedded',
+      '    - id: media.operation.anonymous.v1',
+      '      ownerWireSchema:',
+      '        description: object without identity',
+      '',
+    ].join('\n'));
+    const result = enumerateExpectedMediaObligations({root:temporaryRoot, parseYaml:parse});
+    const wireIssues = result.issues.filter(issue => issue.detail.includes('ownerDefinedOperationContracts.records') && issue.code === 'SOURCE_ENUMERATION_ID');
+    assert.equal(wireIssues.length, 1, 'only the identity-less object child is an enumeration issue');
+    assert.ok(result.records.some(record => record.recordId === 'media.operation-wire-schema.embedded'));
+    assert.ok(!result.records.some(record => record.recordId === 'openapi wire contracts described in prose'));
   } finally { fs.rmSync(temporaryRoot, {recursive:true, force:true}); }
 });

@@ -246,6 +246,8 @@ export function enumerateExpectedMediaObligations({ root, parseYaml }) {
     for (const [index, sourceRecord] of candidates.entries()) {
       const record = childField ? sourceRecord?.[childField] : sourceRecord;
       if (childField && record === undefined && !requiredChild) continue;
+      // A string child is a prose descriptor of the parent, not an embedded source record with its own identity.
+      if (childField && typeof record === 'string' && !requiredChild) continue;
       const recordId = record?.[identityField] ?? record?.machineId;
       if (typeof recordId !== 'string' || !recordId.trim()) {
         issues.push({ code: 'SOURCE_ENUMERATION_ID', detail: `${sourcePath}#/${collection} has a record without a stable ID` });
