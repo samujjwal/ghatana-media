@@ -1343,8 +1343,17 @@ def measure_status(state, shared):
         client.close()
 
 
+def require_policy_snapshot(state):
+    """Require the deployment-owned policy before changing the measured target."""
+    snapshot = stack._owner_policy_snapshot_configuration(stack._env_values(state))
+    if snapshot is None:
+        raise stack.StackError("an existing owner-provided deployment policy snapshot is required")
+    return snapshot
+
+
 def execute(state, shared):
     stack._check_execution_target(state, shared)
+    require_policy_snapshot(state)
     target = stack._load_json(state / "target.json")
     require_host_capacity(target.get("reusedImages"))
     installed = stack._verify_installed_dispatch(state, shared)

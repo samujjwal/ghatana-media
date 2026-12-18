@@ -34,6 +34,9 @@ class CapacityRoleLifecycleTest(unittest.TestCase):
         self.addCleanup(self.stack.close)
         for name, value in (("_check_execution_target", None), ("_verify_installed_dispatch", {"media": "container"})):
             self.stack.enter_context(patch.object(profile.stack, name, return_value=value))
+        self.stack.enter_context(patch.object(profile.stack, "_env_values", return_value={}))
+        self.stack.enter_context(patch.object(profile.stack, "_owner_policy_snapshot_configuration",
+                                              return_value=("/owned-policy", "a" * 64)))
         self.stack.enter_context(patch.object(profile, "require_installed_hold"))
         self.stack.enter_context(patch.object(profile, "require_host_capacity"))
         self.stack.enter_context(patch.object(profile, "require_idle"))
@@ -101,6 +104,12 @@ class CapacityRoleLifecycleTest(unittest.TestCase):
         with self.assertRaisesRegex(profile.stack.StackError, "private transcode spool"):
             profile.execute(self.state, Path("shared"))
         self.assertNotIn("grant", self.events)
+
+    def test_missing_owner_policy_is_rejected(self):
+        with patch.object(profile.stack, "_env_values", return_value={}), \
+                patch.object(profile.stack, "_owner_policy_snapshot_configuration", return_value=None):
+            self.assertRaisesRegex(profile.stack.StackError, "owner-provided deployment policy",
+                                   profile.require_policy_snapshot, self.state)
 
     def test_unexpected_base_roles_refuse_before_grant(self):
         self.roles.add("media:job:cancel")
