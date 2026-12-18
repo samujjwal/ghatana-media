@@ -11,6 +11,7 @@ import datetime as dt
 import fcntl
 import hashlib
 import ipaddress
+import importlib.util
 import json
 import os
 import pathlib
@@ -557,15 +558,15 @@ def _compose_args(state: pathlib.Path, shared_root: pathlib.Path, *,
     return args
 
 
-def _whisper_small_overrides(state: pathlib.Path) -> list[str]:
-    """Mount the pinned Spanish Small DEV candidate only for its bound target."""
+def _whisper_small_overrides(state: pathlib.Path, *, require_selected: bool = True) -> list[str]:
+    """Verify the target-bound Small candidate, optionally for an isolated test."""
     env = _env_values(state)
     root = env.get("MEDIA_WHISPER_SMALL_ROOT")
-    if root is None:
+    if root is None and require_selected:
         return []
     expected = state.resolve() / "whisper-small"
-    if (env.get("MEDIA_LOCAL_DEV_ROOT") != str(state.resolve()) or root != str(expected)
-            or expected.is_symlink() or env.get("MEDIA_WHISPER_TINY_ROOT") is not None):
+    if (env.get("MEDIA_LOCAL_DEV_ROOT") != str(state.resolve()) or root not in (None, str(expected))
+            or expected.is_symlink() or (require_selected and env.get("MEDIA_WHISPER_TINY_ROOT") is not None)):
         raise StackError("Small requires its exclusive selected private target bundle")
     import whisper_tiny
     try:
@@ -5358,6 +5359,65 @@ def _caption_speech_environment(state: pathlib.Path, env: dict[str, str]) -> Non
     env["MEDIA_WHISPER_TINY_ROOT"] = str(state.resolve() / "whisper-tiny")
 
 
+@contextlib.contextmanager
+def _j16_recorder_tools(env: dict[str, str]):
+    """Stage missing host probes from the explicitly pinned, already local image."""
+    image = env.get("MEDIA_DEV_J16_RECORDER_IMAGE", "")
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+        raise StackError("J-16 requires an immutable MEDIA_DEV_J16_RECORDER_IMAGE")
+    tools = ("FFMPEG", "FFPROBE")
+    pins = {tool: env.get(f"MEDIA_DEV_J16_RECORDER_{tool}_SHA256", "") for tool in tools}
+    if any(not re.fullmatch(r"[a-f0-9]{64}", pin) for pin in pins.values()):
+        raise StackError("J-16 requires both pinned recorder digests")
+    with tempfile.TemporaryDirectory(prefix="media-j16-recorder-") as temporary:
+        missing = [tool for tool in tools if not env.get(f"MEDIA_DEV_RENDER_{tool}")]
+        if missing:
+            container = _run(["docker", "create", "--pull=never", "--network", "none", "--read-only",
+                              "--entrypoint", "/bin/true", image], env=env, timeout=30).stdout.decode().strip()
+            if not re.fullmatch(r"[a-f0-9]{64}", container):
+                raise StackError("J-16 recorder staging did not return a container ID")
+            try:
+                for tool in missing:
+                    destination = pathlib.Path(temporary) / tool.lower()
+                    _run(["docker", "cp", f"{container}:/opt/media-recorder/{tool.lower()}", str(destination)],
+                         env=env, timeout=30)
+                    env[f"MEDIA_DEV_RENDER_{tool}"] = str(destination)
+            finally:
+                _run(["docker", "rm", container], env=env, timeout=30)
+        for tool in tools:
+            executable = pathlib.Path(env.get(f"MEDIA_DEV_RENDER_{tool}", ""))
+            if not executable.is_file() or not os.access(executable, os.X_OK):
+                raise StackError(f"J-16 requires the pinned recorder {tool} executable")
+            digest = hashlib.sha256()
+            with executable.open("rb") as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            if digest.hexdigest() != pins[tool]:
+                raise StackError(f"J-16 recorder {tool} executable does not match its pin")
+            env[f"MEDIA_DEV_RENDER_{tool}"] = str(executable.resolve(strict=True))
+        yield
+
+
+@contextlib.contextmanager
+def _j16_journey_environment(state: pathlib.Path, env: dict[str, str]):
+    """Bind the managed journey to the verified speech and protected recorder inputs."""
+    if not _whisper_small_overrides(state, require_selected=False):
+        raise StackError("J-16 requires the selected private verified Whisper Small bundle")
+    env["MEDIA_DEV_J16_WHISPER_SMALL_ROOT"] = str(state.resolve() / "whisper-small")
+    env.setdefault("MEDIA_DEV_J16_LOCAL_OIDC", "true")
+    shared = pathlib.Path(env.get("MEDIA_DEV_KOKORO_SHARED_ROOT", str(pathlib.Path.home() / ".local/share/ghatana-media"))).resolve()
+    module_path = MEDIA_ROOT / "tools/model-runtimes/kokoro_staging.py"
+    spec = importlib.util.spec_from_file_location("media_kokoro_staging", module_path)
+    if spec is None or spec.loader is None:
+        raise StackError("J-16 Kokoro staging helper is unavailable")
+    staging = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(staging)
+    with _j16_recorder_tools(env), staging.stage_kokoro(MEDIA_ROOT, shared) as root:
+        env.update(MEDIA_LOCAL_MODEL_ROOT=str(root), MEDIA_LOCAL_VISION_MODELS_ROOT=str(shared / "models"),
+                   MEDIA_DEV_LICENSE_EVIDENCE_ROOT=str(MEDIA_ROOT.resolve()))
+        yield
+
+
 def run_journey_test(selection: str, *, offline: bool = True, state: pathlib.Path) -> None:
     """Run one manifest-validated journey under the same managed host lock and JUnit admission as fixed selectors."""
     selectors, requires_verified_license_catalog = _journey_test_selectors(selection)
@@ -5369,15 +5429,19 @@ def run_journey_test(selection: str, *, offline: bool = True, state: pathlib.Pat
         _j23_clip_environment(state, env)
     elif selection == "J-06":
         _j06_installed_environment(state, env)
-    elif requires_verified_license_catalog:
+    elif requires_verified_license_catalog and not (
+            selection == "J-16" and env.get("MEDIA_DEV_J16_LOCAL_OIDC", "true") == "true"):
         _licensed_source_test_environment(
             state, env, include_product_license_registrar=selection in {"J-03", "J-07", "J-17", "J-19", "J-25"})
     if selection == "J-16":
-        # The managed journey must use the same verified Small candidate as the
-        # selected target, including its lineage assertion in the real fixture.
-        env.pop("MEDIA_DEV_J16_WHISPER_SMALL_ROOT", None)
-        if _whisper_small_overrides(state):
-            env["MEDIA_DEV_J16_WHISPER_SMALL_ROOT"] = str(state.resolve() / "whisper-small")
+        # System tools selected by the generic environment are not the pinned
+        # recorder. Stage the latter from its image unless explicitly configured.
+        for tool in ("FFMPEG", "FFPROBE"):
+            if not (os.environ.get(f"MEDIA_DEV_RENDER_{tool}") or os.environ.get(f"GHATANA_MEDIA_{tool}")):
+                env.pop(f"MEDIA_DEV_RENDER_{tool}", None)
+        with _j16_journey_environment(state, env):
+            _execute_journey_selection(selection, selectors, env, offline=offline)
+        return
     if selection in {"J-03", "J-25"}:
         _caption_speech_environment(state, env)
     if selection == "J-05":

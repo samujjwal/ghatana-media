@@ -1227,7 +1227,7 @@
       "taskId": "media.dev.outcome-translated-dubbed-video",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 2,
+      "selectorCount": 5,
       "classes": [
         "com.ghatana.media.integration.MediaDevExplorerDubbingLiveIT",
         "com.ghatana.media.integration.MediaDevTranslatedDubbedVideoIT"
@@ -1246,7 +1246,29 @@
       ],
       "evidenceEmpty": false,
       "evidenceNamesNotInIntegrationTree": [],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevExplorerDubbingLiveIT",
+          "method": "explorerTranslatesEditsDubsPlaysAndRefusesAnOverflowAgainstTheRealModels"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevTranslatedDubbedVideoIT",
+          "method": "licensedVideoRenderPolicyIsBoundToTheExactProjectRevision"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevTranslatedDubbedVideoIT",
+          "method": "licensedDubWorkerLossAndReplaySurviveRestart"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevTranslatedDubbedVideoIT",
+          "method": "authorizedSpanishDubRendersThePinnedAnimatedFace"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevTranslatedDubbedVideoIT",
+          "method": "translatedDubCandidateRendersWithExactProjectAuthorityAndSurvivesFaultSuite"
+        }
+      ]
     },
     {
       "id": "J-17",

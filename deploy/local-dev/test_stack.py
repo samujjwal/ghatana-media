@@ -271,6 +271,91 @@ class LocalStackTest(unittest.TestCase):
             speech_env.assert_called_with(state, {})
             self.assertEqual(execute.call_count, 2)
 
+    def test_j16_binds_verified_small_pinned_tools_and_scoped_model_root(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            helper = root / "tools/model-runtimes/kokoro_staging.py"
+            helper.parent.mkdir(parents=True)
+            helper.write_text("from contextlib import contextmanager\n"
+                              "@contextmanager\n"
+                              "def stage_kokoro(repo, shared):\n"
+                              "    target = repo / 'staged'\n"
+                              "    target.mkdir()\n"
+                              "    try: yield target\n"
+                              "    finally: target.rmdir()\n")
+            executable = root / "recorder"
+            executable.write_bytes(b"test executable")
+            executable.chmod(0o700)
+            pin = hashlib.sha256(executable.read_bytes()).hexdigest()
+            env = {"MEDIA_DEV_J16_RECORDER_IMAGE": "sha256:" + "a" * 64,
+                   "MEDIA_DEV_J16_RECORDER_FFMPEG_SHA256": pin,
+                   "MEDIA_DEV_J16_RECORDER_FFPROBE_SHA256": pin,
+                   "MEDIA_DEV_RENDER_FFMPEG": str(executable), "MEDIA_DEV_RENDER_FFPROBE": str(executable)}
+            with (mock.patch.object(stack, "MEDIA_ROOT", root),
+                  mock.patch.object(stack, "_whisper_small_overrides", return_value=["verified"])):
+                with stack._j16_journey_environment(root, env):
+                    self.assertTrue((root / "staged").is_dir())
+                    self.assertEqual(env["MEDIA_LOCAL_MODEL_ROOT"], str(root / "staged"))
+                    self.assertEqual(env["MEDIA_DEV_J16_WHISPER_SMALL_ROOT"], str(root / "whisper-small"))
+                    self.assertEqual(env["MEDIA_DEV_J16_LOCAL_OIDC"], "true")
+                self.assertFalse((root / "staged").exists())
+                env["MEDIA_DEV_J16_RECORDER_FFPROBE_SHA256"] = "0" * 64
+                with self.assertRaisesRegex(stack.StackError, "does not match"):
+                    with stack._j16_journey_environment(root, env):
+                        self.fail("unverified recorder must not run")
+
+    def test_j16_rejects_missing_selected_speech_or_unpinned_image(self):
+        with mock.patch.object(stack, "_whisper_small_overrides", return_value=[]):
+            with self.assertRaisesRegex(stack.StackError, "Whisper Small"):
+                with stack._j16_journey_environment(pathlib.Path("/tmp/target"), {}):
+                    self.fail("missing speech candidate must not run")
+        with mock.patch.object(stack, "_whisper_small_overrides", return_value=["verified"]):
+            with self.assertRaisesRegex(stack.StackError, "immutable"):
+                with stack._j16_journey_environment(pathlib.Path("/tmp/target"), {}):
+                    self.fail("unbound image must not run")
+
+    def test_j16_stages_only_from_pinned_local_image_and_removes_owned_container(self):
+        payload = b"pinned tool"
+        pin = hashlib.sha256(payload).hexdigest()
+        env = {"MEDIA_DEV_J16_RECORDER_IMAGE": "sha256:" + "a" * 64,
+               "MEDIA_DEV_J16_RECORDER_FFMPEG_SHA256": pin,
+               "MEDIA_DEV_J16_RECORDER_FFPROBE_SHA256": pin}
+        container = "b" * 64
+        calls = []
+
+        def docker(args, **kwargs):
+            calls.append(args)
+            if args[1] == "create":
+                return subprocess.CompletedProcess(args, 0, container.encode(), b"")
+            if args[1] == "cp":
+                path = pathlib.Path(args[-1])
+                path.write_bytes(payload)
+                path.chmod(0o700)
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+
+        with mock.patch.object(stack, "_run", side_effect=docker):
+            with stack._j16_recorder_tools(env):
+                staged = pathlib.Path(env["MEDIA_DEV_RENDER_FFMPEG"])
+                self.assertTrue(staged.is_file())
+            self.assertFalse(staged.exists())
+        self.assertIn("--pull=never", calls[0])
+        self.assertEqual(calls[-1], ["docker", "rm", container])
+
+        calls.clear()
+        env.pop("MEDIA_DEV_RENDER_FFMPEG")
+        env.pop("MEDIA_DEV_RENDER_FFPROBE")
+
+        def failing_copy(args, **kwargs):
+            if args[1] == "cp":
+                raise stack.StackError("copy failed")
+            return docker(args, **kwargs)
+
+        with mock.patch.object(stack, "_run", side_effect=failing_copy):
+            with self.assertRaisesRegex(stack.StackError, "copy failed"):
+                with stack._j16_recorder_tools(env):
+                    self.fail("failed copy must not run")
+        self.assertEqual(calls[-1], ["docker", "rm", container])
+
     def test_journey_reports_allow_launcher_but_reject_other_packages(self):
         name = "com.ghatana.media.launcher.MediaLocalSpeechCanonicalToolIT"
         self.assertEqual(stack._journey_report_path(name).name, f"TEST-{name}.xml")

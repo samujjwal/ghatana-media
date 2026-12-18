@@ -47,19 +47,19 @@ class TinyOverlayTest(unittest.TestCase):
         with patch.dict(os.environ, {"MEDIA_WHISPER_SMALL_ROOT": "/untrusted"}):
             self.assertNotIn("MEDIA_WHISPER_SMALL_ROOT", stack._compose_process_environment())
 
-    def test_j16_uses_only_the_selected_verified_small_candidate(self):
-        state = Path("/tmp/selected-whisper-target")
-        for selected in (False, True):
-            with (patch.object(stack, "_journey_test_selectors", return_value=((), False)),
-                  patch.object(stack, "_gradle_environment", return_value={"MEDIA_DEV_J16_WHISPER_SMALL_ROOT": "/untrusted"}),
-                  patch.object(stack, "_whisper_small_overrides", return_value=["-f", "small.yml"] if selected else []),
-                  patch.object(stack, "_execute_journey_selection") as execute):
-                stack.run_journey_test("J-16", state=state)
-                env = execute.call_args.args[2]
-                if selected:
-                    self.assertEqual(env["MEDIA_DEV_J16_WHISPER_SMALL_ROOT"], str(state / "whisper-small"))
-                else:
-                    self.assertNotIn("MEDIA_DEV_J16_WHISPER_SMALL_ROOT", env)
+    def test_isolated_small_verifies_the_bound_bundle_without_changing_target_selection(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp).resolve()
+            env = {"MEDIA_LOCAL_DEV_ROOT": str(state), "MEDIA_WHISPER_TINY_ROOT": str(state / "whisper-tiny")}
+            with (patch.object(stack, "_env_values", return_value=env),
+                  patch.object(whisper_tiny, "verified_overlay", return_value=(["-f", "small.yml"], {})) as verified):
+                self.assertEqual(stack._whisper_small_overrides(state), [])
+                self.assertEqual(stack._whisper_small_overrides(state, require_selected=False), ["-f", "small.yml"])
+                verified.assert_called_once_with(state / "whisper-small", "small")
+                self.assertNotIn("MEDIA_WHISPER_SMALL_ROOT", env)
+                env["MEDIA_WHISPER_SMALL_ROOT"] = str(state / "other")
+                with self.assertRaises(stack.StackError):
+                    stack._whisper_small_overrides(state, require_selected=False)
 
     def test_small_requires_exact_weights_and_spanish_evidence(self):
         with tempfile.TemporaryDirectory() as temp:
