@@ -52,7 +52,7 @@ class J03ScopeTest(unittest.TestCase):
             def owner_environment(_state, env, _journey, **_kwargs):
                 env.update(MEDIA_J18_OWNER_FILE="owner-file", MEDIA_J18_PRINCIPAL="principal", MEDIA_J18_WORKSPACE="workspace")
 
-            with patch.dict(os.environ, {}, clear=True), \
+            with patch.dict(os.environ, {"MEDIA_LOCAL_DEV_PORT_OFFSET": "12000"}, clear=True), \
                  patch.object(j03_target.stack, "MEDIA_ROOT", root / "ghatana-media"), \
                  patch.object(j03_target.stack, "_installed_owner_environment", side_effect=owner_environment), \
                  patch.object(j03_target.stack, "_run", return_value=SimpleNamespace(stdout=b"{}")) as run:
@@ -61,6 +61,7 @@ class J03ScopeTest(unittest.TestCase):
                                  "media-product-license-registrar-client-secret")
                 j03_target.run(state, "owner", "verify")
                 self.assertNotIn("MEDIA_J03_REGISTRAR_SECRET_FILE", run.call_args.kwargs["env"])
+                self.assertEqual(run.call_args.kwargs["env"]["MEDIA_LOCAL_DEV_PORT_OFFSET"], "12000")
 
 
 if __name__ == "__main__":

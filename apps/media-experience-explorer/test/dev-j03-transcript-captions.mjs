@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
-import { client, issuer, signIn } from './installed-owner-pkce.mjs';
+import { client, issuer, mediaOrigin, signIn } from './installed-owner-pkce.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const catalogId = 'media-verified-generated-j03-stock-speech-v1';
@@ -39,7 +39,7 @@ let step = 'context';
 async function call(path, method = 'GET', body, statuses = [200], extra = {}) {
   step = method + ' ' + path.split('/').slice(0, 4).join('/');
   const binary = Buffer.isBuffer(body);
-  const response = await fetch('http://127.0.0.1:18090' + path, {
+  const response = await fetch(mediaOrigin + path, {
     method, redirect: 'error', signal: AbortSignal.timeout(180_000),
     headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant,
       'Content-Type': binary ? 'application/octet-stream' : 'application/json', ...extra },
@@ -155,7 +155,7 @@ try {
     const revised = replay.lineage.transcript;
     assert.notEqual(revised.artifactId, stt.transcript.artifact.artifactId);
     const transcriptQuery = new URLSearchParams({ versionId: revised.artifactVersionId, version: 'sha256:' + revised.sha256 });
-    const transcriptResponse = await fetch('http://127.0.0.1:18090/dev/v1/artifacts/' + encodeURIComponent(revised.artifactId)
+    const transcriptResponse = await fetch(mediaOrigin + '/dev/v1/artifacts/' + encodeURIComponent(revised.artifactId)
       + '/content?' + transcriptQuery, { redirect: 'error', signal: AbortSignal.timeout(30000),
         headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant } });
     assert.equal(transcriptResponse.status, 200);
@@ -174,7 +174,7 @@ try {
     }
     const caption = replay.artifact;
     const query = new URLSearchParams({ versionId: caption.artifactVersionId, version: 'sha256:' + caption.sha256 });
-    const response = await fetch('http://127.0.0.1:18090/dev/v1/artifacts/' + encodeURIComponent(caption.artifactId)
+    const response = await fetch(mediaOrigin + '/dev/v1/artifacts/' + encodeURIComponent(caption.artifactId)
       + '/content?' + query, { redirect: 'error', signal: AbortSignal.timeout(30000),
         headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant } });
     assert.equal(response.status, 200);
