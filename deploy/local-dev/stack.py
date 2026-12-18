@@ -2512,6 +2512,32 @@ def _owner_workspace_request(state: pathlib.Path, username: str) -> dict:
     update_path = owner_dir / f"{owner_stem}-membership-request-r2.json"
     multimodal_update_path = owner_dir / f"{owner_stem}-membership-request-r3.json"
     original_path = owner_dir / f"{owner_stem}-membership-request.json"
+    direct_vision_path = owner_dir / f"{owner_stem}-membership-request-vision-r2.json"
+    vision_path = owner_dir / f"{owner_stem}-membership-request-r4.json"
+    if original_path.exists():
+        original = _load_json(original_path)
+        if original.get("scopes") == VISION_OWNER_SCOPES or direct_vision_path.exists():
+            principal = original.get("principalId")
+            if not isinstance(principal, str) or any(
+                    path.exists() for path in (update_path, multimodal_update_path, vision_path)):
+                raise StackError("saved vision owner membership has conflicting revisions")
+            original_scopes = original.get("scopes")
+            if original_scopes not in (OWNER_SCOPES, VISION_OWNER_SCOPES):
+                raise StackError("saved vision owner membership has unexpected initial scopes")
+            _validate_owner_membership_request(original, "media-local", principal,
+                                               expected_revision="0", scopes=original_scopes)
+            if not direct_vision_path.exists():
+                return original
+            if original_scopes != OWNER_SCOPES:
+                raise StackError("saved vision owner membership has an unexpected extra revision")
+            request = _load_json(direct_vision_path)
+            _validate_owner_membership_request(request, "media-local", principal,
+                                               expected_revision="1", scopes=VISION_OWNER_SCOPES)
+            if (any(request.get(field) != original.get(field) for field in
+                    ("tenantId", "workspaceId", "principalId", "expiresAt"))
+                    or request.get("requestId") == original.get("requestId")):
+                raise StackError("saved vision scope update differs from the prior membership binding")
+            return request
     if multimodal_update_path.exists():
         original = _load_json(original_path)
         request = _load_json(multimodal_update_path)
@@ -2528,7 +2554,6 @@ def _owner_workspace_request(state: pathlib.Path, username: str) -> dict:
                 raise StackError("saved owner scope update differs from the original membership binding")
         if request.get("requestId") == prior.get("requestId"):
             raise StackError("saved owner multimodal scope update reuses the prior membership request ID")
-        vision_path = owner_dir / f"{owner_stem}-membership-request-r4.json"
         if vision_path.exists():
             vision = _load_json(vision_path)
             _validate_owner_membership_request(vision, "media-local", principal,
@@ -4259,9 +4284,12 @@ def _workspace_id(tenant: str, principal: str) -> str:
 
 def owner_target(
         state: pathlib.Path, shared_root: pathlib.Path, username: str, tenant: str, *,
-        update_shared_scopes: bool = False, update_vision_scope: bool = False) -> None:
+        update_shared_scopes: bool = False, update_vision_scope: bool = False,
+        initial_vision_scope: bool = False) -> None:
     if tenant != "media-local":
         raise StackError("the isolated local target only provisions tenant media-local")
+    if initial_vision_scope and (update_shared_scopes or update_vision_scope):
+        raise StackError("initial vision scope cannot be combined with an owner scope update")
     target = _load_json(state / "target.json")
     env = _env_values(state)
     _verify_compose_paths(state, shared_root)
@@ -4275,19 +4303,30 @@ def owner_target(
     owner_request_file = owner_file.with_name(owner_file.stem + "-membership-request.json")
     owner_update_request_file = owner_file.with_name(owner_file.stem + "-membership-request-r2.json")
     vision_file = owner_file.with_name(owner_file.stem + "-membership-request-r4.json")
-    if vision_file.exists():
+    direct_vision_file = owner_file.with_name(owner_file.stem + "-membership-request-vision-r2.json")
+    if initial_vision_scope and owner_request_file.exists():
+        original = _load_json(owner_request_file)
+        if original.get("scopes") != VISION_OWNER_SCOPES:
+            raise StackError("existing owners require --update-vision-scope")
+    if vision_file.exists() or direct_vision_file.exists():
         request = _owner_workspace_request(state, username)
     elif update_vision_scope:
         prior = _owner_workspace_request(state, username)
-        if prior["scopes"] != OWNER_SCOPES or prior["expectedRevision"] != "2":
+        if prior["scopes"] == VISION_OWNER_SCOPES:
+            request = prior
+        elif prior["scopes"] != OWNER_SCOPES or prior["expectedRevision"] not in ("0", "2"):
             raise StackError("vision scope requires the existing exact multimodal membership revision")
-        # The Shared administrator must confirm the prior grant before a new revision is prepared.
-        _apply_membership_grant(state, shared_root, prior, target)
-        request = {**prior, "requestId": str(uuid.uuid4()), "expectedRevision": "3",
-                   "scopes": VISION_OWNER_SCOPES}
-        _validate_owner_membership_request(request, tenant, principal,
-                                           expected_revision="3", scopes=VISION_OWNER_SCOPES)
-        _write_private(vision_file, json.dumps(request, indent=2, sort_keys=True) + "\n", 0o400, exclusive=True)
+        else:
+            # The Shared administrator must confirm the prior grant before a new revision is prepared.
+            _apply_membership_grant(state, shared_root, prior, target)
+            next_revision = str(int(prior["expectedRevision"]) + 1)
+            request = {**prior, "requestId": str(uuid.uuid4()), "expectedRevision": next_revision,
+                       "scopes": VISION_OWNER_SCOPES}
+            _validate_owner_membership_request(request, tenant, principal,
+                                               expected_revision=next_revision, scopes=VISION_OWNER_SCOPES)
+            destination = direct_vision_file if next_revision == "1" else vision_file
+            _write_private(destination, json.dumps(request, indent=2, sort_keys=True) + "\n",
+                           0o400, exclusive=True)
     elif owner_update_request_file.exists():
         original = _load_json(owner_request_file)
         request = _owner_scope_update_request(state, username, original, allow_new_revision=update_shared_scopes)
@@ -4306,18 +4345,20 @@ def owner_target(
                                                scopes=original_scopes)
         else:
             request = original
+            scopes = original_scopes if original_scopes == VISION_OWNER_SCOPES else OWNER_SCOPES
             _validate_owner_membership_request(request, tenant, principal,
-                                               expected_revision="0", scopes=OWNER_SCOPES)
+                                               expected_revision="0", scopes=scopes)
     else:
         expires = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=30)).isoformat().replace("+00:00", "Z")
+        scopes = VISION_OWNER_SCOPES if initial_vision_scope else OWNER_SCOPES
         request = {
             "action": "grant", "tenantId": tenant, "workspaceId": workspace,
             "principalId": principal, "requestId": str(uuid.uuid4()), "expectedRevision": "0",
-            "scopes": OWNER_SCOPES, "expiresAt": expires,
+            "scopes": scopes, "expiresAt": expires,
         }
         _write_private(owner_request_file, json.dumps(request, indent=2, sort_keys=True) + "\n", 0o400, exclusive=True)
         _validate_owner_membership_request(request, tenant, principal,
-                                           expected_revision="0", scopes=OWNER_SCOPES)
+                                           expected_revision="0", scopes=scopes)
     _membership_grant_readback(
         _compose(state, shared_root,
             ["exec", "--user", "0:0", "-T", "auth-gateway", "/app/bin/auth-gateway", "--workspace-membership-admin"],
@@ -5565,6 +5606,8 @@ def parser() -> argparse.ArgumentParser:
                        help="append the current exact owner scopes using a target-bound CAS grant")
     owner.add_argument("--update-vision-scope", action="store_true",
                        help="append only vision-analysis to the existing isolated owner membership")
+    owner.add_argument("--vision-scope", action="store_true",
+                       help="include vision-analysis in a new owner's initial membership grant")
     subscriber = sub.add_parser("lifecycle-subscriber",
                                 help="grant the private subscriber exact lifecycle scopes in an existing owner workspace")
     subscriber.add_argument("--state-dir", type=pathlib.Path, default=argparse.SUPPRESS)
@@ -5672,7 +5715,8 @@ def main(argv: list[str] | None = None) -> int:
             up_target(state, shared_root, reuse_images=args.reuse_images)
         elif args.command == "owner":
             owner_target(state, shared_root, args.username, args.tenant,
-                         update_shared_scopes=args.update_shared_scopes, update_vision_scope=args.update_vision_scope)
+                         update_shared_scopes=args.update_shared_scopes, update_vision_scope=args.update_vision_scope,
+                         initial_vision_scope=args.vision_scope)
         elif args.command == "lifecycle-subscriber":
             lifecycle_subscriber_target(state, shared_root, args.owner_username)
         elif args.command == "verify-j26-owner":

@@ -2171,6 +2171,56 @@ class LocalStackTest(unittest.TestCase):
             self.assertEqual(owner_request["workspaceId"],
                              stack._load_json(state / "target.json")["lifecycleSubscriberWorkspaceId"])
 
+    def test_new_owner_can_select_vision_in_initial_grant(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state, shared, owner_file, subject, _, target = self._owner_target_fixture(pathlib.Path(temp))
+            owner_file.with_name(owner_file.stem + "-membership-request.json").unlink()
+            with (mock.patch.object(stack, "_env_values", return_value={}),
+                  mock.patch.object(stack, "_verify_compose_paths"),
+                  mock.patch.object(stack, "_ensure_owner", return_value=(subject, owner_file)),
+                  mock.patch.object(stack, "_compose", side_effect=lambda *a, **kw: self._membership_result(
+                      json.loads(kw["input_bytes"]), target)) as compose,
+                  contextlib.redirect_stdout(io.StringIO())):
+                stack.owner_target(state, shared, "media-owner", "media-local", initial_vision_scope=True)
+                initial = json.loads(compose.call_args.kwargs["input_bytes"])
+                self.assertEqual(initial["expectedRevision"], "0")
+                self.assertEqual(initial["scopes"], stack.VISION_OWNER_SCOPES)
+                self.assertEqual(initial, stack._owner_workspace_request(state, "media-owner"))
+                stack.owner_target(state, shared, "media-owner", "media-local")
+                self.assertEqual(initial, json.loads(compose.call_args.kwargs["input_bytes"]))
+                stack.owner_target(state, shared, "media-owner", "media-local", initial_vision_scope=True)
+                self.assertEqual(initial, json.loads(compose.call_args.kwargs["input_bytes"]))
+
+    def test_existing_initial_owner_vision_update_uses_confirmed_revision(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state, shared, owner_file, subject, original, target = self._owner_target_fixture(pathlib.Path(temp))
+            with (mock.patch.object(stack, "_env_values", return_value={}),
+                  mock.patch.object(stack, "_verify_compose_paths"),
+                  mock.patch.object(stack, "_ensure_owner", return_value=(subject, owner_file)),
+                  mock.patch.object(stack, "_apply_membership_grant") as admin,
+                  mock.patch.object(stack, "_compose", side_effect=lambda *a, **kw: self._membership_result(
+                      json.loads(kw["input_bytes"]), target)) as compose,
+                  contextlib.redirect_stdout(io.StringIO())):
+                with self.assertRaisesRegex(stack.StackError, "update-vision-scope"):
+                    stack.owner_target(state, shared, "media-owner", "media-local", initial_vision_scope=True)
+                compose.assert_not_called()
+                stack.owner_target(state, shared, "media-owner", "media-local", update_vision_scope=True)
+                self.assertEqual(admin.call_args.args[2], original)
+                updated = json.loads(compose.call_args.kwargs["input_bytes"])
+                self.assertEqual(updated["expectedRevision"], "1")
+                self.assertEqual(updated["scopes"], stack.VISION_OWNER_SCOPES)
+                self.assertEqual(updated["expiresAt"], original["expiresAt"])
+                self.assertNotEqual(updated["requestId"], original["requestId"])
+                self.assertEqual(updated, stack._owner_workspace_request(state, "media-owner"))
+                stack.owner_target(state, shared, "media-owner", "media-local")
+                self.assertEqual(updated, json.loads(compose.call_args.kwargs["input_bytes"]))
+                admin.assert_called_once()
+                updated["workspaceId"] = "different"
+                stack._write_private(owner_file.with_name(owner_file.stem + "-membership-request-vision-r2.json"),
+                                     json.dumps(updated), 0o400)
+                with self.assertRaises(stack.StackError):
+                    stack._owner_workspace_request(state, "media-owner")
+
     def test_vision_owner_update_preserves_binding_and_requires_admin_readback(self):
         with tempfile.TemporaryDirectory() as temp:
             state, shared, owner_file, subject, original, target = self._owner_target_fixture(pathlib.Path(temp))
