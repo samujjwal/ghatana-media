@@ -675,6 +675,51 @@ describe("CameraCaptureAdapter", () => {
     expect(newTrack.stopCalls).toBe(1);
   });
 
+  it("keeps the frame budget across device switches", async () => {
+    const oldTrack = frameTrack([new Uint8Array([1])]);
+    const newTrack = frameTrack([new Uint8Array([2]), new Uint8Array([3])]);
+    const h = harness({ tracks: [oldTrack, newTrack], maxFrames: 2 });
+    const session = await h.adapter.openSession(request);
+    await session.nextFrame();
+    await session.switchDevice({ ...request, sourceIdentity: "camera:device-2",
+      exactRightsScope: "rights/camera-device-2/v1", sourceVersionRef: "camera-device-2@v1" });
+    expect((await session.nextFrame()).bytes).toEqual(new Uint8Array([2]));
+    await expectCode(session.nextFrame(), "FRAME_LIMIT");
+    expect(oldTrack.stopCalls).toBe(1);
+    expect(newTrack.stopCalls).toBe(1);
+    await session.close();
+  });
+
+  it("does not open a replacement after the session frame budget is exhausted", async () => {
+    const oldTrack = frameTrack([new Uint8Array([1])]);
+    const h = harness({ tracks: [oldTrack, frameTrack([new Uint8Array([2])])], maxFrames: 1 });
+    const session = await h.adapter.openSession(request);
+    await session.nextFrame();
+    await expectCode(session.switchDevice({ ...request, sourceIdentity: "camera:device-2",
+      exactRightsScope: "rights/camera-device-2/v1", sourceVersionRef: "camera-device-2@v1" }), "FRAME_LIMIT");
+    expect(h.opens).toHaveLength(1);
+    expect(oldTrack.stopCalls).toBe(1);
+    await session.close();
+  });
+
+  it("does not restart the session clock or open a device after switch cleanup exhausts its duration", async () => {
+    let time = now;
+    const oldTrack = frameTrack([new Uint8Array([1])]);
+    oldTrack.stopTracks = () => { oldTrack.stopCalls++; time = now + 10_000; };
+    const h = harness({ tracks: [oldTrack, frameTrack([new Uint8Array([2])])],
+      clockNow: () => time, decide: (candidate, at) => permissionFor(candidate, {
+        checkedAtEpochMillis: at, expiresAtEpochMillis: at + 30_000,
+      }) });
+    const session = await h.adapter.openSession(request);
+    await session.nextFrame();
+    time = now + 6_000;
+    await expectCode(session.switchDevice({ ...request, sourceIdentity: "camera:device-2",
+      exactRightsScope: "rights/camera-device-2/v1", sourceVersionRef: "camera-device-2@v1" }), "FRAME_LIMIT");
+    expect(h.opens).toHaveLength(1);
+    expect(oldTrack.stopCalls).toBe(1);
+    await session.close();
+  });
+
   it("ignores a queued permission notification from the previous device after switch", async () => {
     const oldTrack = frameTrack([new Uint8Array([1])]);
     const newTrack = frameTrack([new Uint8Array([2])]);

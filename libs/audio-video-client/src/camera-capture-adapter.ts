@@ -642,7 +642,7 @@ export class CameraCaptureSession {
   private sourceMetadata: CameraCaptureMetadata | null = null;
   private frames = 0;
   private bytes = 0;
-  private startedAt: number;
+  private readonly startedAt: number;
   private lastObservedEpochMillis: number | null = null;
   private readonly seenEpochRefs = new Set<string>();
   /** Serialize reads so concurrent callers cannot overrun frame/byte/session bounds. */
@@ -880,6 +880,10 @@ export class CameraCaptureSession {
       && nextRequest.sourceVersionRef === this.request.sourceVersionRef) {
       throw fail("INVALID_REQUEST", "device switch must select a different exact source revision");
     }
+    // A switch changes the source epoch, while the session's resource budget
+    // remains shared across every device selected during this session.
+    try { this.assertSessionBudget(); }
+    catch (error) { return this.closePreservingFailure(error); }
     this.switching = true;
     // Invalidate both the active read and reads queued behind it. The latter
     // could otherwise resume against the replacement track after this switch
@@ -895,10 +899,13 @@ export class CameraCaptureSession {
       this.permissionFailure = null;
       this.lastPts = null;
       this.lastSourcePts = null;
-      this.frames = 0;
-      this.bytes = 0;
       this.sourceMetadata = null;
       await this.replaceSource(nextRequest, true);
+    } catch (error) {
+      if (error instanceof CameraCaptureError && (error.code === "FRAME_LIMIT" || error.code === "PERMISSION_STALE")) {
+        return this.closePreservingFailure(error);
+      }
+      throw error;
     } finally {
       this.switching = false;
     }
@@ -956,6 +963,7 @@ export class CameraCaptureSession {
       await this.assertFreshPermission(request);
       if (this.permissionFailure) throw this.permissionFailure;
       if (this.revoked || controller.signal.aborted) throw abortError();
+      this.assertSessionBudget();
       const opening = this.options.mediaDevices.open(request, controller.signal);
       // A host may resolve open late despite an abort. If that happens after
       // revocation/switch, release the returned device tracks immediately.
@@ -979,6 +987,7 @@ export class CameraCaptureSession {
         throw this.permissionFailure ?? abortError();
       }
       const sourcePermission = await this.assertFreshPermission(request);
+      this.assertSessionBudget();
       track.assertCurrentSource?.();
       this.sourceMetadata = Object.freeze({ ...this.sourceMetadata, permissionDecisionRef: sourcePermission.decisionRef });
       this.epochRef = this.options.frameClock.beginEpoch(request);
@@ -991,7 +1000,6 @@ export class CameraCaptureSession {
         throw fail("PTS_INVALID", "frame clock reused a source epoch");
       }
       this.seenEpochRefs.add(this.epochRef);
-      this.startedAt = this.readTrustedEpochMillis();
     } catch (error) {
       try { await this.stopCurrentSource(); } catch { /* retain the primary open/permission failure */ }
       if (this.permissionFailure) throw this.permissionFailure;
@@ -1064,6 +1072,14 @@ export class CameraCaptureSession {
     }
     this.lastObservedEpochMillis = now;
     return now;
+  }
+
+  private assertSessionBudget(): void {
+    const now = this.readTrustedEpochMillis();
+    if (this.frames >= this.limits.maxFrames || this.bytes >= MAX_CAMERA_SESSION_BYTES
+      || now - this.startedAt >= this.limits.maxSessionMillis) {
+      throw fail("FRAME_LIMIT", "camera session exceeded its bounded frame or duration limit");
+    }
   }
 
   private validateSourceMetadata(request: CaptureRequest,
