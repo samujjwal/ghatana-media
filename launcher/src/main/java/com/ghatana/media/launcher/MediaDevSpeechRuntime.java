@@ -1343,6 +1343,18 @@ public final class MediaDevSpeechRuntime {
             throw new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request"));
         }
         if (entry == null) {
+            // The ledger claim and spool lookup can block after the initial decision.
+            // Recheck the exact voice and purpose before the provider receives text.
+            context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
+            try {
+                requireCurrentStockVoice(context, ttsGate, tts, request.voice(), request.locale(),
+                        "media.dev.speech.synthesize.v1", rights.evidenceRef());
+            } catch (SpeechRefusedException deniedBeforeDispatch) {
+                // No provider call has occurred for this claim, so the ledger can release it.
+                throw new SpeechRefusedException(deniedBeforeDispatch.status(), deniedBeforeDispatch.code(),
+                        deniedBeforeDispatch.getMessage(), deniedBeforeDispatch.details(), true);
+            }
+            requireSynthesisActive(cancellation, request.requestId());
             final LocalKokoroSynthesizer.Synthesis result;
             try {
                 // Only stream calls carry a cancellable token. Unary synthesis retains its existing provider.

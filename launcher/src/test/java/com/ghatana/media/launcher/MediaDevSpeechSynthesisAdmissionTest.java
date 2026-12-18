@@ -7,6 +7,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.InMemoryMediaRequestLedger;
+import com.ghatana.media.runtime.MediaRequestLedgerContracts;
+import com.ghatana.media.runtime.localmodel.LocalModelInstall;
+import com.ghatana.media.runtime.localmodel.LocalModelManifest;
+import com.ghatana.tts.local.LocalKokoroSynthesizer;
+import com.ghatana.tts.local.LocalKokoroTtsProvider;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 
 import java.time.Duration;
@@ -22,8 +27,58 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.*;
 
 class MediaDevSpeechSynthesisAdmissionTest {
+    @Test void revokedStockPurposeDuringLedgerClaimNeverReachesTheProvider(@TempDir Path directory) throws Exception {
+        var runtime = mock(MediaRuntime.class);
+        when(runtime.devAdmission()).thenReturn(new MediaDevRenderAdmission(new io.micrometer.core.instrument.simple.SimpleMeterRegistry(), 2, 2));
+        var provider = mock(LocalKokoroTtsProvider.class);
+        var synthesizer = mock(LocalKokoroSynthesizer.class);
+        var install = mock(LocalModelInstall.class);
+        var manifest = mock(LocalModelManifest.class);
+        when(provider.ready()).thenReturn(true);
+        when(provider.synthesizer()).thenReturn(synthesizer);
+        when(provider.install()).thenReturn(install);
+        when(provider.voices()).thenReturn(java.util.Set.of("af_heart"));
+        when(synthesizer.voices()).thenReturn(java.util.Set.of("af_heart"));
+        when(install.usable()).thenReturn(true);
+        when(install.stillCurrent()).thenReturn(true);
+        when(install.manifest()).thenReturn(manifest);
+        when(manifest.verifiedLanguages()).thenReturn(java.util.Set.of("en"));
+        var allowed = new AtomicBoolean(true);
+        var gate = mock(MediaDevSpeechRuntime.SpeechRightsGate.class);
+        when(gate.authorizeStock(any(), eq(install), eq("af_heart"), eq("en"), eq("media.dev.speech.synthesize.v1")))
+                .thenAnswer(call -> allowed.get()
+                        ? new MediaDevSpeechRuntime.SpeechRightsGate.Decision(
+                                MediaDevSpeechRuntime.SpeechRightsGate.Outcome.ALLOWED, "", "grant-1")
+                        : new MediaDevSpeechRuntime.SpeechRightsGate.Decision(
+                                MediaDevSpeechRuntime.SpeechRightsGate.Outcome.DENIED, "RIGHTS_REVOKED", ""));
+        var store = spy(new InMemoryMediaRequestLedger());
+        doAnswer(call -> {
+            Object claim = call.callRealMethod();
+            allowed.set(false);
+            return claim;
+        }).when(store).claim(any(), anyString(), anyString(), any(Duration.class));
+        var ledger = new MediaDevRequestLedger(store, Duration.ofMinutes(1), Duration.ZERO, false);
+        var speech = new MediaDevSpeechRuntime(runtime, mock(MediaDevProjectRenderRuntime.OutputRegistrar.class),
+                null, provider, gate, gate, RightsConsentResolver.unavailable(), new MediaDevSpeechSpool(directory), ledger);
+        var context = mock(MediaDevProjectRenderRuntime.RegistrationContext.class);
+        when(context.tenantId()).thenReturn("tenant");
+        when(context.principalId()).thenReturn("owner");
+        when(context.requestId()).thenReturn("request");
+        var request = new MediaDevSpeechRuntime.SynthesizeRequest("request", "Test text", "af_heart", 1);
+
+        assertThatThrownBy(() -> speech.synthesize(context, "tenant", "owner", request))
+                .isInstanceOfSatisfying(MediaDevSpeechRuntime.SpeechRefusedException.class, failure -> {
+                    assertThat(failure.code()).isEqualTo("RIGHTS_REVOKED");
+                    assertThat(failure.noEffect()).isTrue();
+                });
+        verify(synthesizer, never()).synthesize(anyString(), anyString(), anyDouble(), any(), any());
+        var key = new MediaRequestLedgerContracts.Key("tenant", "owner", MediaDevSpeechRuntime.LANE_SYNTHESIZE, "request");
+        assertThat(store.find(key).orElseThrow().state()).isEqualTo(MediaRequestLedgerContracts.State.RELEASED);
+    }
+
     @Test void cancelledStreamRetainsUnknownFenceAndCannotRedispatch() throws Exception {
         var context = Context.current().withCancellation();
         var cancellation = context.call(MediaDevSpeechRuntime::streamCancellation);
