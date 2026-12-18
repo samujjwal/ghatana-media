@@ -58,46 +58,19 @@ class MediaDevDinoTrackingLiveIT {
         assertThat(root).as("MEDIA_DINO_SMOKE_REPO").isNotBlank();
         assertThat(python).as("MEDIA_DINO_SMOKE_PYTHON").isNotBlank();
         assertThat(model).as("MEDIA_DINO_SMOKE_MODEL_DIR").isNotBlank();
-        Path repo = Path.of(root).toAbsolutePath(), pack = repo.resolve("examples/media-reference-pack/open-images-vision-development-v1");
+        Path repo = Path.of(root).toAbsolutePath();
+        Path pack = repo.resolve("examples/media-reference-pack/open-images-dog-tracking-dev-v1");
         assertThat(sha256(Files.readAllBytes(pack.resolve("manifest.json"))))
-                .isEqualTo("3051f22bfaa647a04db13f1635c2e79cbcd5a97158180eeeaa949cb2ce7a3243");
-        assertThat(sha256(Files.readAllBytes(pack.resolve("license-admission.json"))))
-                .isEqualTo("cac2f1137aec8e83ddbfe090a8ecb573c6a33661632a665e7ed30479e7598980");
-        assertThat(sha256(Files.readAllBytes(pack.resolve("268f2cec5f170637.jpg"))))
-                .isEqualTo("892b43556500eef2b71e0ec98f369382eee93b77e4350e21534021d0ab7e5c81");
-
-        // Reuse the development probe's licensed derivative and independent box transforms.
-        String fixture = """
-                import importlib.util, json, pathlib, sys
-                repo, work = map(pathlib.Path, sys.argv[1:3])
-                spec = importlib.util.spec_from_file_location("geometry", repo / "scripts/qualification/verify-grounding-dino-geometry-tracking.py")
-                g = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(g)
-                g.PACK = repo / "examples/media-reference-pack/open-images-vision-development-v1"
-                admitted = g.open_images_license.verify_local(g.PACK)
-                assert "268f2cec5f170637" in {r["imageId"] for r in admitted["records"]}
-                sample = next(s for s in json.loads((g.PACK / "manifest.json").read_text())["samples"] if s["imageId"] == "268f2cec5f170637")
-                assert sample["targetLabel"] == "dog"
-                from PIL import Image, ImageOps
-                video, transforms, (sw, sh) = g.video_fixture(work, sample, sys.argv[3], Image, ImageOps)
-                # The source probe uses B-frames and can report a container duration
-                # ending at the final PTS. Give Chromium a presentable final frame.
-                g.run([sys.argv[3], "-nostdin", "-v", "error", "-i", video, "-fps_mode", "vfr",
-                       "-c:v", "libx264", "-bf", "0", "-threads", "1", "-pix_fmt", "yuv420p",
-                       "-video_track_timescale", "1000", "-t", "0.28", "-y", work / "browser.mp4"])
-                gold = [[[x + b[0]*sw, y + b[1]*sh, x + b[2]*sw, y + b[3]*sh] for b in g.truth(sample)] for x, y in transforms]
-                (work / "gold.json").write_text(json.dumps(gold))
-                """;
-        Path log = work.resolve("fixture.log");
+                .isEqualTo("8fbfc2b0c0213e89049259bcb6a3087f7cc5cd207adff8ab714889d07304e6d9");
+        byte[] video = Files.readAllBytes(pack.resolve("video.mp4"));
+        assertThat(sha256(video)).isEqualTo("6cd1f1a3b2cc861e15d644c8461bbbd178797f776a61c7fc1146937f24ed9538");
+        byte[] goldBytes = Files.readAllBytes(pack.resolve("gold.json"));
+        assertThat(sha256(goldBytes)).isEqualTo("39e86628d413e7e492d30396ba7cad1287f894a262fe2aa380e17c3a8ba4ddad");
+        Files.write(work.resolve("gold.json"), goldBytes);
+        var gold = JsonMapper.builder().build().readTree(goldBytes);
+        assertThat(gold.size()).isEqualTo(4);
         String ffmpeg = System.getenv().getOrDefault("MEDIA_DEV_RENDER_FFMPEG", "/usr/bin/ffmpeg");
         String ffprobe = System.getenv().getOrDefault("MEDIA_DEV_RENDER_FFPROBE", "/usr/bin/ffprobe");
-        Process process = new ProcessBuilder(python, "-c", fixture, repo.toString(), work.toString(), ffmpeg)
-                .redirectErrorStream(true).redirectOutput(log.toFile()).start();
-        assertThat(process.waitFor(60, TimeUnit.SECONDS)).isTrue();
-        assertThat(process.exitValue()).as(Files.readString(log)).isZero();
-        byte[] video = Files.readAllBytes(work.resolve("browser.mp4"));
-        var gold = JsonMapper.builder().build().readTree(Files.readAllBytes(work.resolve("gold.json")));
-        assertThat(gold.size()).isEqualTo(4);
         var sourceRef = new AtomicReference<MediaArtifact>();
         var revoked = new AtomicBoolean(false);
         var resolver = new MediaRightsConsentContracts.RightsConsentResolver() {
