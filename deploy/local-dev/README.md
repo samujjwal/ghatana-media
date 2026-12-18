@@ -207,6 +207,25 @@ its existing crop, rights and provenance checks. The host accepts no caller
 commands or paths. A missing worker fails closed. Production and broker-required
 deployments cannot select this DEV transport.
 
+### Installed J-05 tracking
+
+The optional DEV DINO sidecar uses the pinned model at
+`~/.local/share/ghatana-media/models/grounding-dino-tiny` and the Python 3.12
+vision environment under the same root. Install the model with
+`scripts/qualification/prepare-grounding-dino.py` before starting the target.
+Set `MEDIA_DEV_GROUNDING_DINO_SIDECAR_ENABLED=true`,
+`MEDIA_DEV_GROUNDING_DINO_SIDECAR_IMAGE` to the immutable local Linux AMD64
+image ID, and `MEDIA_DEV_GROUNDING_DINO_TARGET_CLASS=dog` in the private target
+environment. The sidecar is DEV-only and uses a per-target token and loopback
+network namespace. It does not establish protected broker or production qualification.
+
+With the target running and an existing vision-authorized local owner, run
+`python3 deploy/local-dev/prepare_j05_source.py --state-dir <target> --owner-username <owner>`
+to register the pinned licensed video. Then run
+`python3 deploy/local-dev/verify_j05_installed.py --state-dir <target> --owner-username <owner>`.
+The latter recreates Media and revokes the dedicated source license after readback.
+Its journal prevents an accidental repeat after a partial or completed run.
+
 If this target lacks a version licensed for grounding, select the owner with
 `MEDIA_A6_OWNER_USERNAME` and run `python3 stack.py prepare-a6-source`.
 This command resumes the same upload, checks the stored bytes and exact

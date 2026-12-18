@@ -632,6 +632,7 @@ def _compose_process_environment() -> dict[str, str]:
         "MEDIA_WHISPER_TINY_ROOT", "MEDIA_WHISPER_SMALL_ROOT",
         "MEDIA_DEV_QWEN_CPU_PROFILE",
         "MEDIA_DEV_QWEN_MEMORY_LIMIT",
+        "GROUNDED_ROOT", "GROUNDED_IMAGE", "DINO_DEV_ROOT", "DINO_DEV_IMAGE", "DINO_DEV_TARGET",
         "MEDIA_RUNTIME_CANDIDATE",
     ):
         env.pop(name, None)
@@ -3834,6 +3835,84 @@ def _validate_qwen_cpu_profile(env: dict[str, str]) -> None:
         raise StackError("Qwen CPU profile and memory ceiling must be nf4/20g or fp32/48g")
 
 
+def _dino_sidecar_configuration(state: pathlib.Path, env: dict[str, str]) -> dict[str, str] | None:
+    """Resolve the optional isolated DEV detector from the private target configuration."""
+    enabled = env.get("MEDIA_DEV_GROUNDING_DINO_SIDECAR_ENABLED", "false")
+    if enabled == "false":
+        return None
+    if (enabled != "true" or sys.platform != "linux" or os.uname().machine != "x86_64"
+            or env.get("MEDIA_LOCAL_DEV_ROOT") != str(state.resolve())):
+        raise StackError("DINO sidecar requires the selected Linux x86_64 target")
+    if any(env.get(name) for name in (
+            "MEDIA_DEV_GROUNDING_DINO_BROKER_SOCKET", "MEDIA_DEV_GROUNDING_DINO_BROKER_TOKEN_FILE",
+            "MEDIA_DEV_GROUNDING_DINO_BROKER_PROFILE", "MEDIA_DEV_GROUNDING_DINO_BROKER_IMAGE")):
+        raise StackError("DINO sidecar and protected broker configurations are exclusive")
+    image = env.get("MEDIA_DEV_GROUNDING_DINO_SIDECAR_IMAGE", "")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        raise StackError("DINO sidecar requires an immutable local image ID")
+    config_path = MEDIA_ROOT / "config/qualification/grounding-dino-tiny-candidate.v1.json"
+    if hashlib.sha256(config_path.read_bytes()).hexdigest() != "ca042ddae92977b2c0af258459f40cf968c19d05ee654127578200fdf4bb7bb0":
+        raise StackError("DINO candidate configuration does not match the pinned profile")
+    candidate = json.loads(config_path.read_text())
+    target = env.get("MEDIA_DEV_GROUNDING_DINO_TARGET_CLASS", "")
+    if target not in candidate["classVocabulary"]:
+        raise StackError("DINO sidecar requires a target from the pinned class vocabulary")
+    root = pathlib.Path.home() / ".local/share/ghatana-media"
+    model = root / "models/grounding-dino-tiny"
+    packages = root / "runtimes/vision-venv/lib/python3.12/site-packages"
+    if (not model.is_dir() or model.resolve() != model
+            or {p.name for p in model.iterdir()} != set(candidate["files"])
+            or any(p.is_symlink() or not p.is_file() for p in model.iterdir())
+            or not packages.is_dir() or packages.resolve() != packages):
+        raise StackError("pinned DINO model or Python 3.12 vision environment is missing or unsafe")
+    # The worker verifies all model file digests and imported package versions before serving.
+    token = state / "secrets/grounding-dino-token"
+    if token.parent.is_symlink():
+        raise StackError("unsafe DINO token directory")
+    if not token.exists():
+        _write_private(token, secrets.token_hex(32), exclusive=True)
+    if token.stat().st_uid != os.getuid() or not re.fullmatch(rb"[0-9a-f]{64}", _read_private(token, max_bytes=64)):
+        raise StackError("invalid private target DINO token")
+    actual = _run(["docker", "image", "inspect", "--format", "{{.Id}} {{.Os}} {{.Architecture}}", image],
+                  timeout=20).stdout.decode().split()
+    if actual != [image, "linux", "amd64"]:
+        raise StackError("DINO sidecar local image identity or platform does not match")
+    return {"DINO_DEV_ROOT": str(root), "DINO_DEV_IMAGE": image, "DINO_DEV_TARGET": target}
+
+
+def _start_dino_sidecar(compose: list[str], env: dict[str, str]) -> None:
+    # Rejoin Media's final network namespace after each Media recreation.
+    _run(compose + ["up", "-d", "--no-build", "--pull", "never", "--no-deps", "--force-recreate",
+                    "--wait", "--wait-timeout", "240", "dino-dev-sidecar"], env=env, timeout=270)
+    container = _run(compose + ["ps", "--quiet", "dino-dev-sidecar"], env=env, timeout=20).stdout.decode().strip()
+    if not re.fullmatch(r"[0-9a-f]{12,64}", container):
+        raise StackError("expected exactly one DINO DEV sidecar")
+    actual = _run(["docker", "inspect", "--type", "container", "--format",
+                   "{{.Image}} {{.State.Health.Status}}", container], timeout=20).stdout.decode().split()
+    if actual != [env["DINO_DEV_IMAGE"], "healthy"]:
+        raise StackError("DINO DEV sidecar failed image or health verification")
+
+
+def _remove_dino_sidecar(project: str) -> None:
+    """Remove only this target's DEV sidecar when disabled or stopped."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project):
+        raise StackError("invalid Compose project for DINO sidecar cleanup")
+    containers = _run(["docker", "ps", "--all", "--quiet", "--no-trunc",
+                       "--filter", f"label=com.docker.compose.project={project}",
+                       "--filter", "label=com.docker.compose.service=dino-dev-sidecar"],
+                      timeout=20).stdout.decode().split()
+    if any(not re.fullmatch(r"[0-9a-f]{64}", container) for container in containers):
+        raise StackError("unexpected DINO DEV sidecar identity")
+    for container in containers:
+        labels = _run(["docker", "inspect", "--type", "container", "--format",
+                       '{{index .Config.Labels "com.docker.compose.project"}} '
+                       '{{index .Config.Labels "com.docker.compose.service"}}', container],
+                      timeout=20).stdout.decode().split()
+        if labels != [project, "dino-dev-sidecar"]:
+            raise StackError("DINO DEV sidecar ownership could not be verified")
+        _run(["docker", "rm", "--force", container], timeout=30)
+
+
 def _grounded_model_root(state: pathlib.Path, env: dict[str, str], *,
                          provision: bool = True) -> pathlib.Path | None:
     enabled = env.get("MEDIA_DEV_GROUNDED_MODELS_ENABLED", "false")
@@ -4016,7 +4095,10 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path, *, reuse_images: l
     _require_runtime_candidate(state)
     transcode_override = _transcode_override(state, env)
     grounded_root = _grounded_model_root(state, env)
+    dino_configuration = _dino_sidecar_configuration(state, env)
     _run(["docker", "info", "--format", "{{.Name}}"], timeout=20)
+    if dino_configuration is None:
+        _remove_dino_sidecar(target["composeProject"])
     _preflight_compose_ports(state, shared_root)
     # `compose up` reuses an existing image even when the Shared source has changed.
     # Build only the source-backed Auth Gateway; Docker's layer cache keeps unchanged
@@ -4052,6 +4134,10 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path, *, reuse_images: l
         index = compose.index("-p")
         compose[index:index] = ["-f", str(COMPOSE_FILE.with_name("compose.grounded-models.yml"))]
         runtime_env.update(GROUNDED_ROOT=str(grounded_root), GROUNDED_IMAGE=di_image)
+    if dino_configuration is not None:
+        index = compose.index("-p")
+        compose[index:index] = ["-f", str(COMPOSE_FILE.with_name("compose.dino-dev.yml"))]
+        runtime_env.update(dino_configuration)
     _run(compose + ["up", "-d", *(["--no-build", "--pull", "never"] if reused else []), *services],
          cwd=MEDIA_ROOT, timeout=1200, env=runtime_env)
     if di_image is not None:
@@ -4075,6 +4161,8 @@ def up_target(state: pathlib.Path, shared_root: pathlib.Path, *, reuse_images: l
                         "private-ack-receiver"], cwd=MEDIA_ROOT, timeout=120, env=runtime_env)
     if grounded_root is not None:
         _start_grounded_sidecar(compose, runtime_env)
+    if dino_configuration is not None:
+        _start_dino_sidecar(compose, runtime_env)
     # Pin the generated loopback server certificate for the host-side probe.
     # This keeps name and validity checks while avoiding dependence on platform
     # CA handling of the private, locally generated root certificate.
@@ -4968,7 +5056,7 @@ def _verify_installed_dispatch(state: pathlib.Path, shared: pathlib.Path) -> dic
 
 
 def _installed_owner_environment(state: pathlib.Path, env: dict[str, str], journey: str, *, prepare: bool = False) -> None:
-    if journey not in {"J06", "J10", "J11", "J18", "J28", "J23", "J26", "A6"}:
+    if journey not in {"J05", "J06", "J10", "J11", "J18", "J28", "J23", "J26", "A6"}:
         raise StackError("unknown installed journey")
     _configure_playwright_browser_environment(env, pathlib.Path("/tmp/ghatana-playwright-browsers"),
                                               pathlib.Path.home() / ".cache/ms-playwright")
@@ -4982,6 +5070,8 @@ def _installed_owner_environment(state: pathlib.Path, env: dict[str, str], journ
     if not username:
         raise StackError(f"explicitly select MEDIA_{journey}_OWNER_USERNAME")
     membership = _owner_workspace_request(state, username)
+    if journey == "J05" and "media.operation.vision-analysis.v1" not in membership["scopes"]:
+        raise StackError("J05 requires the current owner vision-analysis workspace grant")
     if journey == "J10" and "media.operation.artifact.derive.v1" not in membership["scopes"]:
         raise StackError("J10 requires the current owner artifact-derive workspace grant")
     if journey == "J11" and not prepare and not {
@@ -5090,6 +5180,13 @@ def recreate_media_target(state: pathlib.Path, shared: pathlib.Path) -> None:
         index = compose.index("-p")
         compose[index:index] = ["-f", str(COMPOSE_FILE.with_name("compose.grounded-models.yml"))]
         runtime_env.update(GROUNDED_ROOT=str(root), GROUNDED_IMAGE=_di_image_id(target["composeProject"]))
+    dino_configuration = _dino_sidecar_configuration(state, env)
+    if dino_configuration is not None:
+        index = compose.index("-p")
+        compose[index:index] = ["-f", str(COMPOSE_FILE.with_name("compose.dino-dev.yml"))]
+        runtime_env.update(dino_configuration)
+    else:
+        _remove_dino_sidecar(target["composeProject"])
     _run(compose + ["up", "-d", "--no-build", "--pull", "never", "--no-deps", "--force-recreate", "media"],
          cwd=MEDIA_ROOT, env=runtime_env, timeout=180)
     if _private_ack_configuration(state) is not None:
@@ -5098,6 +5195,8 @@ def recreate_media_target(state: pathlib.Path, shared: pathlib.Path) -> None:
              cwd=MEDIA_ROOT, env=runtime_env, timeout=120)
     if root is not None:
         _start_grounded_sidecar(compose, runtime_env)
+    if dino_configuration is not None:
+        _start_dino_sidecar(compose, runtime_env)
     _wait_media_readiness(f"{MEDIA_ORIGIN}/health/ready", timeout=180)
 
 
@@ -5334,6 +5433,9 @@ def _execute_journey_selection(selection: str, selectors: tuple[tuple[str, str |
 
 def down_target(state: pathlib.Path, shared_root: pathlib.Path) -> None:
     _docker_context_endpoint()
+    target = _load_json(state / "target.json")
+    _check_port_binding(target, _env_values(state))
+    _remove_dino_sidecar(target["composeProject"])
     _compose(state, shared_root, ["down"], timeout=300)
     print("Local target containers and network stopped. Persistent volumes were preserved.")
 
