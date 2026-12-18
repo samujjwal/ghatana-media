@@ -47,7 +47,7 @@ function assert(condition, message) {
 
 // Keep the bootstrap tokenization identical to the shared scorer.
 function tokens(value) {
-  const text = value.normalize('NFC').toLocaleLowerCase().trim().replace(/\s+/gu, ' ');
+  const text = value.normalize('NFC').toLowerCase().trim().replace(/\s+/gu, ' ');
   return text === '' ? [] : text.split(' ');
 }
 

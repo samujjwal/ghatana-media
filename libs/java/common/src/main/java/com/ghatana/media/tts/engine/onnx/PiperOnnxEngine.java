@@ -98,6 +98,7 @@ public final class PiperOnnxEngine implements TtsEngine {
         try (NativeModelLifecycle.Lease ignored = modelLifecycle.acquire()) {
             ensureReady();
             validateText(text);
+            ConfiguredVoiceId.requireSelection(options.voiceId(), config.defaultVoiceId(), options.language());
             validateRequestedSampleRate(options.sampleRate(), voiceSampleRate);
             requireProductionCompatiblePhonemizer(productionPhonemizerCompatible);
 
@@ -184,8 +185,9 @@ public final class PiperOnnxEngine implements TtsEngine {
 
     @Override
     public List<VoiceInfo> getAvailableVoices() {
-        return config.availableVoices().isEmpty()
-            ? List.of(new VoiceInfo(
+        // This engine loads one model and always selects speaker zero. A
+        // configured inventory cannot make additional voices available.
+        return List.of(new VoiceInfo(
                 config.defaultVoiceId(),
                 "Default Voice",
                 "Default Piper voice",
@@ -195,10 +197,7 @@ public final class PiperOnnxEngine implements TtsEngine {
                 false,
                 0L,
                 1.0f
-            ))
-            : config.availableVoices().stream()
-                .map(v -> new VoiceInfo(v, v, v, Locale.ENGLISH, VoiceInfo.Gender.NEUTRAL, config.sampleRate(), false, 0L, 1.0f))
-                .toList();
+            ));
     }
 
     @Override

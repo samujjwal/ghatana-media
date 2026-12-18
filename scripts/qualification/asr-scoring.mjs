@@ -4,7 +4,7 @@ function assert(condition, message) {
 }
 
 function normalized(value) {
-  return value.normalize('NFC').toLocaleLowerCase().trim().replace(/\s+/gu, ' ');
+  return value.normalize('NFC').toLowerCase().trim().replace(/\s+/gu, ' ');
 }
 
 function tokens(value) {
