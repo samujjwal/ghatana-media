@@ -1,5 +1,6 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.media.runtime.MediaRuntimeContracts.Cancellation;
 import com.ghatana.media.runtime.MediaRuntimeContracts.CancellationOutcome;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ConsentDecision;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaConsentAuthority;
@@ -161,6 +162,51 @@ class MediaRuntimeJobGovernanceTest {
             assertThatThrownBy(() -> runtime.requireCurrentSourceAuthorization(job, artifact, provider, mismatched, principal))
                     .isInstanceOf(MediaCapabilityNotAdmittedException.class);
             assertThat(calls).hasValue(3);
+        }
+    }
+
+    @Test
+    void deferredLocalTranscodeCopyRequiresCurrentRightsBeforeAndAfterStaging(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        var checks = new AtomicInteger();
+        var denyAt = new AtomicInteger(0);
+        var authority = allowSourceAuthorization(() -> checks.incrementAndGet() != denyAt.get());
+        var provider = new LocalMediaRuntimeSupport.DiagnosticProcessor();
+        try (var runtime = runtime(root, List.of(provider), null, authority)) {
+            var source = artifact(runtime);
+            var request = new ProcessingJobRequest("copy-transcode", "tenant-a", "principal-a", "correlation",
+                    source.artifactId(), source.version().value(), JobType.TRANSCODE, provider.providerId(),
+                    Map.of(), governance());
+            var principal = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                    "tenant-a", "principal-a", Instant.now());
+            var rights = new MediaSourceAuthorizationContracts.Request("tenant-a", "principal-a", source.artifactId(),
+                    source.version(), source.sha256(), JobType.TRANSCODE.name(), request.governanceContext().purpose(),
+                    provider.providerId(), provider.providerVersion(), provider.processingBoundary(),
+                    provider.processingRegion(), provider.providerDataRetention(), source.versionId());
+            var evidence = authority.resolve(rights, principal).evidence();
+            var cancellation = new Cancellation();
+            var budget = ProcessingContext.MonotonicDeadline.after(Duration.ofSeconds(30));
+            var reader = runtime.localTranscodeSourceReader(request, source, provider, null, cancellation,
+                    budget, evidence, principal);
+            var output = new java.io.ByteArrayOutputStream();
+            assertThat(reader.copyTo(output, 100).sha256()).isEqualTo(source.sha256());
+            assertThat(output.toString(StandardCharsets.UTF_8)).isEqualTo("media");
+            assertThat(checks).hasValue(2);
+            output.reset();
+            for (int boundary : List.of(1, 2)) {
+                checks.set(0);
+                denyAt.set(boundary);
+                assertThatThrownBy(() -> reader.copyTo(output, 100))
+                        .isInstanceOf(MediaCapabilityNotAdmittedException.class);
+                assertThat(checks).hasValue(boundary);
+                assertThat(output.size()).isZero();
+            }
+            assertThatThrownBy(() -> runtime.localTranscodeSourceReader(request, source, provider, null,
+                    cancellation, budget, null, principal)).isInstanceOf(MediaCapabilityNotAdmittedException.class);
+            cancellation.cancel();
+            assertThatThrownBy(() -> reader.copyTo(output, 100))
+                    .isInstanceOf(java.util.concurrent.CancellationException.class);
+            assertThat(output.size()).isZero();
         }
     }
 
@@ -1109,6 +1155,11 @@ class MediaRuntimeJobGovernanceTest {
 
     private static com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Authority
             allowSourceAuthorization() {
+        return allowSourceAuthorization(() -> true);
+    }
+
+    private static MediaSourceAuthorizationContracts.Authority allowSourceAuthorization(
+            java.util.function.BooleanSupplier current) {
         return new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Authority() {
             @Override public String authorityId() { return "test-source-policy-authority"; }
             @Override public boolean ready() { return true; }
@@ -1142,7 +1193,7 @@ class MediaRuntimeJobGovernanceTest {
                     com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Request request,
                     com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Evidence expectedEvidence,
                     com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
-                if (!expectedEvidence.matches(request)
+                if (!current.getAsBoolean() || !expectedEvidence.matches(request)
                         || !authenticated.tenantId().equals(request.tenantId())
                         || !authenticated.principalId().equals(request.principalId())) {
                     return new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Decision(

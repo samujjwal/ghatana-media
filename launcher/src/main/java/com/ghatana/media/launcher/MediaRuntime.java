@@ -13184,6 +13184,40 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return Map.entry(draft, transcriptVersionRef);
     }
 
+    /** The provider may wait after handoff. Bind the copy to the exact version and check again
+     * after private staging so a revocation during the read exposes no bytes. */
+    MediaArtifactContentReader localTranscodeSourceReader(
+            ProcessingJobRequest request, MediaArtifact artifact, MediaProcessingProvider provider,
+            ProcessingAttempt attempt, Cancellation cancellation, ProcessingContext.MonotonicDeadline budget,
+            Evidence sourceAuthorization, AuthenticatedPrincipal authenticated) {
+        if (config.productionLike() || request.jobType() != JobType.TRANSCODE || sourceAuthorization == null
+                || provider.processingBoundary() != ProcessingBoundary.LOCAL) {
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "TRANSCODE_SOURCE");
+        }
+        Runnable check = () -> {
+            cancellation.throwIfCancelled();
+            if (workloadDelegation != null) {
+                requireCurrentWorkloadDelegation(jobForWorkloadAttempt(attempt), attempt.attemptNumber());
+            }
+            requireCurrentSourceAuthorization(request, artifact, provider, sourceAuthorization, authenticated);
+            cancellation.throwIfCancelled();
+            if (budget.expired()) throw new CancellationException("transcode source deadline expired");
+        };
+        return (target, maxBytes) -> {
+            check.run();
+            beginArtifactCopy();
+            try {
+                return copyVerifiedArtifactContentRegistered(request.tenantId(), request.principalId(),
+                        artifact.artifactId(), artifact.version(), target, maxBytes, check, artifact)
+                        .orElseThrow(() -> new MediaCapabilityNotAdmittedException(
+                                MediaCapabilityNotAdmittedException.Reason.SOURCE_VERSION_STALE, "TRANSCODE_SOURCE"));
+            } finally {
+                endArtifactCopy();
+            }
+        };
+    }
+
     private CompletableFuture<ProcessingOutcome> dispatchProcessing(
             ProcessingJobRequest request,
             MediaArtifact artifact,
@@ -13203,8 +13237,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         final java.util.concurrent.atomic.AtomicReference<ProviderSubmission> submission =
                 new java.util.concurrent.atomic.AtomicReference<>();
         try {
-            requireCurrentSourceAuthorization(request, artifact, provider, sourceAuthorization,
-                    authenticated);
+            // Local transcode context construction has no external consent call or source read.
+            // Keep the fresh check at provider handoff below and revalidate each deferred copy.
+            boolean localTranscode = !config.productionLike() && request.jobType() == JobType.TRANSCODE
+                    && sourceAuthorization != null && provider.processingBoundary() == ProcessingBoundary.LOCAL;
+            if (!localTranscode) {
+                requireCurrentSourceAuthorization(request, artifact, provider, sourceAuthorization, authenticated);
+            }
             consent = consentFor(
                     request.tenantId(), request.principalId(), request.governanceContext(),
                     "job:" + request.jobType().name(), provider.processingBoundary(),
@@ -13214,7 +13253,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         provider.processingRegion(), provider.providerDataRetention(),
                         artifact.classification(), requestsBiometricProcessing(request.parameters()));
             }
-            MediaArtifactContentReader sourceContentReader = (target, maxBytes) -> {
+            MediaArtifactContentReader sourceContentReader = localTranscode
+                    ? localTranscodeSourceReader(request, artifact, provider, attempt, cancellation, jobBudget,
+                            sourceAuthorization, authenticated)
+                    : (target, maxBytes) -> {
                 requireCurrentSttLanguageQualification(request, provider);
                 if (workloadDelegation != null) {
                     requireCurrentWorkloadDelegation(jobForWorkloadAttempt(attempt), attempt.attemptNumber());
