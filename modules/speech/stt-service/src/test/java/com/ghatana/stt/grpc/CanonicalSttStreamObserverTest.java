@@ -42,6 +42,7 @@ class CanonicalSttStreamObserverTest {
         String expectedSubject = SUBJECT;
         Runnable afterAccept = () -> { };
         boolean unknown;
+        boolean wrongPartialSession, wrongPartialSequence, wrongFinalSession, wrongFinalSequence;
         public Session open(com.ghatana.audio.video.common.security.JwtServerInterceptor.VerifiedIdentity identity,
                 String id, byte[] token) {
             assertThat(identity.subject()).isEqualTo(expectedSubject);
@@ -50,16 +51,19 @@ class CanonicalSttStreamObserverTest {
             assertThat(token).containsExactly(1, 2, 3);
             opens++;
             return new Session() {
+                private long accepted;
                 public Source source() { return SOURCE; }
                 public Transcription accept(AudioChunk chunk) {
                     accepts++;
+                    accepted = chunk.getSequence();
                     afterAccept.run();
-                    return Transcription.newBuilder().setSessionId(id).setText("partial")
-                            .setAcceptedSequenceSnapshot(chunk.getSequence()).build();
+                    return Transcription.newBuilder().setSessionId(wrongPartialSession ? "other" : id).setText("partial")
+                            .setAcceptedSequenceSnapshot(wrongPartialSequence ? accepted - 1 : accepted).build();
                 }
                 public Transcription finish() {
                     finishes++;
-                    return Transcription.newBuilder().setSessionId(id).setText("final")
+                    return Transcription.newBuilder().setSessionId(wrongFinalSession ? "other" : id).setText("final")
+                            .setAcceptedSequenceSnapshot(wrongFinalSequence ? accepted - 1 : accepted)
                             .setIsFinal(true).setOutcomeUnknown(unknown).build();
                 }
                 public void close() { closes++; }
@@ -169,6 +173,26 @@ class CanonicalSttStreamObserverTest {
             stream.onCompleted();
             assertThat(cancelled.finishes).isZero();
             assertThat(cancelled.closes).isEqualTo(1);
+        }
+    }
+
+    @Test void mismatchedProviderResponsesAreNeverDisclosed() {
+        for (int failure = 0; failure < 4; failure++) {
+            Gateway gateway = new Gateway();
+            gateway.wrongPartialSession = failure == 0;
+            gateway.wrongPartialSequence = failure == 1;
+            gateway.wrongFinalSession = failure == 2;
+            gateway.wrongFinalSequence = failure == 3;
+            try (var service = service(gateway, request -> SttRequestAuthorization.Decision.ADMITTED)) {
+                Response response = new Response();
+                var stream = start(service, response);
+                stream.onNext(chunk(1));
+                stream.onCompleted();
+                assertThat(Status.fromThrowable(response.error).getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+                assertThat(response.values).hasSize(failure < 2 ? 0 : 1);
+                assertThat(response.completed).isFalse();
+                assertThat(gateway.closes).isEqualTo(1);
+            }
         }
     }
 

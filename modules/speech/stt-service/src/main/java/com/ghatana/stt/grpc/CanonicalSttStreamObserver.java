@@ -116,7 +116,7 @@ public final class CanonicalSttStreamObserver implements StreamObserver<AudioChu
             Transcription result = session.accept(chunk, this::isCancelled);
             if (stopIfCancelled()) return;
             if (result != null) {
-                if (result.getIsFinal() || result.getOutcomeUnknown()) {
+                if (result.getIsFinal() || result.getOutcomeUnknown() || !matchesSession(result)) {
                     fail(Status.UNAVAILABLE.withDescription("STT_STREAM_OUTCOME_UNKNOWN"));
                     return;
                 }
@@ -156,7 +156,7 @@ public final class CanonicalSttStreamObserver implements StreamObserver<AudioChu
             if (!current()) return;
             Transcription result = session.finish(this::isCancelled);
             if (stopIfCancelled()) return;
-            if (result == null || !result.getIsFinal() || result.getOutcomeUnknown()) {
+            if (result == null || !result.getIsFinal() || result.getOutcomeUnknown() || !matchesSession(result)) {
                 fail(Status.UNAVAILABLE.withDescription("STT_STREAM_OUTCOME_UNKNOWN"));
                 return;
             }
@@ -172,6 +172,12 @@ public final class CanonicalSttStreamObserver implements StreamObserver<AudioChu
     }
 
     @Override public void onError(Throwable error) { cancel(); }
+
+    /** A provider response must describe this RPC and its exact accepted input prefix. */
+    private boolean matchesSession(Transcription result) {
+        return sequence != null && sequence.sessionId().equals(result.getSessionId())
+                && sequence.lastSequence() == result.getAcceptedSequenceSnapshot();
+    }
 
     private void cancel() {
         // Signal the provider before waiting for an in-progress callback's lock.
