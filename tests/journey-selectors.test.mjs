@@ -593,10 +593,27 @@ test('open work projection excludes closed rows, optional rows and historical ev
   assert.equal(JSON.stringify(rows).includes('DO_NOT_COPY'), false);
 });
 
+test('installed acceptance exposes open prerequisites behind scoped results exactly once', () => {
+  const [row] = projectOpenTasks({ tasks: [
+    { id: 'journey', state: 'OPEN', requires: ['scoped', 'direct'] },
+    { id: 'scoped', state: 'VERIFIED', requires: ['direct', 'rights'] },
+    { id: 'direct', state: 'OPEN', integrationPrerequisites: ['rights'] },
+    { id: 'rights', state: 'OPEN' },
+  ] });
+  assert.deepEqual(row.openPredecessors, ['direct']);
+  assert.deepEqual(row.indirectOpenPredecessors, ['rights']);
+  assert.equal(row.startApproval, null);
+  assert.throws(() => projectOpenTasks({ tasks: [
+    { id: 'journey', state: 'OPEN', requires: ['missing'] },
+  ] }), /unknown prerequisite/u);
+});
+
 test('live open projection matches the authoritative register without carrying evidence', () => {
   const rows = projectOpenTasks(remaining);
   const open = remaining.tasks.filter(task => task.state === 'OPEN');
   assert.deepEqual(rows.map(row => row.id), open.map(task => task.id));
   assert.equal(new Set(rows.map(row => row.id)).size, rows.length);
   assert.ok(rows.every(row => !Object.hasOwn(row, 'verificationEvidence')));
+  assert.ok(rows.every(row => row.startApproval === 'AUTHORIZED_ORDINARY_MEDIA_ENGINEERING'
+    && row.externalRightsAndQualifiedEffectsNotImplied && row.nextAction));
 });

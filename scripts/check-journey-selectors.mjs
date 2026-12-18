@@ -368,15 +368,31 @@ export function formatJourneyMetadata(journey, testSelectors) {
 /** Read-only task projection; no historical evidence, selector execution or readiness promotion. */
 export function projectOpenTasks(remaining) {
   const byId = new Map(remaining.tasks.map((task) => [task.id, task]));
+  const dependencies = (task) => new Set([...(task.requires ?? []), ...(task.integrationPrerequisites ?? [])]);
   return remaining.tasks.filter((task) => task.state === 'OPEN').map((task) => {
     const first = (task.progress ?? '').split(/\r?\n/u, 1)[0];
+    const direct = dependencies(task);
+    // A scoped engineering pass can still have open prerequisites for installed acceptance.
+    const seen = new Set([task.id]);
+    const indirect = [];
+    function visit(id) {
+      if (seen.has(id)) return;
+      seen.add(id);
+      const predecessor = byId.get(id);
+      if (!predecessor) throw new Error(`${task.id} has an unknown prerequisite: ${id}`);
+      if (predecessor.state === 'OPEN' && !direct.has(id)) indirect.push(id);
+      for (const child of dependencies(predecessor)) visit(child);
+    }
+    for (const id of direct) visit(id);
     return {
       id: task.id,
       group: task.group,
       where: task.where ?? [],
       readiness: task.workStartReadiness ?? null,
-      openPredecessors: [...new Set([...(task.requires ?? []), ...(task.integrationPrerequisites ?? [])])]
-        .filter((id) => byId.get(id)?.state === 'OPEN'),
+      startApproval: task.startApproval ?? null,
+      externalRightsAndQualifiedEffectsNotImplied: task.externalRightsAndQualifiedEffectsNotImplied === true,
+      openPredecessors: [...direct].filter((id) => byId.get(id).state === 'OPEN'),
+      indirectOpenPredecessors: indirect,
       nextAction: first.startsWith('NEXT: ') ? first.slice(6) : null,
     };
   });

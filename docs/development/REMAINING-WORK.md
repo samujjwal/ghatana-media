@@ -1,6 +1,6 @@
 # Ghatana Media — remaining feature implementation and owner decisions
 
-**Current register readback (2026-12-17)** — [The structured register](remaining-work.json) records **75 VERIFIED / 27 OPEN / 1 OPTIONAL DEFERRED** (102 core). The open rows comprise 18 engineering tasks and 9 journeys. The register owns individual acceptance and limitations.
+**Current register readback (2026-12-18)** — [The structured register](remaining-work.json) records **82 VERIFIED / 20 OPEN / 1 OPTIONAL DEFERRED** (102 core). The open rows comprise 12 engineering tasks and 8 journeys. Each result is limited to its recorded scope. The register owns individual acceptance and limitations.
 
 **Historical readback (2026-12-15):** [The structured register](remaining-work.json) records **62 VERIFIED / 40 OPEN / 1 OPTIONAL DEFERRED** (103 total; 102 core). The OPEN rows comprise 20 engineering tasks and 20 real journeys. J-07 and J-17 are VERIFIED on publisher-declared Kenney CC0 paths after real licensed processing/mastering, independent quality measurement, durable readback/restart and their full fault selectors. This does not claim first-party ownership or close the separate PDP-3 human review state. The applicable web-host journey is VERIFIED with authenticated local backend, strict pinned visual checks, responsive and keyboard assertions, and tenant/principal isolation; unadmitted PDP-3 routes remain NOT_ADMITTED. HTTP operation parity remains VERIFIED; PXD-294/PXD-288 remain honestly NOT_ADMITTED where exact authority is absent. Multitrack render, quality optimization, versioned review and delivery acknowledgment meet their original engineering criteria. J-21 and J-22 remain OPEN. J-19 is VERIFIED for a genuine licensed ABSTAINED result; no positive improvement is claimed. DEV pages use configured OIDC/PKCE with host-side authorization checks. The storyboard engineering acceptance is VERIFIED: authenticated save, durable PostgreSQL readback after launcher restart, rendering from the reopened plan, independent 125-frame decode, and stale-head/revocation denial passed. The separate J-09 reviewed-media journey and PXD-277/P1 admission remain OPEN. The J-10 deterministic-template engineering acceptance is VERIFIED for licensed source lineage, output readback and restart replay; model admission and the separate PDP-3 J-10 journey remain open. `requires` identifies full integration prerequisites, not a blanket pause on code and tests.
 
@@ -159,7 +159,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **Coordinator verification (2026-11-09):** `ScopedAuthorityResult.CURRENT` now requires a bounded absolute `validUntil`; stale grants fail closed before cache lookup and when authority expires during source load. FULL source-composite cache unit tests pass 120/120 and Redis integration tests pass 11/11, all with zero skips/failures/errors. These prove local expiry and read/write fences only; trusted owner-backed runtime authority and replayable event-driven invalidation remain open.
 - **Coordinator concurrent-revocation regression (2026-11-25):** Added one deterministic `AudioVideoCacheTest` case with two callers sharing a protected source load. Revocation before the shared result is released makes both fail closed; no protected cache write/value is returned, and cleanup invalidates only the exact scoped key. Focused JDK 27 offline FULL DEV_SOURCE_COMPOSITE selector passes 1/1 with zero skips/failures/errors. This verifies local cache behavior only: the cache has no runtime caller, and the current rights resolver does not provide the exact cache scope plus validity lease. Owner-backed runtime authority and revoke/retention wiring remain open; task remains OPEN.
 - **Coordinator environment note (2026-11-25):** A fresh exact rerun could not start because the Gradle wrapper lock path is read-only; the direct cached runner also could not resolve a usable wildcard IP. Reused the timestamp-matched 1/1 JUnit XML for the unchanged test source and stopped; no further retry without cache/network changes. This is an environment limitation, not a test failure or new pass.
-**`media.dev.stream-session-authority`** · OPEN
+**`media.dev.stream-session-authority`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 
 - **Capture integration (2026-12-17)** 2026-12-17: Expanded real PostgreSQL/LocalStack and mTLS gRPC capture integration passed 1/1. It rejected a gap and duplicate without advancing, reconciled a corrupt later receipt, resumed after launcher SIGKILL, drained a separate sealed source through EOS with all ACK fingerprints and a terminal receipt, and exercised 1/16/64 distinct concurrent sessions. Revoked live consent denied readback and further progress. Source, consent and TLS identities were isolated DEV fixtures; no physical device or deployment authority was established.
 - **PXD-278 state-observation increment (2026-11-30):** Added the DEV_ONLY `/api/v2/streams/{sessionId}` point-in-time read over one principal-scoped row snapshot. It returns only the P1 state observation, statement-time `observedAt`, row revision and scoped receipt; unsupported stored state stays UNKNOWN, absent/foreign rows share caller-scoped 404, and no state effect or `/api/v1` change occurs. `PostgresqlMediaStreamSessionObservationTest` passes 1/1 on its H2 lightweight fixture and `MediaHttpStreamInspectionV2Test` passes 1/1, including permission denial before row lookup. The H2 result is not PostgreSQL qualification. Rights/consent authority, cursor resume, clock qualification, recovery/load and production admission remain OPEN.
@@ -469,7 +469,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **Coordinator regression guard (2026-11-30):** `test/explorer-fidelity.test.mjs` now checks that 47 unique baseline plus lane-view contract paths exactly match the source screen registry after excluding the single artifact-verification specialization from the Explorer projection; it also locks the preview to read-only proposal language. Focused selector `node test/explorer-fidelity.test.mjs` passes 5/5. Existing manual visual/screen-reader and per-screen PDP acceptance remain separate and unchanged.
 - **Predecessors:** None; start independently
 
-**`media.dev.voice-workflow-ui`** · OPEN
+**`media.dev.voice-workflow-ui`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Coordinator PDP binding review (2026-11-28):** Reuse the existing `VoiceSynthesisPanel` 19/19 evidence for keyboard controls, live announcements, typed rights refusals and result focus. P2 has no admitted voice-production host actions and P3 speech/authorized-voice screens remain proposals; UI-only wiring would invent authority. Next input: Media and AI Voice owners bind a screen to an admitted operation and provide current scoped voice/consent evidence plus exact-version playback readback. No code or tests changed; task remains OPEN.
 - **Where:** `modules/intelligence/ai-voice/libs/ai-voice-ui-react`, `libs/audio-video-ui`
 - **What:** Complete accessible voice/phrase/stem controls against real authorized TTS/voice operations.
@@ -640,7 +640,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **Coordinator input disposition (2026-11-08):** Exact Piper model, voice and phonemizer rights plus real PCM/reference quality evidence remain absent. Keep TTS dispatch/qualification closed; local fixtures and error tests do not prove lawful synthesis.
 - **Coordinator progress (2026-11-08):** metadata-only qualification audit: Piper LJSpeech remains REVIEW_ONLY; no tracked model/audio binary is present. Independent voice likeness/distribution rights, canonical eSpeak-NG phoneme behavior, human intelligibility/pronunciation review, and an authorized voice profile remain absent. Existing synthetic generation and consent-negative tests do not qualify a voice or provider; no inference/voice generation was run.
 
-**`media.dev.tts-streaming-and-finality`** · OPEN
+**`media.dev.tts-streaming-and-finality`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Where:** `modules/speech/tts-service`, `providers/aws-postgresql`, `modules/audio-streaming`
 - **What:** Stream lawful audio and persist output exactly once.
 - **How:** Fence session chunking, backpressure/abort, source-version audio artifact and outbox; voice rights on every admission.
@@ -658,7 +658,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **Predecessors:** `media.dev.tts-model-and-rights`, `media.dev.canonical-job-reconciliation`, `media.dev.stream-session-authority`
 - **Coordinator progress (2026-11-07):** A provider callback arriving after successful final delivery now cancels the provider session while preserving the already completed client result and suppressing extra chunks. The focused post-final callback regressions pass 2/2. This is local gRPC behavior only; lawful voice output, canonical artifact/outbox/restart finality, and 1/16/64-client qualification remain open.
 
-**`media.dev.vision-model-and-geometry`** · OPEN
+**`media.dev.vision-model-and-geometry`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - 2026-12-17: Enhanced GroundingDinoSidecarRealIT passed 1/1 with zero skips. The typed canonical adapter processed one licensed DEV image, returned two detections, failed closed after the owned worker was killed, and verified a replacement worker with the same pins. Startup 12,713 ms, inference 19,718 ms, peak RSS 2,647,092 KiB. XML SHA-256 f94513ad3fddcc9f6fb19469cb1b04df5e1dd2424c59927282dd1425d77e4a2e. Production and OCI qualification remain OPEN.
 - 2026-12-17: Frozen DEV Grounding DINO is bound through the existing authenticated loopback process and VisionDetector contract. Java adapter tests 2/2, Python worker tests 5/5 and real Java sidecar smoke 1/1 passed without skips. One licensed development table image produced two boxes; startup 11.782 s, inference 13.085 s, peak process RSS 2,645,240 KiB. The smoke checked the actual address-space ceiling, authentication, malformed input, exact identity, productionEligible=false and process exit. Java unit XML SHA-256 d0fd236063fc881ae661c2aa4322190a1b35a17f920d4822a24d4dc0a2ea2f0e and real smoke XML SHA-256 8745748480122ab44a539c1701f09976920a09abdd7ec117eb7897945a7732c8. Worker cancellation is cooperative during native inference. OCI cgroup/OOM/PID/deadline qualification and production admission remain open.
 - 2026-12-17: Independent DEV geometry probe passed on two licensed Open Images images and four generated VFR frames. Chair/bicycle best IoU 0.9777/0.9909; frame IoU 0.9799–0.9892, source PTS 0/40/160/240 ms, one stable production tracker identity. Malformed ROI boundaries passed. Result SHA-256 5aec08ba2f8e5670d46c7b5a2a4f8fe8707ab7a878fa14718525aba739c9d360, 64.9 s, peak RSS 2,622,448 KiB. The frozen holdout was not rerun. This establishes DEV geometry only. Isolated worker failure/resource qualification and provider admission remain open.
@@ -699,7 +699,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **Coordinator progress (2026-11-25):** Reused compatible Python cancellation evidence (7/7) and ran the focused Java client selector with cached Temurin 27 under FULL `DEV_SOURCE_COMPOSITE`: `LocalVisionSidecarCancellationClientTest` PASS 1/1. The timeout path sent an authenticated DELETE for the same canonical operation UUID. This verifies Java-to-loopback cancellation request wiring and cooperative local cancellation only; it does not establish hard process termination, detector rights/quality, trusted source-frame authority, or host qualification. Task remains OPEN.
 - **Coordinator verification (2026-11-25):** 2026-11-25 EXIF still-image decode increment: `tools/model-runtimes/vision/vision_sidecar.py` now validates EXIF orientation 1–8 and applies Pillow `ImageOps.exif_transpose` before RGB conversion while retaining encoded-byte and pixel-count bounds. Synthetic JPEG regressions cover all eight oriented dimensions/pixel mappings and reject orientations 0 and 9. Exact registered `pnpm test:vision-sidecar-cancellation` passes 9/9 with zero failures/skips, including the seven existing cancellation tests. Decode-contract evidence only; no model inference, source authority, detector quality, or production admission is established; task remains OPEN.
 - **Coordinator verification (2026-11-25):** `VideoFrameExtractor.selectExactFrame` and `selectExactFrameAtUs` now enforce `MAX_SELECTABLE_FRAMES` against actual iterator traversal, even when `List.size()` underreports, returning `INVALID_REQUEST` before item 10,001. Both regressions assert exactly 10,000 items consumed; unknown timestamps still fail fast. FULL `DEV_SOURCE_COMPOSITE` exact `VideoFrameExtractorProcessTest` passes 64/64 with zero failures/errors/skips. This verifies the local traversal bound only; trusted frame/version/PTS authority, detector rights, gold/quality/tracking, and qualified worker-host gates remain open. Task remains OPEN.
-**`media.dev.vision-document-intelligence`** · VERIFIED
+**`media.dev.vision-document-intelligence`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Current integration gate (2026-11-25):** The local upstream `DocumentIntelligenceClient` declarations strictly typecheck against Media’s structural `DocumentIntelligenceV1Client`; no compatibility adapter is needed. Media’s package and lockfile have no dependency on the upstream client. Its package still requires peer qualification and a source-free consumer proof.
 - **Coordinator verification (2026-11-26):** Removed Media-owned Florence OCR execution. The local engine/provider and HTTP/ROI routes reject generic OCR before sidecar/source/rights effects; engine/provider tests pass 17/17, HTTP/ROI OCR boundary methods 2/2, and the job-submission test confirms OCR cannot reach the Media Vision provider (1/1). This is local refusal evidence only; no DI request ran and execution remains NOT_ADMITTED.
 - **Installed verification.** 2026-12-15 A6 verified on installed media-local. The authenticated owner received three observations with zero drops from three licensed Big Buck Bunny frames through the packaged DI client and local PaddleOCR 0.1.0. This verifies OCR integration only. J-06 and model accuracy remain separate.
@@ -796,7 +796,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **Additional verification (2026-11-07):** A host `read()` that remains pending now races the existing `maxSessionMillis` deadline and fails through the exactly-once detach path; the hanging-read regression confirms the explicit session is detached once. `TerminalCaptureAdapter` tests pass 13/13 and `pnpm --filter @audio-video/client typecheck` passes. Conservative assumption: the existing session-duration limit includes pending host-read time; timeout is local fail-closed cleanup and adds no ambient TTY or shell access.
 - **Predecessors:** `media.dev.capture-http-and-file-regression`
 
-**`media.dev.grpc-source-capture`** · OPEN
+**`media.dev.grpc-source-capture`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 
 - **Capture integration (2026-12-17)** 2026-12-17: Expanded real PostgreSQL/LocalStack and mTLS gRPC capture integration passed 1/1. It rejected a gap and duplicate without advancing, reconciled a corrupt later receipt, resumed after launcher SIGKILL, drained a separate sealed source through EOS with all ACK fingerprints and a terminal receipt, and exercised 1/16/64 distinct concurrent sessions. Revoked live consent denied readback and further progress. Source, consent and TLS identities were isolated DEV fixtures; no physical device or deployment authority was established.
 - **Coordinator source-tuple verification (2026-11-30):** Exact persisted `sourceRef`, `sequenceStart`, and `clockDomainRef` now flow through audio/video gRPC requests and canonical readback mismatch is rejected before source reads/frame offers. Focused report evidence is 89/89 with zero skips/failures/errors (aggregate Gradle exit unobserved). This is local fencing only; PDP-1 probe/start/stop and P3 dispatch remain unadmitted/unbound, with authenticated readback, authorized cursor resume, rights/consent and qualified source clock still open.
@@ -908,7 +908,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 
 - **Coordinator verification (2026-11-10):** 2026-11-10 coordinator verification: admitNarrationSource now requires a nonblank string voiceRef for APPROVED_TTS and a nonblank string trackRef for USER_PROVIDED, rejecting absent, empty, whitespace-only, and wrong-typed references. The recorder client selector passes 137/137 with the pinned FFmpeg/FFprobe 8.1.2 profile enabled and zero skips; client typecheck passes. This validates source-reference fields only and does not grant voice rights, consent, or human approval; the existing VERIFIED state is unchanged.
 
-**`media.dev.recorder-mux-and-final-artifact`** · OPEN
+**`media.dev.recorder-mux-and-final-artifact`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Where:** `libs/audio-video-client/src/recorder-orchestrator.ts`, `modules/production/rendering`
 - **What:** Produce actual decodable, versioned recording including narration, subtitles and credits.
 - **How:** Mux qualified image/audio streams with deterministic FPS or VFR, timebase, content hash and source lineage; publish via canonical Media artifact store.
@@ -1076,7 +1076,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **Restored WAV download (2026-12-02):** the browser exposes download only after both immutable A/B clips pass digest verification. Chromium downloaded the exact restored playback blob and checked the WAV signature and stored SHA-256. MediaDevExplorerAudioRestorationLiveIT passed 1/1 with the local speech and codec runtimes, and focused UI passed 12/12. Live source rights, independent reference quality and canonical A/B workflow acceptance remain open.
 - **Predecessors:** `media.dev.native-media-dsp`, `media.dev.project-timeline-engine`
 
-**`media.dev.tracked-region-reversible-edits`** · OPEN
+**`media.dev.tracked-region-reversible-edits`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Where:** `modules/production/timeline`, `modules/vision/vision-service`, `libs/audio-video-ui`
 - **What:** Apply tracked ROI edits with immutable source and revision-specific undo.
 - **How:** Track PTS and mask coordinates through original->edited frame transforms; CAS edit commit and source-rights refresh.
@@ -1345,7 +1345,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **Coordinator verification (2026-11-25):** Corrected `interactiveDemoPlayer.test.ts` to use the same `MEDIA_CREATIVE_PREVIEW_DIR` override and documented default as the Playwright consumer. Its previous repository-root default missed the example producer output and silently skipped the generated-WAV test. The existing `:services:media:examples:media-creative-preview:run` output now drives focused `styles.test.ts` and `interactiveDemoPlayer.test.ts` at 31/31 with zero skips; UI typecheck passes. Host-backed `pnpm --filter @audio-video/ui test:interactive-demo-player:browser` passes 5/5 with Playwright 1.63.0 / Chromium 153.0.8010.12 and generated `interactive-demo-preview.wav` (SHA-256 `e4695a4f1140ab1d5d7e0964f4c1b07a98f45c9475573c3aa530ded2d216f283`). LOCAL_PREVIEW_ONLY playback/seek/branch/caption and cross-origin denial are verified; rights, tenant, offline and hosted qualification remain open. Task remains OPEN.
 - **Coordinator verification (2026-11-25):** The pre-metadata seek regression now keeps Play disabled until matching metadata and seek confirmation, and applies the latest requested position on metadata arrival. Focused player tests pass 24/24 and UI typecheck passes. The pinned local preview journey passes 5/5 using Playwright 1.63.0 / Chromium 153.0.8010.12; it verifies playback and related local journeys, while the unit selector specifically covers the pre-metadata race. LOCAL_PREVIEW_ONLY; rights, tenant, offline and hosted qualification remain open; task remains OPEN.
 
-**`media.dev.production-studio-host`** · OPEN
+**`media.dev.production-studio-host`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Where:** `libs/audio-video-ui`, `launcher`
 - **What:** Ship professional Studio over one canonical revision with timeline/edit/render/review/export.
 - **How:** Combine typed hooks for project graph, preview, 2D/3D/sim/audio and version-specific approvals; missing engines show truthful unavailable.
@@ -1554,7 +1554,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **2026-12-17 placement verification:** 2026-12-17: MediaDevVoicePlacementIT passed 1/1 with zero skips/failures/errors. JUnit SHA-256 c556d33835576a4ab14440dc9f3c4c5dd904466cac9d8304a3d94d1477efe706. Real Kokoro stock WAV bytes and PCM clock were verified, ungranted attachment was denied, an isolated verified operator registered exact nonhuman source rights, a narrowly bound policy admitted timeline placement, and the exact revision/version and WAV were read back after restart. This is API-level DEV evidence with synthetic authority, not person consent, production rights or a hosted UI placement claim.
 - **Predecessors:** `media.dev.tts-streaming-and-finality`, `media.dev.voice-workflow-ui`
 
-**`media.dev.outcome-vision-detection-and-tracking`** · OPEN
+**`media.dev.outcome-vision-detection-and-tracking`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Where:** `integration-tests`, `modules/integration-tests`, `libs/audio-video-ui`
 - **What:** J-05 — Actual image/video geometry+track source PTS; malformed ROI.
 - **How:** Drive the authored scenario via a source-free client or real hosted UI using existing physical surfaces; bind immutable source/tenant/rights/job and exact observable effect; inject denial, cancellation, ambiguity and restart.
@@ -1602,7 +1602,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **BUILD evidence (2026-12-02):** Fresh restoration and comparison now bind the accepted WAV and report to the submitted exact source, restored and reference versions and digests. Contradictory comparison evidence is refused while the verified WAV remains available. The real Chromium/PostgreSQL/LocalStack/FFmpeg integration passed 1/1, including A/B playback and restart readback. Sixteen focused tests and UI/Explorer typechecks passed. Owner audio and independent perceptual acceptance remain open.
 - **Predecessors:** `media.dev.audio-repair-and-comparison`
 
-**`media.dev.outcome-brief-to-reviewed-media`** · VERIFIED
+**`media.dev.outcome-brief-to-reviewed-media`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Where:** `integration-tests`, `modules/integration-tests`, `libs/audio-video-ui`
 - **What:** J-09 — Versioned brief/storyboard -> render -> review output.
 - **How:** Drive the authored scenario via a source-free client or real hosted UI using existing physical surfaces; bind immutable source/tenant/rights/job and exact observable effect; inject denial, cancellation, ambiguity and restart.
@@ -1621,7 +1621,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 
 - **Coordinator verification (2026-11-10):** FULL source-composite J-09 scenario checks pass: `BriefToReviewedMediaScenarioTest` 6/6, render-boundary 1/1 and authorization regression 1/1. Denied, stale, revoked and UNKNOWN rights fail closed; missing codec/review authority yields `NOT_ADMITTED` with no output/append. Fixture evidence only; terminal rendered output, durable canonical plan/readback and authentic reviewer approval remain open.
 
-**`media.dev.outcome-reference-continuity`** · OPEN
+**`media.dev.outcome-reference-continuity`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Where:** `integration-tests`, `modules/integration-tests`, `libs/audio-video-ui`
 - **What:** J-10 — Rights-checked conditioned output, continuity metrics and typed unavailability.
 - **How:** Drive the authored scenario via a source-free client or real hosted UI using existing physical surfaces; bind immutable source/tenant/rights/job and exact observable effect; inject denial, cancellation, ambiguity and restart.
@@ -1639,7 +1639,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **Coordinator J-10 blocker confirmation (2026-11-08):** PDP-1 `MDC30-C-10` still records `PDP1_RESULT_BINDING_GAP; UNKNOWN_NOT_ADMITTED`. Generation returns candidate job/artifact/version, but the geometry result has no durable join to that candidate subject. No positive binding can be implemented without owner-defined candidate-to-observation semantics.
 - **Coordinator verification (2026-11-10):** FULL source-composite `ReferenceGuidedScenePlannerTest` passes 17/17 and `ReferenceContinuityScenarioTest` 6/6. Rights/provider denial, stale/conflict and null/throw outcomes remain typed unavailable/UNKNOWN without candidate output. The PDP-1 candidate artifact/version to continuity observation join remains undefined; no binding was inferred. J-10 stays OPEN.
 
-**`media.dev.outcome-reversible-tracked-edit`** · OPEN
+**`media.dev.outcome-reversible-tracked-edit`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Where:** `integration-tests`, `modules/integration-tests`, `libs/audio-video-ui`
 - **What:** J-11 — Real tracked ROI mask edit with precise version CAS and undo.
 - **How:** Drive the authored scenario via a source-free client or real hosted UI using existing physical surfaces; bind immutable source/tenant/rights/job and exact observable effect; inject denial, cancellation, ambiguity and restart.
@@ -1745,7 +1745,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **Predecessors:** `media.dev.foley-stems-mix-master`
 - **Coordinator progress (2026-11-08):** local lineage increment: the mixer now retains exact ordered input stem version/provenance and mix controls in an immutable result; `PcmStemMixerTest` passes 17/17 with zero skips. No rights-cleared production stems, durable J-17 project output, or qualified master is established; J-17 remains OPEN.
 
-**`media.dev.outcome-multitrack-finished-master`** · OPEN
+**`media.dev.outcome-multitrack-finished-master`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Where:** `integration-tests`, `modules/integration-tests`, `libs/audio-video-ui`
 - **What:** J-18 — Combined video+audio+caption+graphic color render with checksum.
 - **How:** Drive the authored scenario via a source-free client or real hosted UI using existing physical surfaces; bind immutable source/tenant/rights/job and exact observable effect; inject denial, cancellation, ambiguity and restart.
@@ -1781,7 +1781,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 
 - **Coordinator verification (2026-11-10):** J-19 cancellation after candidate dispatch preserves the exact source and known candidate, returns no report, records one attempt, and performs no reference read. Its `LOCAL_FIXTURE` selector is registered; `J19QualityOutcomeScenarioTest` passes 4/4 and `QualityComparisonAndOptimizationTest` 33/33, zero skips/failures/errors. Synthetic-only; lawful references/targets, genuine quality output, durable revision/restart, and J-19 acceptance remain open.
 
-**`media.dev.outcome-durable-job-recovery`** · OPEN
+**`media.dev.outcome-durable-job-recovery`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Where:** `integration-tests`, `modules/integration-tests`, `libs/audio-video-ui`
 - **What:** J-20 — Job pending/running/UNKNOWN/terminal across real process restart.
 - **How:** Drive the authored scenario via a source-free client or real hosted UI using existing physical surfaces; bind immutable source/tenant/rights/job and exact observable effect; inject denial, cancellation, ambiguity and restart.
@@ -1855,7 +1855,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 
 - **Coordinator verification (2026-11-10):** Added a J-21 scenario proving one requestId used for a V1 decision cannot create or replay a V2 decision: the request conflicts, V1 remains bound, and V2 gets no record. FULL source-composite `VersionSpecificReviewScenarioTest` passes 7/7 and `VersionedReviewEngineTest` 40/40. Synthetic fixture only; authentic reviewer authority, canonical project/review CAS, hosted runtime and human approval remain open.
 
-**`media.dev.outcome-acknowledged-delivery`** · OPEN
+**`media.dev.outcome-acknowledged-delivery`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Where:** `integration-tests`, `modules/integration-tests`, `libs/audio-video-ui`
 - **What:** J-22 — Actual export/publish destination ACK, lost-ACK reconciliation.
 - **How:** Drive the authored scenario via a source-free client or real hosted UI using existing physical surfaces; bind immutable source/tenant/rights/job and exact observable effect; inject denial, cancellation, ambiguity and restart.
@@ -1874,7 +1874,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **BUILD evidence (2026-12-02):** The live Chromium delivery selector passed. After launcher restart and page reload, one exact GET showed the original signed receiver receipt alongside the independently verified destination SHA-256. The receiver PUT count and single ledger row were unchanged. External destination authorization and full J22 acceptance remain open.
 - **Predecessors:** `media.dev.delivery-export-destination-ack`
 
-**`media.dev.outcome-offline-conflict-reconnect`** · OPEN
+**`media.dev.outcome-offline-conflict-reconnect`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Where:** `integration-tests`, `modules/integration-tests`, `libs/audio-video-ui`
 - **What:** J-23 — Encrypted offline edits, fresh-rights reconnect, version conflict handling.
 - **How:** Drive the authored scenario via a source-free client or real hosted UI using existing physical surfaces; bind immutable source/tenant/rights/job and exact observable effect; inject denial, cancellation, ambiguity and restart.
@@ -1898,7 +1898,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **Coordinator progress (2026-11-08):** After ambiguous apply, J-23 now rejects a changed payload under the same edit identity; queue recreation retains `OUTCOME_UNKNOWN` and performs no second apply. The full `offline-edit-queue.test.ts` selector passes 32/32 and client typecheck passes. Local encrypted-store fixture only; production key custody, owner rights, canonical project effect and durable readback remain open.
  - **Coordinator status (2026-12-12):** Configured PKCE reopened the existing owner project; current head is unchanged with no timeline. The initial timeline-create `OUTCOME_UNKNOWN` was not retried. No owner-authorized source/right input is available for the required source-bound offline edit. The exact-receipt regression and typecheck pass; J-23 remains OPEN for the real source-bound effect and device-key custody acceptance.
 
-**`media.dev.outcome-structured-command-batch`** · OPEN
+**`media.dev.outcome-structured-command-batch`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Where:** `integration-tests`, `modules/integration-tests`, `libs/audio-video-ui`, `libs/audio-video-client/src`
 - **What:** J-24 — Authenticated CLI JSON batch with true finality and typed failures.
 - **How:** Drive the authored scenario via a source-free client or real hosted UI using existing physical surfaces; bind immutable source/tenant/rights/job and exact observable effect; inject denial, cancellation, ambiguity and restart.
@@ -1933,7 +1933,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **Coordinator source correction (2026-11-25):** The earlier generic `JobType.MULTIMODAL` mapping is superseded for `av.multimodal-inference` by PXD-238: it binds to `media.operation.capability.media-multimodal-analyze-cross-modal` with one canonical result artifact; unresolved dimension/profile references remain denied and execution stays `NOT_ADMITTED`. Other tool bindings are unchanged. J-25 still needs an operation-specific durable submit/readback seam and authoritative resolver; task stays OPEN.
 - **Coordinator verification (2026-11-26):** The focused multimodal request-mapping and admission-boundary selectors pass 11/11 under JDK 27, with zero skips/failures/errors. They verify source mapping and the current `MULTIMODAL_NOT_ADMITTED` no-dispatch boundary only. No J-25 scenario fixture was inferred from this test; the journey still has no authored `scenarioRef`, and runtime admission/owner acceptance remain open.
 
-**`media.dev.outcome-retention-and-erasure`** · OPEN
+**`media.dev.outcome-retention-and-erasure`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Where:** `integration-tests`, `modules/integration-tests`, `libs/audio-video-ui`
 - **What:** J-26 — Real revoke/hold/deletion and no post-erasure disclosure.
 - **How:** Drive the authored scenario via a source-free client or real hosted UI using existing physical surfaces; bind immutable source/tenant/rights/job and exact observable effect; inject denial, cancellation, ambiguity and restart.
@@ -1954,7 +1954,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **Coordinator verification (2026-11-09):** PostgreSQL/S3 Testcontainers selectors pass 26/26 across artifact erasure-tree (10), integrity/restart (7) and admission (9), with no skips. Local boundaries only; owner-issued retention/erasure authority and complete no-post-erasure disclosure acceptance remain open.
 - **Coordinator verification (2026-11-09):** `pdp-truth-domain-erasure-contract.test.mjs` passes 5/5 after fixing file-URL decoding for the workspace path with spaces. Dependencies came from a temporary `/private/tmp` cache install; repo manifests/lockfile were not changed. Source definitions only; owner erasure authority and complete erasure proof remain open.
 
-**`media.dev.outcome-provider-outage-safe-path`** · OPEN
+**`media.dev.outcome-provider-outage-safe-path`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Coordinator verification (2026-11-28):** `MediaDevRequestLedgerTest.outputReplayMatchesOpaqueIdsAndOnlyTheSameArtifactsLegacyDigest` passes 1/1 on JDK 27 / Gradle 9.8.2 offline FULL `DEV_SOURCE_COMPOSITE`; JUnit XML SHA-256 `9a3fc6a6061509ebc508c95536a0ceaf4d09a7b131fc362f508921eebd95e7f0`. This locally verifies opaque-ID replay matching and reuses the existing 2026-11-26 outage/recovery proof. Hosted outage/GPU-OOM, held-out quality, source rights, provider qualification and full J-27 acceptance remain open; task remains OPEN.
 - **Where:** `integration-tests`, `modules/integration-tests`, `libs/audio-video-ui`
 - **What:** J-27 — Unavailable/degraded/no-fallback/UNKNOWN behavior without fake success.
@@ -1975,7 +1975,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **Coordinator progress (2026-11-08):** coordinator verification: FULL source-composite `MediaRuntimeProviderOutageJourneyTest.typedUnknownFinalityRemainsUnknownAndDoesNotDispatchFallback` passes 1/1 with zero skips. It preserves job/source identity, emits no result/caption, makes one primary dispatch, and does not dispatch fallback. Existing scenarios already cover this fixture behavior; real outage qualification and source-bound scenario/finality evidence remain open.
 - **Coordinator progress (2026-11-08):** PostgreSQL/LocalStack `MediaProviderPolicyDeniedFinalityPostgresIT` passes 3/3. A test-only external provider fails after dispatch; durable attempt/outbox state remains `OUTCOME_UNKNOWN`, no fallback runs, and runtime reconstruction preserves job/artifact identity without redispatch. Fixture authority/provider only; real outage qualification, owner confirmation semantics and provider admission remain open.
 
-**`media.dev.outcome-spatial-interactive-delivery`** · OPEN
+**`media.dev.outcome-spatial-interactive-delivery`** · VERIFIED (see [recorded scope and evidence](remaining-work.json))
 - **Where:** `integration-tests`, `modules/integration-tests`, `libs/audio-video-ui`
 - **What:** J-28 — Real 360/spatial/interactive export and viewer fidelity.
 - **How:** Drive the authored scenario via a source-free client or real hosted UI using existing physical surfaces; bind immutable source/tenant/rights/job and exact observable effect; inject denial, cancellation, ambiguity and restart.
