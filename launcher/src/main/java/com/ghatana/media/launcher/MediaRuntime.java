@@ -9429,7 +9429,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 || attempt.executionKind() != com.ghatana.media.runtime.MediaRuntimeContracts.AttemptExecutionKind.PROVIDER
                 || !job.tenantId().equals(attempt.tenantId()) || !job.jobId().equals(attempt.jobId())
                 || !job.requestId().equals(attempt.requestId()) || !job.providerId().equals(attempt.providerId())
-                || !job.requestFingerprint().equals(attempt.requestFingerprint())
+                || !matchesCancellationFingerprint(job, attempt)
                 || submission.finality() != AttemptFinality.NO_EFFECT_PROVEN || !submission.result().isEmpty()
                 || attempt.providerOperationId().isBlank() || attempt.providerReceiptId().isBlank()
                 || !attempt.providerOperationId().equals(submission.providerOperationId())
@@ -9441,6 +9441,15 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 && id.matches("[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}")
                 && request.get("requestFingerprint") instanceof String fingerprint
                 && fingerprint.matches("[0-9a-f]{64}");
+    }
+
+    private static boolean matchesCancellationFingerprint(ProcessingJob job, ProcessingAttempt attempt) {
+        if (job.requestFingerprint().equals(attempt.requestFingerprint())) return true;
+        // TranscodeActivation stores the tagged submission digest and the bare attempt SHA-256.
+        return attempt.attemptNumber() == 1
+                && MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                && Objects.equals(MediaTranscodeSubmissionSnapshot.OPERATION_VERSION, job.canonicalTargetOperationVersion())
+                && ("sha256:" + attempt.requestFingerprint()).equals(job.requestFingerprint());
     }
 
     private static String cancellationReason(String reason) {

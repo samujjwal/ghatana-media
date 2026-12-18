@@ -9,6 +9,7 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolv
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.MediaSourceAuthorizationMetrics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -176,15 +177,23 @@ final class MediaRightsConsentComposition {
         }
     }
 
+    /** Preserve optional timing observations without exposing the ungated authority. */
+    static MediaSourceAuthorizationMetrics metricsFor(Object authority) {
+        if (authority instanceof Gated wrapped) return wrapped.metrics;
+        return authority instanceof MediaSourceAuthorizationMetrics metrics ? metrics::bind : null;
+    }
+
     /** The gated authority; closing it also closes the attestation store it owns. */
     private static final class Gated implements MediaSourceAuthorizationContracts.Authority {
         private final MediaSourceAuthorizationContracts.Authority gated;
+        private final MediaSourceAuthorizationMetrics metrics;
         private final AttestationStore store;
 
         Gated(MediaSourceAuthorizationContracts.Authority delegate, RightsConsentResolver resolver,
               AttestationStore store) {
             this.gated = MediaRightsConsentAuthority.gate(delegate, resolver,
                     MediaRightsConsentComposition::scopeFor);
+            this.metrics = metricsFor(delegate);
             this.store = store;
         }
 

@@ -13,7 +13,8 @@ final class MediaSourceAuthorizationMeters implements AutoCloseable {
     private final MediaSourceAuthorizationMetrics.Binding binding;
 
     MediaSourceAuthorizationMeters(MeterRegistry registry, Object authority) {
-        if (!(authority instanceof MediaSourceAuthorizationMetrics metrics)) {
+        var metrics = MediaRightsConsentComposition.metricsFor(authority);
+        if (metrics == null) {
             binding = () -> { };
             return;
         }
