@@ -62,6 +62,30 @@ class BuzzAsrPilotTest(unittest.TestCase):
             self.assertFalse({r[1] for r in selected} & {r[1] for r in historical + development})
             self.assertFalse({r[0] for r in selected} & {r[0] for r in historical + development})
 
+    def test_evaluation_is_frozen_separately_and_excludes_all_prior_speakers(self):
+        profile = json.loads(FULL.EVALUATION_PROFILE.read_text())
+        FULL.validate_evaluation_profile(profile)
+        for key, value in [('selectionTuning', True), ('productionEligible', True),
+                           ('provisionalWerMax', .6), ('reservedResultSha256', '0' * 64)]:
+            with self.subTest(key=key), self.assertRaises(FULL.ASR.DiagnosticError):
+                FULL.validate_evaluation_profile({**profile, key: value})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            index = root / 'index.tsv'
+            index.write_text(''.join(f'clip{i}\tspeaker{i // 2}\treference {i}\n' for i in range(1500)))
+            archives = []
+            for name, order in [('forward', range(1500)), ('reverse', reversed(range(1500)))]:
+                archive = root / (name + '.zip')
+                with zipfile.ZipFile(archive, 'w') as output:
+                    for i in order:
+                        output.writestr(f'clip{i}.flac', b'fixture')
+                archives.append(archive)
+            selected, reserved, historical, development = FULL.evaluation_selection(archives[0], index)
+            reversed_selected, *_ = FULL.evaluation_selection(archives[1], index)
+            self.assertEqual(selected, reversed_selected)
+            self.assertEqual(len(selected), 100)
+            self.assertFalse({r[1] for r in selected} & {r[1] for r in reserved + historical + development})
+
     def test_full_profile_pins_prerequisites_and_rejects_holdout(self):
         profile = json.loads(FULL.PROFILE.read_text())
         self.assertEqual(FULL.validate_profile(profile)['revision'], '4741c1bb6d270f2a67d8da91ac4df19bc75b777c')

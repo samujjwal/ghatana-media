@@ -22,6 +22,44 @@ SPEC.loader.exec_module(PILOT)
 ASR = PILOT.ASR
 PROFILE = ROOT / 'config/qualification/openslr-buzzasr-nepali-development.v1.json'
 RESERVED_PROFILE = ROOT / 'config/qualification/openslr-buzzasr-nepali-reserved-development.v1.json'
+EVALUATION_PROFILE = ROOT / 'config/qualification/openslr-buzzasr-nepali-reserved-evaluation.v1.json'
+
+
+def evaluation_selection(archive, index):
+    """Freeze a new local evaluation sample without reusing any earlier speakers."""
+    reserved, historical, development = reserved_selection(archive, index)
+    excluded = {row[1] for row in reserved + historical + development}
+    transcripts = {}
+    with index.open(encoding='utf8') as stream:
+        for line in stream:
+            parts = line.rstrip('\r\n').split('\t')
+            ASR.require(len(parts) == 3 and parts[0] not in transcripts, 'invalid transcript index')
+            transcripts[parts[0]] = (parts[1], parts[2])
+    candidates = []
+    with zipfile.ZipFile(archive) as source:
+        for member in source.infolist():
+            name = PurePosixPath(member.filename).name
+            if not name.endswith('.flac') or name[:-5] not in transcripts:
+                continue
+            ASR.require(member.file_size <= ASR.MAX_AUDIO, 'oversized audio')
+            speaker, text = transcripts[name[:-5]]
+            candidates.append((name[:-5], speaker, text, member.filename))
+    ranked = sorted(candidates, key=lambda row: hashlib.sha256(
+        ('openslr54-shard-0\0evaluation-disjoint-v3\0' + row[0]).encode()).digest())
+    selected, speakers, seen = [], {}, set()
+    for row in ranked:
+        clip, speaker, transcript, _ = row
+        ASR.require(clip not in seen, 'duplicate source clip')
+        seen.add(clip)
+        if speaker in excluded or speakers.get(speaker, 0) >= 3 or not transcript.strip() or len(transcript) > 4096:
+            continue
+        speakers[speaker] = speakers.get(speaker, 0) + 1
+        selected.append(row)
+        if len(selected) == ASR.CLIPS:
+            break
+    ASR.require(len(selected) == ASR.CLIPS and len(speakers) >= 34, 'not enough disjoint evaluation speakers')
+    ASR.require(not (set(speakers) & excluded), 'evaluation speaker overlap')
+    return selected, reserved, historical, development
 
 
 def reserved_selection(archive, index):
@@ -102,6 +140,35 @@ def validate_reserved_profile(profile):
     return pilot
 
 
+def validate_evaluation_profile(profile):
+    ASR.require(profile['scope'] == 'RESERVED_EVALUATION_ONLY_NOT_QUALIFIED'
+                and profile['sourceProfile'] == 'evaluation-disjoint-v3'
+                and profile['clips'] == ASR.CLIPS and profile['batchSize'] == 4
+                and profile['batchTimeoutSeconds'] == 360 and profile['provisionalWerMax'] == .55
+                and profile['selectionTuning'] is False and profile['sourceTrainingOverlap'] == 'UNKNOWN'
+                and profile['productionEligible'] is False, 'invalid evaluation profile')
+    for path, pin in ((RESERVED_PROFILE, profile['reservedProfileSha256']),
+                      (ROOT / 'config/qualification/openslr-buzzasr-nepali-reserved-development-result.v1.json',
+                       profile['reservedResultSha256'])):
+        ASR.require(ASR.digest(path) == pin, 'evaluation prerequisite pin mismatch')
+    reserved = json.loads(RESERVED_PROFILE.read_text())
+    pilot = validate_reserved_profile(reserved)
+    ASR.require(all(profile[key] == reserved[key] for key in
+                    ('pilotProfileSha256', 'pilotResultSha256', 'baselineResultSha256'))
+                and profile['runtime'] == {**pilot['runtime'], 'torch': '2.14.0+cpu'}
+                and len(profile['torchWheelSha256']) == 64
+                and all(c in '0123456789abcdef' for c in profile['torchWheelSha256']),
+                'evaluation runtime or provenance mismatch')
+    result = json.loads((ROOT / 'config/qualification/openslr-buzzasr-nepali-reserved-development-result.v1.json').read_text())
+    ASR.require(result['modelSha256'] == pilot['files']['model.safetensors']
+                and result['results']['ne']['provisionalWerGateMet'] is True
+                and profile['excludedReservedSelectionSha256'] == reserved['selectionSha256']
+                and profile['excludedHistoricalSelectionSha256'] == reserved['excludedHistoricalSelectionSha256']
+                and profile['excludedDevelopmentSelectionSha256'] == reserved['excludedDevelopmentSelectionSha256'],
+                'evaluation candidate or prior selection mismatch')
+    return pilot
+
+
 def decode_batch(model, runtime, wavs, work, timeout):
     env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C.UTF-8', 'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1',
            'HF_HUB_DISABLE_TELEMETRY': '1', 'HF_HOME': str(work / 'hf-cache'), 'PYTHONDONTWRITEBYTECODE': '1',
@@ -122,9 +189,10 @@ def decode_batch(model, runtime, wavs, work, timeout):
 
 
 def run(args):
-    profile_path = RESERVED_PROFILE if args.reserved else PROFILE
+    profile_path = EVALUATION_PROFILE if args.evaluation else RESERVED_PROFILE if args.reserved else PROFILE
     profile = json.loads(profile_path.read_text())
-    pilot = validate_reserved_profile(profile) if args.reserved else validate_profile(profile)
+    pilot = (validate_evaluation_profile(profile) if args.evaluation else
+             validate_reserved_profile(profile) if args.reserved else validate_profile(profile))
     ASR.require(set(p.name for p in args.model.iterdir()) == set(pilot['files']), 'unexpected model files')
     for name, pin in pilot['files'].items():
         ASR.require(ASR.digest(args.model / name) == pin, 'model file pin mismatch')
@@ -132,7 +200,15 @@ def run(args):
                 'ffmpeg pin mismatch')
     archive, index = args.source_dir / 'asr_nepali_0.zip', args.source_dir / 'utt_spk_text.tsv'
     sources = {'ne': ASR.verify_source(archive, ASR.PINS['ne']), 'neIndex': ASR.verify_source(index, ASR.PINS['neIndex'])}
-    if args.reserved:
+    if args.evaluation:
+        selected, reserved, historical, development = evaluation_selection(archive, index)
+        for rows, key in ((reserved, 'excludedReservedSelectionSha256'),
+                          (historical, 'excludedHistoricalSelectionSha256'),
+                          (development, 'excludedDevelopmentSelectionSha256')):
+            ASR.require(PILOT.selection_digest(rows) == profile[key], 'excluded selection mismatch')
+        ASR.require(len({row[1] for row in selected}) == profile['speakers'], 'evaluation speaker count mismatch')
+        PILOT.select_pilot(pilot, development)
+    elif args.reserved:
         selected, historical, development = reserved_selection(archive, index)
         ASR.require(PILOT.selection_digest(historical) == profile['excludedHistoricalSelectionSha256']
                     and PILOT.selection_digest(development) == profile['excludedDevelopmentSelectionSha256']
@@ -143,7 +219,10 @@ def run(args):
         selected = ASR.nepali(archive, index, profile['sourceProfile'])
         PILOT.select_pilot(pilot, selected)  # Verify the original frozen development selection.
     ASR.require(PILOT.selection_digest(selected) == profile['selectionSha256'], 'selection mismatch')
-    runtime = pilot['runtime']
+    if args.evaluation:
+        ASR.require(args.torch_wheel is not None and ASR.digest(args.torch_wheel) == profile['torchWheelSha256'],
+                    'evaluation torch wheel pin mismatch')
+    runtime = profile['runtime'] if args.evaluation else pilot['runtime']
     ASR.require(runtime['threads'] == 8 and runtime['device'] == 'cpu' and runtime['dtype'] == 'float32'
                 and runtime['numBeams'] == 1 and runtime['maxNewTokens'] == 256
                 and runtime['timeoutSeconds'] == profile['batchTimeoutSeconds'],
@@ -196,15 +275,25 @@ def run(args):
         report.update({key: profile[key] for key in ('sourceProfile', 'developmentProfileSha256',
                       'developmentResultSha256', 'excludedHistoricalSelectionSha256',
                       'excludedDevelopmentSelectionSha256')})
+    if args.evaluation:
+        report.update({key: profile[key] for key in ('sourceProfile', 'reservedProfileSha256', 'reservedResultSha256',
+                      'excludedReservedSelectionSha256', 'excludedHistoricalSelectionSha256',
+                      'excludedDevelopmentSelectionSha256')})
+        report['localDisjointEvaluationUsed'] = True
+        report['runtime'] = runtime
+        report['torchWheelSha256'] = profile['torchWheelSha256']
     print(json.dumps(report, sort_keys=True))
 
 
 if __name__ == '__main__':
     try:
         parser = argparse.ArgumentParser(description=__doc__)
-        parser.add_argument('--reserved', action='store_true', help='run the separately frozen reserved development sample')
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument('--reserved', action='store_true', help='run the separately frozen reserved development sample')
+        mode.add_argument('--evaluation', action='store_true', help='run the frozen locally disjoint evaluation once')
         for name in ('source-dir', 'model', 'ffmpeg'):
             parser.add_argument('--' + name, type=Path, required=True)
+        parser.add_argument('--torch-wheel', type=Path, help='pinned CPU wheel for the evaluation runtime')
         run(parser.parse_args())
     except (ValueError, OSError, subprocess.SubprocessError, KeyError, ImportError) as failure:
         frame = traceback.extract_tb(failure.__traceback__)[-1]
