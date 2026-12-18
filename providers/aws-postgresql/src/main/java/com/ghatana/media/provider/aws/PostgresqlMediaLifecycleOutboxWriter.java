@@ -644,7 +644,33 @@ final class PostgresqlMediaLifecycleOutboxWriter {
     }
 
     /** Allocates a contiguous position under the exact tenant/workspace/family source transaction. */
-    private static long allocateWorkspacePosition(
+    static long allocateWorkspacePosition(
+            Connection connection, String tenantId, String workspaceId) throws SQLException {
+        if ("PostgreSQL".equalsIgnoreCase(connection.getMetaData().getDatabaseProductName())) {
+            // The conflicting row remains locked until the owning event transaction ends.
+            // Initialization and increment share that lock and roll back with the event.
+            try (PreparedStatement allocate = connection.prepareStatement("""
+                    INSERT INTO media_lifecycle_workspace_heads
+                        (tenant_id, workspace_id, family_key, last_position, retained_from_position)
+                    VALUES (?, ?, ?, 1, 1)
+                    ON CONFLICT (tenant_id, workspace_id, family_key) DO UPDATE
+                    SET last_position = media_lifecycle_workspace_heads.last_position + 1
+                    RETURNING last_position
+                    """)) {
+                allocate.setString(1, tenantId);
+                allocate.setString(2, workspaceId);
+                allocate.setString(3, NATIVE_FAMILY);
+                try (java.sql.ResultSet row = allocate.executeQuery()) {
+                    if (!row.next()) throw new SQLException("workspace native lifecycle head was not allocated");
+                    return row.getLong(1);
+                }
+            }
+        }
+        return allocateWorkspacePositionWithLock(connection, tenantId, workspaceId);
+    }
+
+    /** Portable path for the H2 fixtures. */
+    private static long allocateWorkspacePositionWithLock(
             Connection connection, String tenantId, String workspaceId) throws SQLException {
         try (PreparedStatement select = connection.prepareStatement(
                 "SELECT last_position FROM media_lifecycle_workspace_heads "
