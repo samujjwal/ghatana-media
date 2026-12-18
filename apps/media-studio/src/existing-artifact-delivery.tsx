@@ -1,10 +1,12 @@
 import React from "react";
 import type { MediaArtifactVersionInspection, MediaDevArtifactMetadataClient } from "@audio-video/client/dev-artifact-metadata";
+import { DevReviewSection, type DevReviewPort } from "@audio-video/ui/screens";
 import { J22DeliveryReadback, type DeliveryRead } from "./j22-delivery-readback";
 
 interface Props {
   readonly metadata: Pick<MediaDevArtifactMetadataClient, "inspectArtifactVersion">;
   readonly readDelivery: DeliveryRead;
+  readonly review: DevReviewPort;
 }
 
 const ARTIFACT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
@@ -12,7 +14,7 @@ const VERSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u;
 const DIGEST = /^(?:sha256:)?[a-f0-9]{64}$/u;
 
 /** Inspect an existing exact version before reading its delivery ledger. Neither action sends media. */
-export function ExistingArtifactDelivery({ metadata, readDelivery }: Props): React.ReactElement {
+export function ExistingArtifactDelivery({ metadata, readDelivery, review }: Props): React.ReactElement {
   const [artifact, setArtifact] = React.useState("");
   const [version, setVersion] = React.useState("");
   const [state, setState] = React.useState<
@@ -61,6 +63,13 @@ export function ExistingArtifactDelivery({ metadata, readDelivery }: Props): Rea
       <p role="status">Observed version {observed.artifact} / {observed.version} · {observed.value.outputs[0].payload.declaredMediaType}</p>
       <J22DeliveryReadback key={JSON.stringify([observed.artifact, observed.version])}
         read={readDelivery} artifactId={observed.artifact} versionId={observed.version} />
+      <DevReviewSection key={JSON.stringify([observed.artifact, observed.version])}
+        outputs={review} locked={false} newRequestId={() => `studio-review:${crypto.randomUUID()}`}
+        projectId={null} headKey={null} idPrefix="studio-artifact-review"
+        requiredSubjectReference={`artifact_version:${observed.artifact}@${observed.version}`}
+        subjectChoices={[{ id: "render", label: <>Artifact version <code>{observed.artifact} / {observed.version}</code></>,
+          subject: { kind: "ARTIFACT_VERSION", artifactId: observed.artifact, artifactVersionId: observed.version },
+          wantedReference: `artifact_version:${observed.artifact}@${observed.version}` }]} />
     </>}
   </section>;
 }

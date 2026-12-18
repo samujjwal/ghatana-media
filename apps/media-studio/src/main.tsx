@@ -7,6 +7,7 @@ import { MediaDevProjectTimelineClient, MediaDevProjectTimelineError, type DevPr
 import { MediaDevArtifactMetadataClient, type MediaCompletedArtifactVersionInspection } from "@audio-video/client/dev-artifact-metadata";
 import { MediaDevOnlyRenderExportClient } from "@audio-video/client/dev-render-export";
 import { ExistingArtifactDelivery } from "./existing-artifact-delivery";
+import { createMediaStudioDevProjectOutputsPort } from "./dev-project-outputs-client";
 import { StudioKnownReview } from "./studio-known-review";
 import { MediaOperationClient, type CanonicalMediaArtifactObservation } from "@audio-video/client/operations";
 import { MediaWorkspaceContextClient, MediaWorkspaceSelectionError } from "@audio-video/client/workspace-context";
@@ -105,6 +106,9 @@ function App(): React.ReactElement {
   const artifactMetadataClient = React.useMemo(() => token && context ? new MediaDevArtifactMetadataClient({
     baseUrl: hostUrl, tenantId: context.tenantId, getAccessToken,
   }) : null, [token, context?.tenantId, getAccessToken]);
+  const artifactReview = React.useMemo(() => token && context
+    ? createMediaStudioDevProjectOutputsPort(getAccessToken, context.tenantId, context.principalId, fetch, hostUrl)
+    : null, [token, context, getAccessToken]);
   const deliveryClient = React.useMemo(() => token && context
     && ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname.toLowerCase())
     ? new MediaDevOnlyRenderExportClient({ baseUrl: hostUrl, tenantId: context.tenantId, getAccessToken,
@@ -482,9 +486,9 @@ function App(): React.ReactElement {
       {contextMatchesCurrentClient && token && context && selectedWorkspaceId === context.selectedAuthorizedWorkspaceId && <>
         <StudioKnownReview key={JSON.stringify([context.tenantId, context.principalId, selectedWorkspaceId])}
           getAccessToken={getAccessToken} tenantId={context.tenantId} principalId={context.principalId} />
-        {artifactMetadataClient && readDelivery &&
+        {artifactMetadataClient && readDelivery && artifactReview &&
           <ExistingArtifactDelivery key={JSON.stringify([context.tenantId, context.principalId, selectedWorkspaceId])}
-            metadata={artifactMetadataClient} readDelivery={readDelivery} />}
+            metadata={artifactMetadataClient} readDelivery={readDelivery} review={artifactReview} />}
       </>}
       </CurrentHostContextGate>
     </>}

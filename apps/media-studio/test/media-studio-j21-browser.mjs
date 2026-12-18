@@ -13,7 +13,7 @@ const env = (name) => {
 };
 const port = Number(env("MEDIA_J21_STUDIO_PORT"));
 const base = `http://127.0.0.1:${port}`;
-const projectId = env("MEDIA_J21_PROJECT");
+const projectId = process.env.MEDIA_J21_ARTIFACT_ID ? null : env("MEDIA_J21_PROJECT");
 const reviewerId = env("MEDIA_J21_REVIEWER");
 const ownerToken = env("MEDIA_J21_OWNER_TOKEN");
 const reviewerToken = env("MEDIA_J21_REVIEWER_TOKEN");
@@ -77,6 +77,77 @@ try {
   const reviewer = await login(reviewerToken);
   assert.equal(reviewer.identity.principalId, reviewerId);
   assert.notEqual(owner.identity.principalId, reviewer.identity.principalId);
+  if (process.env.MEDIA_J21_ARTIFACT_ID) {
+    const workspace = owner.page.getByRole("region", { name: "Existing artifact delivery" });
+    const known = reviewer.page.getByRole("region", { name: "Known review workspace" });
+    const openArtifact = async (artifactId, versionId) => {
+      await workspace.getByLabel("Artifact ID", { exact: true }).fill(artifactId);
+      await workspace.getByLabel("Artifact version ID", { exact: true }).fill(versionId);
+      const inspected = response(owner.page, "GET", `/dev/v1/artifacts/${artifactId}/metadata`);
+      await workspace.getByRole("button", { name: "Inspect existing version" }).click();
+      assert.equal((await inspected).status(), 200);
+      await workspace.getByText(`Observed version ${artifactId} / ${versionId}`, { exact: false }).waitFor();
+      const opened = response(owner.page, "POST", "/dev/v1/reviews");
+      await workspace.getByRole("button", { name: "Open review case", exact: true }).click();
+      const result = await opened;
+      assert.equal(result.status(), 201);
+      const body = await result.json();
+      assert.equal(body.subject.reference, `artifact_version:${artifactId}@${versionId}`);
+      assert.equal(body.subject.kind, "ARTIFACT_VERSION");
+      return body.reviewCaseId;
+    };
+    const assign = async (caseId) => {
+      await workspace.getByLabel("Reviewer principal ID").fill(reviewerId);
+      await workspace.getByRole("group", { name: "Reviewer scopes" }).getByLabel("APPROVAL").check();
+      const assigned = response(owner.page, "POST", `/dev/v1/reviews/${caseId}/assignments`);
+      await workspace.getByRole("button", { name: "Assign reviewer", exact: true }).click();
+      assert.equal((await assigned).status(), 201);
+      await workspace.getByRole("button", { name: `Revoke ${reviewerId} assignment` }).waitFor();
+    };
+    const readCase = async (caseId) => {
+      await known.getByLabel("Known review case ID").fill(caseId);
+      const read = response(reviewer.page, "GET", `/dev/v1/reviews/${caseId}`);
+      await known.getByRole("button", { name: "Reopen known review case" }).click();
+      assert.equal((await read).status(), 200);
+      await known.locator(`[data-review-case="${caseId}"]`).waitFor();
+    };
+    const caseId = await openArtifact(env("MEDIA_J21_ARTIFACT_ID"), env("MEDIA_J21_ARTIFACT_VERSION"));
+    await assign(caseId);
+    await readCase(caseId);
+    assert.equal(await known.getByRole("button", { name: "Record DEV_ONLY decision" }).isDisabled(), true);
+    emit("reviewer-opened", { caseId });
+    await expectLine("HEAD-ADVANCED");
+    const staleRead = response(reviewer.page, "GET", `/dev/v1/reviews/${caseId}`);
+    await known.getByRole("button", { name: "Re-read review case" }).click();
+    assert.equal((await staleRead).status(), 200);
+    await known.locator('[data-currentness="STALE"]').waitFor();
+    assert.equal(await known.getByRole("button", { name: "Record DEV_ONLY decision" }).isDisabled(), true);
+    emit("review-stale", { caseId });
+    await expectLine("TEST-STALE-DENIED");
+    const revoked = owner.page.waitForResponse((r) => r.request().method() === "POST"
+      && new URL(r.url()).pathname.startsWith(`/dev/v1/reviews/${caseId}/assignments/`)
+      && new URL(r.url()).pathname.endsWith("/revoke"));
+    await workspace.getByRole("button", { name: `Revoke ${reviewerId} assignment` }).click();
+    assert.equal((await revoked).status(), 200);
+    const denied = response(reviewer.page, "GET", `/dev/v1/reviews/${caseId}`);
+    await known.getByRole("button", { name: "Re-read review case" }).click();
+    assert.equal((await denied).status(), 403);
+    emit("review-revoked", { caseId });
+    await expectLine("TEST-REVOKED-DENIED");
+    const currentCaseId = await openArtifact(env("MEDIA_J21_ARTIFACT_ID_2"), env("MEDIA_J21_ARTIFACT_VERSION_2"));
+    assert.notEqual(currentCaseId, caseId);
+    await assign(currentCaseId);
+    await readCase(currentCaseId);
+    await known.locator('[data-currentness="CURRENT"]').waitFor();
+    await known.getByLabel("Scope", { exact: true }).selectOption("APPROVAL");
+    await known.getByLabel("Reason", { exact: true }).fill("TEST: exact artifact version review only");
+    await known.getByLabel(/I confirm this records a DEV_ONLY/u).check();
+    const decision = response(reviewer.page, "POST", `/dev/v1/reviews/${currentCaseId}/decisions`);
+    await known.getByRole("button", { name: "Record DEV_ONLY decision" }).click();
+    assert.equal((await decision).status(), 201);
+    await known.getByText(/Recorded DEV_ONLY decision/u).waitFor();
+    emit("done", { caseId, currentCaseId });
+  } else {
   await owner.page.getByLabel("Project ID", { exact: true }).fill(projectId);
   await owner.page.getByRole("button", { name: "Open project by ID" }).click();
   const outputs = owner.page.locator('[data-outputs="DEV_ONLY"]');
@@ -167,6 +238,7 @@ try {
   await known.getByText(/Recorded DEV_ONLY decision/u).waitFor();
   await known.locator('[data-recorded-as]').waitFor();
   emit("done", { caseId, currentCaseId, currentRevision });
+  }
 } finally {
   input.close();
   await browser?.close();
