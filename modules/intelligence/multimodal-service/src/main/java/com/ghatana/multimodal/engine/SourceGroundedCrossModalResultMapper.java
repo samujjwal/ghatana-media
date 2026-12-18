@@ -166,14 +166,19 @@ public final class SourceGroundedCrossModalResultMapper {
                             && (!(value instanceof List<?> list) || !list.isEmpty()), "empty evidence");
                     require(!pointer.equals("/timedObservations"), "unscoped timed evidence");
                     if (pointer.startsWith("/timedObservations/")) {
-                        String index = pointer.substring("/timedObservations/".length()).split("/", -1)[0];
+                        String[] path = pointer.substring("/timedObservations/".length()).split("/", -1);
+                        // A clock coordinate or alignment status alone says nothing about the
+                        // observed content. Bind the labeled observation or its label itself.
+                        require((path.length == 1 || path.length == 2 && path[1].equals("label"))
+                                && path[0].matches("0|[1-9][0-9]{0,8}"), "timed observation content");
                         int position;
-                        try { position = Integer.parseInt(index); }
+                        try { position = Integer.parseInt(path[0]); }
                         catch (NumberFormatException invalid) { throw new IllegalArgumentException("timed evidence index", invalid); }
                         var timed = timing.get(dimension.childKey());
                         require(timed.get("entries") instanceof List<?> list && position >= 0 && position < list.size()
                                 && list.get(position) instanceof Map<?, ?> item
-                                && "TIMESTAMP_ALIGNED".equals(item.get("status")), "unverified source clock");
+                                && "TIMESTAMP_ALIGNED".equals(item.get("status"))
+                                && item.get("label") instanceof String label && !label.isBlank(), "unverified source clock or observation content");
                     }
                     refs.add(ref); allEvidence.add(ref);
                 }

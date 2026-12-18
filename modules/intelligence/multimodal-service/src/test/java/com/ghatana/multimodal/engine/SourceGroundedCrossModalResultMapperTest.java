@@ -152,6 +152,30 @@ class SourceGroundedCrossModalResultMapperTest {
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("source-clock evidence");
     }
 
+    @Test void clockMetadataAloneCannotSubstantiateAClaim() {
+        var valid = grounding();
+        for (String field : List.of("startTick", "endTick", "sourceClockId", "ticksPerSecond")) {
+            var claim = new Claim("claim.v1", Map.of("speech", List.of("/timedObservations/0/" + field),
+                    "vision", List.of("/timedObservations/0")), valid.claims().getFirst().uncertainty());
+            var grounding = new Grounding(valid.specDigest(), valid.profileRef(), valid.analysisMethodRef(), VERSION,
+                    valid.sourceRef(), valid.clock(), valid.dimensions(), ResultDisposition.REPORTED, List.of(claim), List.of());
+            assertThatThrownBy(() -> map(children, grounding)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("timed observation content");
+        }
+
+        var unlabeled = List.of(child("speech", "audio", JobType.SPEECH_TO_TEXT, Map.of("timedObservations",
+                List.of(MultimodalOperationSpec.timedObservation(null, 0, 500, "source-clock", 1000)))), children.get(1));
+        var entries = (List<?>) MultimodalOperationSpec.fusedResult(spec, unlabeled).get("observations");
+        var speech = valid.dimensions().get("speech");
+        var dimensions = Map.of("speech", new Dimension("speech", speech.modality(), speech.sourceRef(), SHA,
+                "clock-map.v1", (String) ((Map<?, ?>) entries.getFirst()).get("childResultDigest")),
+                "vision", valid.dimensions().get("vision"));
+        var grounding = new Grounding(valid.specDigest(), valid.profileRef(), valid.analysisMethodRef(), VERSION,
+                valid.sourceRef(), valid.clock(), dimensions, ResultDisposition.REPORTED, valid.claims(), List.of());
+        assertThatThrownBy(() -> map(unlabeled, grounding)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("observation content");
+    }
+
     private Map<String, Object> map(List<ProcessingJob> jobs, Grounding grounding) {
         return SourceGroundedCrossModalResultMapper.map(spec, artifact("source"),
                 Map.of("speech", artifact("audio"), "vision", artifact("frame")), jobs, grounding);
