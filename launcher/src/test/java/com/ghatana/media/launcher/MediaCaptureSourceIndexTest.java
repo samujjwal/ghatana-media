@@ -286,7 +286,17 @@ class MediaCaptureSourceIndexTest {
                         "sha256:" + "b".repeat(64), null)));
         assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
         when(sourceRights.record("tenant", "artifact", "version")).thenReturn(Optional.of(record));
-        rights.revoke(testOwner, attestation.attestation().attestationId(), "Synthetic test revocation");
+        // The final consent read can block after the first rights resolution. Revoke the
+        // separate rights attestation during that read and require the disclosure to fail.
+        var consentReads = new java.util.concurrent.atomic.AtomicInteger();
+        when(runtime.captureSourceConsentAllowed(session)).thenAnswer(call -> {
+            if (consentReads.incrementAndGet() == 2) {
+                rights.revoke(testOwner, attestation.attestation().attestationId(), "Synthetic test revocation");
+            }
+            return true;
+        });
+        assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+        assertThat(consentReads.get()).isEqualTo(2);
         assertThat(rights.resolve(request).admitted()).isFalse();
         assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
         assertThat(authority.resolveReceipt(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);

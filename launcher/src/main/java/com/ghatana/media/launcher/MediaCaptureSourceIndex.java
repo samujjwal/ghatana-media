@@ -237,14 +237,17 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                                     new MediaSourceRightsAdministration.OperationPurposePair("stream:" + kind, scope.getPurpose()))))
                     && record.allowedRegions().contains("local")
                     && record.allowedProviderRetentions().contains(ProviderDataRetention.NONE);
-            if (!matches || !rights.resolve(new ResolutionRequest(scope.getTenant(), artifact.artifactId(),
+            var rightsRequest = new ResolutionRequest(scope.getTenant(), artifact.artifactId(),
                     artifact.versionId(), artifact.sha256(),
                     com.ghatana.media.runtime.MediaRightsConsentContracts.Scope.PROCESSING,
-                    scope.getPurpose())).admitted()) return false;
+                    scope.getPurpose());
+            if (!matches || !rights.resolve(rightsRequest).admitted()) return false;
             // Rights resolution may block while a consent or source grant is revoked.
             // Recheck both authorities and the exact session after that boundary.
             if (!(receiptOnly ? runtime.terminalReceiptDisclosureAllowed(session)
                               : runtime.captureSourceConsentAllowed(session))) return false;
+            // Consent readback may itself block while the separate rights attestation is revoked.
+            if (!rights.resolve(rightsRequest).admitted()) return false;
             return sourceRights.ready() && !record.expiredAt(java.time.Instant.now())
                     && sourceRights.record(scope.getTenant(), scope.getSource(), scope.getVersion())
                             .filter(record::equals).isPresent()
