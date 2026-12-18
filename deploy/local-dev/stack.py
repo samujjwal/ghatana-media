@@ -4699,6 +4699,19 @@ def _gradle_environment() -> dict[str, str]:
     return env
 
 
+def _dino_tracking_test_environment(env: dict[str, str]) -> None:
+    """Select the installed DEV candidate without downloading or changing model files."""
+    root = pathlib.Path.home() / ".local/share/ghatana-media"
+    python = pathlib.Path(env.get("MEDIA_DINO_SMOKE_PYTHON", str(root / "runtimes/vision-venv/bin/python")))
+    model = pathlib.Path(env.get("MEDIA_DINO_SMOKE_MODEL_DIR", str(root / "models/grounding-dino-tiny")))
+    if not python.is_file() or not os.access(python, os.X_OK) or not model.is_dir():
+        raise StackError("J-05 requires an installed DINO Python runtime and pinned model; "
+                         "set MEDIA_DINO_SMOKE_PYTHON and MEDIA_DINO_SMOKE_MODEL_DIR")
+    env["MEDIA_DINO_SMOKE_REPO"] = str(MEDIA_ROOT)
+    env["MEDIA_DINO_SMOKE_PYTHON"] = str(python.resolve())
+    env["MEDIA_DINO_SMOKE_MODEL_DIR"] = str(model.resolve())
+
+
 def _licensed_source_test_environment(
         state: pathlib.Path, env: dict[str, str], *, include_product_license_registrar: bool = False) -> None:
     private_env = _env_values(state)
@@ -5148,6 +5161,8 @@ def run_journey_test(selection: str, *, offline: bool = True, state: pathlib.Pat
             state, env, include_product_license_registrar=selection in {"J-03", "J-07", "J-17", "J-19", "J-25"})
     if selection in {"J-03", "J-25"}:
         _caption_speech_environment(state, env)
+    if selection == "J-05":
+        _dino_tracking_test_environment(env)
     if selection == "J-13":
         # The selected hosted Studio method requires its explicit browser opt-in.
         env["MEDIA_J13_STUDIO_BROWSER"] = "true"

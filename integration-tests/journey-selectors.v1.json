@@ -516,6 +516,16 @@
       "needsNode": false,
       "needsFfmpeg": true
     },
+    "com.ghatana.media.launcher.MediaDevDinoTrackingLiveIT": {
+      "file": "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDevDinoTrackingLiveIT.java",
+      "tagIntegration": true,
+      "disabled": false,
+      "hasTestMethod": true,
+      "needsLocalModel": true,
+      "needsChromium": false,
+      "needsNode": false,
+      "needsFfmpeg": true
+    },
     "com.ghatana.media.integration.MediaDevVisionTrackingLiveIT": {
       "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVisionTrackingLiveIT.java",
       "tagIntegration": true,
@@ -827,9 +837,10 @@
       "taskId": "media.dev.outcome-vision-detection-and-tracking",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 1,
+      "selectorCount": 2,
       "classes": [
-        "com.ghatana.media.integration.MediaDevVisionTrackingLiveIT"
+        "com.ghatana.media.integration.MediaDevVisionTrackingLiveIT",
+        "com.ghatana.media.launcher.MediaDevDinoTrackingLiveIT"
       ],
       "cpuOnly": false,
       "needsLocalModel": true,

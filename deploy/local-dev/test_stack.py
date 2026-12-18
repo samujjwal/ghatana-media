@@ -244,6 +244,22 @@ class LocalStackTest(unittest.TestCase):
             bind.assert_called_once_with(pathlib.Path("/tmp/target"), env)
             execute.assert_called_once()
 
+    def test_j05_requires_installed_dino_runtime(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            python = root / "python"
+            python.write_text("#!/bin/sh\n")
+            python.chmod(0o755)
+            model = root / "model"
+            model.mkdir()
+            env = {"MEDIA_DINO_SMOKE_PYTHON": str(python), "MEDIA_DINO_SMOKE_MODEL_DIR": str(model)}
+            stack._dino_tracking_test_environment(env)
+            self.assertEqual(env["MEDIA_DINO_SMOKE_REPO"], str(stack.MEDIA_ROOT))
+            self.assertEqual(env["MEDIA_DINO_SMOKE_MODEL_DIR"], str(model.resolve()))
+            python.chmod(0o644)
+            with self.assertRaisesRegex(stack.StackError, "installed DINO"):
+                stack._dino_tracking_test_environment(env)
+
     def test_journey_batch_executes_union_once(self):
         requirements = {"needsLocalModel": False, "needsChromium": False, "needsNode": False,
                         "needsFfmpeg": False, "requiresVerifiedLicenseCatalog": False}
