@@ -64,6 +64,13 @@ public final class MediaLauncherProcessFixtures {
     public static void main(String[] args) {
         com.ghatana.media.launcher.MediaLauncher.run(qualifications());
     }
+
+    /** Preserve the service descriptor path and include this test-only entrypoint explicitly. */
+    public static String childClasspath(String existing) throws java.net.URISyntaxException {
+        Path classes = Path.of(MediaLauncherProcessFixtures.class.getProtectionDomain()
+                .getCodeSource().getLocation().toURI());
+        return existing + java.io.File.pathSeparator + classes;
+    }
     public static final String TENANT = "tenant-launcher-stt-fixture";
     public static final String PRINCIPAL = "media-local-development";
     public static final String PROVIDER_ID = "launcher-synthetic-stt-fixture";

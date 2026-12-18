@@ -1076,7 +1076,7 @@ class MediaSttTranscriptCommitFenceIT {
 
     private static MediaSourceRightsAdministration.RegisterRequest register(MediaArtifact artifact) {
         return new MediaSourceRightsAdministration.RegisterRequest(
-                "tenant-a", "principal-a", artifact.artifactId(), artifact.version().value(),
+                "tenant-a", "principal-a", artifact.artifactId(), artifact.versionId(),
                 artifact.sha256(), "principal-a",
                 MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                 MediaSourceAuthorizationContracts.HumanConsentDisposition

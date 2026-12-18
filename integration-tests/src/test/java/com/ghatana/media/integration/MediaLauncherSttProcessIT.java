@@ -85,7 +85,7 @@ class MediaLauncherSttProcessIT {
             installChildServiceDescriptors(serviceRoot);
             environmentClasspath = serviceRoot + java.io.File.pathSeparator + baseClasspath;
             launcher = startLauncher(environmentClasspath, env, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
 
             byte[] audio = syntheticWav((short) 1);
             String sha = sha256(audio);
@@ -116,11 +116,12 @@ class MediaLauncherSttProcessIT {
             stopLauncher(launcher);
             launcher = null;
 
-            String consentId = registerSyntheticRightsAndRevoke(env, artifactId, sha, run);
+            String versionId = readOwnedArtifactVersion(artifactId, sha);
+            String consentId = registerSyntheticRightsAndRevoke(env, artifactId, versionId, sha, run);
             env.put("MEDIA_FIXTURE_ARTIFACT_ID", artifactId);
             env.put("MEDIA_FIXTURE_SOURCE_VERSION", "sha256:" + sha);
             launcher = startLauncher(environmentClasspath, env, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
             HttpResponse<String> providers = send(port, TENANT, "GET", "/api/v1/providers",
                     "", "application/json", null);
             assertThat(providers.statusCode()).isEqualTo(200);
@@ -153,13 +154,13 @@ class MediaLauncherSttProcessIT {
 
             String captionBody = """
                     {"requestId":"revoked-caption-%s","sourceArtifactId":"%s",
-                     "sourceArtifactVersionId":"sha256:%s","parentVersionKind":"TRANSCRIPT_VERSION",
+                     "sourceArtifactVersionId":"%s","parentVersionKind":"TRANSCRIPT_VERSION",
                      "parentVersionId":"missing-transcript-version","sourceClockId":"fixture-clock",
                      "ticksPerSecond":16000,"sourceDurationTicks":16000,
                      "languageDisposition":"DECLARED_BY_USER","languageTag":"en-US",
                      "captionSegments":[{"segmentId":"seg-1","text":"fixture","startTick":0,
                        "endTick":1,"origin":"USER_EDITED"}],"purpose":"revoked-source negative test"}
-                    """.formatted(run, artifactId, sha);
+                    """.formatted(run, artifactId, versionId);
             HttpResponse<String> captionDenied = send(port, TENANT, "POST", "/api/v1/caption-versions",
                     captionBody, "application/json", null);
             assertThat(captionDenied.statusCode()).as(captionDenied.body()).isEqualTo(403);
@@ -177,7 +178,7 @@ class MediaLauncherSttProcessIT {
             launcher = null;
 
             launcher = startLauncher(environmentClasspath, env, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
             HttpResponse<String> readback = send(port, TENANT, "GET", "/api/v1/artifacts/" + artifactId,
                     "", "application/json", null);
             assertThat(readback.statusCode()).as(readback.body()).isEqualTo(200);
@@ -254,7 +255,7 @@ class MediaLauncherSttProcessIT {
             String token = authenticatedJwt(PRINCIPAL, TENANT, env.get("MEDIA_LAUNCHER_TEST_JWT_SECRET"));
 
             launcher = startLauncher(environmentClasspath, env, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
 
             byte[] audio = syntheticWav((short) 2);
             String sha = sha256(audio);
@@ -284,7 +285,7 @@ class MediaLauncherSttProcessIT {
             launcher = null;
 
             launcher = startLauncher(environmentClasspath, env, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
             HttpResponse<String> providers = send(port, TENANT, "GET",
                     "/api/v1/providers", "", "application/json", null);
             assertThat(providers.statusCode()).as(providers.body()).isEqualTo(200);
@@ -324,7 +325,7 @@ class MediaLauncherSttProcessIT {
             // A replacement process must not steal the crashed worker's still-current lease.
             // It reads the same durable RUNNING job and dispatch attempt without replaying it.
             launcher = startLauncher(environmentClasspath, env, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
             HttpResponse<String> leaseProtectedRead = sendAuthenticated(port, TENANT, token, "GET",
                     "/api/v1/jobs/" + jobId, "", "application/json", null);
             assertThat(leaseProtectedRead.statusCode()).as(leaseProtectedRead.body()).isEqualTo(200);
@@ -344,7 +345,7 @@ class MediaLauncherSttProcessIT {
             // natural expiry quickly. A fresh process then performs the normal recovery pass.
             awaitLeaseExpiry(TENANT, jobId);
             launcher = startLauncher(environmentClasspath, env, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
             HttpResponse<String> recoveredRead = sendAuthenticated(port, TENANT, token, "GET",
                     "/api/v1/jobs/" + jobId, "", "application/json", null);
             assertThat(recoveredRead.statusCode()).as(recoveredRead.body()).isEqualTo(200);
@@ -365,7 +366,7 @@ class MediaLauncherSttProcessIT {
             launcher.destroyForcibly();
             assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
             launcher = startLauncher(environmentClasspath, env, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
             HttpResponse<String> unknownAfterRestart = sendAuthenticated(port, TENANT, token, "GET",
                     "/api/v1/jobs/" + jobId, "", "application/json", null);
             assertThat(unknownAfterRestart.statusCode()).as(unknownAfterRestart.body()).isEqualTo(200);
@@ -430,7 +431,7 @@ class MediaLauncherSttProcessIT {
             launcher.destroyForcibly();
             assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
             launcher = startLauncher(environmentClasspath, env, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
             HttpResponse<String> afterSecondRestart = sendAuthenticated(port, TENANT, token, "GET",
                     "/api/v1/jobs/" + jobId, "", "application/json", null);
             assertThat(afterSecondRestart.statusCode()).as(afterSecondRestart.body()).isEqualTo(200);
@@ -472,8 +473,27 @@ class MediaLauncherSttProcessIT {
         }
     }
 
+    private static String readOwnedArtifactVersion(String artifactId, String sha) throws Exception {
+        // The public artifact response deliberately omits the owner-issued version ID.
+        try (var connection = java.sql.DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var query = connection.prepareStatement("SELECT version_id FROM media_artifacts "
+                    + "WHERE tenant_id=? AND principal_id=? AND artifact_id=? AND sha256=?")) {
+            query.setString(1, TENANT);
+            query.setString(2, PRINCIPAL);
+            query.setString(3, artifactId);
+            query.setString(4, sha);
+            try (var rows = query.executeQuery()) {
+                assertThat(rows.next()).as("exact owned artifact version").isTrue();
+                String version = rows.getString(1);
+                assertThat(rows.next()).isFalse();
+                return new com.ghatana.media.runtime.MediaArtifactVersionReference(artifactId, version).versionId();
+            }
+        }
+    }
+
     private static String registerSyntheticRightsAndRevoke(Map<String, String> env, String artifactId,
-            String sha, String run) throws Exception {
+            String versionId, String sha, String run) throws Exception {
         try (AutoCloseable installed = TestAwsStateInstall.install(env);
              var consentAdmin = new PostgresqlMediaConsentAdministration();
              var rightsAdmin = new PostgresqlMediaSourceRightsAdministration()) {
@@ -483,7 +503,7 @@ class MediaLauncherSttProcessIT {
                     Set.of("transcription"), Set.of("local"), false, false,
                     Instant.now().plusSeconds(3600)));
             var source = rightsAdmin.register(new MediaSourceRightsAdministration.RegisterRequest(
-                    TENANT, PRINCIPAL, artifactId, "sha256:" + sha, sha, PRINCIPAL,
+                    TENANT, PRINCIPAL, artifactId, versionId, sha, PRINCIPAL,
                     MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                     MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
                     "", Set.of("speech_to_text"), Set.of("transcription"), Set.of("local"),
@@ -494,7 +514,7 @@ class MediaLauncherSttProcessIT {
                             TENANT, PRINCIPAL, Instant.now()));
             assertThat(source.sourceKind()).isEqualTo(MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN);
             assertThat(source.provenanceRef()).isEqualTo("fixture:launcher-synthetic-nonhuman");
-            var revoked = rightsAdmin.revoke(TENANT, artifactId, "sha256:" + sha,
+            var revoked = rightsAdmin.revoke(TENANT, artifactId, versionId,
                     new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
                             TENANT, PRINCIPAL, Instant.now()), "launcher-process-revocation-" + run)
                     .orElseThrow();
@@ -616,7 +636,8 @@ class MediaLauncherSttProcessIT {
 
     private static Process startLauncher(String classpath, Map<String, String> env, Path log) throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        ProcessBuilder builder = new ProcessBuilder(java, "-cp", classpath,
+        ProcessBuilder builder = new ProcessBuilder(java, "-cp",
+                MediaLauncherProcessFixtures.childClasspath(classpath),
                 "com.ghatana.media.integration.MediaLauncherProcessFixtures");
         builder.environment().putAll(env);
         builder.redirectErrorStream(true);
@@ -624,10 +645,11 @@ class MediaLauncherSttProcessIT {
         return builder.start();
     }
 
-    private static void awaitReady(Process process, int port) throws Exception {
+    private static void awaitReady(Process process, int port, Path log) throws Exception {
         long deadline = System.nanoTime() + java.time.Duration.ofMinutes(2).toNanos();
         while (System.nanoTime() < deadline) {
-            if (!process.isAlive()) throw new AssertionError("MediaLauncher exited: " + process.exitValue());
+            if (!process.isAlive()) throw new AssertionError("MediaLauncher exited: " + process.exitValue()
+                    + "; " + launcherFailureSummary(log));
             try {
                 HttpResponse<String> response = HttpClient.newHttpClient().send(
                         HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/health/ready"))
@@ -637,6 +659,34 @@ class MediaLauncherSttProcessIT {
             Thread.sleep(200);
         }
         throw new AssertionError("MediaLauncher did not become ready");
+    }
+
+    private static String launcherFailureSummary(Path log) {
+        // Only report exception types and application stack locations. Startup logs may
+        // contain credentials or deployment details, so never include arbitrary lines.
+        try (var channel = Files.newByteChannel(log)) {
+            long length = channel.size();
+            channel.position(Math.max(0, length - 65_536));
+            var bytes = java.nio.ByteBuffer.allocate((int) Math.min(length, 65_536));
+            while (bytes.hasRemaining() && channel.read(bytes) > 0) { }
+            bytes.flip();
+            String tail = java.nio.charset.StandardCharsets.UTF_8.decode(bytes).toString();
+            var exception = java.util.regex.Pattern.compile(
+                    "(?:Exception in thread \"[^\"]+\" |Caused by: )([A-Za-z0-9_.$]+)");
+            var location = java.util.regex.Pattern.compile("^\\s*at (com\\.ghatana\\.[A-Za-z0-9_.$]+\\([^)]*\\))");
+            var details = new java.util.ArrayList<String>();
+            for (String line : tail.split("\\R")) {
+                var type = exception.matcher(line);
+                var site = location.matcher(line);
+                if (type.find()) details.add(type.group(1));
+                else if (site.find() && !details.isEmpty()) details.add(site.group(1));
+                else if (line.startsWith("Error: Could not find or load main class")) details.add("main class unavailable");
+                if (details.size() >= 5) break;
+            }
+            return details.isEmpty() ? "no JVM exception reported" : String.join(" | ", details);
+        } catch (java.io.IOException failure) {
+            return "startup diagnostics unavailable";
+        }
     }
 
     private static HttpResponse<String> send(int port, String tenant, String method, String path,
