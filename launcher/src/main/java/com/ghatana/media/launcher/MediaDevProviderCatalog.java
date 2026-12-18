@@ -46,6 +46,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -138,7 +139,7 @@ final class MediaDevProviderCatalog {
     record Entry(LocalProvider provider, String kind, Observation observation, Instant checkedAt, long probeMillis) { }
 
     private record Snapshot(Instant checkedAt, long takenNanos, List<Entry> entries,
-                            Instant qualificationExpiresAt) { }
+                            Instant qualificationExpiresAt, Map<String, Object> hostReadiness) { }
 
     private final List<Probe> probes;
     private final Duration ttl;
@@ -148,11 +149,18 @@ final class MediaDevProviderCatalog {
     private final ThreadPoolExecutor pool;
     private final ReentrantLock refreshLock = new ReentrantLock();
     private final Duration probeDeadline;
+    private final Supplier<Map<String, Object>> hostReadiness;
     private volatile Snapshot snapshot;
     private final java.util.concurrent.atomic.AtomicLong refreshCount = new java.util.concurrent.atomic.AtomicLong();
 
     MediaDevProviderCatalog(List<Probe> probes, Duration ttl, int maxConcurrentProbes, boolean productionLike,
                             Clock clock, Duration probeDeadline, Consumer<Entry> onObservation) {
+        this(probes, ttl, maxConcurrentProbes, productionLike, clock, probeDeadline, onObservation, null);
+    }
+
+    MediaDevProviderCatalog(List<Probe> probes, Duration ttl, int maxConcurrentProbes, boolean productionLike,
+                            Clock clock, Duration probeDeadline, Consumer<Entry> onObservation,
+                            Supplier<Map<String, Object>> hostReadiness) {
         this.probes = List.copyOf(Objects.requireNonNull(probes, "probes"));
         this.ttl = Objects.requireNonNull(ttl, "ttl");
         if (ttl.isNegative()) throw new IllegalArgumentException("ttl must not be negative");
@@ -162,6 +170,7 @@ final class MediaDevProviderCatalog {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.detailed = !productionLike;
         this.probeDeadline = Objects.requireNonNull(probeDeadline, "probeDeadline");
+        this.hostReadiness = hostReadiness;
         this.onObservation = onObservation == null ? entry -> { } : onObservation;
         this.pool = new ThreadPoolExecutor(maxConcurrentProbes, maxConcurrentProbes, 0, TimeUnit.MILLISECONDS,
                 new LinkedBlockingQueue<>(), runnable -> {
@@ -203,6 +212,7 @@ final class MediaDevProviderCatalog {
         }
         if (!locked) throw new CatalogBusyException();
         List<Future<Entry>> futures = new ArrayList<>();
+        Future<Map<String, Object>> hostFuture = null;
         try {
             Snapshot again = snapshot;
             if (again != null && !expired(again)) return again; // another caller refreshed while this one waited
@@ -210,6 +220,11 @@ final class MediaDevProviderCatalog {
             long started = System.nanoTime();
             long deadline = started + probeDeadline.toNanos();
             for (Probe probe : probes) futures.add(pool.submit(() -> probeOne(probe, checkedAt, deadline)));
+            if (hostReadiness != null) hostFuture = pool.submit(() -> {
+                if (System.nanoTime() - deadline >= 0) return Map.of("state", "UNAVAILABLE");
+                var result = projectHostReadiness(hostReadiness.get());
+                return System.nanoTime() - deadline >= 0 ? Map.of("state", "UNAVAILABLE") : result;
+            });
             List<Entry> entries = new ArrayList<>();
             for (int i = 0; i < probes.size(); i++) {
                 Probe probe = probes.get(i);
@@ -235,11 +250,25 @@ final class MediaDevProviderCatalog {
                         ? new Entry(entry.provider(), entry.kind(), Observation.of(State.UNAVAILABLE, "OBSERVATION_EXPIRED"),
                                 checkedAt, entry.probeMillis()) : entry);
             }
+            Map<String, Object> host = Map.of("state", "UNAVAILABLE");
+            if (hostFuture != null) {
+                try {
+                    host = hostFuture.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                    if (!ttl.isZero() && System.nanoTime() - started >= ttl.toNanos()) {
+                        host = Map.of("state", "UNAVAILABLE");
+                    }
+                } catch (TimeoutException | ExecutionException | RuntimeException unavailable) {
+                    host = Map.of("state", "UNAVAILABLE");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new CatalogBusyException();
+                }
+            }
             Instant qualificationExpiresAt = entries.stream()
                     .map(entry -> entry.observation().extras().get("qualityQualificationValidUntil"))
                     .filter(String.class::isInstance).map(String.class::cast)
                     .map(Instant::parse).min(Instant::compareTo).orElse(null);
-            Snapshot fresh = new Snapshot(checkedAt, started, List.copyOf(entries), qualificationExpiresAt);
+            Snapshot fresh = new Snapshot(checkedAt, started, List.copyOf(entries), qualificationExpiresAt, host);
             snapshot = fresh;
             refreshCount.incrementAndGet();
             for (Entry entry : entries) {
@@ -248,9 +277,20 @@ final class MediaDevProviderCatalog {
             return fresh;
         } finally {
             futures.forEach(future -> future.cancel(true));
+            if (hostFuture != null) hostFuture.cancel(true);
             pool.purge();
             refreshLock.unlock();
         }
+    }
+
+    /** Project only the canonical runtime's booleans, withholding malformed or unavailable decisions. */
+    static Map<String, Object> projectHostReadiness(Map<String, Object> snapshot) {
+        if (snapshot == null || !(snapshot.get("ready") instanceof Boolean startup)
+                || !(snapshot.get("coreExecutionReady") instanceof Boolean core)
+                || !(snapshot.get("fullProductReady") instanceof Boolean full)
+                || (startup && !core) || (full && !core)) return Map.of("state", "UNAVAILABLE");
+        return Map.of("state", "OBSERVED", "startupReady", startup,
+                "coreExecutionReady", core, "fullProductReady", full);
     }
 
     private Entry probeOne(Probe probe, Instant checkedAt, long deadline) {
@@ -287,6 +327,7 @@ final class MediaDevProviderCatalog {
                         Duration.between(value.checkedAt(), value.qualificationExpiresAt()).toSeconds()));
         view.put("cacheTtlSeconds", effectiveTtl);
         view.put("productionEligible", false);
+        view.put("hostReadiness", value.hostReadiness());
         view.put("fallbackPolicy", MediaDevOutage.FALLBACK_POLICY);
         view.put("note", "Observed readiness of local development providers; not a quality, rights, approval or "
                 + "production-eligibility claim. Readiness comes from manifest digest checks and live probes.");
@@ -380,7 +421,7 @@ final class MediaDevProviderCatalog {
         return new MediaDevProviderCatalog(probes, ttl, concurrency, runtime.config().productionLike(),
                 Clock.systemUTC(), PROBE_DEADLINE, entry -> metrics.recordLocalProviderState(entry.provider(),
                         com.ghatana.audiovideo.observability.MediaWorkflowMetrics.LocalProviderState
-                                .valueOf(entry.observation().state().name()), entry.checkedAt()));
+                                .valueOf(entry.observation().state().name()), entry.checkedAt()), runtime::readinessSnapshot);
     }
 
     private static Duration seconds(Map<String, String> environment, String name, Duration fallback, long min, long max) {

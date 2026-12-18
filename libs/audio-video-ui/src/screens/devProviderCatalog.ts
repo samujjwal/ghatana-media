@@ -56,6 +56,12 @@ export interface DevProviderCatalogView {
   readonly cacheTtlSeconds: number;
   readonly fallbackPolicy: string;
   readonly providers: readonly DevProviderEntry[];
+  readonly hostReadiness: { readonly state: "UNAVAILABLE" } | {
+    readonly state: "OBSERVED";
+    readonly startupReady: boolean;
+    readonly coreExecutionReady: boolean;
+    readonly fullProductReady: boolean;
+  };
 }
 
 const record = (value: unknown, field: string): Record<string, unknown> => {
@@ -166,11 +172,25 @@ export function parseDevProviderCatalog(body: unknown): DevProviderCatalogView {
   if (typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 0 || ttl > 300) {
     throw new TypeError("invalid provider catalog cache TTL");
   }
+  // Older DEV hosts do not report runtime readiness. Never infer it from provider rows.
+  const host = root.hostReadiness === undefined ? { state: "UNAVAILABLE" } : record(root.hostReadiness, "hostReadiness");
+  let hostReadiness: DevProviderCatalogView["hostReadiness"];
+  if (host.state === "UNAVAILABLE") {
+    hostReadiness = { state: "UNAVAILABLE" };
+  } else if (host.state === "OBSERVED" && typeof host.startupReady === "boolean"
+    && typeof host.coreExecutionReady === "boolean" && typeof host.fullProductReady === "boolean"
+    && (!host.startupReady || host.coreExecutionReady) && (!host.fullProductReady || host.coreExecutionReady)) {
+    hostReadiness = { state: "OBSERVED", startupReady: host.startupReady,
+      coreExecutionReady: host.coreExecutionReady, fullProductReady: host.fullProductReady };
+  } else {
+    throw new TypeError("invalid host readiness observation");
+  }
   return {
     checkedAt,
     cacheTtlSeconds: ttl,
     fallbackPolicy: root.fallbackPolicy === undefined ? "" : text(root.fallbackPolicy, "fallbackPolicy", 256),
     providers,
+    hostReadiness,
   };
 }
 

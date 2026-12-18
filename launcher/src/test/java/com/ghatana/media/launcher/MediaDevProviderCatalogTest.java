@@ -61,6 +61,34 @@ class MediaDevProviderCatalogTest {
 
     // ----------------------------------------------------------------------------------- bounded probing
 
+    @Test
+    void hostReadinessUsesOnlyCurrentCanonicalDecisionsAndFailsClosed() {
+        var snapshot = new AtomicReference<Map<String, Object>>(Map.of("ready", true,
+                "coreExecutionReady", true, "fullProductReady", false, "privateDetail", "not exposed"));
+        var catalog = new MediaDevProviderCatalog(List.of(), Duration.ZERO, 1, false, Clock.systemUTC(),
+                Duration.ofSeconds(2), null, snapshot::get);
+        try {
+            assertThat(catalog.view()).containsEntry("hostReadiness", Map.of("state", "OBSERVED",
+                    "startupReady", true, "coreExecutionReady", true, "fullProductReady", false));
+            snapshot.set(Map.of("ready", false, "coreExecutionReady", false, "fullProductReady", false));
+            assertThat(catalog.view()).containsEntry("hostReadiness", Map.of("state", "OBSERVED",
+                    "startupReady", false, "coreExecutionReady", false, "fullProductReady", false));
+            snapshot.set(Map.of("ready", true, "coreExecutionReady", false, "fullProductReady", true));
+            assertThat(catalog.view()).containsEntry("hostReadiness", Map.of("state", "UNAVAILABLE"));
+            snapshot.set(Map.of("ready", true));
+            assertThat(catalog.view()).containsEntry("hostReadiness", Map.of("state", "UNAVAILABLE"));
+        } finally {
+            catalog.close();
+        }
+        var failed = new MediaDevProviderCatalog(List.of(), Duration.ZERO, 1, false, Clock.systemUTC(),
+                Duration.ofSeconds(2), null, () -> { throw new IllegalStateException("unavailable"); });
+        try {
+            assertThat(failed.view()).containsEntry("hostReadiness", Map.of("state", "UNAVAILABLE"));
+        } finally {
+            failed.close();
+        }
+    }
+
     private static Probe fixed(LocalProvider provider, Observation observation, AtomicInteger calls) {
         return new Probe() {
             @Override public LocalProvider provider() { return provider; }

@@ -129,6 +129,16 @@ function ProviderStatusObservation({ catalog, refreshIntervalMs = 5000, live: in
     </div>
     <p id="provider-status" role={failure ? "alert" : "status"} aria-live={failure ? "assertive" : "polite"} data-tone={failure ? "error" : "idle"}>{message}</p>
 
+    {view && <section aria-label="Runtime host readiness">
+      <h3>Runtime host readiness</h3>
+      {stale || view.hostReadiness.state === "UNAVAILABLE" ? <p>Unknown · current runtime decision unavailable.</p> :
+        <dl>
+          <dt>Startup</dt><dd>{view.hostReadiness.startupReady ? "Ready" : "Not ready"}</dd>
+          <dt>Core execution</dt><dd>{view.hostReadiness.coreExecutionReady ? "Ready" : "Not ready"}</dd>
+          <dt>Full product</dt><dd>{view.hostReadiness.fullProductReady ? "Ready" : "Not ready"}</dd>
+        </dl>}
+    </section>}
+
     {view && <table aria-label="Local provider readiness" id="provider-table">
       <caption className="ps-sr-only">Observed readiness of each local provider</caption>
       <thead><tr><th scope="col">Provider</th><th scope="col">State</th><th scope="col">Reason</th><th scope="col">Licence</th><th scope="col">Device</th><th scope="col">Checked</th></tr></thead>

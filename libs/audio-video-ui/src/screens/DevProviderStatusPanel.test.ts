@@ -29,6 +29,15 @@ const catalog = (providers: unknown[] = [row()]): unknown => ({
 const port = (get: DevProviderCatalogPort["get"]): DevProviderCatalogPort => ({ get });
 
 describe("parseDevProviderCatalog", () => {
+  it("accepts only coherent runtime readiness and defaults older hosts to unknown", () => {
+    expect(parseDevProviderCatalog(catalog()).hostReadiness).toEqual({ state: "UNAVAILABLE" });
+    const hostReadiness = { state: "OBSERVED", startupReady: true, coreExecutionReady: true, fullProductReady: false };
+    expect(parseDevProviderCatalog({ ...(catalog() as object), hostReadiness }).hostReadiness).toEqual(hostReadiness);
+    expect(() => parseDevProviderCatalog({ ...(catalog() as object),
+      hostReadiness: { ...hostReadiness, coreExecutionReady: false } })).toThrow(/host readiness/u);
+    expect(() => parseDevProviderCatalog({ ...(catalog() as object),
+      hostReadiness: { state: "OBSERVED" } })).toThrow(/host readiness/u);
+  });
   it("requires exact unexpired language evidence for a qualified speech observation", () => {
     const until = new Date(Date.parse(observedAt) + 30_000).toISOString();
     const qualified = row({ verifiedLanguages: ["en-US", "ne"], runtime: {
@@ -118,6 +127,20 @@ describe("parseDevProviderCatalog", () => {
 });
 
 describe("DevProviderStatusPanel", () => {
+  it("shows the canonical runtime decision separately and hides it after an outage", async () => {
+    const get = vi.fn<DevProviderCatalogPort["get"]>().mockResolvedValueOnce({ status: 200, body: {
+      ...(catalog() as object), hostReadiness: { state: "OBSERVED", startupReady: true,
+        coreExecutionReady: true, fullProductReady: false },
+    } }).mockRejectedValueOnce(new Error("host unavailable"));
+    render(React.createElement(DevProviderStatusPanel, { catalog: port(get), live: false }));
+    const host = await screen.findByRole("region", { name: "Runtime host readiness" });
+    expect(within(host).getAllByText("Ready")).toHaveLength(2);
+    expect(within(host).getByText("Not ready")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh now" }));
+    await within(host).findByText(/current runtime decision unavailable/u);
+    expect(within(host).queryByText("Ready")).toBeNull();
+  });
+
   it("clears the previous host observation and ignores its late response after reconnect", async () => {
     let finishRefresh!: (response: Awaited<ReturnType<DevProviderCatalogPort["get"]>>) => void;
     const previous = port(vi.fn()
