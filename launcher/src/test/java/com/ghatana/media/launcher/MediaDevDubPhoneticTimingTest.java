@@ -79,11 +79,12 @@ class MediaDevDubPhoneticTimingTest {
 
     @Test
     void marksKokoroSpanishCompositeOnsetWithoutMappingUnknownSymbols() throws Exception {
-        short[] samples = new short[2400];
+        short[] samples = new short[3600];
         var placed = MediaDevDubTiming.fit(new MediaDevDubTiming.Segment("s", 0, 200, samples), null);
         var timing = new KokoroPhonemeTiming(MediaDevProjectRenderRuntime.sha256Hex("hola".getBytes(StandardCharsets.UTF_8)),
                 MediaDevProjectRenderRuntime.sha256Hex(MediaDevDubTiming.encodeWav(samples)), List.of(
-                        new KokoroPhonemeTiming.Span("A", 0, 1200), new KokoroPhonemeTiming.Span("ʝ", 1200, 2400)));
+                        new KokoroPhonemeTiming.Span("A", 0, 1200), new KokoroPhonemeTiming.Span("ʝ", 1200, 2400),
+                        new KokoroPhonemeTiming.Span("ɛ", 2400, 3600)));
         var view = MediaDevDubPhoneticTiming.view(List.of(placed),
                 List.of(new MediaDevDubbingRuntime.Synthesized(samples, "weights", timing)), List.of(TEXT),
                 Map.of(), "track", "es");
@@ -93,5 +94,8 @@ class MediaDevDubPhoneticTimingTest {
         assertThat(composite.get("visemeId")).isEqualTo(4);
         assertThat(composite.get("visemeBasis")).isEqualTo("KOKORO_COMPOSITE_ONSET_APPROXIMATION");
         assertThat(((Map<?, ?>) spans.get(1)).containsKey("visemeId")).isFalse();
+        var openE = (Map<?, ?>) spans.get(2);
+        assertThat(openE.get("visemeId")).isEqualTo(4);
+        assertThat(openE.get("visemeBasis")).isEqualTo("GENERAL_IPA_VISEME_TABLE");
     }
 }

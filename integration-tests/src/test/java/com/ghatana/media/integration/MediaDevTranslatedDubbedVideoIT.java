@@ -254,7 +254,11 @@ class MediaDevTranslatedDubbedVideoIT {
                     "videoArtifactId", video, "videoArtifactVersionId", videoVersion,
                     "timingArtifactId", timing.path("artifactId").asString(),
                     "timingArtifactVersionId", timing.path("artifactVersionId").asString());
-            JsonNode rendered = live.ownerPost("/dev/v1/dubs/animate", request, 201);
+            HttpResponse<String> animationResponse = live.owner("POST", "/dev/v1/dubs/animate", request);
+            assertThat(animationResponse.statusCode()).as("animation response %s; unmapped phoneme code points %s",
+                    animationResponse.body(), MediaDevJ16PhonemeDiagnostics.unmappedCodePoints(dub.path("timing").path("phoneticTiming")))
+                    .isEqualTo(201);
+            JsonNode rendered = JSON.readTree(animationResponse.body());
             JsonNode output = rendered.path("video");
             JsonNode artifact = output.path("artifact");
             JsonNode lineage = output.path("lineage");

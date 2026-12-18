@@ -40,6 +40,9 @@ final class MediaDevDubPhoneticTiming {
     // Its duration cannot be divided into independently predicted phonemes.
     // Use the published Spanish /e/ onset pose for the whole token and mark it as an approximation.
     private static final Map<String, Integer> SPANISH_COMPOSITE_ONSETS = Map.of("A", 4);
+    // Misaki's Spanish eSpeak output can retain /ɛ/ in foreign proper names (e.g. Kenny).
+    // The published general viseme table assigns /ɛ/ to 4. Mark the cross-locale lookup.
+    private static final Map<String, Integer> SPANISH_GENERAL_IPA_VISEMES = Map.of("ɛ", 4);
 
     private MediaDevDubPhoneticTiming() { }
 
@@ -110,6 +113,10 @@ final class MediaDevDubPhoneticTiming {
                         item.put("startTick", offset + startTick);
                         item.put("endTickExclusive", offset + endTick);
                         Integer viseme = visemes.get(symbol);
+                        if (viseme == null && spanish) {
+                            viseme = SPANISH_GENERAL_IPA_VISEMES.get(symbol);
+                            if (viseme != null) item.put("visemeBasis", "GENERAL_IPA_VISEME_TABLE");
+                        }
                         if (viseme == null && spanish) {
                             viseme = SPANISH_COMPOSITE_ONSETS.get(symbol);
                             if (viseme != null) item.put("visemeBasis", "KOKORO_COMPOSITE_ONSET_APPROXIMATION");
