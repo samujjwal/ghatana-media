@@ -261,9 +261,10 @@ def spanish_word_ranges(text, phonemes, g2p, deadline=None):
     """Map unambiguous words in the *full sentence* G2P output to phoneme indices.
 
     Spanish Kokoro does not return word tokens. Its sentence G2P can change a
-    word's phonemes in context. Accept a word only when its isolated G2P also
-    exactly matches the full-sentence group. Contextual changes, numbers,
-    compounds, expansions and mismatched punctuation decline timing.
+    word's phonemes in context. Accept a word only when its isolated G2P has
+    the same phones as the full-sentence group. Stress markers may differ;
+    spans still refer to the original sentence. Other contextual changes,
+    numbers, compounds, expansions and mismatched punctuation decline timing.
     """
     if not text or not phonemes or len(phonemes) > 256:
         return None
@@ -290,7 +291,8 @@ def spanish_word_ranges(text, phonemes, g2p, deadline=None):
                 return None
             if deadline is not None and time.monotonic() > deadline:
                 raise DeadlineExceeded()
-            if g2p(word)[0] != phone[start:end]:
+            unstress = lambda s: s.replace("ˈ", "").replace("ˌ", "")
+            if unstress(g2p(word)[0]) != unstress(phone[start:end]):
                 return None
             words.append([word, at + start, at + end])
         at += len(phone) + 1

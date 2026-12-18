@@ -237,6 +237,8 @@ class WorkerTest(unittest.TestCase):
                          [["Hola", 0, 4], ["mundo", 5, 11], ["cómo", 14, 19], ["estás", 20, 26]])
         # Sentence-dependent pronunciation must not be replaced by isolated G2P.
         self.assertIsNone(kw.spanish_word_ranges("Hola mundo", "ˈola mˈundɔ", g2p))
+        self.assertEqual(kw.spanish_word_ranges("Hola mundo", "ola mˈundo", g2p),
+                         [["Hola", 0, 3], ["mundo", 4, 10]])
         for text, phonemes in [("Hola 12", "ˈola dˈose"), ("Hola mundo", "ˈola mˈundo."),
                                ("Hola-mundo", "ˈola mˈundo"), ("Hola mundo", "ˈola  mˈundo")]:
             self.assertIsNone(kw.spanish_word_ranges(text, phonemes, g2p))
