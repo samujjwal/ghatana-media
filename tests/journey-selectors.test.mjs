@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { validateManifest, formatSelection, formatJourneyMetadata, testArgs, JOURNEY_IDS, REPO_ROOT, projectOpenTasks } from '../scripts/check-journey-selectors.mjs';
 
 const manifest = JSON.parse(readFileSync(join(REPO_ROOT, 'integration-tests/journey-selectors.v1.json'), 'utf8'));
@@ -15,6 +16,21 @@ test('committed manifest validates against remaining-work.json and the test tree
   const { errors, journeys } = check(manifest);
   assert.deepEqual(errors, []);
   assert.equal(journeys.size, 30);
+});
+
+test('batch metadata preserves exact journey selections and rejects invalid batches', () => {
+  const script = join(REPO_ROOT, 'scripts/check-journey-selectors.mjs');
+  const ids = ['J-01', 'J-02'];
+  const batch = spawnSync(process.execPath, [script, '--batch-json', ...ids], { encoding: 'utf8' });
+  assert.equal(batch.status, 0, batch.stderr);
+  const { selectors, journeys } = check(manifest);
+  assert.deepEqual(JSON.parse(batch.stdout), ids.map((id) =>
+    JSON.parse(formatJourneyMetadata(journeys.get(id), selectors.get(id)).stdout)));
+  for (const invalid of [['J-01'], ['J-01', 'J-01'], ['J-01', 'J-31']]) {
+    const result = spawnSync(process.execPath, [script, '--batch-json', ...invalid], { encoding: 'utf8' });
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, '');
+  }
 });
 
 test('J-01 selects only its exact historical OIDC first-use and timeline methods', () => {

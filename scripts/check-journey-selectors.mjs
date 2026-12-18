@@ -383,6 +383,33 @@ export function projectOpenTasks(remaining) {
 }
 
 function main(argv) {
+  if (argv.includes('--batch-json')) {
+    const selections = argv.slice(1);
+    if (argv[0] !== '--batch-json' || selections.length < 2
+      || new Set(selections).size !== selections.length
+      || selections.some((id) => !JOURNEY_IDS.includes(id))) {
+      console.error('--batch-json requires distinct J-01..J-30 journey IDs');
+      process.exit(2);
+    }
+    const manifest = JSON.parse(readFileSync(DEFAULT_MANIFEST, 'utf8'));
+    const remaining = JSON.parse(readFileSync(DEFAULT_REMAINING, 'utf8'));
+    const { errors, selectors, journeys } = validateManifest(manifest, { remaining });
+    if (errors.length) {
+      for (const error of errors) console.error(`FAIL ${error}`);
+      process.exit(1);
+    }
+    const plans = [];
+    for (const id of selections) {
+      const result = formatJourneyMetadata(journeys.get(id), selectors.get(id));
+      if (result.exitCode !== 0) {
+        console.error(result.stderr);
+        process.exit(result.exitCode);
+      }
+      plans.push(JSON.parse(result.stdout));
+    }
+    console.log(JSON.stringify(plans));
+    return;
+  }
   if (argv.includes('--open-tasks')) {
     if (argv.length !== 1) {
       console.error('--open-tasks cannot be combined with selector arguments');

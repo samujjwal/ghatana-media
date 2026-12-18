@@ -209,13 +209,39 @@ class LocalStackTest(unittest.TestCase):
             (("a", "one"), ("b", "two")), (("a", "one"), ("b", None), ("a", "three"))]),
             (("a", "one"), ("a", "three"), ("b", None)))
 
+    def test_journey_batch_validates_source_once_and_checks_each_binding(self):
+        requirements = {"needsLocalModel": False, "needsChromium": False, "needsNode": True,
+                        "needsFfmpeg": False, "requiresVerifiedLicenseCatalog": False}
+        ids = ["J-01", "J-02"]
+        plans = [{"journeyId": item,
+                  "testSelectors": ["com.ghatana.media.integration.SampleIT.sample"],
+                  "requirements": requirements} for item in ids]
+        response = subprocess.CompletedProcess([], 0, json.dumps(plans), "")
+        with mock.patch.object(stack.subprocess, "run", return_value=response) as run:
+            parsed = stack._journey_test_plans(ids)
+            self.assertEqual(len(parsed), 2)
+            self.assertEqual(parsed[0][0], (("com.ghatana.media.integration.SampleIT", "sample"),))
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args.args[0][-3:], ["--batch-json", *ids])
+        for invalid in (plans[:1], list(reversed(plans)), [{**plans[0], "requirements": {}}, plans[1]]):
+            response = subprocess.CompletedProcess([], 0, json.dumps(invalid), "")
+            with mock.patch.object(stack.subprocess, "run", return_value=response):
+                with self.assertRaises(stack.StackError):
+                    stack._journey_test_plans(ids)
+        with mock.patch.object(stack.subprocess, "run") as run:
+            with self.assertRaises(stack.StackError):
+                stack._journey_test_plans(["J-01", "J-01"])
+            run.assert_not_called()
+
     def test_journey_batch_rejects_installed_or_resource_dependent_runs(self):
         requirements = {"needsLocalModel": False, "needsChromium": False, "needsNode": False,
                         "needsFfmpeg": False, "requiresVerifiedLicenseCatalog": False}
         for journey, changes in (("J-06", {}), ("J-23", {}), ("J-02", {"needsLocalModel": True}),
                                  ("J-03", {"needsLocalModel": True}), ("J-25", {"needsLocalModel": True})):
             with self.subTest(journey=journey, changes=changes), mock.patch.object(
-                    stack, "_journey_test_plan", return_value=((("sample", "test"),), {**requirements, **changes})), \
+                    stack, "_journey_test_plans", return_value=[
+                        ((("sample", "test"),), {**requirements, **changes}),
+                        ((("other", "test"),), requirements)]), \
                     mock.patch.object(stack, "_execute_journey_selection") as execute:
                 with self.assertRaisesRegex(stack.StackError, "separate"):
                     stack.run_journey_batch([journey, "J-01"], state=pathlib.Path("/tmp/target"))
@@ -285,10 +311,11 @@ class LocalStackTest(unittest.TestCase):
         requirements = {"needsLocalModel": False, "needsChromium": False, "needsNode": False,
                         "needsFfmpeg": False, "requiresVerifiedLicenseCatalog": False}
         plans = [((("a", "one"),), requirements), ((("a", "one"), ("b", None)), requirements)]
-        with mock.patch.object(stack, "_journey_test_plan", side_effect=plans), \
+        with mock.patch.object(stack, "_journey_test_plans", return_value=plans) as validate, \
                 mock.patch.object(stack, "_gradle_environment", return_value={}), \
                 mock.patch.object(stack, "_execute_journey_selection") as execute:
             stack.run_journey_batch(["J-01", "J-02"], state=pathlib.Path("/tmp/target"))
+        validate.assert_called_once_with(["J-01", "J-02"])
         execute.assert_called_once_with("J-01,J-02", (("a", "one"), ("b", None)), {}, offline=True,
                                         journey_plans={"J-01": plans[0][0], "J-02": plans[1][0]})
         with self.assertRaisesRegex(stack.StackError, "distinct"):
@@ -305,7 +332,8 @@ class LocalStackTest(unittest.TestCase):
             self.assertEqual(env.get("MEDIA_J13_STUDIO_BROWSER"), "true" if selection == "J-13" else None)
         requirements = {"needsLocalModel": False, "requiresVerifiedLicenseCatalog": False}
         env = {}
-        with (mock.patch.object(stack, "_journey_test_plan", return_value=((("sample", "test"),), requirements)),
+        with (mock.patch.object(stack, "_journey_test_plans", return_value=[
+                  ((("sample", "test"),), requirements), ((("sample", "test"),), requirements)]),
               mock.patch.object(stack, "_gradle_environment", return_value=env),
               mock.patch.object(stack, "_execute_journey_selection")):
             stack.run_journey_batch(["J-10", "J-13"], state=state)

@@ -4540,6 +4540,11 @@ def _journey_test_plan(selection: str) -> tuple[tuple[tuple[str, str | None], ..
         plan = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
         raise StackError("journey selector manifest returned malformed metadata") from exc
+    return _parse_journey_test_plan(selection, plan)
+
+
+def _parse_journey_test_plan(
+        selection: str, plan: object) -> tuple[tuple[tuple[str, str | None], ...], dict[str, bool]]:
     requirements = plan.get("requirements") if isinstance(plan, dict) else None
     names = {"needsLocalModel", "needsChromium", "needsNode", "needsFfmpeg", "requiresVerifiedLicenseCatalog"}
     if (not isinstance(plan, dict) or plan.get("journeyId") != selection
@@ -4564,6 +4569,29 @@ def _journey_test_plan(selection: str) -> tuple[tuple[tuple[str, str | None], ..
     if not selected:
         raise StackError("journey selector manifest returned no test filters")
     return tuple(selected), requirements
+
+
+def _journey_test_plans(
+        selections: list[str]) -> list[tuple[tuple[tuple[str, str | None], ...], dict[str, bool]]]:
+    """Validate the source tree once for the entire batch."""
+    if (len(selections) < 2 or len(set(selections)) != len(selections)
+            or any(not JOURNEY_SELECTOR_PATTERN.fullmatch(item) for item in selections)):
+        raise StackError("a journey batch needs distinct J-01 through J-30 IDs")
+    script = MEDIA_ROOT / "scripts/check-journey-selectors.mjs"
+    try:
+        result = subprocess.run(["node", str(script), "--batch-json", *selections], cwd=MEDIA_ROOT,
+                                capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise StackError("journey selector manifest validation could not run") from exc
+    if result.returncode != 0:
+        raise StackError("journey selector manifest validation failed")
+    try:
+        plans = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise StackError("journey selector manifest returned malformed metadata") from exc
+    if not isinstance(plans, list) or len(plans) != len(selections):
+        raise StackError("journey selector manifest returned malformed batch metadata")
+    return [_parse_journey_test_plan(selection, plan) for selection, plan in zip(selections, plans)]
 
 
 def _journey_test_selectors(selection: str) -> tuple[tuple[tuple[str, str | None], ...], bool]:
@@ -5381,8 +5409,7 @@ def run_journey_batch(selections: list[str], *, offline: bool = True, state: pat
         raise StackError("a journey batch needs at least two distinct journey IDs")
     plans = []
     needs_catalog = False
-    for selection in selections:
-        selectors, requirements = _journey_test_plan(selection)
+    for selection, (selectors, requirements) in zip(selections, _journey_test_plans(selections)):
         if selection in {"J-06", "J-23", "J-26"} or requirements["needsLocalModel"]:
             raise StackError(f"{selection} requires a separate installed or model run")
         plans.append(selectors)
