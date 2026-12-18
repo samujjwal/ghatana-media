@@ -48,6 +48,7 @@ class MediaDevExplorerDeliveryLiveIT {
             rig.start();
             MediaDevAckRig.Artifact artifact = rig.artifact("studio-delivered", 160, 120, true);
             MediaDevAckRig.Artifact other = rig.artifact("studio-other", 64, 64, false);
+            MediaDevAckRig.Artifact next = rig.artifact("studio-new-export", 96, 96, true);
             String request = "studio-j22-" + rig.run;
             var exported = rig.export(request, artifact);
             assertThat(exported.statusCode()).as(exported.body()).isEqualTo(201);
@@ -90,6 +91,9 @@ class MediaDevExplorerDeliveryLiveIT {
             env.put("MEDIA_J22_STUDIO_REQUEST_ID", request);
             env.put("MEDIA_J22_STUDIO_RECEIPT", receiptRef);
             env.put("MEDIA_J22_STUDIO_DIGEST", digest);
+            env.put("MEDIA_J22_STUDIO_NEW_ARTIFACT_ID", next.artifactId());
+            env.put("MEDIA_J22_STUDIO_NEW_VERSION_ID", next.versionId());
+            rig.receiver.dropAckAfterStore(1);
             browser = builder.start();
             try (BufferedReader output = new BufferedReader(new InputStreamReader(
                     browser.getInputStream(), StandardCharsets.UTF_8))) {
@@ -99,10 +103,15 @@ class MediaDevExplorerDeliveryLiveIT {
                 assertThat(event.path("versionId").asString()).isEqualTo(artifact.versionId());
                 assertThat(event.path("receipt").asString()).isEqualTo(receiptRef);
                 assertThat(event.path("digest").asString()).isEqualTo(digest);
+                String newRequest = event.path("newRequestId").asString();
+                assertThat(newRequest).isNotBlank();
+                assertThat(rig.ledgerRows(newRequest)).isEqualTo(1);
+                assertThat(rig.read(newRequest).path("ackState").asString()).isEqualTo("DELIVERED");
+                assertThat(rig.receiver.storedBytes(rig.objectKey(newRequest))).isEqualTo(next.bytes());
             }
             assertThat(browser.waitFor(30, TimeUnit.SECONDS)).isTrue();
             assertThat(browser.exitValue()).isZero();
-            assertThat(rig.receiver.putRequests()).as("Studio readback never resends").isEqualTo(puts);
+            assertThat(rig.receiver.putRequests()).as("readback and lost-ACK reconciliation never resend").isEqualTo(puts + 1);
             assertThat(rig.ledgerRows(request)).isEqualTo(1);
             assertThat(rig.receiver.storedBytes(rig.objectKey(request))).isEqualTo(artifact.bytes());
         } finally {

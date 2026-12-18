@@ -15,6 +15,7 @@ import {
 } from "./media-studio-visual-mask.mjs";
 import { comparePngBuffers } from "../../media-experience-explorer/test/png-visual-diff.mjs";
 import { saveCompletedUploadFailure } from "./media-studio-visual-failure.mjs";
+import { assertStudioKeyboardAction } from "./studio-keyboard-check.mjs";
 
 const studioRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(studioRoot, "../..");
@@ -443,7 +444,36 @@ async function runStudioJ22Hosted(page, verifiedContext, observed) {
   assert.ok(!(await mismatch.panel.textContent()).includes(expectedReceipt));
   assert.deepEqual(writes, [], "inspection must never resend or mutate the delivery");
   assert.equal(observed.pageErrors.length, 0);
-  emit({ event: "studio-j22-readback", requestId, artifactId, versionId, receipt: expectedReceipt, digest: expectedDigest });
+  let newRequestId;
+  if (process.env.MEDIA_J22_STUDIO_NEW_ARTIFACT_ID) {
+    const nextArtifact = requiredEnv("MEDIA_J22_STUDIO_NEW_ARTIFACT_ID");
+    const nextVersion = requiredEnv("MEDIA_J22_STUDIO_NEW_VERSION_ID");
+    await open(nextArtifact, nextVersion);
+    const panel = workspace.getByRole("region", { name: "Artifact version export" });
+    await panel.getByLabel("Destination ID").fill("dev-http-receiver");
+    await assertStudioKeyboardAction(page, panel.getByRole("button", { name: "Request export" }), "J22 request export");
+    const submitted = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/dev/v1/exports");
+    await panel.getByRole("button", { name: "Request export" }).press("Enter");
+    const first = await submitted;
+    assert.equal(first.status(), 202);
+    const body = await first.json();
+    assert.equal(body.artifactId, nextArtifact);
+    assert.equal(body.artifactVersionId, nextVersion);
+    assert.equal(body.destinationConfirmed, false);
+    newRequestId = body.requestId;
+    const readback = page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).pathname === `/dev/v1/exports/${encodeURIComponent(newRequestId)}`);
+    await panel.getByRole("button", { name: "Read export outcome" }).click();
+    assert.equal((await readback).status(), 200);
+    const resume = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/dev/v1/exports");
+    await panel.getByRole("button", { name: "Reconcile or resume the same export" }).click();
+    const reconciled = await resume;
+    assert.equal(reconciled.status(), 200);
+    const confirmed = await reconciled.json();
+    assert.equal(confirmed.requestId, newRequestId);
+    assert.equal(confirmed.destinationConfirmed, true);
+    await panel.getByText(/Delivered with destination receipt/u).waitFor();
+  }
+  emit({ event: "studio-j22-readback", requestId, artifactId, versionId, receipt: expectedReceipt, digest: expectedDigest, newRequestId });
 }
 
 // Exercise the real hosted J18 controls against the managed launcher. The parent
@@ -491,6 +521,7 @@ async function runStudioJ18Hosted(page, verifiedContext, observed) {
   const prepared = page.waitForResponse((r) => r.request().method() === "GET"
     && new URL(r.url()).pathname === `${projectPath}/revisions/${encodeURIComponent(revisionId)}`
     && new URL(r.url()).searchParams.get("prepareRender") === "j18");
+  await assertStudioKeyboardAction(page, panel.getByRole("button", { name: "Prepare final render" }), "J18 prepare render");
   await panel.getByRole("button", { name: "Prepare final render" }).click();
   const preparationResponse = await prepared;
   assert.equal(preparationResponse.status(), 200);
@@ -710,6 +741,34 @@ async function runStudioStoryboardComposition(page, baseUrl, verifiedContext, ob
   assert.equal(observed.requests.filter(({ method, path }) => method === "POST" && path.endsWith("/decisions")).length, 0,
     "opening the DEV_ONLY review does not record a human decision");
 
+  emit({ event: "studio-storyboard-review-opened", reviewCaseId });
+  await awaitLine("studio-storyboard-delivery-authorized");
+  const exportForm = page.locator("#export-form");
+  await exportForm.getByLabel("Destination ID").fill("dev-http-receiver");
+  await assertStudioKeyboardAction(page, exportForm.getByRole("button", { name: "Export render artifact" }), "J09 export render");
+  const exportResponse = () => page.waitForResponse((response) => response.request().method() === "POST"
+    && new URL(response.url()).pathname === "/dev/v1/exports");
+  const submitted = exportResponse();
+  await exportForm.getByRole("button", { name: "Export render artifact" }).click();
+  const initial = await submitted;
+  assert.equal(initial.status(), 202);
+  const pending = await initial.json();
+  assert.equal(pending.artifactId, artifactId);
+  assert.equal(pending.artifactVersionId, artifactVersionId);
+  assert.equal(pending.destinationConfirmed, false);
+  const readDelivery = page.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === `/dev/v1/exports/${pending.requestId}`);
+  await exportForm.getByRole("button", { name: "Check again" }).click();
+  assert.equal((await readDelivery).status(), 200);
+  const reconciledResponse = exportResponse();
+  await exportForm.getByRole("button", { name: "Export render artifact" }).click();
+  const reconciled = await reconciledResponse;
+  assert.equal(reconciled.status(), 200);
+  const delivered = await reconciled.json();
+  assert.equal(delivered.requestId, pending.requestId);
+  assert.equal(delivered.destinationConfirmed, true);
+  await page.getByRole("article", { name: "Export result" }).getByText("Delivered with destination receipt").waitFor();
+
   const renderRequest = observed.requests.find(({ method, path }) => method === "POST" && path === `${projectPath}/renders`);
   assert.ok(saveRequest.body && renderRequest?.body);
   assert.equal(renderRequest.body, interceptedRenderBody);
@@ -748,7 +807,7 @@ async function runStudioStoryboardComposition(page, baseUrl, verifiedContext, ob
   assert.deepEqual(observed.pageErrors, [], `Studio storyboard browser errors: ${JSON.stringify(observed.pageErrors)}`);
   return { event: "studio-storyboard-rendered", projectId, revisionId: expectedRevisionId,
     workspaceId, scenePlanId, semanticVersion, saveRequestBody: saveRequest.body, saveResponseBody,
-    renderRequestBody: renderRequest.body, renderResponseStatus: renderResponse.status(),
+    deliveryRequestId: delivered.requestId, renderRequestBody: renderRequest.body, renderResponseStatus: renderResponse.status(),
     renderResponseBody, readbackResponseBody, reviewCaseId, reviewBody };
 }
 

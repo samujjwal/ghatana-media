@@ -28,6 +28,7 @@ const j18PreparationQueryNames = new Set([
   "prepareRender", "requestId", "purposeRef", "maximumInputBytes", "maximumOutputBytes",
 ]);
 const uploadGet = route(`/api/v1/artifacts/uploads/${id}`);
+const artifactGet = route(`/api/v1/artifacts/${encodedId}`);
 const canonicalRenderJobGet = route(`/api/v2/jobs/${encodedId}`);
 const uploadChunk = route(`/api/v1/artifacts/uploads/${id}/chunks/\\d+`);
 const uploadComplete = route(`/api/v1/artifacts/uploads/${id}/complete`);
@@ -128,6 +129,7 @@ export function isAllowedMediaStudioRequest(method: string, rawUrl: string): boo
       && rawQuery === `limit=${limits[0]}`;
   }
   if (path === "/api/v1/artifacts/uploads") return method === "POST" && exact;
+  if (artifactGet.test(path)) return method === "GET" && exact && pathIdsAreCanonical(path);
   if (uploadGet.test(path)) return method === "GET" && exact;
   if (uploadChunk.test(path)) return method === "PUT" && exact;
   if (uploadComplete.test(path)) return method === "POST" && exact;

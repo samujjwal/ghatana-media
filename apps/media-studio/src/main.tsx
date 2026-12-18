@@ -486,9 +486,10 @@ function App(): React.ReactElement {
       {contextMatchesCurrentClient && token && context && selectedWorkspaceId === context.selectedAuthorizedWorkspaceId && <>
         <StudioKnownReview key={JSON.stringify([context.tenantId, context.principalId, selectedWorkspaceId])}
           getAccessToken={getAccessToken} tenantId={context.tenantId} principalId={context.principalId} />
-        {artifactMetadataClient && readDelivery && artifactReview &&
+        {artifactMetadataClient && readDelivery && artifactReview && operationClient && deliveryClient &&
           <ExistingArtifactDelivery key={JSON.stringify([context.tenantId, context.principalId, selectedWorkspaceId])}
-            metadata={artifactMetadataClient} readDelivery={readDelivery} review={artifactReview} />}
+            metadata={artifactMetadataClient} readDelivery={readDelivery} review={artifactReview}
+            artifactClient={operationClient} exportClient={deliveryClient} tenant={context.tenantId} principal={context.principalId} />}
       </>}
       </CurrentHostContextGate>
     </>}

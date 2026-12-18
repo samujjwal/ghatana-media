@@ -435,8 +435,12 @@ class MediaDevStoryboardFaultIT {
 
     @Test
     void persistedScenePlanRendersFromPostgresAfterLauncherRestart() throws Exception {
-        try (StoryboardOidcHost host = StoryboardOidcHost.start(POSTGRES, LOCALSTACK,
-                licensedStoryboardEnvironment())) {
+        try (var receiver = new LocalAckReceiver("j09-test-receiver", "j09-upload-credential-0123456789",
+                "j09-ack-signing-key-0123456789");
+             StoryboardOidcHost host = StoryboardOidcHost.start(POSTGRES, LOCALSTACK,
+                studioDeliveryEnvironment(receiver), (tenant, environment) ->
+                        environment.put("MEDIA_DELIVERY_DEV_RECEIVER_TENANTS", tenant))) {
+            receiver.dropAckAfterStore(1);
             Path sourceFrame = mediaRepositoryRoot().resolve(
                     "test-fixtures/journeys/J-19/big-buck-bunny-360p-02401-02448/source/png/big_buck_bunny_02402.png");
             byte[] sourceBytes = Files.readAllBytes(sourceFrame);
@@ -557,6 +561,15 @@ class MediaDevStoryboardFaultIT {
                     Map.of("sceneId", "planned-scene", "shotId", "planned-after-gap", "clipId", "clip-blue-extra", "layerOrder", 2));
             JsonNode browserJourney = runMediaStudioStoryboardBrowser(host, projectId, projectRevisionId,
                     "persisted-plan", "v1", "clip-blue-extra", expectedShotBindings, List.of(graphRef), authoredFields);
+            String deliveryRequest = browserJourney.path("deliveryRequestId").asString();
+            assertThat(deliveryRequest).isNotBlank();
+            String renderedId = browserJourney.path("renderResponseBody").path("renderId").asString();
+            String deliveryKey = sha256((host.tenant + "\u0000" + host.principal + "\u0000" + deliveryRequest)
+                    .getBytes(StandardCharsets.UTF_8));
+            assertThat(receiver.storedBytes(deliveryKey)).isEqualTo(host.artifactBytes(renderedId));
+            assertThat(receiver.putRequests()).as("lost ACK is reconciled without another upload").isEqualTo(1);
+            assertThat(host.ownerGet("/dev/v1/exports/" + deliveryRequest, 200).path("ackState").asString())
+                    .isEqualTo("DELIVERED");
             assertThat(browserJourney.path("event").asString()).isEqualTo("studio-storyboard-rendered");
             assertThat(browserJourney.path("projectId").asString()).isEqualTo(projectId);
             assertThat(browserJourney.path("revisionId").asString()).isEqualTo(projectRevisionId);
@@ -618,8 +631,11 @@ class MediaDevStoryboardFaultIT {
             assertThat(durableReview.path("subject")).isEqualTo(browserJourney.path("reviewBody").path("subject"));
             assertThat(durableReview.path("reviewState").path("establishesApproval").asBoolean()).isFalse();
             assertThat(durableReview.path("reviewState").path("humanReviewApproval").asBoolean()).isFalse();
-            assertThat(durableReview.path("records")).isEmpty();
-            assertThat(host.other("GET", "/dev/v1/reviews/" + reviewCaseId, null).statusCode()).isEqualTo(404);
+            assertThat(durableReview.path("records")).hasSize(1);
+            assertThat(durableReview.path("records").get(0).path("principalId").asString()).isEqualTo(host.other);
+            assertThat(durableReview.path("records").get(0).path("decision").asString()).isEqualTo("ACCEPT");
+            assertThat(host.other("GET", "/dev/v1/reviews/" + reviewCaseId, null).statusCode()).isEqualTo(200);
+            assertThat(host.foreignTenant("GET", "/dev/v1/reviews/" + reviewCaseId, null).statusCode()).isEqualTo(404);
             assertProjectSourceDecision(host, sourceArtifactId, sourceVersionId,
                     com.ghatana.media.runtime.MediaSourceAuthorizationContracts.ATTACH_SOURCE_OPERATION,
                     com.ghatana.media.runtime.MediaSourceAuthorizationContracts.ATTACH_SOURCE_PURPOSE,
@@ -855,6 +871,32 @@ class MediaDevStoryboardFaultIT {
             assertThat(responseShots.isArray()).as("renderer response shot lineage is an array").isTrue();
             assertThat(responseShots.size()).as("renderer returns every authored shot").isEqualTo(expectedShotBindings.size());
 
+            JsonNode review = readStudioBrowserEvent(browser, output, "studio-storyboard-review-opened", host.log);
+            String caseId = review.path("reviewCaseId").asString();
+            String artifactId = renderResponseBody.path("artifact").path("artifactId").asString();
+            String versionId = renderResponseBody.path("artifact").path("artifactVersionId").asString();
+            String reviewPath = "/dev/v1/reviews/" + caseId;
+            JsonNode opened = host.ownerGet(reviewPath, 200);
+            assertThat(opened.path("subject").path("reference").asString())
+                    .isEqualTo("artifact_version:" + artifactId + "@" + versionId);
+            host.ownerPost(reviewPath + "/assignments", Map.of("requestId", "studio-assign-" + host.run,
+                    "expectedCaseRevision", opened.path("caseRevision").asLong(), "reviewerPrincipalId", host.other,
+                    "scopes", List.of("APPROVAL"), "expiresAt", java.time.Instant.now().plusSeconds(1200).toString()), 201);
+            long assignedRevision = host.ownerGet(reviewPath, 200).path("caseRevision").asLong();
+            var accepted = host.other("POST", reviewPath + "/decisions", Map.of("requestId", "studio-review-" + host.run,
+                    "expectedCaseRevision", assignedRevision, "decision", "ACCEPT", "scope", "APPROVAL",
+                    "reason", "TEST_ONLY: synthetic reviewer checks the exact rendered version", "confirmed", true));
+            assertThat(accepted.statusCode()).as(accepted.body()).isEqualTo(201);
+            assertThat(JSON.readTree(accepted.body()).path("establishesApproval").asBoolean()).isFalse();
+            JsonNode declaration = host.ownerPost("/dev/v1/rights/attestations", Map.of("artifactId", artifactId,
+                    "artifactVersionId", versionId, "statementKind", "MEDIA_RIGHTS", "scopes", List.of("EXTERNAL_DELIVERY"),
+                    "basis", "TEST_ONLY: generated render in the isolated Studio integration test"), 201);
+            var confirmed = host.other("POST", "/dev/v1/rights/attestations/" + declaration.path("attestationId").asString()
+                    + "/confirm", Map.of());
+            assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(200);
+            input.write("studio-storyboard-delivery-authorized\n");
+            input.flush();
+
             JsonNode completed = readStudioBrowserEvent(browser, output, "studio-storyboard-rendered", host.log);
             assertThat(completed.path("projectId").asString()).isEqualTo(projectId);
             assertThat(completed.path("revisionId").asString()).isEqualTo(revisionId);
@@ -904,7 +946,8 @@ class MediaDevStoryboardFaultIT {
         private static final String TEST_ONLY_BASIS = "TEST_ONLY: source bytes generated by this integration test; "
                 + "synthetic test-principal statement, not external, owner, or legal rights evidence.";
         private static final List<String> PERMISSIONS = List.of("media:project:dev:read", "media:project:dev:write",
-                "media:project:dev:create", "media:artifact:create", "media:artifact:read", "media:artifact:write");
+                "media:project:dev:create", "media:artifact:create", "media:artifact:read", "media:artifact:write",
+                "media:delivery:dev:export", "media:delivery:dev:read");
         private static final Set<String> MEMBERSHIP_SCOPES = Set.of(
                 "media.operation-slice.create-project.v1",
                 "media.operation.artifact.derive.v1",
@@ -1176,6 +1219,19 @@ class MediaDevStoryboardFaultIT {
         return MediaDevStoryboardJourneyIT.withEnv(Map.of(
                 "MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE", catalog.toAbsolutePath().toString(),
                 "MEDIA_DEV_LICENSE_EVIDENCE_ROOT", evidenceRoot.toAbsolutePath().normalize().toString()));
+    }
+
+    private static Map<String, String> studioDeliveryEnvironment(LocalAckReceiver receiver) {
+        Map<String, String> environment = new LinkedHashMap<>(licensedStoryboardEnvironment());
+        environment.put("MEDIA_DELIVERY_DEV_ENABLED", "true");
+        environment.put("MEDIA_DELIVERY_DEV_RECEIVER_URL", receiver.url());
+        environment.put("MEDIA_DELIVERY_DEV_RECEIVER_IDENTITY", "j09-test-receiver");
+        environment.put("MEDIA_DELIVERY_DEV_RECEIVER_CREDENTIAL_REFERENCE", "secret:env:MEDIA_J09_RECEIVER_CREDENTIAL");
+        environment.put("MEDIA_J09_RECEIVER_CREDENTIAL", receiver.credential());
+        environment.put("MEDIA_DELIVERY_DEV_RECEIVER_ACK_KEY_REFERENCE", "secret:env:MEDIA_J09_RECEIVER_ACK_KEY");
+        environment.put("MEDIA_J09_RECEIVER_ACK_KEY", receiver.ackKey());
+        environment.put("MEDIA_DELIVERY_DEV_RECEIVER_TIMEOUT_MS", "15000");
+        return environment;
     }
 
     private static Path mediaRepositoryRoot() {

@@ -6,6 +6,8 @@ import { promisify } from "node:util";
 import { readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { assertStudioKeyboardAction } from "./studio-keyboard-check.mjs";
+import { comparePngBuffers } from "../../media-experience-explorer/test/png-visual-diff.mjs";
 
 const required = (name) => {
   const value = process.env[name]?.trim();
@@ -123,11 +125,28 @@ try {
     assert.ok(!process.env.MEDIA_STUDIO_UPDATE_J12_VISUAL_BASELINE, "Unknown J12 baseline update");
   }
   const expected = await readFile(baseline);
-  assert.ok(screenshot.equals(expected), "Animation preview differs from the reviewed pinned pixel baseline "
-    + "(expected sha256=" + createHash("sha256").update(expected).digest("hex")
-    + ", actual sha256=" + createHash("sha256").update(screenshot).digest("hex") + ")");
+  if (!screenshot.equals(expected)) {
+    const pixels = comparePngBuffers(expected, screenshot);
+    const diagnosticDirectory = process.env.MEDIA_STUDIO_J12_VISUAL_DIAGNOSTIC_DIR?.trim();
+    if (diagnosticDirectory) {
+      const geometry = await canvas.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return { tag: element.tagName, width: rect.width, height: rect.height, x: rect.x, y: rect.y,
+          border: style.border, padding: style.padding, outline: style.outline, background: style.backgroundColor,
+          children: [...element.children].map(child => child.tagName) };
+      });
+      await writeFile(resolve(diagnosticDirectory, "actual.png"), screenshot);
+      await writeFile(resolve(diagnosticDirectory, "geometry.json"), JSON.stringify(geometry, null, 2));
+    }
+    assert.equal(pixels.differingPixels, 0, "Animation preview differs from the reviewed pinned pixel baseline "
+      + `(${pixels.differingPixels} pixels; bounds=${JSON.stringify(pixels.bounds)}; `
+      + `max channel delta=${pixels.maximumChannelDelta}; expected sha256=${createHash("sha256").update(expected).digest("hex")}; `
+      + `actual sha256=${createHash("sha256").update(screenshot).digest("hex")})`);
+  }
   const renderResponse = page.waitForResponse((r) => new URL(r.url()).pathname === "/dev/v1/animations/renders" && r.request().method() === "POST", { timeout: 120000 });
   renderResponse.catch(() => {});
+  await assertStudioKeyboardAction(page, panel.getByRole("button", { name: "Render", exact: true }), "J12 render animation");
   await panel.getByRole("button", { name: "Render", exact: true }).click();
   const response = await renderResponse;
   assert.equal(response.status(), 201, await response.text());

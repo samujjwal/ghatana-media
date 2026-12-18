@@ -32,6 +32,9 @@ describe("Media Studio development proxy route policy", () => {
     expect(isAllowedMediaStudioRequest("POST", "/api/v1/jobs?limit=50")).toBe(false);
     expect(isAllowedMediaStudioRequest("POST", "/api/v1/artifacts/uploads")).toBe(true);
     expect(isAllowedMediaStudioRequest("GET", "/api/v1/artifacts/uploads/u1")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/api/v1/artifacts/a%3A1")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/api/v1/artifacts/a1?latest=true")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/api/v1/artifacts/a1")).toBe(false);
     expect(isAllowedMediaStudioRequest("PUT", "/api/v1/artifacts/uploads/u1/chunks/0")).toBe(true);
     expect(isAllowedMediaStudioRequest("POST", "/api/v1/artifacts/uploads/u1/complete")).toBe(true);
     expect(isAllowedMediaStudioRequest("GET", "/api/v1/projects?workspaceId=w1&workspaceId=w2")).toBe(false);

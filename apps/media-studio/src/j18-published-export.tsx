@@ -15,6 +15,7 @@ interface Props {
   readonly artifactId: string;
   readonly versionId: string;
   readonly digest: string;
+  readonly label?: string;
 }
 
 // The marker contains no credentials. It prevents a lost response or remount
@@ -147,7 +148,7 @@ export function J18PublishedExport(props: Props): React.ReactElement {
     }
   };
 
-  return <section aria-label="J18 published artifact export">
+  return <section aria-label={props.label ?? "J18 published artifact export"}>
     <h4>Export published artifact</h4>
     <p>Exact version <code>{props.artifactId} / {props.versionId}</code>. The host checks current export rights and destination authority.</p>
     {!valid && <p role="status">The published artifact identity is invalid. Export is unavailable.</p>}

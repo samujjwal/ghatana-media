@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { installTestOidc, testOidcEnvironment } from "../../media-experience-explorer/test/oidc-browser-fixture.mjs";
+import { assertStudioKeyboardAction } from "./studio-keyboard-check.mjs";
 
 const env = (name) => {
   const value = process.env[name]?.trim();
@@ -100,6 +101,7 @@ try {
       await workspace.getByLabel("Reviewer principal ID").fill(reviewerId);
       await workspace.getByRole("group", { name: "Reviewer scopes" }).getByLabel("APPROVAL").check();
       const assigned = response(owner.page, "POST", `/dev/v1/reviews/${caseId}/assignments`);
+      await assertStudioKeyboardAction(owner.page, workspace.getByRole("button", { name: "Assign reviewer", exact: true }), "J21 assign artifact reviewer");
       await workspace.getByRole("button", { name: "Assign reviewer", exact: true }).click();
       assert.equal((await assigned).status(), 201);
       await workspace.getByRole("button", { name: `Revoke ${reviewerId} assignment` }).waitFor();

@@ -4,6 +4,7 @@ import { execFile as execFileCallback, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { assertStudioKeyboardAction } from "./studio-keyboard-check.mjs";
 
 const required = name => { const value = process.env[name]?.trim(); assert.ok(value, name + " is required"); return value; };
 const issuer = required("VITE_MEDIA_OIDC_ISSUER"), clientId = required("VITE_MEDIA_OIDC_CLIENT_ID");
@@ -97,6 +98,7 @@ try {
   await region.getByLabel("Effect", { exact: true }).selectOption("PIXELATE");
   await region.getByLabel("Encoder", { exact: true }).selectOption("18");
   const edit = response(`/dev/v1/region-edits/lineages/${lineageId}/edits`);
+  await assertStudioKeyboardAction(page, region.getByRole("button", { name: "Apply edit", exact: true }), "J11 apply edit");
   await region.getByRole("button", { name: "Apply edit", exact: true }).click();
   const edited = await edit; assert.equal(edited.status(), 201, await edited.text());
   const rendered = await edited.json();
