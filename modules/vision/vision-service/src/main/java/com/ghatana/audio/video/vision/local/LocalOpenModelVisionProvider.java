@@ -52,6 +52,22 @@ public final class LocalOpenModelVisionProvider implements MediaProcessingProvid
         byte[] extractPng(byte[] video, long timeMillis) throws IOException;
     }
 
+    /** An extractor that can also report the decoder's exact presentation span. */
+    public interface TimedFrameExtractor extends FrameExtractor {
+        DecodedFrame extractTimedPng(byte[] video, long timeMillis) throws IOException;
+    }
+
+    /** PTS and duration are in the decoder's rational video time base. */
+    public record DecodedFrame(byte[] png, long pts, long durationPts, long timeBaseNum, long timeBaseDen) {
+        public DecodedFrame {
+            if (png == null || png.length == 0 || durationPts <= 0 || timeBaseNum <= 0 || timeBaseDen <= 0) {
+                throw new IllegalArgumentException("invalid decoded frame span");
+            }
+            png = png.clone();
+        }
+        @Override public byte[] png() { return png.clone(); }
+    }
+
     private final LocalVisionEngine engine;
     private final FrameExtractor frames;
     private volatile long readyAt;
@@ -172,12 +188,18 @@ public final class LocalOpenModelVisionProvider implements MediaProcessingProvid
         }
         byte[] image = source;
         Map<String, Object> frame = null;
+        DecodedFrame decodedFrame = null;
         if (!LocalVisionEngine.looksLikeImage(source)) {
             if (frames == null || !artifact.contentType().toLowerCase().startsWith("video/")) {
                 return new Execution(AttemptFinality.NO_EFFECT_PROVEN, Map.of(), zeroDigest());
             }
             try {
-                image = frames.extractPng(source, plan.frameTimeMillis());
+                if (frames instanceof TimedFrameExtractor timed && SourceClockVisionObservation.hasMapping(context)) {
+                    decodedFrame = timed.extractTimedPng(source, plan.frameTimeMillis());
+                    image = decodedFrame.png();
+                } else {
+                    image = frames.extractPng(source, plan.frameTimeMillis());
+                }
             } catch (IOException | RuntimeException extractionFailed) {
                 return new Execution(AttemptFinality.NO_EFFECT_PROVEN, Map.of(), zeroDigest());
             }
@@ -197,6 +219,13 @@ public final class LocalOpenModelVisionProvider implements MediaProcessingProvid
             }
             if (frame != null) result.put("frame", frame);
             groundedTopLevel(result);
+            if (decodedFrame != null) {
+                var timed = SourceClockVisionObservation.observations(context, decodedFrame, result);
+                if (!timed.isEmpty()) {
+                    result.put("timedObservations", timed);
+                    result.put("timingAvailable", true);
+                }
+            }
             result.put("sourceArtifactSha256", sourceSha);
             return new Execution(AttemptFinality.SUCCEEDED, result, imageSha);
         } catch (LocalVisionEngine.NotAdmittedException notAdmitted) {
