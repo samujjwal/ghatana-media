@@ -94,18 +94,41 @@ test('ambiguous submission reconciliation uses only scoped reads and preserves u
   await assert.rejects(reconcileJ18ReadOnly({ ...state, requestId: 'different' }, ports));
 });
 
-test('independent decode verifies a real bounded master and rejects altered captions', async t => {
+test('independent decode verifies the exact master and its generated credit', async t => {
   const dir = await directory(t);
   const captionSource = await readFile(new URL('../examples/media-reference-pack/j18-licensed-v1/prepared/captions.vtt', import.meta.url));
+  const graphicPath = new URL('../examples/media-reference-pack/j18-generated-creative-v1/generated-credit.png', import.meta.url);
+  const graphicSource = await readFile(graphicPath);
   const captionPath = join(dir, 'captions.vtt');
   const { writeFile } = await import('node:fs/promises');
   await writeFile(captionPath, captionSource);
-  await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=640x360:r=25:d=8',
-    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=8', '-i', captionPath, '-map', '0:v', '-map', '1:a', '-map', '2:s',
-    '-c:v', 'libx264', '-threads', '1', '-preset', 'ultrafast', '-c:a', 'aac', '-c:s', 'mov_text', '-t', '8', join(dir, 'master.mp4')],
-  { timeout: 60000 });
+  const encode = (output, enabled) => exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=640x360:r=25:d=8',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=8', '-i', captionPath, '-loop', '1', '-i', graphicPath.pathname,
+    '-filter_complex_threads', '1', '-filter_complex', `[0:v][3:v]overlay=20:100:enable='${enabled}'[v]`,
+    '-map', '[v]', '-map', '1:a', '-map', '2:s', '-c:v', 'libx264', '-threads', '1', '-preset', 'ultrafast',
+    '-pix_fmt', 'yuv420p', '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+    '-x264-params', 'colorprim=bt709:transfer=bt709:colormatrix=bt709',
+    '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-c:s', 'mov_text', '-t', '8', output], { timeout: 60000 });
+  await encode(join(dir, 'master.mp4'), 'gte(t,2)*lt(t,4)');
   const video = await readFile(join(dir, 'master.mp4'));
   const result = { contentDigest: hash(video), companionArtifacts: [{ contentDigest: hash(captionSource) }] };
-  assert.equal((await verifyJ18Master(dir, video, captionSource, result, captionSource)).frames, 200);
-  await assert.rejects(verifyJ18Master(dir, video, Buffer.from('changed'), result, captionSource));
+  assert.equal((await verifyJ18Master(dir, video, captionSource, result, captionSource, graphicSource)).frames, 200);
+  await assert.rejects(verifyJ18Master(dir, video, Buffer.from('changed'), result, captionSource, graphicSource));
+  const other = Buffer.from('another file');
+  await assert.rejects(verifyJ18Master(dir, other, captionSource, { ...result, contentDigest: hash(other) },
+    captionSource, graphicSource), /decoded file/u);
+  const alteredCaptions = join(dir, 'altered.vtt');
+  await writeFile(alteredCaptions, captionSource.toString('utf8').replace('A white rabbit', 'A black rabbit'));
+  await exec('ffmpeg', ['-v', 'error', '-i', join(dir, 'master.mp4'), '-i', alteredCaptions,
+    '-map', '0:v:0', '-map', '0:a:0', '-map', '1:s:0', '-c:v', 'copy', '-c:a', 'copy', '-c:s', 'mov_text',
+    join(dir, 'altered.mp4')], { timeout: 60000 });
+  const altered = await readFile(join(dir, 'altered.mp4'));
+  await writeFile(join(dir, 'master.mp4'), altered);
+  await assert.rejects(verifyJ18Master(dir, altered, captionSource, { ...result, contentDigest: hash(altered) },
+    captionSource, graphicSource), /Muxed captions/u);
+  await encode(join(dir, 'without-credit.mp4'), '0');
+  const withoutCredit = await readFile(join(dir, 'without-credit.mp4'));
+  await writeFile(join(dir, 'master.mp4'), withoutCredit);
+  await assert.rejects(verifyJ18Master(dir, withoutCredit, captionSource, { ...result, contentDigest: hash(withoutCredit) },
+    captionSource, graphicSource), /credit contrast/u);
 });

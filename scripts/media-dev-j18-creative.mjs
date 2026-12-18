@@ -292,7 +292,8 @@ async function main() {
           await mkdir(outputDir, { mode: 0o700 });
           await writeFile(resolve(outputDir, "master.mp4"), bundle.video, { mode: 0o600, flag: "wx" });
           await writeFile(resolve(outputDir, "captions.vtt"), bundle.captions, { mode: 0o600, flag: "wx" });
-          const verified = await verifyJ18Master(resolve(outputDir), bundle.video, bundle.captions, result, sources.caption.bytes);
+          const verified = await verifyJ18Master(resolve(outputDir), bundle.video, bundle.captions, result,
+            sources.caption.bytes, sources.overlay.bytes);
           console.log(JSON.stringify({ outcome: "DOWNLOADED_AND_DECODED", ...verified,
             ownerAuthored: false, satisfiesPxd299OwnerOverlay: false }));
           return;
