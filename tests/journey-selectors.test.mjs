@@ -65,7 +65,7 @@ test('J-02 selects only exact, active resumable-intake methods named in task evi
   assert.equal(selectors.get('J-02').some((selector) => selector.startsWith('com.ghatana.media.integration.MediaDevExplorerResumableUploadLiveIT.')), false);
 });
 
-test('J-06 combines installed grounding with DI-unavailable and attestation denial regressions', () => {
+test('J-06 selects installed grounding and source-free admission denials', () => {
   const { errors, selectors } = check(manifest);
   assert.deepEqual(errors, []);
   const grounded = 'com.ghatana.media.integration.MediaDevGroundedAnswerRestartIT';
@@ -73,16 +73,19 @@ test('J-06 combines installed grounding with DI-unavailable and attestation deni
     `${grounded}.missingDocumentIntelligenceFailsClosedAcrossLauncherRestart`,
     `${grounded}.syntheticDevIdentityCannotAttestSourceAndDenialSurvivesLauncherRestart`,
     'com.ghatana.media.integration.MediaDevInstalledGroundedAnswerIT.licensedGroundedAnswerSurvivesInstalledLauncherRestart',
+    'com.ghatana.media.integration.MediaDevMultimodalAdmissionIT.unqualifiedCanonicalCrossModalRequestCreatesNoEffectsAcrossRestart',
   ]);
   const j06 = manifest.journeys.find((journey) => journey.id === 'J-06');
   assert.equal(j06.taskState, 'OPEN');
-  assert.equal(j06.selectorCount, 3);
+  assert.equal(j06.selectorCount, 4);
   assert.equal(j06.needsLocalModel, true);
   assert.equal(j06.requiresVerifiedLicenseCatalog, true);
   assert.equal(j06.testMethods[1].needsLocalModel, false);
   assert.equal(j06.testMethods[1].needsChromium, false);
   assert.equal(j06.testMethods[1].needsNode, false);
   assert.equal(j06.testMethods[1].needsFfmpeg, true);
+  assert.equal(j06.testMethods[3].needsLocalModel, false);
+  assert.equal(j06.testMethods[3].needsFfmpeg, false);
 });
 
 test('J-03 and J-25 include the canonical real speech host paths', () => {
@@ -511,7 +514,7 @@ test('selection formatter prints every selector for a journey', () => {
   const result = formatSelection(selectors, 'J-03');
   assert.equal(result.exitCode, 0);
   assert.equal(result.stdout, testArgs(selectors.get('J-03')).join(' '));
-  assert.equal(selectors.get('J-03').length, 7);
+  assert.equal(selectors.get('J-03').length, 8);
   assert.ok(result.stdout.includes(
     '--tests com.ghatana.media.integration.MediaDevCanonicalSttUnaryIT.exactLicensedSourcePublishesOnceAndRevocationDeniesReplay'));
 });

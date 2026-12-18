@@ -356,6 +356,16 @@
       "needsNode": false,
       "needsFfmpeg": true
     },
+    "com.ghatana.media.integration.MediaDevMultimodalAdmissionIT": {
+      "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevMultimodalAdmissionIT.java",
+      "tagIntegration": true,
+      "disabled": false,
+      "hasTestMethod": true,
+      "needsLocalModel": false,
+      "needsChromium": false,
+      "needsNode": false,
+      "needsFfmpeg": false
+    },
     "com.ghatana.media.integration.MediaDevMultitrackCompositeIT": {
       "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevMultitrackCompositeIT.java",
       "tagIntegration": true,
@@ -857,10 +867,11 @@
       "taskId": "media.dev.outcome-grounded-cross-modal-result",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 3,
+      "selectorCount": 4,
       "classes": [
         "com.ghatana.media.integration.MediaDevGroundedAnswerRestartIT",
-        "com.ghatana.media.integration.MediaDevInstalledGroundedAnswerIT"
+        "com.ghatana.media.integration.MediaDevInstalledGroundedAnswerIT",
+        "com.ghatana.media.integration.MediaDevMultimodalAdmissionIT"
       ],
       "testMethods": [
         {
@@ -878,6 +889,14 @@
         {
           "class": "com.ghatana.media.integration.MediaDevInstalledGroundedAnswerIT",
           "method": "licensedGroundedAnswerSurvivesInstalledLauncherRestart"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevMultimodalAdmissionIT",
+          "method": "unqualifiedCanonicalCrossModalRequestCreatesNoEffectsAcrossRestart",
+          "needsLocalModel": false,
+          "needsChromium": false,
+          "needsNode": false,
+          "needsFfmpeg": false
         }
       ],
       "cpuOnly": false,
