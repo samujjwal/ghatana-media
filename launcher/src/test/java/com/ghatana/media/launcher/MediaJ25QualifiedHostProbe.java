@@ -9,10 +9,11 @@ import com.ghatana.audio.video.multimodal.grpc.proto.CanonicalAnalysisCriteria;
 import com.ghatana.audio.video.multimodal.grpc.proto.CanonicalAnalysisRequest;
 import com.ghatana.audio.video.tools.AudioVideoToolHandlerFactory;
 import com.ghatana.audio.video.tools.FileInvocationLedger;
-import com.ghatana.audio.video.tools.MediaAgentToolHost;
+import com.ghatana.audio.video.tools.FileMediaDelegationGrantStore;
+import com.ghatana.audio.video.tools.MediaCanonicalDelegatedToolHost;
+import com.ghatana.audio.video.tools.MediaDelegationGrant;
 import com.ghatana.audio.video.tools.MediaJobSubmissionContext;
 import com.ghatana.audio.video.tools.MediaOwnedChildPlanAuthority;
-import com.ghatana.audio.video.tools.MediaToolExecutionBinder;
 import com.ghatana.audio.video.tools.MediaToolJobBridge;
 import com.ghatana.audio.video.tools.RuntimeMediaJobSubmissionPort;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
@@ -85,6 +86,13 @@ final class MediaJ25QualifiedHostProbe extends EventloopTestBase {
         when(policy.evaluateTyped(any(), any())).thenReturn(Promise.of(new ToolPolicyDecision.Allowed("tool.execution")));
         var key = KeyGenerator.getInstance("AES").generateKey();
         var context = new MediaJobSubmissionContext("workspace-a", "fixture-user-bearer");
+        var grants = new FileMediaDelegationGrantStore(root.resolve("j25-host-grants"));
+        Instant issued = Instant.now();
+        grants.issue(new MediaDelegationGrant("j25-multimodal-grant", actor.tenantId(), actor.principalId(),
+                "fixture-agent", AudioVideoToolHandlerFactory.TOOL_ID_MULTIMODAL,
+                Set.of(MediaCanonicalDelegatedToolHost.MULTIMODAL_OPERATION), Set.of(source.artifactId()),
+                Map.of(source.artifactId(), source.versionId()), context.workspaceId(), issued,
+                issued.plusSeconds(300), null));
         int before = runtime.jobs(actor.tenantId(), actor.principalId(), 100).size();
         int previousResolutions = resolutions.get(), previousChecks = checks.get();
         Object firstOutput = null;
@@ -92,10 +100,7 @@ final class MediaJ25QualifiedHostProbe extends EventloopTestBase {
         for (int i = 0; i < 2; i++) {
             var ledger = new FileInvocationLedger(root.resolve("j25-host-ledger"), key, Duration.ofMinutes(5), Clock.systemUTC());
             try (var tools = new DefaultToolExecutor(approval, monitor, policy, null, new SimpleMeterRegistry())) {
-                var binder = new MediaToolExecutionBinder(ledger, jobs.readback(), (principal, identity) ->
-                        actor.equals(principal) && "fixture-agent".equals(identity.callerAgentId()),
-                        null, jobs.replayRevalidator());
-                var host = new MediaAgentToolHost(tools, binder, jobs, contracts);
+                var host = new MediaCanonicalDelegatedToolHost(tools, ledger, jobs, grants, contracts, Clock.systemUTC());
                 var result = runPromise(() -> host.execute(envelope, actor, context), Duration.ofSeconds(45));
                 assertThat(result.status()).as("qualified Tools host: %s; publication resolutions=%s checks=%s; jobs=%s",
                         result.failure(), resolutions.get() - previousResolutions, checks.get() - previousChecks,
@@ -117,6 +122,19 @@ final class MediaJ25QualifiedHostProbe extends EventloopTestBase {
                     var denied = runPromise(() -> host.execute(envelope, otherActor, context), Duration.ofSeconds(45));
                     assertThat(denied.status()).isEqualTo(ToolExecutionStatus.DENIED);
                     assertThat(denied.output()).isNull();
+                    assertThat(grants.revoke("j25-multimodal-grant", Instant.now())).isTrue();
+                    var revokedGrant = runPromise(() -> host.execute(envelope, actor, context), Duration.ofSeconds(45));
+                    assertThat(revokedGrant.status()).isEqualTo(ToolExecutionStatus.DENIED);
+                    assertThat(revokedGrant.output()).isNull();
+                    Instant renewed = Instant.now();
+                    grants.issue(new MediaDelegationGrant("j25-multimodal-renewed-grant", actor.tenantId(), actor.principalId(),
+                            "fixture-agent", AudioVideoToolHandlerFactory.TOOL_ID_MULTIMODAL,
+                            Set.of(MediaCanonicalDelegatedToolHost.MULTIMODAL_OPERATION), Set.of(source.artifactId()),
+                            Map.of(source.artifactId(), source.versionId()), context.workspaceId(), renewed,
+                            renewed.plusSeconds(300), null));
+                    var renewedReplay = runPromise(() -> host.execute(envelope, actor, context), Duration.ofSeconds(45));
+                    assertThat(renewedReplay.status()).isEqualTo(ToolExecutionStatus.SUCCESS);
+                    assertThat(renewedReplay.output()).isEqualTo(firstOutput);
                     // Revocation is issued by the persisted source-rights administration authority.
                     assertThat(rights.revoke(actor.tenantId(), source.artifactId(), source.versionId(), actor,
                             "fixture-revoke-j25-host")).isPresent();
