@@ -2713,6 +2713,7 @@ class LocalStackTest(unittest.TestCase):
     def test_journey_requires_actual_gradle_test_task_execution(self):
         task = "> Task :services:media:integration-tests:test"
         stack._require_journey_test_task_execution(f"> Task :other:test UP-TO-DATE\n{task}\n")
+        stack._require_journey_test_task_execution(f"progress\r{task}\r\n")
         stack._require_journey_test_task_execution(task + " FAILED\n", allow_failed=True)
         stack._require_journey_test_task_execution(task + "\n", allow_failed=True)
         for output in ("", task + " UP-TO-DATE\n", task + " FROM-CACHE\n",

@@ -4620,6 +4620,9 @@ def _require_journey_test_task_execution(output: str, *, allow_failed: bool = Fa
     # The integration test task explicitly disables caching and up-to-date
     # reuse. A skipped task can leave a perfectly valid old JUnit XML behind.
     # Require Gradle's plain-console execution line before trusting reports.
+    # Gradle or an inherited tool may emit carriage-return progress even in
+    # plain mode. Treat it as a line boundary before checking task outcomes.
+    output = "\n".join(output.splitlines())
     outcomes = re.findall(
         r"^> Task :services:media:integration-tests:test(?: (UP-TO-DATE|FROM-CACHE|SKIPPED|NO-SOURCE|FAILED))?[ 	]*$",
         output, flags=re.MULTILINE)
