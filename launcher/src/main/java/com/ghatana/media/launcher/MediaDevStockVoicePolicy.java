@@ -46,7 +46,7 @@ final class MediaDevStockVoicePolicy {
         }
         String language = MediaDevSpeechRuntime.voiceLanguage(voice);
         if (!locale.matches("[a-zA-Z]{2,3}([_-][a-zA-Z0-9]{2,8})*") || language.isEmpty()
-                || !language.equalsIgnoreCase(locale.split("[-_]", 2)[0])
+                || !MediaDevSpeechRuntime.voiceSupportsLocale(voice, locale)
                 || !manifest.verifiedLanguages().contains(language)) return false;
         if ("es".equals(language) && manifest.languageAdmissions().stream().noneMatch(admission ->
                 "es".equals(admission.language())

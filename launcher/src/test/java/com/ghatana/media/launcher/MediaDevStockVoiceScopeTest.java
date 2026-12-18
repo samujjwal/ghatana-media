@@ -64,6 +64,8 @@ class MediaDevStockVoiceScopeTest {
         if (!Files.exists(example)) example = Path.of("config/model-runtimes/kokoro-82m.manifest.example.json");
         LocalModelManifest manifest = LocalModelManifest.read(example);
         assertThat(MediaDevStockVoicePolicy.matches(manifest, "af_heart", "en-US", PURPOSE)).isTrue();
+        assertThat(MediaDevStockVoicePolicy.matches(manifest, "af_heart", "en-GB", PURPOSE)).isFalse();
+        assertThat(MediaDevStockVoicePolicy.matches(manifest, "am_michael", "en_GB", PURPOSE)).isFalse();
         assertThat(MediaDevStockVoicePolicy.matches(manifest, "am_michael", "en", MediaDevDubbingRuntime.DUB_PURPOSE)).isTrue();
         assertThat(MediaDevStockVoicePolicy.matches(manifest, "af_heart", "es", PURPOSE)).isFalse();
         assertThat(MediaDevStockVoicePolicy.matches(manifest, "af_heart", "en", "voice-cloning")).isFalse();
@@ -85,6 +87,17 @@ class MediaDevStockVoiceScopeTest {
                 manifest.source(), files, manifest.license(), manifest.ownerDecision(), manifest.attribution(), manifest.admission(),
                 spanish.verifiedLanguages(), manifest.runtime(), manifest.voiceCloning(), manifest.fileSetSha256(), spanish.languageAdmissions());
         assertThat(MediaDevStockVoicePolicy.matches(altered, "ef_dora", "es", PURPOSE)).isFalse();
+    }
+
+    @Test
+    void englishVoiceLocaleMatchesTheSelectedPhonemizer() {
+        assertThat(MediaDevSpeechRuntime.voiceSupportsLocale("af_heart", "en-US")).isTrue();
+        assertThat(MediaDevSpeechRuntime.voiceSupportsLocale("bf_emma", "en-GB")).isTrue();
+        assertThat(MediaDevSpeechRuntime.voiceSupportsLocale("af_heart", "en-GB")).isFalse();
+        assertThat(MediaDevSpeechRuntime.voiceSupportsLocale("bf_emma", "en_US")).isFalse();
+        assertThat(MediaDevSpeechRuntime.voiceSupportsLocale("af_heart", "en")).isTrue();
+        assertThat(MediaDevSpeechRuntime.voiceSupportsLocale("ef_dora", "es-MX")).isTrue();
+        assertThat(MediaDevSpeechRuntime.voiceSupportsLocale("af_heart", "es")).isFalse();
     }
 
     @Test

@@ -480,6 +480,15 @@ public final class MediaDevSpeechRuntime {
         };
     }
 
+    /** Kokoro's English phonemizers distinguish US and UK pronunciation by voice prefix. */
+    static boolean voiceSupportsLocale(String voice, String locale) {
+        if (voice == null || locale == null || voiceLanguage(voice).isEmpty()
+                || !voiceLanguage(voice).equalsIgnoreCase(locale.split("[-_]", 2)[0])) return false;
+        if (!"en".equals(voiceLanguage(voice))) return true;
+        String region = Locale.forLanguageTag(locale.replace('_', '-')).getCountry();
+        return region.isEmpty() || (voice.charAt(0) == 'a' ? "US".equals(region) : "GB".equals(region));
+    }
+
     /** Languages verified by the model and represented by a voice served by this runtime. */
     static Set<String> offeredVoiceLanguages(Set<String> verified, Set<String> voices) {
         Set<String> offered = new java.util.TreeSet<>();
@@ -1275,7 +1284,7 @@ public final class MediaDevSpeechRuntime {
             throw new SpeechRefusedException(422, "VOICE_NOT_ADMITTED",
                     "the voice is not part of the verified model installation; voice cloning is not supported");
         }
-        if (!voiceLanguage(request.voice()).equals(request.language())) {
+        if (!voiceSupportsLocale(request.voice(), request.locale())) {
             throw new SpeechRefusedException(422, "VOICE_LOCALE_MISMATCH",
                     "the stock voice does not speak the requested language",
                     Map.of("voice", request.voice(), "voiceLanguage", voiceLanguage(request.voice()),
@@ -1483,7 +1492,7 @@ public final class MediaDevSpeechRuntime {
             SpeechRightsGate gate, LocalKokoroTtsProvider provider, String voice, String locale, String purpose) {
         if (provider == null || locale == null || !provider.ready() || !provider.voices().contains(voice)
                 || !provider.install().manifest().verifiedLanguages().contains(voiceLanguage(voice))
-                || !voiceLanguage(voice).equalsIgnoreCase(locale.split("[-_]", 2)[0])) {
+                || !voiceSupportsLocale(voice, locale)) {
             return SpeechRightsGate.Decision.unavailable();
         }
         return stockVoiceDecision(context, gate, provider.install(), voice, locale, purpose);
