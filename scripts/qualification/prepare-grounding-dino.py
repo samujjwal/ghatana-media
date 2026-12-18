@@ -6,11 +6,33 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import sys
 import tempfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "config/qualification/grounding-dino-tiny-candidate.v1.json"
+
+
+def install_local(destination, source, config):
+    """Install an already acquired, exactly pinned model without another download."""
+    sys.path.insert(0, str(ROOT / "tools/model-runtimes/vision"))
+    from grounding_dino import verify_model
+    if destination.exists() or destination.is_symlink() or not destination.parent.is_dir():
+        raise ValueError("INVALID_DESTINATION")
+    verify_model(source, config)
+    with tempfile.TemporaryDirectory(prefix=".grounding-dino-", dir=destination.parent) as scratch:
+        model = Path(scratch) / "model"
+        model.mkdir(mode=0o700)
+        for name in config["files"]:
+            if Path(name).name != name:
+                raise ValueError("INVALID_FILE_BINDING")
+            shutil.copyfile(source / name, model / name)
+        verify_model(model, config)
+        if destination.exists() or destination.is_symlink():
+            raise ValueError("DESTINATION_ALREADY_EXISTS")
+        os.rename(model, destination)
 
 
 def prepare(destination):
@@ -46,5 +68,9 @@ def prepare(destination):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir", type=Path, required=True, help="new directory outside the checkout")
+    parser.add_argument("--from-local", type=Path, help="reuse an existing exact pinned model directory")
     args = parser.parse_args()
-    prepare(args.model_dir)
+    if args.from_local:
+        install_local(args.model_dir, args.from_local, json.loads(CONFIG.read_text()))
+    else:
+        prepare(args.model_dir)

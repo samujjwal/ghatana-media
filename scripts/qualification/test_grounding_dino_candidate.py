@@ -14,9 +14,31 @@ spec = importlib.util.spec_from_file_location(
     "candidate_evaluation", Path(__file__).with_name("evaluate-open-images-grounding-dino.py"))
 evaluation = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(evaluation)
+spec = importlib.util.spec_from_file_location(
+    "candidate_installer", Path(__file__).with_name("prepare-grounding-dino.py"))
+installer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(installer)
 
 
 class CandidateTest(unittest.TestCase):
+    def test_local_install_verifies_source_and_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, destination = root / "source", root / "installed"
+            source.mkdir()
+            (source / "config.json").write_bytes(b"{}")
+            digest = hashlib.sha256(b"{}").hexdigest()
+            config = {"files": {"config.json": digest},
+                      "fileSetSha256": hashlib.sha256(f"config.json:{digest}\n".encode()).hexdigest()}
+            installer.install_local(destination, source, config)
+            runtime.verify_model(destination, config)
+            with self.assertRaisesRegex(ValueError, "INVALID_DESTINATION"):
+                installer.install_local(destination, source, config)
+            (source / "config.json").write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "MODEL_FILE_DIGEST_MISMATCH"):
+                installer.install_local(root / "other", source, config)
+            self.assertFalse((root / "other").exists())
+
     def test_frozen_packs_and_vocabulary(self):
         dev, held = evaluation.preflight()
         config = json.loads(runtime.CONFIG.read_text())
