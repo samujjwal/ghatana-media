@@ -8,6 +8,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /** Model-predicted phonetic timing. Viseme IDs follow the published IPA table where symbols match exactly. */
 final class MediaDevDubPhoneticTiming {
@@ -41,7 +42,17 @@ final class MediaDevDubPhoneticTiming {
                                     List<MediaDevDubbingRuntime.Synthesized> synthesized,
                                     List<MediaDevTranslationRuntime.Segment> translated,
                                     Map<String, Object> transcriptRef, String trackSha256, String targetLanguage) {
+        return view(placed, synthesized, translated, transcriptRef, trackSha256, targetLanguage,
+                MediaDevDubTempoAlignment.forSegments(placed, synthesized));
+    }
+
+    static Map<String, Object> view(List<MediaDevDubTiming.Placed> placed,
+                                    List<MediaDevDubbingRuntime.Synthesized> synthesized,
+                                    List<MediaDevTranslationRuntime.Segment> translated,
+                                    Map<String, Object> transcriptRef, String trackSha256, String targetLanguage,
+                                    List<Optional<MediaDevDubTempoAlignment.Mapping>> mappings) {
         if (placed.size() != synthesized.size() || placed.size() != translated.size()) throw mismatch();
+        if (mappings.size() != placed.size()) throw mismatch();
         boolean spanish = "es".equals(targetLanguage);
         boolean english = "en".equals(targetLanguage);
         Map<String, Integer> visemes = spanish ? SPANISH_VISEMES : english ? VISEMES : Map.of();
@@ -62,10 +73,13 @@ final class MediaDevDubPhoneticTiming {
                 if (!textHash.equals(timing.textSha256()) || !wavHash.equals(timing.wavSha256())) throw mismatch();
                 segment.put("textSha256", textHash);
                 segment.put("synthesizedWavSha256", wavHash);
-                // atempo does not expose a sample-accurate mapping of its input to output.
-                if (p.tempoFactor() != 1.0 || !Arrays.equals(p.samples(), s.samples())) {
+                var mapping = mappings.get(i);
+                boolean unchanged = p.tempoFactor() == 1.0 && Arrays.equals(p.samples(), s.samples());
+                // A tempo estimate is accepted only when derived from both actual PCM streams.
+                if (!unchanged && (p.tempoFactor() == 1.0 || mapping.isEmpty())) {
                     segment.put("status", "TEMPO_MAPPING_UNAVAILABLE");
                 } else {
+                    if (!unchanged) segment.put("timingBasis", "ACOUSTICALLY_ESTIMATED_TEMPO_MAPPING");
                     long offset = p.placedStartMillis() * (MediaDevDubTiming.SAMPLE_RATE / 1000);
                     List<Map<String, Object>> spans = new ArrayList<>();
                     int mapped = 0;
@@ -84,8 +98,12 @@ final class MediaDevDubPhoneticTiming {
                         }
                         Map<String, Object> item = new LinkedHashMap<>();
                         item.put("symbol", symbol);
-                        item.put("startTick", offset + span.startSample());
-                        item.put("endTickExclusive", offset + end);
+                        if (span.startSample() < 0 || end > s.samples().length || end <= span.startSample()) throw mismatch();
+                        long startTick = unchanged ? span.startSample() : mapping.orElseThrow().map(span.startSample());
+                        long endTick = unchanged ? end : mapping.orElseThrow().map(end);
+                        if (endTick <= startTick) throw mismatch();
+                        item.put("startTick", offset + startTick);
+                        item.put("endTickExclusive", offset + endTick);
                         Integer viseme = visemes.get(symbol);
                         if (viseme != null) { item.put("visemeId", viseme); mapped++; }
                         spans.add(item);
@@ -105,7 +123,8 @@ final class MediaDevDubPhoneticTiming {
         result.put("trackSha256", trackSha256);
         result.put("segments", List.copyOf(segments));
         result.put("note", "Model predictions and exact IPA matches only. Unmapped symbols have no viseme ID. "
-                + "No word boundaries or observed visual lip synchronization are established.");
+                + "Tempo-adjusted boundaries use estimated acoustic correspondence. "
+                + "No observed visual lip synchronization is established.");
         return result;
     }
 

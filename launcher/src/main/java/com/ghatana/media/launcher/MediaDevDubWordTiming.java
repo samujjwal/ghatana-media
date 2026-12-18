@@ -10,6 +10,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /** Projects exact-match ASR estimates onto the placed dub clock. No word boundaries are inferred from text length. */
 final class MediaDevDubWordTiming {
@@ -26,6 +27,18 @@ final class MediaDevDubWordTiming {
         if (placed.size() != synthesized.size() || placed.size() != translated.size()) {
             return unavailable("INPUT_BINDING_MISMATCH");
         }
+        return kokoro(placed, synthesized, translated, audioRef, transcriptRef,
+                MediaDevDubTempoAlignment.forSegments(placed, synthesized));
+    }
+
+    static Map<String, Object> kokoro(List<MediaDevDubTiming.Placed> placed,
+                                      List<MediaDevDubbingRuntime.Synthesized> synthesized,
+                                      List<MediaDevTranslationRuntime.Segment> translated,
+                                      Map<String, Object> audioRef, Map<String, Object> transcriptRef,
+                                      List<Optional<MediaDevDubTempoAlignment.Mapping>> mappings) {
+        if (placed.size() != synthesized.size() || placed.size() != translated.size()
+                || placed.size() != mappings.size()) return unavailable("INPUT_BINDING_MISMATCH");
+        boolean adjusted = false;
         List<Map<String, Object>> segments = new ArrayList<>();
         for (int i = 0; i < placed.size(); i++) {
             var p = placed.get(i);
@@ -39,9 +52,12 @@ final class MediaDevDubWordTiming {
             if (!textHash.equals(timing.textSha256()) || !wavHash.equals(timing.wavSha256())) {
                 return unavailable("INPUT_BINDING_MISMATCH");
             }
-            if (p.tempoFactor() != 1.0 || !Arrays.equals(p.samples(), s.samples())) {
+            boolean unchanged = p.tempoFactor() == 1.0 && Arrays.equals(p.samples(), s.samples());
+            var mapping = mappings.get(i);
+            if (!unchanged && (p.tempoFactor() == 1.0 || mapping.isEmpty())) {
                 return unavailable("TEMPO_MAPPING_UNAVAILABLE");
             }
+            adjusted |= !unchanged;
             List<String> expected = WhisperWordAlignment.normalizedWords(t.text());
             if (expected.size() != timing.words().size()) return unavailable("INPUT_BINDING_MISMATCH");
             List<Map<String, Object>> words = new ArrayList<>();
@@ -67,7 +83,10 @@ final class MediaDevDubWordTiming {
                             || span.endSampleExclusive() > s.samples().length) return unavailable("INPUT_BINDING_MISMATCH");
                     cursor = span.endSampleExclusive();
                 }
-                words.add(Map.of("text", word.text(), "startTick", offset + from, "endTickExclusive", offset + to));
+                long startTick = unchanged ? from : mapping.orElseThrow().map(from);
+                long endTick = unchanged ? to : mapping.orElseThrow().map(to);
+                if (endTick <= startTick) return unavailable("TEMPO_MAPPING_UNAVAILABLE");
+                words.add(Map.of("text", word.text(), "startTick", offset + startTick, "endTickExclusive", offset + endTick));
                 previousEnd = word.endSpanExclusive();
                 previousSampleEnd = to;
             }
@@ -75,13 +94,15 @@ final class MediaDevDubWordTiming {
                     "synthesizedWavSha256", wavHash, "weightsSha256", s.weightsSha256(), "words", List.copyOf(words)));
         }
         Map<String, Object> view = new LinkedHashMap<>();
-        view.put("status", "KOKORO_PREDICTED_TOKEN_WORD_BOUNDARIES");
+        view.put("status", adjusted ? "KOKORO_ACOUSTICALLY_ESTIMATED_TOKEN_WORD_BOUNDARIES"
+                : "KOKORO_PREDICTED_TOKEN_WORD_BOUNDARIES");
         view.put("ticksPerSecond", MediaDevDubTiming.SAMPLE_RATE);
         view.put("audio", audioRef);
         view.put("translatedTranscript", transcriptRef);
         view.put("segments", List.copyOf(segments));
-        view.put("note", "Boundaries use Kokoro G2P word spans and predicted phoneme durations on the exact "
-                + "synthesized PCM clock. They are model estimates, not acoustic forced alignment or observed lip sync.");
+        view.put("note", "Boundaries use Kokoro G2P word spans and predicted phoneme durations. "
+                + "Tempo-adjusted boundaries use estimated acoustic correspondence between actual PCM streams. "
+                + "They are not independent forced alignment or observed lip sync.");
         return view;
     }
 

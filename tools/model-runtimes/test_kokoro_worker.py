@@ -243,6 +243,13 @@ class WorkerTest(unittest.TestCase):
                                ("Hola-mundo", "ˈola mˈundo"), ("Hola mundo", "ˈola  mˈundo")]:
             self.assertIsNone(kw.spanish_word_ranges(text, phonemes, g2p))
 
+    def test_spanish_contextual_stop_allophones_keep_sentence_offsets(self):
+        isolated = {"de": "dˈe", "gato": "gˈato", "boca": "bˈoka"}
+        g2p = lambda word: (isolated[word], None)
+        self.assertEqual(kw.spanish_word_ranges("de gato boca", "ðe ɣˈato βˈoka", g2p),
+                         [["de", 0, 2], ["gato", 3, 8], ["boca", 9, 14]])
+        self.assertIsNone(kw.spanish_word_ranges("de gato boca", "te ɣˈato βˈoka", g2p))
+
     # ---- deadline and queue ----
     def test_deadline_exceeded_during_synthesis_is_504(self):
         port, _ = self.serve(StubEngine(delay=2.0))

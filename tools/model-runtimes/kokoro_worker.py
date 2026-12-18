@@ -262,7 +262,8 @@ def spanish_word_ranges(text, phonemes, g2p, deadline=None):
 
     Spanish Kokoro does not return word tokens. Its sentence G2P can change a
     word's phonemes in context. Accept a word only when its isolated G2P has
-    the same phones as the full-sentence group. Stress markers may differ;
+    the same phones as the full-sentence group. Stress markers and Spanish
+    stop/approximant allophones of b, d and g may differ;
     spans still refer to the original sentence. Other contextual changes,
     numbers, compounds, expansions and mismatched punctuation decline timing.
     """
@@ -273,6 +274,9 @@ def spanish_word_ranges(text, phonemes, g2p, deadline=None):
         return None
     punctuation = "¿¡.,!?;:()«»“”\"…—–"
     words, at = [], 0
+    allophones = str.maketrans({"β": "b", "ð": "d", "ɣ": "g"})
+    def comparable(s):
+        return s.replace("ˈ", "").replace("ˌ", "").translate(allophones)
     for grapheme, phone in zip(graphemes, phones):
         match = re.fullmatch(r"([^\w]*)([^\W\d_]+(?:['’][^\W\d_]+)*)([^\w]*)", grapheme)
         if match is None:
@@ -291,8 +295,7 @@ def spanish_word_ranges(text, phonemes, g2p, deadline=None):
                 return None
             if deadline is not None and time.monotonic() > deadline:
                 raise DeadlineExceeded()
-            unstress = lambda s: s.replace("ˈ", "").replace("ˌ", "")
-            if unstress(g2p(word)[0]) != unstress(phone[start:end]):
+            if comparable(g2p(word)[0]) != comparable(phone[start:end]):
                 return None
             words.append([word, at + start, at + end])
         at += len(phone) + 1

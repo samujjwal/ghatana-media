@@ -381,9 +381,10 @@ final class MediaDevDubbingRuntime {
         // provenance comment (requestId and translation digest) after the data chunk; the PCM samples are untouched.
         byte[] wav = MediaDevDubTiming.encodeWav(track, "media.dev.dub request=" + request.requestId()
                 + " translation=" + base.sha256());
+        var tempoMappings = MediaDevDubTempoAlignment.forSegments(placed, synthesizedSegments);
         Map<String, Object> phoneticTiming = MediaDevDubPhoneticTiming.view(placed, synthesizedSegments,
                 translation.segments(), MediaDevDubSupport.ref(base), MediaDevProjectRenderRuntime.sha256Hex(wav),
-                translation.targetLanguage());
+                translation.targetLanguage(), tempoMappings);
         long trackMillis = MediaDevDubTiming.millis(track.length);
         int overflowCount = (int) placed.stream().filter(MediaDevDubTiming.Placed::overflow).count();
         int adjusted = (int) placed.stream().filter(p -> p.tempoFactor() > 1.0).count();
@@ -423,8 +424,9 @@ final class MediaDevDubbingRuntime {
                 "dub-output", audioLineage, reauthorize);
 
         Map<String, Object> wordTiming = MediaDevDubWordTiming.kokoro(placed, synthesizedSegments, translation.segments(),
-                MediaDevDubSupport.ref(audio.artifact()), MediaDevDubSupport.ref(base));
-        if (speech != null && !"KOKORO_PREDICTED_TOKEN_WORD_BOUNDARIES".equals(wordTiming.get("status"))) {
+                MediaDevDubSupport.ref(audio.artifact()), MediaDevDubSupport.ref(base), tempoMappings);
+        if (speech != null && !Set.of("KOKORO_PREDICTED_TOKEN_WORD_BOUNDARIES",
+                "KOKORO_ACOUSTICALLY_ESTIMATED_TOKEN_WORD_BOUNDARIES").contains(wordTiming.get("status"))) {
             reauthorize.run();
             try {
                 var evidence = speech.alignDubWords(context, audio.artifact(), wav, translation.targetLanguage(),
