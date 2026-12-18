@@ -42,7 +42,7 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 
 /**
  * Real Chromium drives the Explorer "Translate and dub" panel against a real launcher process (PostgreSQL + S3), a real
- * Kokoro-82M worker, real Whisper large-v3-turbo, real Qwen2.5-VL-7B-Instruct text-only translation (loopback vision
+ * Kokoro-82M worker, the selected real Whisper model, real Qwen2.5-VL-7B-Instruct text-only translation (loopback vision
  * sidecar) and real FFmpeg. The test principal prepares the real input through the API (Kokoro English narration,
  * pinned stock narration admitted through the authorized registrar and transcribed by Whisper); the browser then translates (keyboard only), edits and saves a revision, dubs,
  * verifies the timing table against the host JSON, plays the dub after SHA-256 verification and exercises the typed
@@ -83,7 +83,9 @@ class MediaDevExplorerDubbingLiveIT {
         new SecureRandom().nextBytes(tokenBytes);
         String sidecarToken = HexFormat.of().formatHex(tokenBytes);
         Path work = Files.createTempDirectory("media-dev-explorer-dub-work-");
-        Path services = Files.createTempDirectory("media-dev-explorer-dub-services-");
+        Path services = MediaDevJ16OciFixture.enabled()
+                ? Files.createTempDirectory(repoRoot.resolve("integration-tests/build"), "media-dev-explorer-dub-services-")
+                : Files.createTempDirectory("media-dev-explorer-dub-services-");
         Path log = Files.createTempFile("media-dev-explorer-dub-process-", ".log");
         Process sidecar = null;
         Process launcher = null;
@@ -91,6 +93,10 @@ class MediaDevExplorerDubbingLiveIT {
         MediaDevJ16SourceFixture fixture = null;
         boolean passed = false;
         try {
+            if (MediaDevJ16OciFixture.enabled()) {
+                MediaDevJ16OciFixture.prove();
+                MediaDevJ16OciFixture.proveSpeech(repoRoot, data);
+            }
             try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
             String qwenProfile = System.getenv().getOrDefault("MEDIA_DEV_QWEN_CPU_PROFILE", "nf4");
             if (!List.of("nf4", "fp32").contains(qwenProfile)) throw new AssertionError("Invalid Qwen CPU profile");
@@ -109,6 +115,7 @@ class MediaDevExplorerDubbingLiveIT {
             }
             sidecar = sidecarBuilder.start();
             awaitSidecar(sidecar, sidecarPort, sidecarToken);
+            if ("fp32".equals(qwenProfile)) MediaDevJ16SidecarWarmup.qwen(sidecarPort, sidecarToken);
 
             installDescriptors(services);
             String childClasspath = System.getProperty("media.child.classpath", "");
@@ -117,19 +124,26 @@ class MediaDevExplorerDubbingLiveIT {
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
             environment.putAll(kokoroEnvironment(data));
             environment.put("MEDIA_KOKORO_WORKER", "true");
-            environment.put("MEDIA_WHISPER_CPP_BIN", data.resolve("runtimes/whisper.cpp-src/build-vulkan/bin/whisper-cli").toString());
-            environment.put("MEDIA_WHISPER_CPP_THREADS", "8");
+            MediaDevTranslatedDubbedVideoIT.configureWhisper(environment, data,
+                    System.getenv("MEDIA_DEV_J16_WHISPER_SMALL_ROOT"));
             environment.put("MEDIA_LOCAL_VISION_MODELS_ROOT", models.toString());
             environment.put("MEDIA_LOCAL_VISION_SIDECAR_URL", "http://127.0.0.1:" + sidecarPort);
             environment.put("MEDIA_LOCAL_VISION_SIDECAR_TOKEN", sidecarToken);
             environment.put("MEDIA_LOCAL_VISION_TIMEOUT_SECONDS", "480");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
+            if (MediaDevJ16OciFixture.enabled()) {
+                MediaDevJ16OciFixture.configure(environment);
+            } else {
+                environment.put("MEDIA_DEV_RECORDER_FFMPEG_SHA256", sha256(Files.readAllBytes(Path.of(ffmpeg()).toRealPath())));
+                environment.put("MEDIA_DEV_RECORDER_FFPROBE_SHA256", sha256(Files.readAllBytes(Path.of(ffprobe()).toRealPath())));
+            }
             fixture = new MediaDevJ16SourceFixture(POSTGRES, services);
             String principal = fixture.principal;
             fixture.configure(environment);
-            launcher = startLauncher(classpath, environment, log);
-            awaitLauncher(launcher, port);
+            fixture.writeJavaOptionsArgFile(services.resolve("launcher-private.jvmargs"));
+            launcher = startJ16Launcher("media-dev-explorer-dub-" + run, classpath, environment, services, log);
+            MediaDevJ16LauncherReadiness.await(launcher, port, log);
 
             // The pinned generated source is admitted by the separate authorized registrar.
             String token = fixture.ownerToken();
@@ -143,6 +157,7 @@ class MediaDevExplorerDubbingLiveIT {
             fixture.register(port, videoId, videoVersion, MediaDevJ16SourceFixture.VIDEO_CATALOG);
             JsonNode stt = post(port, tenant, token, "/dev/v1/speech/transcriptions", Map.of("requestId", "stt-" + run,
                     "artifactId", narrationId, "artifactVersionId", narrationVersion, "language", "en"), 201);
+            MediaDevTranslatedDubbedVideoIT.assertSelectedWhisper(stt);
             String transcriptId = stt.path("transcript").path("artifact").path("artifactId").asString();
             String transcriptVersion = stt.path("transcript").path("artifact").path("artifactVersionId").asString();
             System.out.println("J16_UI_WHISPER_EN text=\"" + stt.path("text").asString() + "\" cues=" + stt.path("cueCount").asInt());
@@ -212,7 +227,10 @@ class MediaDevExplorerDubbingLiveIT {
             passed = true;
         } finally {
             if (browser != null && browser.isAlive()) stopProcessTree(browser);
-            if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            if (launcher != null) {
+                if (MediaDevJ16OciFixture.enabled()) MediaDevJ16OciFixture.stop("media-dev-explorer-dub-" + run, launcher);
+                else if (launcher.isAlive()) stopLauncher(launcher);
+            }
             if (sidecar != null) {
                 sidecar.destroyForcibly();
                 sidecar.waitFor(15, TimeUnit.SECONDS);
@@ -233,6 +251,23 @@ class MediaDevExplorerDubbingLiveIT {
         }
     }
 
+    private static Process startJ16Launcher(String name, String classpath, Map<String, String> environment,
+                                            Path services, Path log) throws Exception {
+        if (MediaDevJ16OciFixture.enabled()) {
+            return MediaDevJ16OciFixture.start(name, classpath, environment, services, log);
+        }
+        Path options = services.resolve("launcher-private.jvmargs");
+        if (!Files.isRegularFile(options)) throw new IllegalStateException("J16 private JVM options are unavailable");
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        ProcessBuilder builder = new ProcessBuilder(java, "@" + options, "-cp", classpath,
+                "com.ghatana.media.launcher.MediaLauncher");
+        builder.environment().putAll(environment);
+        for (String key : List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")) {
+            builder.environment().remove(key);
+        }
+        return builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile())).start();
+    }
+
     private static int rows(String tenant, String principal, String key) throws Exception {
         try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
              var statement = connection.prepareStatement("SELECT count(*) FROM media_artifacts WHERE tenant_id=? AND principal_id=? "
@@ -245,22 +280,6 @@ class MediaDevExplorerDubbingLiveIT {
                 return row.getInt(1);
             }
         }
-    }
-
-    /** The shared two-minute readiness wait is too short while model digests are verified on a loaded host. */
-    private static void awaitLauncher(Process process, int port) throws Exception {
-        long deadline = System.nanoTime() + Duration.ofMinutes(10).toNanos();
-        while (System.nanoTime() < deadline) {
-            if (!process.isAlive()) throw new AssertionError("MediaLauncher exited: " + process.exitValue());
-            try {
-                HttpResponse<String> response = HttpClient.newHttpClient().send(
-                        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/health/ready")).GET().build(),
-                        HttpResponse.BodyHandlers.ofString());
-                if (response.statusCode() == 200) return;
-            } catch (java.io.IOException ignored) { }
-            Thread.sleep(500);
-        }
-        throw new AssertionError("MediaLauncher did not become ready within 10 minutes");
     }
 
     private static void awaitSidecar(Process process, int port, String token) throws Exception {

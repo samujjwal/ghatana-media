@@ -105,7 +105,7 @@ class MediaDevTranslatedDubbedVideoIT {
         environment.put("MEDIA_WHISPER_CPP_BIN", executable.toString());
     }
 
-    private static void assertSelectedWhisper(JsonNode transcription) {
+    static void assertSelectedWhisper(JsonNode transcription) {
         if (System.getenv("MEDIA_DEV_J16_WHISPER_SMALL_ROOT") == null
                 || System.getenv("MEDIA_DEV_J16_WHISPER_SMALL_ROOT").isBlank()) return;
         assertThat(transcription.path("transcript").path("lineage").path("model").path("weightsSha256").asString())
