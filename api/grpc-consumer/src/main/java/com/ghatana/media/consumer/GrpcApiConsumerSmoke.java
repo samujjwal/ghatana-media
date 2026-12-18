@@ -54,9 +54,10 @@ public final class GrpcApiConsumerSmoke {
                         "SubmitCorrection"),
                 Map.of("StreamTranscribe", MethodDescriptor.MethodType.BIDI_STREAMING));
         rpcCount += assertService(TTSServiceGrpc.getServiceDescriptor(), "com.ghatana.audio.video.tts.grpc.TTSService",
-                Set.of("Synthesize", "StreamSynthesize", "GetStatus", "GetMetrics", "GetVoices", "LoadVoice",
+                Set.of("Synthesize", "StreamSynthesize", "RecoverStreamSynthesis", "GetStatus", "GetMetrics", "GetVoices", "LoadVoice",
                         "CreateProfile", "GetProfile", "UpdateProfile", "CloneVoice", "SubmitFeedback"),
-                Map.of("StreamSynthesize", MethodDescriptor.MethodType.SERVER_STREAMING));
+                Map.of("StreamSynthesize", MethodDescriptor.MethodType.SERVER_STREAMING,
+                        "RecoverStreamSynthesis", MethodDescriptor.MethodType.SERVER_STREAMING));
         rpcCount += assertService(VisionServiceGrpc.getServiceDescriptor(), "com.ghatana.audio.video.vision.grpc.VisionService",
                 Set.of("DetectObjects", "AnalyzeImage", "ClassifyImage", "RecognizeSceneText", "ResolveSourceFrame", "AnalyzeVideoFile",
                         "ProcessVideo", "LoadModel", "UnloadModel", "ListModels", "GetStatus", "HealthCheck"),
