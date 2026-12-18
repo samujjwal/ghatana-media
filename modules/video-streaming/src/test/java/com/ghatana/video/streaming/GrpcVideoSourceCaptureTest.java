@@ -112,6 +112,52 @@ class GrpcVideoSourceCaptureTest {
     }
 
     @Test
+    void authorizedReadbackAndFramesMustEchoTheExactSessionSourceSequenceAndClock() {
+        var authorized = GrpcVideoSourceCapture.Authorization.AUTHORIZED;
+        var readbacks = List.of(
+                new GrpcVideoSourceCapture.Readback(authorized, "video@v3", 10, 0),
+                new GrpcVideoSourceCapture.Readback(authorized, "video@v3", 10, 0,
+                        "other-stream", SOURCE_REF, 0, CLOCK_DOMAIN_REF),
+                new GrpcVideoSourceCapture.Readback(authorized, "video@v3", 10, 0,
+                        "stream-1", "other-source", 0, CLOCK_DOMAIN_REF),
+                new GrpcVideoSourceCapture.Readback(authorized, "video@v3", 10, 0,
+                        "stream-1", SOURCE_REF, 1, CLOCK_DOMAIN_REF),
+                new GrpcVideoSourceCapture.Readback(authorized, "video@v3", 10, 0,
+                        "stream-1", SOURCE_REF, 0, "other-clock"));
+        var base = frame(10, 0, "video@v3", 20);
+        for (var readback : readbacks) {
+            var port = new FakePort();
+            var source = new FakeSource(new GrpcVideoSourceCapture.Batch(List.of(base), false));
+            source.readbackOverride = readback;
+            assertThat(new GrpcVideoSourceCapture(port, source).capture(REQUEST).disposition())
+                    .isEqualTo(GrpcVideoSourceCapture.Disposition.UNKNOWN);
+            assertThat(source.batchReads).isZero();
+            assertThat(port.offeredSequences).isEmpty();
+        }
+        var frames = List.of(
+                base,
+                boundFrame(base, "other-stream", SOURCE_REF, 0, CLOCK_DOMAIN_REF),
+                boundFrame(base, "stream-1", "other-source", 0, CLOCK_DOMAIN_REF),
+                boundFrame(base, "stream-1", SOURCE_REF, 1, CLOCK_DOMAIN_REF),
+                boundFrame(base, "stream-1", SOURCE_REF, 0, "other-clock"));
+        for (var frame : frames) {
+            var port = new FakePort();
+            var source = new FakeSource(new GrpcVideoSourceCapture.Batch(List.of(base), false));
+            source.batchOverride = new GrpcVideoSourceCapture.Batch(List.of(frame), false);
+            assertThat(new GrpcVideoSourceCapture(port, source).capture(REQUEST).disposition())
+                    .isEqualTo(GrpcVideoSourceCapture.Disposition.UNKNOWN);
+            assertThat(port.offeredSequences).isEmpty();
+        }
+    }
+
+    private static GrpcVideoSourceCapture.SourceFrame boundFrame(GrpcVideoSourceCapture.SourceFrame frame,
+            String stream, String source, long start, String clock) {
+        return new GrpcVideoSourceCapture.SourceFrame(frame.sourceVersion(), frame.sourceCursor(),
+                frame.mediaSequence(), frame.keyFrame(), frame.transportTimestampMillis(), frame.presentationPts(),
+                frame.payload(), stream, source, start, clock);
+    }
+
+    @Test
     void sourceTimestampRejectsUnknownReasonsPostgreSqlCannotRoundTripExactly() {
         assertThatThrownBy(() -> VideoFrameTimebase.SourceTimestamp.unknown("x".repeat(257)))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -754,6 +800,8 @@ class GrpcVideoSourceCaptureTest {
         private GrpcVideoSourceCapture.Request lastRequest;
         private final List<Long> requestedSourceCursors = new ArrayList<>();
         private RuntimeException batchFailure;
+        private GrpcVideoSourceCapture.Readback readbackOverride;
+        private GrpcVideoSourceCapture.Batch batchOverride;
 
         private FakeSource(GrpcVideoSourceCapture.Batch batch) { this.batch = batch; }
 
@@ -763,10 +811,16 @@ class GrpcVideoSourceCaptureTest {
             lastRequest = request;
             requestedSourceCursors.add(cursor);
             if (readbackCalls == throwReadbackCall) throw new IllegalStateException("readback unavailable");
+            if (readbackOverride != null) return readbackOverride;
             var status = readbackCalls == denyReadbackCall ? GrpcVideoSourceCapture.Authorization.REVOKED : authorization;
             return new GrpcVideoSourceCapture.Readback(status,
                     status == GrpcVideoSourceCapture.Authorization.AUTHORIZED ? request.sourceVersion() : null,
-                    cursor < 0 ? 10 : cursor, mediaSequence);
+                    cursor < 0 ? 10 : cursor, mediaSequence,
+                    status == GrpcVideoSourceCapture.Authorization.AUTHORIZED && request.sourceRef() != null
+                            ? request.streamId() : null,
+                    status == GrpcVideoSourceCapture.Authorization.AUTHORIZED ? request.sourceRef() : null,
+                    status == GrpcVideoSourceCapture.Authorization.AUTHORIZED ? request.sequenceStart() : 0,
+                    status == GrpcVideoSourceCapture.Authorization.AUTHORIZED ? request.clockDomainRef() : null);
         }
 
         @Override public GrpcVideoSourceCapture.Batch readBatch(
@@ -776,7 +830,11 @@ class GrpcVideoSourceCaptureTest {
             assertThat(maxFrames).isEqualTo(GrpcVideoSourceCapture.MAX_BATCH_FRAMES);
             assertThat(maxBytes).isEqualTo(GrpcVideoSourceCapture.MAX_BATCH_BYTES);
             if (batchFailure != null) throw batchFailure;
-            return batch;
+            if (batchOverride != null) return batchOverride;
+            return new GrpcVideoSourceCapture.Batch(batch.frames().stream().map(frame ->
+                    boundFrame(frame, request.sourceRef() == null ? null : request.streamId(),
+                            request.sourceRef(), request.sequenceStart(), request.clockDomainRef())).toList(),
+                    batch.endOfStream());
         }
     }
 

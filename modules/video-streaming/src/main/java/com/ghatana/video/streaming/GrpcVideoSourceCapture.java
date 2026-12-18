@@ -51,9 +51,10 @@ public final class GrpcVideoSourceCapture {
         }
     }
 
-    /** Exact authorized source version and source cursor returned by trusted readback. */
+    /** Exact authorized source version, cursor and session tuple returned by trusted readback. */
     public record Readback(
-            Authorization authorization, String sourceVersion, long sourceCursor, long mediaSequence) {
+            Authorization authorization, String sourceVersion, long sourceCursor, long mediaSequence,
+            String streamId, String sourceRef, long sequenceStart, String clockDomainRef) {
         public Readback {
             Objects.requireNonNull(authorization, "authorization");
             if (sourceCursor < 0 || mediaSequence < 0
@@ -62,9 +63,24 @@ public final class GrpcVideoSourceCapture {
             }
             if (authorization == Authorization.AUTHORIZED) {
                 sourceVersion = versionRef(sourceVersion, "sourceVersion");
-            } else if (sourceVersion != null) {
-                throw new IllegalArgumentException("non-authorized readback cannot disclose a source version");
+                validateSourceAuthorityTuple(streamId, sourceRef, sequenceStart, clockDomainRef);
+            } else if (sourceVersion != null || streamId != null || sourceRef != null
+                    || sequenceStart != 0 || clockDomainRef != null) {
+                throw new IllegalArgumentException("non-authorized readback cannot disclose source binding");
             }
+        }
+
+        /** Legacy readback is valid only for an unbound source session. */
+        public Readback(Authorization authorization, String sourceVersion, long sourceCursor, long mediaSequence) {
+            this(authorization, sourceVersion, sourceCursor, mediaSequence, null, null, 0, null);
+        }
+
+        private boolean matches(Request request) {
+            return Objects.equals(streamId, request.sourceRef() == null ? null : request.streamId())
+                    && Objects.equals(sourceRef, request.sourceRef())
+                    && Objects.equals(sourceVersion, request.sourceVersion())
+                    && sequenceStart == request.sequenceStart()
+                    && Objects.equals(clockDomainRef, request.clockDomainRef());
         }
     }
 
@@ -76,7 +92,8 @@ public final class GrpcVideoSourceCapture {
             boolean keyFrame,
             long transportTimestampMillis,
             VideoFrameTimebase.SourceTimestamp presentationPts,
-            byte[] payload) {
+            byte[] payload,
+            String streamId, String sourceRef, long sequenceStart, String clockDomainRef) {
         public SourceFrame {
             sourceVersion = versionRef(sourceVersion, "sourceVersion");
             if (sourceCursor < 0 || mediaSequence < 0 || mediaSequence > VideoStreamSession.MAX_FRAME_SEQUENCE) {
@@ -87,6 +104,22 @@ public final class GrpcVideoSourceCapture {
                 throw new IllegalArgumentException("video source frame payload is outside the supported size");
             }
             payload = payload.clone();
+            validateSourceAuthorityTuple(streamId, sourceRef, sequenceStart, clockDomainRef);
+        }
+
+        /** Legacy frames are valid only for an unbound source session. */
+        public SourceFrame(String sourceVersion, long sourceCursor, int mediaSequence, boolean keyFrame,
+                long transportTimestampMillis, VideoFrameTimebase.SourceTimestamp presentationPts, byte[] payload) {
+            this(sourceVersion, sourceCursor, mediaSequence, keyFrame, transportTimestampMillis, presentationPts,
+                    payload, null, null, 0, null);
+        }
+
+        private boolean matches(Request request) {
+            return Objects.equals(streamId, request.sourceRef() == null ? null : request.streamId())
+                    && Objects.equals(sourceRef, request.sourceRef())
+                    && sourceVersion.equals(request.sourceVersion())
+                    && sequenceStart == request.sequenceStart()
+                    && Objects.equals(clockDomainRef, request.clockDomainRef());
         }
 
         @Override public byte[] payload() { return payload.clone(); }
@@ -181,7 +214,7 @@ public final class GrpcVideoSourceCapture {
         }
         Set<Integer> sequences = new HashSet<>();
         Set<Long> cursors = new HashSet<>();
-        if (batch.frames().stream().anyMatch(frame -> !request.sourceVersion().equals(frame.sourceVersion())
+        if (batch.frames().stream().anyMatch(frame -> !frame.matches(request)
                 || !sequences.add(frame.mediaSequence()) || !cursors.add(frame.sourceCursor()))) {
             return new Result(Disposition.UNKNOWN, 0, -1, "source batch version or cursor identity is inconsistent");
         }
@@ -340,7 +373,7 @@ public final class GrpcVideoSourceCapture {
 
     private static boolean admitted(Readback readback, Request request, long sourceCursor, long mediaSequence) {
         return readback.authorization() == Authorization.AUTHORIZED
-                && request.sourceVersion().equals(readback.sourceVersion())
+                && readback.matches(request)
                 && (sourceCursor < 0 || readback.sourceCursor() == sourceCursor)
                 && readback.mediaSequence() == mediaSequence;
     }
@@ -385,6 +418,18 @@ public final class GrpcVideoSourceCapture {
                         || !clockDomainRef.matches("[A-Za-z0-9][A-Za-z0-9._:-]*")))) {
             throw new IllegalArgumentException("source identity, sequence start or clock binding is invalid");
         }
+    }
+
+    private static void validateSourceAuthorityTuple(
+            String streamId, String sourceRef, long sequenceStart, String clockDomainRef) {
+        if (streamId == null && sourceRef == null) {
+            if (sequenceStart != 0 || clockDomainRef != null) {
+                throw new IllegalArgumentException("unbound source identity cannot carry a sequence or clock");
+            }
+            return;
+        }
+        opaqueId(streamId, "streamId");
+        validateSourceBinding(sourceRef, sequenceStart, clockDomainRef);
     }
 
     private static boolean validOpaqueVersionedReference(String value) {

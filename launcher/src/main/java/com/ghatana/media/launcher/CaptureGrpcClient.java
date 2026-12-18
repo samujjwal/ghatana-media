@@ -295,7 +295,9 @@ public final class CaptureGrpcClient implements AutoCloseable {
                 var status = GrpcVideoSourceCapture.Authorization.valueOf(decision.getStatus().name());
                 return status == GrpcVideoSourceCapture.Authorization.AUTHORIZED
                         ? new GrpcVideoSourceCapture.Readback(status, r.sourceVersion(),
-                                decision.getAuthorizedPosition().getCursor(), sequence)
+                                decision.getAuthorizedPosition().getCursor(), sequence,
+                                r.sourceRef() == null ? null : r.streamId(), r.sourceRef(),
+                                r.sequenceStart(), r.clockDomainRef())
                         : new GrpcVideoSourceCapture.Readback(status, null, Math.max(cursor, 0), sequence);
             }
 
@@ -316,7 +318,8 @@ public final class CaptureGrpcClient implements AutoCloseable {
                             v.getTicks(), v.getNumerator(), v.getDenominator(), r.clockDomainRef());
                     return new GrpcVideoSourceCapture.SourceFrame(r.sourceVersion(), p.getCursor(),
                             Math.toIntExact(p.getSequence()), v.getKeyFrame(), f.getTransportMillis(),
-                            pts, f.getPayload().toByteArray());
+                            pts, f.getPayload().toByteArray(), r.sourceRef() == null ? null : r.streamId(), r.sourceRef(),
+                            r.sequenceStart(), r.clockDomainRef());
                 }, frames);
                 proofs.finish(start, frames.size(), eos);
                 return new GrpcVideoSourceCapture.Batch(frames, eos);
