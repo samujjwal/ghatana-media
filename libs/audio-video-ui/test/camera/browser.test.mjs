@@ -6,6 +6,17 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { build } from "vite";
 
+// The standalone headless shell can report camera permission yet reject getUserMedia.
+// Use full Chromium in headless mode, retaining any explicitly selected local executable.
+function launchCameraBrowser(count) {
+  const executablePath = process.env.CHROMIUM_EXECUTABLE_PATH;
+  return chromium.launch({
+    ...(executablePath ? { executablePath } : { channel: "chromium" }),
+    headless: true,
+    args: [`--use-fake-device-for-media-stream=device-count=${count}`],
+  });
+}
+
 test("camera frames decode independently, advance on the presented timeline and stop on close", async () => {
   const entry = fileURLToPath(new URL("../../../audio-video-client/src/browser-camera-host.ts", import.meta.url));
   const result = await build({
@@ -13,11 +24,7 @@ test("camera frames decode independently, advance on the presented timeline and 
     logLevel: "error",
     build: { write: false, lib: { entry, name: "MediaCapture", formats: ["iife"] } },
   });
-  const browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
-    headless: true,
-    args: ["--use-fake-device-for-media-stream"],
-  });
+  const browser = await launchCameraBrowser(1);
   try {
     const context = await browser.newContext({ permissions: ["camera"] });
     await context.route("https://camera.test/**", route => route.fulfill({
@@ -108,10 +115,7 @@ test("synthetic browser cameras switch and discard an in-flight frame on Media c
     configFile: false, logLevel: "error",
     build: { write: false, lib: { entry, name: "MediaCapture", formats: ["iife"] } },
   });
-  const browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM_EXECUTABLE_PATH, headless: true,
-    args: ["--use-fake-device-for-media-stream=device-count=2"],
-  });
+  const browser = await launchCameraBrowser(2);
   try {
     const context = await browser.newContext({ permissions: ["camera"] });
     await context.route("https://camera.test/**", route => route.fulfill({
