@@ -29,6 +29,11 @@ if (mediaDiClientEnabled) {
     }
 }
 
+val mediaAgentToolsGrpc = providers.gradleProperty("ghatana.media.agentToolsGrpc").orNull == "true"
+if (mediaAgentToolsGrpc) {
+    sourceSets.test { java.srcDir("src/tools-grpc-test/java") }
+}
+
 application {
     mainClass.set("com.ghatana.media.launcher.MediaLauncher")
 }
@@ -203,6 +208,10 @@ dependencies {
     testImplementation("com.ghatana.platform:agent-core:$sharedVersion")
     testImplementation("com.ghatana.platform:agent-runtime:$sharedVersion")
     testImplementation("com.ghatana.platform:tool-test-support:$toolsVersion")
+    if (mediaAgentToolsGrpc) {
+        testImplementation("com.ghatana.platform:tool-transport-grpc:$toolsVersion")
+        testImplementation(libs.grpc.netty.shaded)
+    }
     testImplementation("com.ghatana.platform:testing-activej:$sharedVersion")
     testImplementation(platform(libs.aws.sdk.bom))
     testImplementation(libs.aws.s3)

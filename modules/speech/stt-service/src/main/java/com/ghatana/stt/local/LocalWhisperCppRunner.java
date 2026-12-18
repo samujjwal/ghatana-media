@@ -94,7 +94,8 @@ public final class LocalWhisperCppRunner {
         var runner = new LocalWhisperCppRunner(new Config(executable.toAbsolutePath().normalize(), modelFile,
                 manifest.first(LocalModelManifest.FileRole.WEIGHTS).sha256(), threads, maxTimeout),
                 binding.executableSha256(), binding.librarySha256(), requireReadOnly,
-                LocalModelManifest.DEV_TINY_MODEL_KEY.equals(manifest.modelKey()));
+                LocalModelManifest.DEV_TINY_MODEL_KEY.equals(manifest.modelKey())
+                        || LocalModelManifest.DEV_SMALL_MODEL_KEY.equals(manifest.modelKey()));
         return runner.executableMatchesPin() ? runner : null;
     }
 

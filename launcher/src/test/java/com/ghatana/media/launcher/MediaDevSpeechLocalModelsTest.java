@@ -221,10 +221,11 @@ class MediaDevSpeechLocalModelsTest {
             HttpResponse<byte[]> synth = post(server, "/dev/v1/speech/syntheses",
                     Map.of("requestId", "absent-1", "text", "hello"));
             assertThat(synth.statusCode()).isEqualTo(503);
-            assertThat(code(synth)).isEqualTo("SPEECH_RUNTIME_UNAVAILABLE");
+            assertThat(code(synth)).isEqualTo("WORKSPACE_AUTHORITY_UNAVAILABLE");
             HttpResponse<byte[]> transcribe = post(server, "/dev/v1/speech/transcriptions", Map.of(
                     "requestId", "absent-2", "artifactId", "a", "artifactVersionId", "sha256:" + "0".repeat(64)));
-            assertThat(transcribe.statusCode()).isEqualTo(503);
+            assertThat(transcribe.statusCode()).isEqualTo(404);
+            assertThat(code(transcribe)).isEqualTo("SOURCE_VERSION_NOT_FOUND");
             assertThat(gate.consulted.get()).isZero();
         } finally {
             server.stop(0);
@@ -359,11 +360,11 @@ class MediaDevSpeechLocalModelsTest {
     @Test
     void productionLikeProfilesRefuseTheDevTtsGateAndTheDefaultSttGateWithoutAnAuthority() {
         MediaRuntime runtime = runtime(Path.of(System.getProperty("java.io.tmpdir")));
-        // A development profile may use a stock voice with no source artifact (mirrors the job lane) ...
+        // A generic source-less decision cannot establish permission for a specific stock pack.
         var devDecision = MediaDevSpeechRuntime.canonicalJobLaneTtsGate(runtime).authorize(
                 TENANT, PRINCIPAL, MediaDevSpeechRuntime.Operation.TEXT_TO_SPEECH, null);
-        assertThat(devDecision.outcome()).isEqualTo(MediaDevSpeechRuntime.SpeechRightsGate.Outcome.ALLOWED);
-        assertThat(devDecision.evidenceRef()).contains("no-source-artifact");
+        assertThat(devDecision.outcome()).isEqualTo(MediaDevSpeechRuntime.SpeechRightsGate.Outcome.UNAVAILABLE);
+        assertThat(devDecision.evidenceRef()).isEmpty();
         // ... but the STT gate is the runtime's authority; none is configured (and this source is not even in the
         // store), so it can never answer ALLOWED.
         MediaArtifact artifact = new MediaArtifact(TENANT, PRINCIPAL, "artifact-x", "a.wav", "audio/wav", 4,

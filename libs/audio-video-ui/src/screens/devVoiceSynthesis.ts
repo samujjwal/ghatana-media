@@ -46,8 +46,12 @@ export interface DevVoiceTimelinePlacement {
 export interface DevVoiceSynthesisPort {
   getCapabilities(): Promise<DevVoiceHostResponse>;
   synthesize(request: DevVoiceSynthesisRequest): Promise<DevVoiceHostResponse>;
+  /** Read a completed request without starting synthesis. Absence disables retry. */
+  replaySynthesis?(request: DevVoiceSynthesisRequest): Promise<DevVoiceHostResponse>;
   /** Optional bounded PCM stream. Progress is informational until the exact registered output is verified. */
   streamSynthesize?(request: DevVoiceSynthesisRequest, onProgress: (sampleCount: number) => void): Promise<DevVoiceHostResponse>;
+  /** Read a completed stream without starting synthesis. */
+  replayStreamSynthesis?(request: DevVoiceSynthesisRequest, onProgress: (sampleCount: number) => void): Promise<DevVoiceHostResponse>;
   readOutput?(artifactId: string): Promise<DevVoiceHostResponse>;
   /** Optional exact-version content read; without it the result cannot be played or saved on this page. */
   readArtifactContent?: DevArtifactContentReader["readArtifactContent"];
@@ -297,6 +301,10 @@ export function describeVoiceFailure(error: unknown): VoiceFailure {
   const host = error instanceof DevVoiceHostError ? error
     : new DevVoiceHostError("INVALID_RESPONSE", 0, error instanceof Error ? error.message : "Unexpected failure.");
   const code = host.code;
+  if (code === "SYNTHESIS_REPLAY_NOT_SUPPORTED" || code === "REQUEST_REPLAY_UNAVAILABLE") {
+    return { code, tone: "unknown", text: "The existing request could not be read back. No new synthesis was started. "
+      + "Check the host's retained request before submitting a new request." };
+  }
   const list = (key: string): string => {
     const value = host.details?.[key];
     return Array.isArray(value) ? value.join(", ") : "";
@@ -315,26 +323,30 @@ export function describeVoiceFailure(error: unknown): VoiceFailure {
   }
   switch (code) {
     case "LOCALE_NOT_ADMITTED":
-      return { code, tone: "denied", text: `This locale is not verified for the installed model${list("verifiedLanguages") ? ` (verified: ${list("verifiedLanguages")})` : ""}. Nothing was synthesized.` };
+      return { code, tone: "denied", text: `This locale is not verified for the installed model${list("verifiedLanguages") ? ` (verified: ${list("verifiedLanguages")})` : ""}. No verified audio was received.` };
     case "VOICE_NOT_ADMITTED":
-      return { code, tone: "denied", text: "This voice is not part of the verified model installation. Nothing was synthesized." };
+      return { code, tone: "denied", text: "This voice is not part of the verified model installation. No verified audio was received." };
     case "VOICE_LOCALE_MISMATCH":
-      return { code, tone: "denied", text: "This stock voice does not speak the chosen locale. Pick a voice for that language. Nothing was synthesized." };
+      return { code, tone: "denied", text: "This stock voice does not speak the chosen locale. Pick a voice for that language. No verified audio was received." };
     case "VOICE_CLONING_NOT_SUPPORTED":
-      return { code, tone: "unsupported", text: "Voice cloning and likeness synthesis are not supported by this model. Nothing was synthesized." };
+      return { code, tone: "unsupported", text: "Voice cloning and likeness synthesis are not supported by this model. No verified audio was received." };
     case "RIGHTS_AUTHORITY_UNAVAILABLE":
-      return { code, tone: "unavailable", text: "No rights and consent authority is available for this request. Nothing was synthesized." };
+      return { code, tone: "unavailable", text: "No rights and consent authority is available for this request. No verified audio was received." };
     case "RENDER_CAPACITY_EXHAUSTED":
       return { code, tone: "unavailable", text: "The host is at capacity. Retry the same request after a short delay." };
     case "SPEECH_RUNTIME_UNAVAILABLE":
-      return { code, tone: "unavailable", text: "The local text-to-speech model is not currently admitted on this host. Nothing was synthesized." };
+      return { code, tone: "unavailable", text: "The local text-to-speech model is not currently admitted on this host. No verified audio was received." };
     case "ARTIFACT_PERMISSION_REQUIRED":
       return { code, tone: "denied", text: "This identity lacks the artifact permissions needed to synthesize speech." };
     default:
       if (code.startsWith("RIGHTS_DECISION_")) {
-        return { code, tone: "denied", text: `A confirmed voice-or-likeness statement is required (${code.slice("RIGHTS_DECISION_".length).toLowerCase()}). Nothing was synthesized.` };
+        return { code, tone: "denied", text: `The current voice authorization was refused (${code.slice("RIGHTS_DECISION_".length).toLowerCase()}). No verified audio was received.` };
       }
-      return { code, tone: host.status >= 500 ? "unavailable" : "invalid", text: `${host.message || "The request failed."} Nothing was registered.` };
+      if (host.status >= 500) {
+        return { code, tone: "unknown", text: "The host could not confirm the outcome. No verified audio was received. "
+          + "Retry to read back the same request without starting another synthesis." };
+      }
+      return { code, tone: "invalid", text: host.message || "The request failed. No verified audio was received." };
   }
 }
 

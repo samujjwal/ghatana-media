@@ -387,7 +387,9 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
                     "-map", "[audioout]"));
         }
         if (subIdx >= 0) cmd.addAll(List.of("-map", subIdx + ":s:0"));
-        cmd.addAll(List.of("-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+        // The default swscale RGB-to-YUV conversion can vary between identical processes.
+        // Bit-exact conversion is required because render uploads bind the resulting bytes on replay.
+        cmd.addAll(List.of("-vf", "scale=out_color_matrix=bt709:out_range=tv:flags=bitexact,format=yuv420p",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-bf", "0", "-g", "250",
                 "-fps_mode", "passthrough", "-video_track_timescale", String.valueOf(MICROS_PER_SECOND)));
         if (audioInputIndexes.size() == 1) {

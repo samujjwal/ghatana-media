@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "ghatana.media.j13-generated-rig.v1",
+  "origin": "ORIGINAL_PROGRAMMATIC_GEOMETRY",
+  "license": "CC0-1.0",
+  "thirdPartyContent": "NONE",
+  "generatorSha256": "6b8bf7becec32cb1c30483ee4585b00d74a57f1c399bbe1fae37912a128f3eec",
+  "licenseSha256": "c6b3cefc0bffec6e8f85f78d4ab6af5c23fb5581e747ce3ead98125be50dd9d6",
+  "files": [
+    {
+      "path": "rig.json",
+      "sha256": "9da124b74e0ddb7deaa0175ae1af918723a3bfe33bfca07079e4e1a3a8274597",
+      "sizeBytes": 2233
+    },
+    {
+      "path": "tile.png",
+      "sha256": "405d9844ccae868f5775de49a9bb499dd9d45f0799e7f996a92257f6789c4b62",
+      "sizeBytes": 192
+    }
+  ],
+  "binding": "The immutable rig uses a project-binding:tile placeholder. The render request binds the exact registered texture version."
+}

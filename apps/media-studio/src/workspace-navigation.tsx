@@ -27,7 +27,7 @@ export function MediaStudioWorkspaceNavigation({ artifactVersionAvailable, exist
     <a className="media-studio-skip-link" href="#studio-projects">Skip to workspace content</a>
     <nav className="media-studio-workspace-nav" aria-label="Studio workspaces">
       {workspaces.map((workspace) => <a key={workspace.href} href={workspace.href}>{workspace.label}</a>)}
-      {existingDeliveryAvailable && <a href="#studio-existing-delivery">Existing delivery</a>}
+      {existingDeliveryAvailable && <a href="#studio-existing-delivery" aria-label="Existing artifact delivery">Delivery</a>}
     </nav>
   </>;
 }

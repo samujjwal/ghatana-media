@@ -8,6 +8,24 @@ if [[ $# -eq 0 ]]; then
   exit 2
 fi
 
+# An installed, pinned native promtool can run the same checks without Docker.
+native_promtool="${MEDIA_PROMTOOL_BIN:-}"
+if [[ -z "$native_promtool" ]]; then
+  native_promtool="$(command -v promtool || true)"
+fi
+if [[ -n "$native_promtool" ]]; then
+  if [[ ! -x "$native_promtool" ]]; then
+    printf 'Native promtool is not executable: %s\n' "$native_promtool" >&2
+    exit 2
+  fi
+  version="$("$native_promtool" --version 2>&1)"
+  if [[ ! "$version" =~ (^|[[:space:]])v?3\.15\.1([[:space:]]|$) ]]; then
+    printf 'Expected pinned Prometheus promtool v3.15.1; got: %s\n' "$version" >&2
+    exit 2
+  fi
+  exec "$native_promtool" "$@"
+fi
+
 if ! command -v docker >/dev/null 2>&1; then
   printf '%s\n' 'Docker CLI is required; install or configure Docker for this user.' >&2
   exit 2

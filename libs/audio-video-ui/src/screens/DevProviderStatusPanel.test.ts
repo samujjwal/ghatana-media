@@ -72,6 +72,30 @@ describe("parseDevProviderCatalog", () => {
     expect(parseDevProviderEntry(row())).toMatchObject({ qualityQualification: null, modelLoaded: null });
     expect(() => parseDevProviderEntry(row({ runtime: { qualityQualification: 123 } }))).toThrow();
   });
+
+  it("shows stock policy compatibility separately from qualification and scoped permission", async () => {
+    const kokoro = row({ providerId: "kokoro", voices: ["af_heart", "ef_dora"], runtime: {
+      qualityQualification: "NOT_QUALIFIED",
+      stockSynthesisPolicy: "DEV_SCOPED_AUTHORIZATION_REQUIRED",
+      stockSynthesisPolicyCompatibleVoices: ["af_heart"],
+    } });
+    const parsed = parseDevProviderEntry(kokoro);
+    expect(parsed.stockSynthesisPolicyCompatibleVoices).toEqual(["af_heart"]);
+    expect(parsed.qualityQualification).toBe("NOT_QUALIFIED");
+    render(React.createElement(DevProviderStatusPanel, { catalog: port(async () => ({
+      status: 200, body: catalog([kokoro]),
+    })), live: false }));
+    await screen.findByText("READY");
+    expect(screen.getByText(/Compatible voices: af_heart.*Current actor and workspace authorization is still required/u)).toBeTruthy();
+    expect(() => parseDevProviderEntry(row({ voices: ["af_heart"], runtime: {
+      stockSynthesisPolicy: "DEV_SCOPED_AUTHORIZATION_REQUIRED",
+      stockSynthesisPolicyCompatibleVoices: ["ef_dora"],
+    } }))).toThrow(/inventory/u);
+    expect(() => parseDevProviderEntry(row({ voices: ["af_heart"], runtime: {
+      stockSynthesisPolicy: "UNAVAILABLE", stockSynthesisPolicyCompatibleVoices: ["af_heart"],
+    } }))).toThrow(/inventory/u);
+    expect(() => parseDevProviderEntry(row({ runtime: { stockSynthesisPolicy: "QUALIFIED" } }))).toThrow(/policy/u);
+  });
 });
 
 describe("DevProviderStatusPanel", () => {

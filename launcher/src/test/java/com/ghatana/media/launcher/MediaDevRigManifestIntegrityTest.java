@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceipt;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
@@ -31,8 +32,10 @@ class MediaDevRigManifestIntegrityTest {
                 Map.of("resultSha256", "a".repeat(64), "glb", glbExport));
         MediaArtifact video = artifact("video", "video/mp4", 512, "b".repeat(64), MediaDevRigRuntime.KIND_VIDEO,
                 Map.of("resultSha256", "b".repeat(64)));
-        when(runtime.artifact("tenant", "owner", "video")).thenReturn(Optional.of(video));
-        when(runtime.artifact("tenant", "owner", "glb")).thenReturn(Optional.of(glb));
+        when(runtime.artifact("tenant", "owner", new MediaArtifactVersionReference("video", video.versionId())))
+                .thenReturn(Optional.of(video));
+        when(runtime.artifact("tenant", "owner", new MediaArtifactVersionReference("glb", glb.versionId())))
+                .thenReturn(Optional.of(glb));
         var document = Map.<String, Object>of("schema", MediaDevRigRuntime.MANIFEST_SCHEMA, "requestId", "render",
                 "specSha256", "spec-digest", "frameSetSha256", "frames-digest", "video", ref(video),
                 "glb", ref(glb), "glbExport", glbExport);
@@ -48,7 +51,8 @@ class MediaDevRigManifestIntegrityTest {
         stubManifest(runtime, bytes, ref(video), ref(glb));
         MediaArtifact wrongGlbLength = artifact("glb", "model/gltf-binary", 65, glb.sha256(),
                 MediaDevRigRuntime.KIND_GLB, Map.of("resultSha256", glb.sha256(), "glb", glbExport));
-        when(runtime.artifact("tenant", "owner", "glb")).thenReturn(Optional.of(wrongGlbLength));
+        when(runtime.artifact("tenant", "owner", new MediaArtifactVersionReference("glb", glb.versionId())))
+                .thenReturn(Optional.of(wrongGlbLength));
         assertInvalidManifest(rig);
     }
 

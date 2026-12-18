@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.audio.video.vision.local.LocalModelAdmission;
+import com.ghatana.audio.video.vision.local.GroundingDinoDetector;
 import com.ghatana.audio.video.vision.local.LocalVisionEngine;
 import com.ghatana.audio.video.vision.local.LocalVisionRightsAuthority;
 import com.ghatana.audio.video.vision.local.LocalVisionSidecarClient;
@@ -379,6 +380,37 @@ class MediaDevProviderCatalogTest {
     }
 
     @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "MEDIA_DEV_REAL_CATALOG_FFMPEG", matches = "true")
+    void realHostToolchainReadinessDoesNotQualifyMissingModelsOrProductionUse() throws Exception {
+        Path ffmpeg = Path.of(System.getenv().getOrDefault("MEDIA_FFMPEG", "/usr/bin/ffmpeg"));
+        Path ffprobe = Path.of(System.getenv().getOrDefault("MEDIA_FFPROBE", "/usr/bin/ffprobe"));
+        var catalog = catalog(List.of(new MediaDevProviderCatalog.FfmpegProbe(Map.of(
+                        MediaDevProjectRenderRuntime.FFMPEG_ENV, ffmpeg.toString(),
+                        MediaDevProjectRenderRuntime.FFPROBE_ENV, ffprobe.toString())),
+                new MediaDevProviderCatalog.WhisperProbe(null, Map.of()),
+                new MediaDevProviderCatalog.KokoroProbe(null),
+                new MediaDevProviderCatalog.VisionProbe(LocalProvider.FLORENCE, "VISION", null, false)),
+                Duration.ofSeconds(5), 3, false, Duration.ofSeconds(12));
+        try {
+            var view = catalog.view();
+            assertThat(view).containsEntry("scope", "DEV_ONLY").containsEntry("productionEligible", false);
+            var providers = byId(view);
+            var tool = providers.get("ffmpeg");
+            assertThat(tool).containsEntry("state", "READY").containsEntry("productionEligible", false)
+                    .containsEntry("fallback", "NONE");
+            assertThat(tool.get("digests")).isEqualTo(Map.of(
+                    "ffmpegSha256", sha256(Files.readAllBytes(ffmpeg)),
+                    "ffprobeSha256", sha256(Files.readAllBytes(ffprobe))));
+            for (String id : List.of("whisper", "kokoro", "florence")) {
+                assertThat(providers.get(id)).containsEntry("state", "UNAVAILABLE")
+                        .containsEntry("productionEligible", false).containsEntry("fallback", "NONE");
+            }
+        } finally {
+            catalog.close();
+        }
+    }
+
+    @Test
     void ffmpegLicenceIsDerivedFromTheBinaryConfigurationLine() {
         assertThat(MediaDevProviderCatalog.FfmpegProbe.spdxFromConfiguration("configuration: --enable-gpl"))
                 .isEqualTo("GPL-2.0-or-later");
@@ -597,7 +629,7 @@ class MediaDevProviderCatalogTest {
                     """);
             var identity = new Observation.Builder();
             identity.voices = Set.of("af_heart");
-            var result = MediaDevProviderCatalog.KokoroProbe.probeWorker(identity, worker);
+            var result = MediaDevProviderCatalog.KokoroProbe.probeWorker(identity, worker, identity.voices);
             assertThat(result.state()).isEqualTo(State.UNAVAILABLE);
             assertThat(result.reason()).isEqualTo(restarted ? "WORKER_CHANGED_DURING_PROBE" : "WORKER_NOT_RUNNING");
             assertThat(result.voices()).isEmpty();
@@ -625,7 +657,7 @@ class MediaDevProviderCatalogTest {
                 """)) {
             var identity = new Observation.Builder();
             identity.voices = voices;
-            Observation observed = MediaDevProviderCatalog.KokoroProbe.observeHealth(identity, invalid, 1);
+            Observation observed = MediaDevProviderCatalog.KokoroProbe.observeHealth(identity, invalid, 1, voices);
             assertThat(observed.state()).isEqualTo(State.NOT_ADMITTED);
             assertThat(observed.reason()).isEqualTo("WORKER_INVENTORY_NOT_VERIFIED");
             assertThat(observed.voices()).isEmpty();
@@ -634,9 +666,46 @@ class MediaDevProviderCatalogTest {
         identity.voices = voices;
         Observation ready = MediaDevProviderCatalog.KokoroProbe.observeHealth(identity, """
                 {"status":"UP","verified":true,"voices":["am_michael","af_heart"]}
-                """, 1);
+                """, 1, voices);
         assertThat(ready.state()).isEqualTo(State.READY);
         assertThat(ready.voices()).isEqualTo(voices);
+    }
+
+    @Test
+    void kokoroVerifiesFullWorkerInventoryButOnlyOffersTheConfiguredVoiceSubset() {
+        Set<String> manifestVoices = Set.of("af_heart", "ef_dora");
+        var identity = new Observation.Builder();
+        identity.voices = Set.of("af_heart");
+        identity.languages = MediaDevSpeechRuntime.offeredVoiceLanguages(Set.of("en", "es"), identity.voices);
+        Observation ready = MediaDevProviderCatalog.KokoroProbe.observeHealth(identity, """
+                {"status":"UP","verified":true,"voices":["ef_dora","af_heart"]}
+                """, 1, manifestVoices);
+        assertThat(ready.state()).isEqualTo(State.READY);
+        assertThat(ready.voices()).containsExactly("af_heart");
+        assertThat(ready.languages()).containsExactly("en");
+
+        var invalidSelection = new Observation.Builder();
+        invalidSelection.voices = Set.of("unverified_voice");
+        invalidSelection.languages = Set.of("en");
+        Observation refused = MediaDevProviderCatalog.KokoroProbe.observeHealth(invalidSelection, """
+                {"status":"UP","verified":true,"voices":["ef_dora","af_heart"]}
+                """, 1, manifestVoices);
+        assertThat(refused.state()).isEqualTo(State.NOT_ADMITTED);
+        assertThat(refused.voices()).isEmpty();
+        assertThat(refused.languages()).isEmpty();
+    }
+
+    @Test
+    void kokoroPolicyCompatibilityUsesTheRecordedManifestAndDevFence() throws Exception {
+        Path example = Path.of("../config/model-runtimes/kokoro-82m.manifest.example.json");
+        if (!Files.exists(example)) example = Path.of("config/model-runtimes/kokoro-82m.manifest.example.json");
+        LocalModelManifest manifest = LocalModelManifest.read(example);
+        assertThat(MediaDevProviderCatalog.KokoroProbe.manifestVoiceInventory(manifest)).contains("af_heart");
+        Set<String> offered = Set.of("af_heart", "am_michael", "unknown");
+        assertThat(MediaDevProviderCatalog.KokoroProbe.compatibleVoices(true, manifest, offered))
+                .containsExactly("af_heart", "am_michael");
+        assertThat(MediaDevProviderCatalog.KokoroProbe.compatibleVoices(false, manifest, offered)).isEmpty();
+        assertThat(MediaDevProviderCatalog.KokoroProbe.compatibleVoices(true, null, offered)).isEmpty();
     }
 
     @Test
@@ -670,6 +739,7 @@ class MediaDevProviderCatalogTest {
                 LocalModelManifest.sha256(executable)));
         when(stt.runner()).thenReturn(runner);
         when(stt.ready()).thenReturn(true);
+        when(stt.streamConfigurationDigest()).thenReturn("c".repeat(64));
         when(stt.speechToTextProfile()).thenReturn(java.util.Optional.of(new MediaSpeechToTextAdmission.Profile(
                 "whisper-cpp-local", "v1.9.6", "whisper-tiny-cpp-local", "tiny-revision", "sha256:" + "a".repeat(64),
                 MediaSpeechToTextAdmission.ProfileQualification.NOT_QUALIFIED, Set.of("en"), false,
@@ -682,7 +752,33 @@ class MediaDevProviderCatalogTest {
         assertThat(observed.modelId()).isEqualTo("openai/whisper-tiny multilingual");
         assertThat(observed.extras()).containsEntry("qualityQualification", "NOT_QUALIFIED")
                 .containsEntry("artifactAdmission", "DEV_ONLY_ARTIFACT_IDENTITY_AND_LICENSE_ONLY");
-        verify(runner).probe(any());
+        assertThat(observed.extras()).doesNotContainKey("devStreamModelConfigurationSha256");
+        var stream = new MediaDevProviderCatalog.WhisperProbe(stt, Map.of(
+                LocalWhisperCppSttProvider.ENV_WHISPER_BIN, executable.toString(),
+                "MEDIA_DEV_SPEECH_STREAM_ENABLED", "true")).observe();
+        assertThat(stream.extras()).containsEntry("devStreamModelConfigurationSha256", "c".repeat(64));
+        verify(runner, times(2)).probe(any());
+    }
+
+    @Test
+    void dinoCatalogRequiresExactAuthenticatedHealthIdentityAndNeverClaimsQualification() throws Exception {
+        assertThat(new MediaDevProviderCatalog.DinoProbe(null).observe().reason()).isEqualTo("NOT_CONFIGURED");
+        try (FakeSidecar sidecar = new FakeSidecar()) {
+            var client = new LocalVisionSidecarClient(URI.create("http://127.0.0.1:" + sidecar.port), TOKEN,
+                    Duration.ofSeconds(5));
+            var probe = new MediaDevProviderCatalog.DinoProbe(new GroundingDinoDetector(client, "dog"));
+            sidecar.body.set("{\"status\":\"UP\",\"groundingDino\":{\"qualification\":\"DEV_ONLY\"}}");
+            assertThat(probe.observe().state()).isEqualTo(State.NOT_ADMITTED);
+            sidecar.body.set(tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(
+                    Map.of("status", "UP", "groundingDino", GroundingDinoDetector.IDENTITY)));
+            var ready = probe.observe();
+            assertThat(ready.state()).isEqualTo(State.READY);
+            assertThat(ready.modelId()).isEqualTo(GroundingDinoDetector.IDENTITY.get("modelId"));
+            assertThat(ready.extras()).containsEntry("qualityQualification", "NOT_QUALIFIED")
+                    .containsEntry("targetClass", "dog");
+            sidecar.body.set("{\"status\":\"UP\",\"groundingDino\":{\"qualification\":\"DEV_ONLY\"}}");
+            assertThat(probe.observe().state()).isEqualTo(State.WITHDRAWN);
+        }
     }
 
     @SuppressWarnings("unchecked")

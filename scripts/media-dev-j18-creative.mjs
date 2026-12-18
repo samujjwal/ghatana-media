@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /** DEV-only machine-authored J18 alternative. This does not satisfy owner-authored PXD-299. */
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
-import { readFile, writeFile, rename, unlink } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { runJ18ClientAction } from "./lib/media-dev-j18-client.mjs";
+import { J18_GENERATED_PROFILE, runJ18ClientAction } from "./lib/media-dev-j18-client.mjs";
+import { assertJ18Published, reconcileJ18ReadOnly, saveJ18State, submitJ18Once, verifyJ18Master } from "./lib/media-dev-j18-publication.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ATTACH = "media.project.source-asset.attach";
@@ -122,16 +123,6 @@ export function validateOrigin(value) {
   return url.origin;
 }
 
-async function saveState(path, state) {
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, JSON.stringify(state, null, 2) + "\n", { mode: 0o600, flag: "wx" });
-    await rename(temporary, path);
-  } finally {
-    await unlink(temporary).catch(() => {});
-  }
-}
-
 export async function loadPorts(config) {
   const dist = resolve(ROOT, "libs/audio-video-client/dist");
   const [operations, metadata, timeline, canonical, render] = await Promise.all([
@@ -218,17 +209,20 @@ async function main() {
   let state;
   try { state = await json(statePath); } catch (error) {
     if (error.code !== "ENOENT" || action !== "register") throw error;
-    state = { schemaVersion: 1, scenario: "DEV_ONLY_MACHINE_AUTHORED_ALTERNATIVE",
+    state = { schemaVersion: 2, scenario: "DEV_ONLY_MACHINE_AUTHORED_ALTERNATIVE",
       ownerAuthored: false, satisfiesPxd299OwnerOverlay: false, baseUrl, tenantId, principalId, workspaceId, runId, sources: {} };
   }
   for (const [key, value] of Object.entries({ baseUrl, tenantId, principalId, workspaceId, runId })) {
     assert.equal(state[key], value, `State ${key} does not match current authorized context`);
   }
+  if (!["inspect", "download"].includes(action)) {
+    assert.equal(state.schemaVersion, 2, "Legacy state requires read-only reconciliation before further effects");
+  }
   const config = { baseUrl, tenantId, getAccessToken: () => token,
     defaultHeaders: { "X-Principal-Id": principalId }, requestTimeoutMs: 15000,
     fetchImpl: (url, init) => fetch(url, { ...init, redirect: "error" }) };
   const ports = await loadPorts(config);
-  const checkpoint = () => saveState(statePath, state);
+  const checkpoint = () => saveJ18State(statePath, state);
   const identity = { tenantId, principalId, expectedWorkspaceId: workspaceId };
   const act = (input) => runJ18ClientAction({ ...identity, ...input }, ports);
   if (action === "register") {
@@ -252,29 +246,44 @@ async function main() {
       }
     } else if (action === "prepare") {
       assert.ok(state.attached, "Attach sources with current project source-use authority first");
-      state.prepared = await act({ action, projectId: state.project.projectId,
+      assert.ok(!state.submissionIntent && !state.admission, "Prior submission requires reconciliation");
+      const prepared = await act({ action, projectId: state.project.projectId,
         expectedHeadRevisionId: state.attached.revisionId, timelineId: state.project.timelineId,
-        requestId: `j18-render-${runId}`, purposeRef: "purpose-render" });
+        requestId: `j18-render-${runId}`, purposeRef: "purpose-render", expectedProfile: J18_GENERATED_PROFILE });
+      state.requestId = prepared.preparation.requestId;
+      state.preparation = prepared.preparation;
       await checkpoint();
-      console.log(JSON.stringify({ outcome: "PREPARED", effectDigest: state.prepared.preparation.effectDigest,
+      console.log(JSON.stringify({ outcome: "PREPARED", effectDigest: state.preparation.effectDigest,
         ownerAuthored: false, satisfiesPxd299OwnerOverlay: false }));
       return;
     } else if (action === "submit") {
-      assert.ok(state.prepared && confirmation === state.prepared.preparation.effectDigest,
+      assert.ok(state.schemaVersion === 2 && state.preparation && confirmation === state.preparation.effectDigest,
         "Explicit confirmation of the exact prepared effect digest is required");
-      const preparation = state.prepared.preparation;
-      state.admission = await act({ action, projectId: state.project.projectId,
-        expectedHeadRevisionId: state.attached.revisionId, requestId: `j18-render-${runId}`,
-        purposeRef: "purpose-render", preparation, confirmedEffectDigest: confirmation });
-      await checkpoint();
+      state.admission = await submitJ18Once(statePath, { baseUrl, tenantId, principalId, workspaceId, runId },
+        preparation => act({ action, projectId: state.project.projectId,
+          expectedHeadRevisionId: state.attached.revisionId, requestId: state.requestId,
+          purposeRef: "purpose-render", preparation, confirmedEffectDigest: confirmation,
+          expectedProfile: J18_GENERATED_PROFILE }));
     } else {
-      assert.equal(state.admission?.outcome, "REQUEST_ACKNOWLEDGED", "A durable admission ACK is required");
-      const ack = state.admission;
-      const readback = await ports.canonicalClient.getFinalRenderJobReadback(
-        ack.logicalJobId, ack.requestId, ack.requestFingerprint);
+      let ack = state.admission;
+      let readback;
+      if (ack?.outcome === "REQUEST_ACKNOWLEDGED") {
+        readback = await ports.canonicalClient.getFinalRenderJobReadback(
+          ack.logicalJobId, ack.requestId, ack.requestFingerprint);
+      } else {
+        assert.equal(action, "inspect", "An acknowledged and verified publication is required for download");
+        const reconciliation = await reconcileJ18ReadOnly(state, ports.canonicalClient);
+        if (reconciliation.outcome !== "OBSERVED") {
+          console.log(JSON.stringify(reconciliation));
+          return;
+        }
+        ack = reconciliation.observed;
+        readback = reconciliation.readback;
+      }
       if (readback.outcome === "OBSERVED" && readback.readObservation.effectFinality === "PUBLISHED") {
-        assert.equal(readback.j18MultitrackRenderResult?.sourceSnapshotDigest, ack.sourceSnapshotDigest);
-        assert.equal(readback.j18MultitrackRenderResult?.renderProfileRef, ack.renderProfileRef);
+        const result = assertJ18Published(readback, ack, { tenantId, projectId: state.project.projectId,
+          revisionId: state.attached.revisionId, timelineId: state.project.timelineId,
+          timelineVersion: state.attached.semanticVersionId }, state.preparation);
         if (action === "download") {
           assert.ok(outputDir, "A new output directory is required");
           const bundle = await ports.render.readJ18MultitrackPlaybackBundle(readback,
@@ -283,8 +292,9 @@ async function main() {
           await mkdir(outputDir, { mode: 0o700 });
           await writeFile(resolve(outputDir, "master.mp4"), bundle.video, { mode: 0o600, flag: "wx" });
           await writeFile(resolve(outputDir, "captions.vtt"), bundle.captions, { mode: 0o600, flag: "wx" });
-          console.log(JSON.stringify({ outcome: "DOWNLOADED", videoSha256: sha256(bundle.video),
-            captionsSha256: sha256(bundle.captions), ownerAuthored: false, satisfiesPxd299OwnerOverlay: false }));
+          const verified = await verifyJ18Master(resolve(outputDir), bundle.video, bundle.captions, result, sources.caption.bytes);
+          console.log(JSON.stringify({ outcome: "DOWNLOADED_AND_DECODED", ...verified,
+            ownerAuthored: false, satisfiesPxd299OwnerOverlay: false }));
           return;
         }
       }

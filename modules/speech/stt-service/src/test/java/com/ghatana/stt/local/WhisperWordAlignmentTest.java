@@ -47,4 +47,32 @@ class WhisperWordAlignmentTest {
         String overlap = token(" two", 100, 10, 200, 0.9) + "," + token(" words", 101, 190, 300, 0.9);
         assertThat(WhisperWordAlignment.parse(json(overlap, " two words"), "two words", 16_000, WAV, "m", "r")).isEmpty();
     }
+
+    @Test
+    void acceptsQuantizedSubwordsOnlyWithinAPositiveOrderedWordInterval() {
+        String tokens = token(" esta", 100, 100, 100, 0.9) + "," + token("ci", 101, 100, 210, 0.8)
+                + "," + token("ón", 102, 210, 210, 0.7);
+        var result = WhisperWordAlignment.parse(json(tokens, " estación"), "estación", 16_000, WAV, "m", "r");
+        assertThat(result).isPresent();
+        assertThat(result.orElseThrow().words()).containsExactly(new WhisperWordAlignment.Word("estación", 100, 210, 0.7));
+
+        String pointsOnly = token(" esta", 100, 100, 100, 0.9) + "," + token("ción", 101, 200, 200, 0.9);
+        String overlap = token(" esta", 100, 100, 200, 0.9) + "," + token("ción", 101, 190, 250, 0.9);
+        String backwards = token(" esta", 100, 100, 200, 0.9) + "," + token("ción", 101, 210, 205, 0.9);
+        for (String invalid : new String[] {pointsOnly, overlap, backwards}) {
+            assertThat(WhisperWordAlignment.parse(json(invalid, " estación"), "estación", 16_000, WAV, "m", "r"))
+                    .isEmpty();
+        }
+    }
+
+    @Test
+    void ignoresWhisperTimestampTokensWithoutDiscardingOrdinaryText() {
+        String tokens = token("[_TT_0]", 50364, 0, 0, 0.9) + ","
+                + token(" Hola", 100, 10, 150, 0.9) + "," + token("[_TT_15]", 50379, 150, 150, 0.9);
+        var result = WhisperWordAlignment.parse(json(tokens, " Hola"), "Hola", 16_000, WAV, "m", "r");
+        assertThat(result).isPresent();
+        assertThat(result.orElseThrow().words()).containsExactly(new WhisperWordAlignment.Word("hola", 10, 150, 0.9));
+        String ordinary = tokens.replace("\"id\":50364", "\"id\":100");
+        assertThat(WhisperWordAlignment.parse(json(ordinary, " Hola"), "Hola", 16_000, WAV, "m", "r")).isEmpty();
+    }
 }

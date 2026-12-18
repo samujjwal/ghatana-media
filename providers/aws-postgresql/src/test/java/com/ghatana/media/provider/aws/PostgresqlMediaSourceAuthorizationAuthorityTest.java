@@ -81,6 +81,51 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
     }
 
     @Test
+    void concurrentIssuanceSharesSourceFenceAndRevocationStillWaits() throws Exception {
+        try (Fixture fixture = openFixture(); Connection fence = fixture.state().connection()) {
+            String tenant = "tenant-shared-issuance", principal = "principal-a", artifact = "artifact-a";
+            var actor = authenticated(tenant, principal);
+            fixture.administration().register(register(tenant, principal, artifact), actor);
+            fence.setAutoCommit(false);
+            try (PreparedStatement lock = fence.prepareStatement("""
+                    SELECT 1 FROM media_source_records
+                     WHERE tenant_id=? AND artifact_id=? AND source_version=? FOR SHARE
+                    """)) {
+                lock.setString(1, tenant);
+                lock.setString(2, artifact);
+                lock.setString(3, versionId(DIGEST));
+                try (var rows = lock.executeQuery()) { assertThat(rows.next()).isTrue(); }
+            }
+            var workers = java.util.concurrent.Executors.newFixedThreadPool(3);
+            try {
+                var first = workers.submit(() -> fixture.authority().resolve(request(tenant, principal, artifact), actor));
+                var second = workers.submit(() -> fixture.authority().resolve(request(tenant, principal, artifact), actor));
+                var a = first.get(10, java.util.concurrent.TimeUnit.SECONDS);
+                var b = second.get(10, java.util.concurrent.TimeUnit.SECONDS);
+                assertThat(a.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+                assertThat(b.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+                assertThat(a.evidence().rightsDecisionId()).isNotEqualTo(b.evidence().rightsDecisionId());
+                var started = new java.util.concurrent.CountDownLatch(1);
+                var revoke = workers.submit(() -> {
+                    started.countDown();
+                    return fixture.administration().revoke(tenant, artifact, versionId(DIGEST), actor, "revoke-shared-fence");
+                });
+                assertThat(started.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                assertThatThrownBy(() -> revoke.get(250, java.util.concurrent.TimeUnit.MILLISECONDS))
+                        .isInstanceOf(java.util.concurrent.TimeoutException.class);
+                fence.commit();
+                assertThat(revoke.get(10, java.util.concurrent.TimeUnit.SECONDS)).isPresent();
+                assertThat(fixture.authority().revalidate(request(tenant, principal, artifact), a.evidence(), actor).status())
+                        .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
+            } finally {
+                fence.rollback();
+                workers.shutdownNow();
+                assertThat(workers.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            }
+        }
+    }
+
+    @Test
     void registeredNonhumanSourceResolvesToAllowedEvidenceAndSurvivesRevalidation() throws Exception {
         try (Fixture fixture = openFixture()) {
             fixture.administration().register(register("tenant-reg", "principal-a", "artifact-a"),

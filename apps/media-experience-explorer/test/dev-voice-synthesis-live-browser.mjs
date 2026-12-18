@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { createInterface } from "node:readline";
 import { installTestOidc, signInWithConfiguredOidc, testOidcEnvironment } from "./oidc-browser-fixture.mjs";
 
 const VERIFIED_BYTES_STATUS = /bytes verified against the registered version/iu;
@@ -24,17 +25,17 @@ async function waitForTimelineTerminalStatus(page) {
   return { phase, statusText };
 }
 
-async function assertTimelineAttachDenied(page, baseUrl, token) {
+async function assertTimelineAttachDenied(page, baseUrl, token, exactSourceDenied = false) {
   const editResponsePromise = page.waitForResponse((response) => response.request().method() === "POST"
     && new URL(response.url()).pathname.endsWith("/timelines/timeline-main/edits"), { timeout: 30_000 });
   await page.getByRole("button", { name: "Add to timeline" }).click();
   const editResponse = await editResponsePromise;
   const body = await editResponse.json();
-  assert.equal(editResponse.status(), 503, JSON.stringify(body));
-  assert.equal(body.error?.code, "SOURCE_USE_AUTHORITY_UNAVAILABLE");
+  assert.equal(editResponse.status(), exactSourceDenied ? 404 : 503, JSON.stringify(body));
+  assert.equal(body.error?.code, exactSourceDenied ? "SOURCE_VERSION_NOT_FOUND" : "SOURCE_USE_AUTHORITY_UNAVAILABLE");
   const { phase, statusText } = await waitForTimelineTerminalStatus(page);
   assert.equal(phase, "failed", `timeline attachment should fail closed: ${statusText}`);
-  assert.match(statusText, /OUTCOME_UNKNOWN/u, "a retryable 503 mutation is surfaced as unconfirmed");
+  assert.match(statusText, exactSourceDenied ? /SOURCE_VERSION_NOT_FOUND/u : /OUTCOME_UNKNOWN/u);
 
   const projectMatch = /\/dev\/v1\/projects\/([^/]+)\/timelines\/timeline-main\/edits$/u
     .exec(new URL(editResponse.url()).pathname);
@@ -218,7 +219,7 @@ try {
   const phraseSelect = page.getByLabel("Phrase to preview", { exact: true });
   assert.equal(await phraseSelect.locator("option").count(), 2, "sentence boundaries produce two independently previewable phrases");
   await phraseSelect.selectOption("1");
-  const synthPost = page.waitForResponse((response) => new URL(response.url()).pathname === "/dev/v1/speech/syntheses" && response.request().method() === "POST");
+  const synthPost = page.waitForResponse((response) => new URL(response.url()).pathname === "/dev/v1/speech/syntheses" && response.request().method() === "POST", { timeout: 120_000 });
   await page.getByRole("button", { name: "Preview selected phrase", exact: true }).click();
   const firstResponse = await synthPost;
   assert.equal(firstResponse.status(), 201);
@@ -282,6 +283,47 @@ try {
   assert.equal(download.suggestedFilename(), `${first.artifact.artifactId}.wav`);
   assert.equal(sha256Of(await readFile(await download.path())), first.artifact.sha256);
 
+  if (process.env.MEDIA_DEV_VOICE_BROWSER_AUTHORIZED === "true") {
+    checkpoint = "placement-before-authority";
+    const projectId = await assertTimelineAttachDenied(page, baseUrl, token, true);
+    // The test controller provisions only this exact source and project revision, then restarts the host.
+    process.stdout.write(`${JSON.stringify({ phase: "placement-needs-authority", projectId,
+      artifact: first.artifact, durationMillis: reported, sampleRate: first.lineage.audio.sampleRate })}\n`);
+    const channel = createInterface({ input: process.stdin });
+    try {
+      const [line] = await channel[Symbol.asyncIterator]().next().then(({ value, done }) => {
+        assert.equal(done, false, "the placement controller must respond");
+        return [value];
+      });
+      assert.equal(JSON.parse(line).phase, "placement-authorized");
+    } finally {
+      channel.close();
+      process.stdin.destroy();
+    }
+    checkpoint = "authorized-placement";
+    const responsePromise = page.waitForResponse((response) => response.request().method() === "POST"
+      && new URL(response.url()).pathname.endsWith("/timelines/timeline-main/edits"), { timeout: 30_000 });
+    await page.getByRole("button", { name: "Add to timeline" }).click();
+    const response = await responsePromise;
+    const body = await response.json();
+    assert.equal(response.status(), 201, JSON.stringify(body));
+    assert.equal(decodeURIComponent(new URL(response.url()).pathname.split("/")[4]), projectId);
+    const placement = await waitForTimelineTerminalStatus(page);
+    assert.equal(placement.phase, "placed", placement.statusText);
+    const revisionId = body.revision.revisionId;
+    assert.ok(placement.statusText.includes(revisionId));
+    const read = await fetch(`${baseUrl}/dev/v1/projects/${encodeURIComponent(projectId)}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(read.status, 200);
+    const revision = (await read.json()).currentRevision;
+    assert.equal(revision.revisionId, revisionId);
+    const clips = revision.timelines.find((entry) => entry.graph.timelineId === "timeline-main").graph.clips;
+    assert.equal(clips.length, 1);
+    assert.equal(clips[0].source.artifactId, first.artifact.artifactId);
+    assert.equal(clips[0].source.artifactVersionId, first.artifact.artifactVersionId);
+    process.stdout.write(`${JSON.stringify({ phase: "placement-verified", projectId, revisionId })}\n`);
+  } else {
   checkpoint = "timeline-denial";
   // 5. The readiness-only fixture has no exact-version source-use authority: attachment must fail closed.
   const projectId = await assertTimelineAttachDenied(page, baseUrl, token);
@@ -310,7 +352,7 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), "Synthesize");
   const focusRing = await page.evaluate(() => { const style = getComputedStyle(document.activeElement); return { style: style.outlineStyle, width: parseFloat(style.outlineWidth) }; });
   assert.ok(focusRing.style !== "none" && focusRing.width >= 2, `visible focus indicator: ${JSON.stringify(focusRing)}`);
-  const secondPost = page.waitForResponse((response) => new URL(response.url()).pathname === "/dev/v1/speech/syntheses" && response.request().method() === "POST");
+  const secondPost = page.waitForResponse((response) => new URL(response.url()).pathname === "/dev/v1/speech/syntheses" && response.request().method() === "POST", { timeout: 120_000 });
   await page.keyboard.press("Enter");
   const secondResponse = await secondPost;
   assert.equal(secondResponse.status(), 201);
@@ -348,6 +390,48 @@ try {
     (entry) => entry.graph?.timelineId === "timeline-main");
   assert.ok(timelineAfterSecondDenial);
   assert.deepEqual(timelineAfterSecondDenial.graph.clips, [], "keyboard retry also commits no unauthorized clip");
+
+  checkpoint = "spanish-stock-synthesis";
+  // Exercise the current DEV stock policy through the hosted locale and voice controls.
+  assert.ok(capabilities.verifiedLanguages.includes("es"), "Spanish stock synthesis is installed");
+  assert.ok(capabilities.voices.includes("ef_dora"), "the pinned Spanish stock pack is installed");
+  await page.getByLabel("Locale", { exact: true }).selectOption("es");
+  assert.deepEqual(await optionValues("Voice"), capabilities.voices.filter((name) => capabilities.voiceLanguages[name] === "es"));
+  await page.getByLabel("Voice", { exact: true }).selectOption("ef_dora");
+  await page.getByLabel("Text to speak", { exact: true }).fill("La lluvia tranquila cae sobre el jardín.");
+  const spanishPost = page.waitForResponse((response) => new URL(response.url()).pathname === "/dev/v1/speech/syntheses"
+    && response.request().method() === "POST", { timeout: 120_000 });
+  await page.getByRole("button", { name: "Synthesize", exact: true }).click();
+  const spanishResponse = await spanishPost;
+  assert.equal(spanishResponse.status(), 201);
+  const spanish = await spanishResponse.json();
+  assert.equal(spanish.lineage.voice, "ef_dora");
+  assert.equal(spanish.lineage.locale, "es");
+  assert.equal(spanish.lineage.audio.voiceCloning, "NOT_SUPPORTED");
+  assert.notEqual(spanish.artifact.artifactId, first.artifact.artifactId);
+  assert.notEqual(spanish.artifact.artifactId, second.artifact.artifactId);
+  await page.locator("[data-result-voice]", { hasText: "ef_dora" }).waitFor({ timeout: 120_000 });
+  const spanishResult = page.locator("[data-synthesis-result]");
+  await spanishResult.getByRole("button", { name: /^Preview WAV/u }).click();
+  await spanishResult.getByText(VERIFIED_BYTES_STATUS).waitFor({ timeout: 30_000 });
+  assert.ok((await spanishResult.textContent()).includes(spanish.artifact.sha256));
+  const spanishAudio = spanishResult.locator("audio[data-verified-preview='wav']");
+  await spanishAudio.waitFor({ timeout: 10_000 });
+  const spanishPlayback = await spanishAudio.evaluate(async (element) => {
+    if (element.readyState < 1) await new Promise((resolveLoad, rejectLoad) => {
+      element.addEventListener("loadedmetadata", resolveLoad, { once: true });
+      element.addEventListener("error", () => rejectLoad(new Error("Spanish audio failed to load")), { once: true });
+      setTimeout(() => rejectLoad(new Error("Spanish audio metadata did not load")), 15_000);
+    });
+    await element.play();
+    await new Promise((resolveTime) => setTimeout(resolveTime, 500));
+    const result = { duration: element.duration, advanced: element.currentTime };
+    element.pause();
+    return result;
+  });
+  assert.ok(spanishPlayback.advanced > 0.2, "Spanish verified playback advances");
+  assert.ok(Math.abs(spanishPlayback.duration * 1000 - spanish.lineage.audio.durationMillis) < 60,
+    "Spanish playback duration matches its registered receipt");
 
   checkpoint = "responsive-layout";
   // 7. Responsive: a phone viewport has no horizontal scroll and keeps comfortable touch targets.
@@ -398,8 +482,10 @@ try {
   assert.deepEqual(consoleErrors.filter((message) => !/503 \(Service Unavailable\)/u.test(message)), [],
     `no unexpected browser console errors: ${JSON.stringify(consoleErrors)}`);
   const synthBodies = apiRequests.filter((entry) => entry.method === "POST" && entry.path === "/dev/v1/speech/syntheses").map((entry) => JSON.parse(entry.body));
-  assert.equal(synthBodies.length, 2);
-  assert.ok(synthBodies.every((body) => body.locale === "en" && typeof body.requestId === "string" && body.voiceReference === undefined));
+  assert.equal(synthBodies.length, 3);
+  assert.deepEqual(synthBodies.map((body) => body.locale), ["en", "en", "es"]);
+  assert.equal(synthBodies[2].voice, "ef_dora");
+  assert.ok(synthBodies.every((body) => typeof body.requestId === "string" && body.voiceReference === undefined));
   assert.equal(synthBodies[0].text, "A second sentence is previewed separately.", "the phrase request contains only the selected sentence");
   assert.ok(apiRequests.every((entry) => entry.headers.authorization === `Bearer ${token}`), "bearer is sent as a header only");
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
@@ -535,9 +621,11 @@ try {
     clips: [
       { artifactId: first.artifact.artifactId, artifactVersionId: first.artifact.artifactVersionId, sha256: first.artifact.sha256, voice: firstVoice, durationMillis: reported, requestId: synthBodies[0].requestId },
       { artifactId: second.artifact.artifactId, artifactVersionId: second.artifact.artifactVersionId, sha256: second.artifact.sha256, voice: "af_heart", durationMillis: second.lineage.audio.durationMillis, requestId: synthBodies[1].requestId },
+      { artifactId: spanish.artifact.artifactId, artifactVersionId: spanish.artifact.artifactVersionId, sha256: spanish.artifact.sha256, voice: "ef_dora", durationMillis: spanish.lineage.audio.durationMillis, requestId: synthBodies[2].requestId },
     ],
     playbackSeconds: playback.advanced,
   })}\n`);
+  }
 } catch (error) {
   if (process.env.MEDIA_DEV_VOICE_BROWSER_SAFE_DIAGNOSTICS === "true") {
     const kind = ["AssertionError", "TimeoutError"].includes(error?.name) ? error.name : "Error";

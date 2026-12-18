@@ -536,6 +536,9 @@ absent to disable capture.
 - Set `MEDIA_CAPTURE_GRPC_HOST` to a DNS name or IP address matching the peer
   certificate and `MEDIA_CAPTURE_GRPC_PORT` to 1–65535. The optional
   `MEDIA_CAPTURE_GRPC_TIMEOUT_MS` accepts 1–30000 and defaults to 5000.
+  `MEDIA_CAPTURE_GRPC_BATCH_FRAMES` optionally limits audio frames per pull to
+  1–128 and defaults to 128. Lower values reduce per-pull source authorization
+  work and require more pulls to consume the same source.
 - Supply all three exact binding values `SOURCE_REF`, `SOURCE_VERSION` and
   `CLOCK_EPOCH` with the prefix `MEDIA_CAPTURE_GRPC_AUDIO_`,
   `MEDIA_CAPTURE_GRPC_VIDEO_` or `MEDIA_CAPTURE_GRPC_MULTIMODAL_`. Omit all keys
@@ -595,6 +598,39 @@ consent ID. Nonhuman sources use `ORIGINAL_NONHUMAN` and
 Provision certificates and source rights through the existing deployment and
 rights authorities before enabling the service.
 
+For a sealed 48 kHz stereo PCM WAV, this command stages a new v3 index and
+an exact copy of the source in a private directory. Supply only a locally
+authorized copy of the registered WAV and the public client certificate.
+
+```sh
+node scripts/media-dev-capture-index.mjs descriptor.json registered.wav client-public-cert.pem new-staging-directory
+```
+
+The descriptor contains `tenant`, `principal`, `workspace`, `purpose`, `source`,
+`version` and `fileSha256` from the exact registered source and authorized owner
+context. Optional `sequenceStart` and `firstCursor` default to zero and must
+match the canonical session. The command prints the index and certificate
+digests. It refuses to replace an existing directory. Install the staged files
+under the target's private `capture-source/` directory using the deployment's
+existing ownership and permission controls, then pin the index digest in the
+target configuration. The index grants no source rights or consent. The live
+service checks the exact source, current rights and canonical session on each
+read. Provision TLS trust and server credentials separately through the
+deployment authority.
+
+For sources registered before a stream exists, use
+`media.capture.source-index.v3`. It has the same fields as v2 except that
+`session` must be omitted. The service binds the requested session through its
+canonical owner, checking the pinned tenant, principal, workspace, purpose,
+source version, kind, initial sequence and clock on every read. The peer
+certificate and current source rights and consent remain mandatory. V1 and V2
+continue to require the exact session ID. Mixed sources may use the existing
+DEV source-rights command with `--authorization-bundle multimodal-capture-v1`
+and an explicit `--purpose`, `--region local` and
+`--provider-retention NONE`. This registers the three exact stream operation
+and purpose pairs for the authenticated source owner. It cannot establish
+consent or grant a source owner identity.
+
 ### Private signed-ACK receiver
 
 For an isolated, bound local target, provision and start the private receiver
@@ -640,3 +676,42 @@ the same target. The check refreshes the exact project-head policy and recreates
 only the isolated Media service as needed. Run it while no other installed
 journey is using the launcher. Existing explicitly selected clip inputs remain
 supported without the managed flag.
+
+### J-13 generated rig inputs
+
+The geometry pack has no provisioned license or owner rights. With a current
+authorized DEV owner session, set `GHATANA_MEDIA_BASE_URL` to the loopback Media
+origin and `GHATANA_MEDIA_BEARER_TOKEN` to the session token. Build the SDK in
+`libs/audio-video-client/dist` before staging.
+
+```sh
+node scripts/media-dev-j13-stage.mjs stage <unique-run-id> <new-state.json>
+```
+
+This uploads the pinned texture, then creates and uploads the spec containing the
+server-issued opaque texture identity. It records dispatch intent and returns
+the exact version IDs and digests. It grants no rights. An interrupted stage
+requires reconciliation of the saved intent before further effects.
+
+The actual owner must establish `MEDIA_RIGHTS` / `PROCESSING` for each exact
+version through the verified Explorer rights workflow. The privileged source
+owner must also provision each version for
+`media.operation-slice.attach-source-asset` / `media.project.source-asset.attach`
+using the existing `media-dev-source-rights` command. That command requires a
+verified owner with `media:source-rights:dev:provision`, the root-managed
+exact-target allowlist, actual provenance and clock evidence, and a current
+expiry. It accepts the OIDC token on standard input. The owner determines the
+source kind and consent disposition from the actual source. Shared source and
+project policy must independently permit attachment.
+
+```sh
+node scripts/media-dev-j13-stage.mjs bind <state.json>
+```
+
+Binding checks current rights and exact backend bytes before creating a
+dedicated project and committing both versions to its timeline. The server
+rechecks source-use and workspace authority at attachment. The resulting
+`input` in the state file can be passed to the J-13 rig client. Its render
+command requires a new durable state file and supports read-only reopening.
+The staging script creates no catalog license, human statement or source-rights
+record.

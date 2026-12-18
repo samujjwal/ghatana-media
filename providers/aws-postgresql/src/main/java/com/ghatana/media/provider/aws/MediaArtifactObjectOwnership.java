@@ -51,8 +51,18 @@ final class MediaArtifactObjectOwnership {
 
     /** Serialize artifact-tree mutation and deletion across Media processes sharing PostgreSQL. */
     static void lockTenantMutation(Connection connection, String tenantId) throws SQLException {
+        lockTenant(connection, tenantId, false);
+    }
+
+    /** Allow concurrent readers while excluding every tenant mutation and erasure. */
+    static void lockTenantRead(Connection connection, String tenantId) throws SQLException {
+        lockTenant(connection, tenantId, true);
+    }
+
+    private static void lockTenant(Connection connection, String tenantId, boolean shared) throws SQLException {
         if (!"PostgreSQL".equalsIgnoreCase(connection.getMetaData().getDatabaseProductName())) return;
-        try (PreparedStatement lock = connection.prepareStatement("SELECT pg_advisory_xact_lock(?,?)")) {
+        String sql = shared ? "SELECT pg_advisory_xact_lock_shared(?,?)" : "SELECT pg_advisory_xact_lock(?,?)";
+        try (PreparedStatement lock = connection.prepareStatement(sql)) {
             lock.setInt(1, TENANT_MUTATION_LOCK_NAMESPACE);
             // Hash collisions only serialize unrelated tenants; they cannot weaken isolation.
             lock.setInt(2, tenantId.hashCode());

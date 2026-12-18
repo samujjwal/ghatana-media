@@ -17,6 +17,35 @@ function codepoints(value) {
 }
 
 export function editDistance(reference, hypothesis) {
+  // A bit-vector row keeps long, repetitive decoder outputs from making scoring
+  // quadratic. The shorter sequence supplies the bit positions.
+  if (reference.length * hypothesis.length > 100000) {
+    const pattern = reference.length <= hypothesis.length ? reference : hypothesis;
+    const input = reference.length <= hypothesis.length ? hypothesis : reference;
+    if (pattern.length === 0) return input.length;
+    const masks = new Map();
+    for (let i = 0; i < pattern.length; i += 1) {
+      masks.set(pattern[i], (masks.get(pattern[i]) ?? 0n) | (1n << BigInt(i)));
+    }
+    const high = 1n << BigInt(pattern.length - 1);
+    let positive = ~0n;
+    let negative = 0n;
+    let distance = pattern.length;
+    for (const token of input) {
+      const equal = masks.get(token) ?? 0n;
+      const vertical = equal | negative;
+      const horizontal = (((equal & positive) + positive) ^ positive) | equal;
+      let plus = negative | ~(horizontal | positive);
+      let minus = positive & horizontal;
+      if ((plus & high) !== 0n) distance += 1;
+      if ((minus & high) !== 0n) distance -= 1;
+      plus = (plus << 1n) | 1n;
+      minus <<= 1n;
+      positive = minus | ~(vertical | plus);
+      negative = plus & vertical;
+    }
+    return distance;
+  }
   let previous = Array.from({ length: hypothesis.length + 1 }, (_, i) => i);
   for (let i = 1; i <= reference.length; i += 1) {
     const current = [i];

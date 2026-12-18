@@ -66,6 +66,32 @@ class MediaDevRequestLedgerTest {
         return List.of(new OutputRef("result", result, "v1"));
     }
 
+    @Test
+    void uncertainDerivedRightsRegistrationCannotRedispatchSpeechAfterRestart() {
+        var store = new InMemoryMediaRequestLedger();
+        var ledger = new MediaDevRequestLedger(store, Duration.ofMinutes(1), Duration.ZERO, false);
+        var key = new Key("t", "p", "speech.transcribe", "derived-unknown");
+        String fp = MediaDevRequestLedger.fingerprint("speech", "input");
+        var runs = new AtomicInteger();
+        assertThatThrownBy(() -> ledger.run("t", "p", key.lane(), key.requestId(), fp, out -> "replay", () -> {
+            runs.incrementAndGet();
+            throw new MediaDevRequestLedger.OutcomeUnknownException("fixture");
+        }, MediaDevRequestLedgerTest::refs, Reused::new))
+                .isInstanceOf(MediaDevRequestLedger.OutcomeUnknownException.class);
+        var restarted = new MediaDevRequestLedger(store, Duration.ofMinutes(1), Duration.ZERO, false);
+        assertThatThrownBy(() -> restarted.run("t", "p", key.lane(), key.requestId(), fp, out -> "replay", () -> {
+            runs.incrementAndGet();
+            return "unexpected";
+        }, MediaDevRequestLedgerTest::refs, Reused::new))
+                .isInstanceOfSatisfying(MediaDevRequestLedger.LedgerRefusedException.class, error -> {
+                    assertThat(error.status()).isEqualTo(503);
+                    assertThat(error.code()).isEqualTo("REQUEST_OUTCOME_UNKNOWN");
+                });
+        assertThat(store.find(key).orElseThrow().state())
+                .isEqualTo(com.ghatana.media.runtime.MediaRequestLedgerContracts.State.UNKNOWN);
+        assertThat(runs.get()).isEqualTo(1);
+    }
+
     private static final class Reused extends IllegalStateException { }
 
     private static String run(MediaDevRequestLedger ledger, String fingerprint, AtomicInteger runs, String output) {

@@ -36,6 +36,18 @@ import org.junit.jupiter.api.io.TempDir;
 class LocalKokoroTest {
     @TempDir Path dir;
 
+    @Test void workerCpuThreadSettingIsBoundedAndDefaultsToFour() {
+        assertThat(LocalKokoroTtsProvider.cpuThreadsFrom(Map.of())).isEqualTo(4);
+        for (int threads = 1; threads <= 4; threads++) {
+            assertThat(LocalKokoroTtsProvider.cpuThreadsFrom(Map.of(
+                    LocalKokoroTtsProvider.ENV_CPU_THREADS, Integer.toString(threads)))).isEqualTo(threads);
+        }
+        for (String invalid : List.of("0", "5", "-1", "two", "2.0")) {
+            assertThatThrownBy(() -> LocalKokoroTtsProvider.cpuThreadsFrom(Map.of(
+                    LocalKokoroTtsProvider.ENV_CPU_THREADS, invalid))).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
     private static String sha(byte[] bytes) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     }
@@ -112,6 +124,36 @@ class LocalKokoroTest {
         assertThat(result.samples()).isEqualTo(2400);
         assertThat(result.durationMillis()).isEqualTo(100);
         assertThat(result.wav()).startsWith('R', 'I', 'F', 'F');
+    }
+
+    @Test
+    void voiceCapabilitiesReflectTheConfiguredSidecarMode() throws Exception {
+        Path sidecar = Files.writeString(dir.resolve("kokoro_synth.py"), "# sidecar fixture\n");
+        Path python = fakePython(Files.write(dir.resolve("clip.wav"), wav24k(240)), "");
+        LocalModelInstall install = install(sidecar, "Apache-2.0");
+        byte[] spanish = "synthetic Spanish voice".getBytes(StandardCharsets.UTF_8);
+        Files.write(install.modelDir().resolve("voices/ef_dora.pt"), spanish);
+        Path manifest = install.modelDir().resolve("manifest.json");
+        Files.writeString(manifest, Files.readString(manifest).replace("\"files\":[", "\"files\":["
+                + "{\"role\":\"VOICE\",\"path\":\"voices/ef_dora.pt\",\"sha256\":\"" + sha(spanish)
+                + "\",\"sizeBytes\":" + spanish.length + "},"));
+        install = LocalModelInstall.inspect(install.modelDir(), LocalKokoroTtsProvider.MODEL_KEY,
+                LocalModelManifest.Modality.TEXT_TO_SPEECH);
+        assertThat(install.usable()).isTrue();
+        var oneShot = LocalKokoroSynthesizer.forVerified(install.manifest(), install.modelDir(), python, sidecar,
+                Duration.ofSeconds(10));
+        assertThat(oneShot.voices()).containsExactly("af_heart");
+        assertThatThrownBy(() -> oneShot.synthesize("hola", "ef_dora", 1.0, Duration.ofSeconds(5),
+                BoundedProcessRunner.CancellationToken.NEVER))
+                .isInstanceOfSatisfying(LocalTtsException.class,
+                        error -> assertThat(error.code()).isEqualTo(LocalTtsException.Code.VOICE_NOT_ADMITTED));
+        var config = LocalKokoroWorker.Config.of(python, sidecar, install.modelDir(), manifest);
+        try (var worker = new LocalKokoroWorker(config, "0".repeat(64), () -> true)) {
+            var persistent = LocalKokoroSynthesizer.forVerified(install.manifest(), install.modelDir(), python, sidecar,
+                    Duration.ofSeconds(10), worker);
+            assertThat(persistent.voices()).containsExactlyInAnyOrder("af_heart", "ef_dora");
+            assertThat(worker.startCount()).isZero();
+        }
     }
 
     @Test

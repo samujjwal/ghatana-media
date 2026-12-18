@@ -150,6 +150,61 @@ class MediaVerifiedLicenseIngestionTest {
         }
     }
 
+    @Test
+    void generatedRecorderNarrationRegistersExactStockAudioWithoutHumanConsent() throws Exception {
+        Assumptions.assumeTrue(DockerClientFactory.instance().isDockerAvailable(),
+                "An isolated PostgreSQL container requires Docker");
+        Path repository = Path.of("").toAbsolutePath();
+        while (repository != null && !Files.isRegularFile(
+                repository.resolve("config/development/verified-source-license-catalog.json"))) {
+            repository = repository.getParent();
+        }
+        if (repository == null) throw new IllegalStateException("Media repository root is unavailable");
+        var catalog = MediaDevVerifiedLicenseCatalog.load(Map.of(MediaDevVerifiedLicenseCatalog.FILE_ENV,
+                repository.resolve("config/development/verified-source-license-catalog.json").toString()));
+        catalog.verifyEvidence(repository);
+        try (PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>(
+                DockerImageName.parse("postgres:16-alpine"))) {
+            postgres.start();
+            try (AutoCloseable installed = installIsolatedPostgres(postgres);
+                 var policy = new AllowFixturePolicy();
+                 var sourceAuthority = new PostgresqlMediaSourceAuthorizationAuthority(policy, "policy-v1");
+                 var fixture = new Fixture(tempDir.resolve("stock-narration"), "", TENANT,
+                         "workspace-a", catalog, true)) {
+                var owner = new AuthenticatedPrincipal(TENANT, UPLOADER, TEST_CLOCK.instant());
+                String purpose = MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE;
+                for (var source : Map.of(
+                        "j18", "examples/media-reference-pack/j18-generated-creative-v1/stock-narration.wav",
+                        "j06", "examples/media-reference-pack/j06-generated-grounded-v1/sources/narration.wav").entrySet()) {
+                    byte[] bytes = Files.readAllBytes(repository.resolve(source.getValue()));
+                    var audio = fixture.upload(bytes, "workspace-a", source.getKey() + ".wav", "audio/wav");
+                    fixture.ingestion().registerCompletedUpload(audio);
+                    var records = fixture.authority.listForVersion(TENANT, audio.artifactId(), audio.versionId());
+                    assertThat(records).hasSize(1);
+                    assertThat(records.getFirst().attestation().origin()).isEqualTo(AttestationOrigin.VERIFIED_LICENSE);
+                    assertThat(MediaRecorderStockNarration.verified(records.getFirst(), owner, audio,
+                            purpose, TEST_CLOCK.instant())).isTrue();
+                    assertThat(fixture.authority.resolve(new ResolutionRequest(TENANT, audio.artifactId(),
+                            audio.versionId(), audio.sha256(), Scope.PROCESSING, purpose)).verdict())
+                            .isEqualTo(Verdict.ADMITTED);
+                    var request = new MediaSourceAuthorizationContracts.Request(TENANT, UPLOADER,
+                            audio.artifactId(), new ArtifactVersion("sha256:" + audio.sha256()), audio.sha256(),
+                            MediaSourceAuthorizationContracts.PROJECT_RENDER_OPERATION, purpose,
+                            "local-ffmpeg-composite", "fixture-v1", ProcessingBoundary.LOCAL,
+                            "local", ProviderDataRetention.NONE, audio.versionId());
+                    var decision = sourceAuthority.resolve(request, owner);
+                    assertThat(decision.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+                    assertThat(sourceAuthority.revalidate(request, decision.evidence(), owner).status())
+                            .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+                    bytes[bytes.length - 1] ^= 1;
+                    var changed = fixture.upload(bytes, "workspace-a", source.getKey() + "-changed.wav", "audio/wav");
+                    fixture.ingestion().registerCompletedUpload(changed);
+                    assertThat(fixture.authority.listForVersion(TENANT, changed.artifactId(), changed.versionId())).isEmpty();
+                }
+            }
+        }
+    }
+
     private void verifyOpenImagesRegistration(PostgresqlMediaSourceAuthorizationAuthority sourceAuthority)
             throws Exception {
         Path repository = Path.of("").toAbsolutePath();

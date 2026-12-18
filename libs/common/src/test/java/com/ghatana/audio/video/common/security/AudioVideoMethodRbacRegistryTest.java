@@ -27,14 +27,16 @@ class AudioVideoMethodRbacRegistryTest {
     }
 
     @Test
-    @DisplayName("Transcribe remains explicitly denied to user and admin until its wire binding is defined")
-    void transcribeRemainsExplicitlyDeniedToUserAndAdmin() {
-        String method = "com.ghatana.audio.video.stt.grpc.STTService/Transcribe";
-
-        assertThat(AudioVideoMethodRbacRegistry.methodDisposition(method))
-                .isEqualTo(AudioVideoMethodRbacRegistry.MethodDisposition.EXPLICIT_DENY);
-        assertThat(AudioVideoMethodRbacRegistry.isAllowed(method, "av:user")).isFalse();
-        assertThat(AudioVideoMethodRbacRegistry.isAllowed(method, "av:admin")).isFalse();
+    @DisplayName("Governed STT operations require an application role")
+    void governedSttOperationsRequireApplicationRole() {
+        for (String operation : Set.of("Transcribe", "GetStatus", "HealthCheck")) {
+            String method = "com.ghatana.audio.video.stt.grpc.STTService/" + operation;
+            assertThat(AudioVideoMethodRbacRegistry.methodDisposition(method))
+                    .isEqualTo(AudioVideoMethodRbacRegistry.MethodDisposition.ROLE_GRANT);
+            assertThat(AudioVideoMethodRbacRegistry.isAllowed(method, "av:user")).isTrue();
+            assertThat(AudioVideoMethodRbacRegistry.isAllowed(method, "av:admin")).isTrue();
+            assertThat(AudioVideoMethodRbacRegistry.isAllowed(method, "av:readonly")).isFalse();
+        }
     }
 
     @Test
@@ -135,7 +137,7 @@ class AudioVideoMethodRbacRegistryTest {
                 .count();
 
         assertThat(dispositioned).hasSize(46);
-        assertThat(explicitDenials).isEqualTo(30);
+        assertThat(explicitDenials).isEqualTo(27);
         assertThat(AudioVideoMethodRbacRegistry.methodDisposition(
                 "com.ghatana.audio.video.tts.grpc.TTSService/CloneVoice"))
                 .isEqualTo(AudioVideoMethodRbacRegistry.MethodDisposition.EXPLICIT_DENY);

@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "ghatana.media.grounding-dino-capped-query.v1",
+  "baseCandidateSha256": "ca042ddae92977b2c0af258459f40cf968c19d05ee654127578200fdf4bb7bb0",
+  "baseRuntimeSha256": "ace976f48dfcb18d572bfb39278e1c6d34c534bc4012c5855deffb20bd3f7766",
+  "singleQueryConfigSha256": "388159ce10c1619aa848205a41f6f2467596866950c17295259e8d723cc1c7cc",
+  "developmentResultSha256": "ef99e05412da0046313010aa40a27293c88169487c7d098bdb1649acf16c0688",
+  "promptMode": "single-requested-class",
+  "boxThreshold": 0.2,
+  "nmsIou": 0.5,
+  "maxResults": 2
+}

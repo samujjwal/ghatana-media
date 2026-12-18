@@ -184,6 +184,37 @@ public final class MediaDevCaptionRuntime {
      * The recognizer's enclosing interval is retained as a coarse window. No word alignment is
      * inferred from the edited text. These are DEV artifacts, not canonical STT store revisions.
      */
+    /** Verify the wire correction against the exact immutable machine output before revising it. */
+    void requireCorrectionBase(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId,
+            String principalId, TranscriptRevisionRequest request, String transcriptVersion, String sourceVersion,
+            String originalText) {
+        requireContext(context, tenantId, principalId, request.requestId());
+        MediaArtifact base = revisionSupport.exact(tenantId, principalId, request.baseArtifactId(), request.expectedVersionId());
+        if (!MediaDevSpeechRuntime.KIND_CAPTIONS.equals(base.metadata().get("kind")) || !isCaptionVersion(base)) {
+            throw invalidParent();
+        }
+        var lineage = lineageOf(base);
+        var source = map(lineage.get("source"));
+        if (source == null || !sourceVersion.equals(source.get("artifactVersionId"))) throw invalidParent();
+        revisionSupport.requireOutputWorkspace(context, base);
+        requireRights(tenantId, source);
+        var ref = requireExactTranscript(tenantId, principalId, lineage, source);
+        if (!transcriptVersion.equals(ref.get("artifactVersionId"))) throw invalidParent();
+        var transcript = revisionSupport.exact(tenantId, principalId, str(ref.get("artifactId")), transcriptVersion);
+        revisionSupport.requireOutputWorkspace(context, transcript);
+        try {
+            var document = MediaDevDubSupport.JSON.readTree(revisionSupport.read(tenantId, principalId, transcript));
+            if (!"media.dev.speech-transcript.v1".equals(document.path("schema").asString(""))
+                    || !originalText.equals(document.path("text").asString(""))) {
+                throw new CaptionRefusedException(409, "TRANSCRIPT_BASE_CONFLICT", "the original transcript does not match");
+            }
+        } catch (CaptionRefusedException failure) {
+            throw failure;
+        } catch (RuntimeException malformed) {
+            throw invalidParent();
+        }
+    }
+
     public CaptionVersion reviseTranscript(MediaDevProjectRenderRuntime.RegistrationContext context,
             String tenantId, String principalId, TranscriptRevisionRequest request) {
         requireContext(context, tenantId, principalId, request.requestId());
@@ -208,6 +239,7 @@ public final class MediaDevCaptionRuntime {
                 str(originalRef.get("artifactId")), str(originalRef.get("artifactVersionId")));
         revisionSupport.requireOutputWorkspace(context, base);
         revisionSupport.requireOutputWorkspace(context, original);
+        MediaArtifact sourceArtifact = requireRevisionSource(context, tenantId, principalId, source);
         String rightsEvidence = requireRights(tenantId, source);
         List<MediaDevWebVtt.Cue> machineCues = parse(readExact(tenantId, principalId, base));
         List<MediaDevWebVtt.Cue> revisedCues = revisedCues(machineCues, request.correctedText());
@@ -221,6 +253,10 @@ public final class MediaDevCaptionRuntime {
         Runnable reauthorize = () -> {
             revisionSupport.requireOutputWorkspace(context, base);
             revisionSupport.requireOutputWorkspace(context, original);
+            revisionSupport.requireOutputWorkspace(context, sourceArtifact);
+            if (!sourceArtifact.sha256().equals(requireRevisionSource(context, tenantId, principalId, source).sha256())) {
+                throw invalidParent();
+            }
             if (!rightsEvidence.equals(requireRights(tenantId, source))) throw denied("RIGHTS_DECISION_STALE");
             revisionSupport.exact(tenantId, principalId, base.artifactId(), base.versionId());
             revisionSupport.exact(tenantId, principalId, original.artifactId(), original.versionId());
@@ -246,6 +282,9 @@ public final class MediaDevCaptionRuntime {
                     transcriptLineage.put("kind", KIND_REVISED_TRANSCRIPT);
                     transcriptLineage.put("requestId", request.requestId());
                     transcriptLineage.put("source", source);
+                    if (baseLineage.containsKey("sourceClockEvidence")) {
+                        transcriptLineage.put("sourceClockEvidence", baseLineage.get("sourceClockEvidence"));
+                    }
                     transcriptLineage.put("parent", MediaDevDubSupport.ref(original));
                     transcriptLineage.put("language", baseLineage.get("language"));
                     transcriptLineage.put("rightsDecision", rightsEvidence);
@@ -269,6 +308,9 @@ public final class MediaDevCaptionRuntime {
                     lineage.put("correctionNumber", 1);
                     lineage.put("correctedByPrincipalId", principalId);
                     lineage.put("source", source);
+                    if (baseLineage.containsKey("sourceClockEvidence")) {
+                        lineage.put("sourceClockEvidence", baseLineage.get("sourceClockEvidence"));
+                    }
                     lineage.put("language", baseLineage.get("language"));
                     lineage.put("rightsDecision", rightsEvidence);
                     lineage.put("cueCount", 1);
@@ -447,6 +489,9 @@ public final class MediaDevCaptionRuntime {
         lineage.put("correctionNumber", (priorNumber instanceof Number number ? number.intValue() : 0) + 1);
         lineage.put("correctedByPrincipalId", principalId);
         lineage.put("source", source);
+        if (baseLineage.containsKey("sourceClockEvidence")) {
+            lineage.put("sourceClockEvidence", baseLineage.get("sourceClockEvidence"));
+        }
         lineage.put("language", baseLineage.getOrDefault("language", "en"));
         lineage.put("rightsDecision", rightsEvidence);
         lineage.put("cueCount", cues.size());
@@ -574,6 +619,15 @@ public final class MediaDevCaptionRuntime {
 
     // ---- helpers ----
 
+    private MediaArtifact requireRevisionSource(MediaDevProjectRenderRuntime.RegistrationContext context,
+            String tenantId, String principalId, Map<String, Object> source) {
+        MediaArtifact artifact = revisionSupport.exact(tenantId, principalId, str(source.get("artifactId")),
+                str(source.get("artifactVersionId")));
+        if (!artifact.sha256().equals(source.get("sha256"))) throw invalidParent();
+        revisionSupport.requireOutputWorkspace(context, artifact);
+        return artifact;
+    }
+
     private String requireRights(String tenantId, Map<String, Object> source) {
         Resolution resolution;
         try {
@@ -620,8 +674,36 @@ public final class MediaDevCaptionRuntime {
             throw new CaptionRefusedException(422, "CAPTION_TRANSCRIPT_MISMATCH",
                     "the caption's exact transcript is unavailable or does not match its source");
         }
+        requireSourceClock(tenantId, principalId, lineage, transcript, source);
         if (revised) requireRevisionParent(tenantId, principalId, transcript, source);
         return Map.of("artifactId", id, "artifactVersionId", version, "sha256", digest);
+    }
+
+    /** Recompute any DEV PCM receipt from the immutable source, never from caller metadata alone. */
+    private void requireSourceClock(String tenantId, String principalId, Map<String, Object> lineage,
+                                    MediaArtifact transcript, Map<String, Object> source) {
+        Object claimed = lineage.get("sourceClockEvidence");
+        Object parentClaim = transcript.metadata().get("sourceClockEvidence");
+        if (claimed == null && parentClaim == null) return; // legacy unqualified output
+        if (claimed == null || parentClaim == null || !java.util.Arrays.equals(
+                MediaDevSourceClockEvidence.canonicalJson(claimed),
+                MediaDevSourceClockEvidence.canonicalJson(parentClaim))) throw invalidParent();
+        MediaArtifact original = runtime.artifact(tenantId, principalId, new MediaArtifactVersionReference(
+                str(source.get("artifactId")), str(source.get("artifactVersionId")))).orElseThrow(
+                        MediaDevCaptionRuntime::invalidParent);
+        if (!original.sha256().equals(source.get("sha256"))
+                || original.sizeBytes() > MediaDevSpeechRuntime.MAX_SOURCE_BYTES) throw invalidParent();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream((int) original.sizeBytes());
+        try {
+            runtime.copyArtifactContent(tenantId, principalId, original.artifactId(), original.version(), bytes,
+                    MediaDevSpeechRuntime.MAX_SOURCE_BYTES).orElseThrow(MediaDevCaptionRuntime::invalidParent);
+            Object measured = MediaDevSourceClockEvidence.pcmReceipt(original, bytes.toByteArray())
+                    .orElseThrow(MediaDevCaptionRuntime::invalidParent);
+            if (!java.util.Arrays.equals(MediaDevSourceClockEvidence.canonicalJson(claimed),
+                    MediaDevSourceClockEvidence.canonicalJson(measured))) throw invalidParent();
+        } catch (IOException | IllegalArgumentException unavailable) {
+            throw invalidParent();
+        }
     }
 
     /** A DEV revision must retain the exact original machine transcript and source binding. */
@@ -703,7 +785,7 @@ public final class MediaDevCaptionRuntime {
     static Map<String, Object> lineageOf(MediaArtifact artifact) {
         Map<String, Object> lineage = new LinkedHashMap<>();
         for (String key : List.of("speechSchema", "captionSchema", "scope", "kind", "requestId", "engine", "source",
-                "language", "model", "runtime", "rightsDecision", "cueCount", "transcriptArtifactId", "transcript", "parent",
+                "sourceClockEvidence", "language", "model", "runtime", "rightsDecision", "cueCount", "transcriptArtifactId", "transcript", "parent",
                 "machineVersion", "correctionNumber", "correctedByPrincipalId", "edit", "note")) {
             if (artifact.metadata().containsKey(key)) lineage.put(key, artifact.metadata().get(key));
         }

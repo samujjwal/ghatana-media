@@ -1,0 +1,10 @@
+{
+  "binding": {
+    "configSha256": "e3221dfa04e97a77ed39fe7557d37b23b1983ef8e3668747fe7bd43f87bd1875",
+    "runnerSha256": "6bbb4ffd47dba11e5d2ecfcff7e7f1d6f6a598f8726e29c9a82769b249bf3d7b",
+    "runtimeSha256": "17d6e450b088dae2593394a760303fcace61e5d3808b2e6e263bbe3d6dd63453",
+    "baseRuntimeSha256": "ace976f48dfcb18d572bfb39278e1c6d34c534bc4012c5855deffb20bd3f7766",
+    "developmentResultSha256": "ef99e05412da0046313010aa40a27293c88169487c7d098bdb1649acf16c0688"
+  },
+  "boxThreshold": 0.2
+}

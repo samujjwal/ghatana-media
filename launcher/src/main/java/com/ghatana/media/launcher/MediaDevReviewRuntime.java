@@ -686,7 +686,8 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
                     && currentDecisionAssignment(reviewCase, latest.record(), null);
             String authority = latest.record().authorityVersion();
             String[] parts = authority.split(":");
-            boolean accepted = decision.decision() == Decision.ACCEPT && current && isAssignedAuthority(authority);
+            boolean accepted = isHead && decision.decision() == Decision.ACCEPT && current
+                    && currentDecisionAssignment(reviewCase, latest.record(), ReviewScope.APPROVAL);
             out.add(new VersionReview(version.versionNumber(), version.artifactId(), version.artifactVersionId(), isHead,
                     superseded, decision.decision().name() + (current ? "_CURRENT" : "_STALE"), caseId,
                     decision.decision().name(), isAssignedAuthority(authority) ? parts[parts.length - 1] : null,

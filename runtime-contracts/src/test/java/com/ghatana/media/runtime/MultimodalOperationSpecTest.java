@@ -49,6 +49,55 @@ class MultimodalOperationSpecTest {
     }
 
     @Test
+    void parentProviderBindingIsOptionalDurableAndStrictlyValidated() {
+        var legacy = spec();
+        var pin = new MultimodalOperationSpec.ProviderBinding("parent", "v2");
+        var bound = legacy.withParentProvider(pin);
+        assertThat(legacy.parentProvider()).isEmpty();
+        assertThat(MultimodalOperationSpec.fromParameterValue(bound.toParametersValue()).parentProvider())
+                .contains(pin);
+        assertThat(bound.specDigest()).isNotEqualTo(legacy.specDigest());
+        for (Object invalid : List.of("v2", Map.of("id", "parent"), Map.of("id", "parent", "version", ""),
+                Map.of("id", "parent", "version", "v2", "extra", "bad"))) {
+            var encoded = new java.util.LinkedHashMap<>(legacy.toParametersValue());
+            var plan = new java.util.LinkedHashMap<String, Object>();
+            plan.put("parentProvider", invalid);
+            encoded.put("plan", plan);
+            assertThatThrownBy(() -> MultimodalOperationSpec.fromParameterValue(encoded))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void childProviderVersionIsDurableAndCannotBeOmittedOrMalformed() {
+        var pinned = new MultimodalOperationSpec.ChildOperationSpec(
+                "stt", JobType.SPEECH_TO_TEXT, "src", "sha256:" + SHA_B, SHA_B,
+                "stt-provider", "version-2", Map.of());
+        var spec = operationSpec("media.multimodal.observe.source-grounded",
+                "media.operation.capability.media-multimodal-observe-source-grounded", List.of(pinned));
+        assertThat(MultimodalOperationSpec.fromParameterValue(spec.toParametersValue())).isEqualTo(spec);
+        assertThat(spec.toParametersValue().toString()).contains("providerVersion=version-2");
+        assertThat(spec().toParametersValue().toString()).doesNotContain("providerVersion=");
+        assertThatThrownBy(() -> new MultimodalOperationSpec.ChildOperationSpec(
+                "stt", JobType.SPEECH_TO_TEXT, "src", "sha256:" + SHA_B, SHA_B,
+                "", "version-2", Map.of())).isInstanceOf(IllegalArgumentException.class);
+        for (Object invalid : List.of("", 42, "x".repeat(257))) {
+            var encoded = new java.util.LinkedHashMap<>(spec.toParametersValue());
+            var child = new java.util.LinkedHashMap<String, Object>();
+            child.put("childKey", "stt");
+            child.put("jobType", "SPEECH_TO_TEXT");
+            child.put("artifactId", "src");
+            child.put("artifactVersion", "sha256:" + SHA_B);
+            child.put("artifactSha256", SHA_B);
+            child.put("providerHint", "stt-provider");
+            child.put("providerVersion", invalid);
+            encoded.put("children", List.of(child));
+            assertThatThrownBy(() -> MultimodalOperationSpec.fromParameterValue(encoded))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
     void specIsRequiredForMultimodalJobs() {
         ProcessingJobRequest request = request(Map.of());
         assertThatThrownBy(() -> MultimodalOperationSpec.from(request))
@@ -462,6 +511,41 @@ class MultimodalOperationSpecTest {
         // Restart parity: the same durable inputs fuse to byte-identical output.
         assertThat(MultimodalOperationSpec.fusedResult(spec, List.of(stt, vision)))
                 .isEqualTo(fused);
+    }
+
+    @Test
+    void fractionalAndOverflowingChildTicksCannotEstablishClockAlignment() {
+        var binding = new MultimodalOperationSpec.SourceClockBinding("ev-1", 48_000, 0, "src-clock", 96_000);
+        var spec = clockedSpec(binding);
+        var invalid = List.<Number>of(new java.math.BigDecimal("1.5"),
+                new java.math.BigInteger("18446744073709551617"));
+        for (Number tick : invalid) {
+            var child = completedChild("job-invalid", JobType.VISION, Map.of("timedObservations", List.of(
+                    Map.of("startTick", tick, "endTick", 10L, "sourceClockId", "src-clock",
+                            "ticksPerSecond", 48_000L))));
+            var fused = MultimodalOperationSpec.fusedResult(spec, List.of(child));
+            assertThat(undetermined((List<?>) fused.get("observations"), 0))
+                    .isEqualTo("TIMED_OBSERVATION_MALFORMED");
+            assertThat(fused.get("clockComparability")).isEqualTo("SYNC_UNDETERMINED");
+        }
+        var badRate = completedChild("job-rate", JobType.VISION, Map.of("timedObservations", List.of(
+                Map.of("startTick", 0L, "endTick", 10L, "sourceClockId", "src-clock",
+                        "ticksPerSecond", new java.math.BigInteger("18446744073709627616")))));
+        var fused = MultimodalOperationSpec.fusedResult(spec, List.of(badRate));
+        assertThat(undetermined((List<?>) fused.get("observations"), 0)).isEqualTo("TIMED_OBSERVATION_MALFORMED");
+    }
+
+    @Test
+    void sourceMetadataCannotWrapOrTruncateClockValues() {
+        var metadata = new java.util.HashMap<String, Object>(Map.of(
+                "sourceClockId", "src-clock", "sourceClockMappingEvidenceRef", "ev-1",
+                "sourceClockTicksPerSecond", 48_000L, "sourceDurationTicks", 96_000L));
+        assertThat(MultimodalOperationSpec.declaredSourceClock(metadata)).isPresent();
+        metadata.put("sourceClockTicksPerSecond", new java.math.BigInteger("18446744073709627616"));
+        assertThat(MultimodalOperationSpec.declaredSourceClock(metadata)).isEmpty();
+        metadata.put("sourceClockTicksPerSecond", 48_000L);
+        metadata.put("sourceDurationTicks", new java.math.BigDecimal("96000.5"));
+        assertThat(MultimodalOperationSpec.declaredSourceClock(metadata)).isEmpty();
     }
 
     @Test

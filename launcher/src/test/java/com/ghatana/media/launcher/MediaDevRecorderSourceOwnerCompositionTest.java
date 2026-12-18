@@ -282,6 +282,31 @@ public class MediaDevRecorderSourceOwnerCompositionTest {
     }
 
     @Test
+    void fileNarrationUsesProcessingPurposeAndRejectsWrongPurposeOrOwner(@TempDir Path root) throws Exception {
+        try (var fixture = narrationFixture(root)) {
+            var actor = fixture.actor();
+            var projects = fixture.projects();
+            var workspace = projects.workspaceId(actor.tenantId(), actor.principalId());
+            var revision = projects.revision(actor.tenantId(), actor.principalId(), fixture.projectId(), fixture.revisionId());
+            var timeline = revision.timelines().getFirst();
+            var authority = mock(MediaRecorderFileNarrationAuthority.class);
+            when(authority.permits(actor, workspace, fixture.projectId(), fixture.revisionId(), fixture.timelineVersion(),
+                    fixture.purpose(), fixture.clip())).thenReturn(true);
+            assertThat(MediaCanonicalRecorderRenderPlanResolver.registeredNarrationBindings(actor, workspace, revision,
+                    timeline, fixture.purpose(), authority, false)).hasSize(1);
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.registeredNarrationBindings(actor,
+                    workspace, revision, timeline, "purpose-render", authority, false))
+                    .hasMessageContaining("FILE narration performance authority");
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.registeredNarrationBindings(actor,
+                    "foreign-workspace", revision, timeline, fixture.purpose(), authority, false))
+                    .hasMessageContaining("FILE narration performance authority");
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.registeredNarrationBindings(actor,
+                    workspace, revision, timeline, fixture.purpose(), null, false))
+                    .hasMessageContaining("FILE narration performance authority");
+        }
+    }
+
+    @Test
     void currentUseRequiresTheSameUnrevokedApprovalAfterConsentLookup(@TempDir Path root) throws Exception {
         try (var fixture = narrationFixture(root)) {
             var actor = fixture.actor();

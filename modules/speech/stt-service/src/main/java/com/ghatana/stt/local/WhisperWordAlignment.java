@@ -21,7 +21,7 @@ public final class WhisperWordAlignment {
     private static final int MAX_WORDS = 4096;
     private static final double MIN_TOKEN_PROBABILITY = 0.5;
     private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{M}\\p{N}]+(?:['’][\\p{L}\\p{M}\\p{N}]+)*");
-    private static final Pattern SPECIAL = Pattern.compile("\\[_[A-Z0-9_]+_\\]");
+    private static final Pattern SPECIAL = Pattern.compile("\\[(?:_[A-Z0-9_]+_|_TT_[0-9]{1,6})\\]");
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     public record Word(String text, long startMillis, long endMillis, double minimumTokenProbability) { }
@@ -72,18 +72,23 @@ public final class WhisperWordAlignment {
                     int first = tokenIndex, last = first;
                     while (last + 1 < tokens.size() && tokens.get(last + 1).start() < match.end()) last++;
                     if (first >= tokens.size() || first <= previousWordLastToken) return Optional.empty();
-                    long from = Long.MAX_VALUE, to = -1;
+                    long from = Long.MAX_VALUE, to = -1, previousTokenEnd = lastEnd;
+                    boolean positiveInterval = false;
                     double min = 1;
                     for (int i = first; i <= last; i++) {
                         Token token = tokens.get(i);
-                        if (token.from() < 0 || token.to() <= token.from() || token.to() > samples / 16L
+                        // whisper.cpp can quantize a subword to a point. A complete word must still
+                        // contain a positive measured interval, and token times must remain ordered.
+                        if (token.from() < previousTokenEnd || token.to() < token.from() || token.to() > samples / 16L
                                 || !Double.isFinite(token.probability()) || token.probability() < MIN_TOKEN_PROBABILITY
                                 || token.probability() > 1) return Optional.empty();
+                        positiveInterval |= token.to() > token.from();
+                        previousTokenEnd = token.to();
                         from = Math.min(from, token.from());
                         to = Math.max(to, token.to());
                         min = Math.min(min, token.probability());
                     }
-                    if (from < lastEnd || to <= from || words.size() >= MAX_WORDS) return Optional.empty();
+                    if (!positiveInterval || from < lastEnd || to <= from || words.size() >= MAX_WORDS) return Optional.empty();
                     words.add(new Word(normalize(match.group()), from, to, min));
                     lastEnd = to;
                     previousWordLastToken = last;

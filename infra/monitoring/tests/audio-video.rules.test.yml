@@ -1227,7 +1227,7 @@ tests:
   interval: 1m
   input_series:
   - series: media_runtime_cgroup_cpu_usage_seconds_total{service="launcher",instance="worker-1"}
-    values: 0 100 200 300 400 500 600 700 800 900 1000 1000 1000 1000 1000 1000 1000
+    values: 0 100 200 300 400 500 600 700 800 900 1000 1100 1200 1200 1200 1200 1200 1200 1200 1200 1200 1200
   - series: media_runtime_cgroup_cpu_quota_cores{service="launcher",instance="worker-1"}
     values: 2x17
   - series: media_runtime_cgroup_memory_current_bytes{service="launcher",instance="worker-1"}
@@ -1243,7 +1243,7 @@ tests:
   - series: media_runtime_process_file_descriptors_soft_limit{service="launcher",instance="worker-1"}
     values: 4096x17
   alert_rule_test:
-  - eval_time: 6m
+  - eval_time: 11m
     alertname: MediaRuntimeCgroupCpuQuotaPressure
     exp_alerts:
     - exp_labels:
@@ -1251,6 +1251,9 @@ tests:
         product: audio-video
         component: runtime
         service: launcher
+      exp_annotations:
+        summary: "Media control-plane CPU quota pressure is high"
+        description: "A Media control-plane instance is using 83.33% of its finite cgroup CPU quota over the 5-minute rate window. Verify admission load and reserve headroom before increasing the profile."
   - eval_time: 6m
     alertname: MediaRuntimeCgroupMemoryPressure
     exp_alerts:
@@ -1259,6 +1262,9 @@ tests:
         product: audio-video
         component: runtime
         service: launcher
+      exp_annotations:
+        summary: "Media control-plane cgroup memory pressure is high"
+        description: "A Media control-plane instance is using 85% of its finite cgroup memory limit. Check retained work and recovery headroom before increasing the profile."
   - eval_time: 6m
     alertname: MediaRuntimeCgroupTaskPressure
     exp_alerts:
@@ -1267,6 +1273,9 @@ tests:
         product: audio-video
         component: runtime
         service: launcher
+      exp_annotations:
+        summary: "Media control-plane cgroup task pressure is high"
+        description: "A Media control-plane instance is using 90% of its finite cgroup task limit. Check JVM thread growth and profile reservations before increasing the limit."
   - eval_time: 6m
     alertname: MediaRuntimeProcessFileDescriptorPressure
     exp_alerts:
@@ -1275,7 +1284,10 @@ tests:
         product: audio-video
         component: runtime
         service: launcher
-  - eval_time: 16m
+      exp_annotations:
+        summary: "Media control-plane process file descriptor pressure is high"
+        description: "A Media control-plane process is using 99.85% of its finite soft file descriptor limit. Check open-resource leaks and process-level headroom before increasing the limit."
+  - eval_time: 20m
     alertname: MediaRuntimeCgroupCpuQuotaPressure
     exp_alerts: []
   - eval_time: 16m
@@ -1293,19 +1305,19 @@ tests:
   - series: media_runtime_cgroup_cpu_usage_seconds_total{service="launcher",instance="unlimited"}
     values: 0 100 200 300 400 500 600 700 800 900 1000 1100 1200 1300 1400 1500 1600
   - series: media_runtime_cgroup_cpu_quota_cores{service="launcher",instance="unlimited"}
-    values: NaNx17
+    values: NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN
   - series: media_runtime_cgroup_memory_current_bytes{service="launcher",instance="unlimited"}
     values: 100x17
   - series: media_runtime_cgroup_memory_limit_bytes{service="launcher",instance="unlimited"}
-    values: NaNx17
+    values: NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN
   - series: media_runtime_cgroup_tasks{service="launcher",instance="unlimited"}
     values: 100x17
   - series: media_runtime_cgroup_task_limit{service="launcher",instance="unlimited"}
-    values: NaNx17
+    values: NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN
   - series: media_runtime_process_file_descriptors_open{service="launcher",instance="unlimited"}
     values: 4090x17
   - series: media_runtime_process_file_descriptors_soft_limit{service="launcher",instance="unlimited"}
-    values: NaNx17
+    values: NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN
   alert_rule_test:
   - eval_time: 10m
     alertname: MediaRuntimeCgroupCpuQuotaPressure
@@ -1318,4 +1330,56 @@ tests:
     exp_alerts: []
   - eval_time: 10m
     alertname: MediaRuntimeProcessFileDescriptorPressure
+    exp_alerts: []
+- name: postgresql-pool-timeout-fires-and-clears
+  interval: 30s
+  input_series:
+  - series: media_postgresql_pool_checkout_timeouts_total{job="media-launcher",instance="media:8090"}
+    values: '0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: MediaPostgresqlPoolCheckoutTimeout
+    exp_alerts: []
+  - eval_time: 2m
+    alertname: MediaPostgresqlPoolCheckoutTimeout
+    exp_alerts:
+    - exp_labels:
+        job: media-launcher
+        instance: media:8090
+        severity: warning
+        product: audio-video
+        component: postgresql
+      exp_annotations:
+        summary: Media PostgreSQL pool checkout timed out
+        description: A Media PostgreSQL pool checkout timed out in the last five minutes. Check database availability, connection usage and pool contention before changing capacity.
+  - eval_time: 7m
+    alertname: MediaPostgresqlPoolCheckoutTimeout
+    exp_alerts: []
+- name: postgresql-pool-latency-fires-and-clears
+  interval: 1m
+  input_series:
+  - series: media_postgresql_pool_checkout_duration_seconds_bucket{job="media-launcher",instance="media:8090",le="0.1"}
+    values: '0 10 20 30 40 40 40 40 40 40 40 50 60 70 80 90 100 110 120'
+  - series: media_postgresql_pool_checkout_duration_seconds_bucket{job="media-launcher",instance="media:8090",le="1"}
+    values: '0 10 20 30 40 50 60 70 80 90 100 110 120 130 140 150 160 170 180'
+  - series: media_postgresql_pool_checkout_duration_seconds_bucket{job="media-launcher",instance="media:8090",le="+Inf"}
+    values: '0 10 20 30 40 50 60 70 80 90 100 110 120 130 140 150 160 170 180'
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: MediaPostgresqlPoolCheckoutLatencyHigh
+    exp_alerts: []
+  - eval_time: 12m
+    alertname: MediaPostgresqlPoolCheckoutLatencyHigh
+    exp_alerts:
+    - exp_labels:
+        job: media-launcher
+        instance: media:8090
+        severity: warning
+        product: audio-video
+        component: postgresql
+      exp_annotations:
+        summary: Media PostgreSQL pool checkout latency is high
+        description: The Media PostgreSQL pool p95 checkout duration exceeded 100 ms for five minutes. Check pool contention and database connection usage.
+  - eval_time: 18m
+    alertname: MediaPostgresqlPoolCheckoutLatencyHigh
     exp_alerts: []

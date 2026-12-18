@@ -654,6 +654,34 @@ class CapacityProfileTest(unittest.TestCase):
         with self.assertRaises(profile.stack.StackError):
             client("token", "//other-host")
 
+    def test_local_client_accepts_only_bounded_server_timings(self):
+        class Response:
+            status = 200
+            will_close = False
+            header = "media-handler;dur=12.000, workspace-authority;dur=3.000"
+            def getheader(self, name):
+                return self.header if name == "Server-Timing" else None
+            def read(self, limit):
+                return b'{"ok":true}'
+        class Connection:
+            def request(self, *args, **kwargs):
+                pass
+            def getresponse(self):
+                return Response()
+            def close(self):
+                pass
+        client = profile.LocalHttpClient(Connection)
+        self.addCleanup(client.close)
+        client("token", "/api/v2/jobs", "POST", {})
+        self.assertEqual(client.server_timing(), {"handlerMs": 12.0, "workspaceAuthorityMs": 3.0})
+        Response.header += ", gateway-dispatch;dur=0.250"
+        client("token", "/api/v2/jobs", "POST", {})
+        self.assertEqual(client.server_timing(), {"handlerMs": 12.0, "workspaceAuthorityMs": 3.0, "gatewayDispatchMs": 0.25})
+        for header in ("media-handler;dur=1.000, workspace-authority;dur=3.000", "untrusted", None):
+            Response.header = header
+            client("token", "/other")
+            self.assertIsNone(client.server_timing())
+
     def test_journal_inspection_preserves_uncertain_originals(self):
         journal = profile.Journal(self.gate / "capacity-profile-journal.jsonl")
         events = [
@@ -669,6 +697,195 @@ class CapacityProfileTest(unittest.TestCase):
         self.assertEqual(result["unknownSubmissions"], {"unknown": "digest"})
         self.assertEqual(result["unresolvedJobs"]["job"]["cancellation"], {"requestId": "cancel"})
         self.assertFalse(result["mutationAttempted"])
+
+
+class AdmissionMetricsTest(unittest.TestCase):
+    @staticmethod
+    def scrape(count=2, seconds=.02, first_bucket=1):
+        lines = []
+        name = profile.ADMISSION_TIMER
+        for stage in profile.ADMISSION_STAGES:
+            lines.extend((f'{name}_bucket{{stage="{stage}",le="0.01"}} {first_bucket}.0',
+                          f'{name}_bucket{{le="0.1",stage="{stage}"}} {count}.0',
+                          f'{name}_bucket{{stage="{stage}",le="+Inf"}} {count}.0',
+                          f'{name}_count{{stage="{stage}"}} {count}.0',
+                          f'{name}_sum{{stage="{stage}"}} {seconds}'))
+        return "\n".join(lines) + "\n"
+
+    def test_stage_deltas_do_not_mix_labels_or_treat_resets_as_zero(self):
+        before = ("instance", profile.parse_admission_metrics(self.scrape()))
+        after = ("instance", profile.parse_admission_metrics(self.scrape(6, .14, 3)))
+        result = profile.admission_delta(before, after)
+        self.assertEqual(result["state"], "MEASURED")
+        self.assertEqual(set(result["stages"]), set(profile.ADMISSION_STAGES))
+        self.assertEqual(result["stages"]["rights"]["observations"], 4)
+        self.assertAlmostEqual(result["stages"]["rights"]["meanMs"], 30)
+        self.assertEqual(result["stages"]["rights"]["p95UpperBoundMs"], 100)
+        for invalid in (None, ("restarted", after[1]), before):
+            self.assertEqual(profile.admission_delta(after, invalid), {"state": "NOT_MEASURED"})
+        unchanged = profile.admission_delta(before, before)
+        self.assertIsNone(unchanged["stages"]["rights"]["p95UpperBoundMs"])
+
+    def test_rejects_missing_duplicate_and_unbounded_labels(self):
+        text = self.scrape()
+        for invalid in ("", text.replace('stage="rights"', 'stage="caller-123"'),
+                        text.replace('le="+Inf"', 'le="0.1"'),
+                        text.replace('stage="rights"}', 'stage="rights",tenant="private"}'),
+                        text + text.splitlines()[0] + "\n", text.replace(" 0.02", " NaN")):
+            with self.subTest(invalid=invalid[:100]), self.assertRaises(ValueError):
+                profile.parse_admission_metrics(invalid)
+
+
+class PoolMetricsTest(unittest.TestCase):
+    @staticmethod
+    def scrape(count=2, total=.02, timeouts=0, first_bucket=1):
+        lines = ["# HELP ignored private unrelated metric", f"{profile.POOL_TIMEOUTS} {timeouts}.0"]
+        for name in profile.POOL_TIMERS.values():
+            lines.extend((f'{name}_bucket{{le="0.01"}} {first_bucket}.0',
+                          f'{name}_bucket{{le="0.1"}} {count}.0',
+                          f'{name}_bucket{{le="+Inf"}} {count}.0',
+                          f"{name}_count {count}.0", f"{name}_sum {total}"))
+        return "\n".join(lines) + "\n"
+
+    def test_valid_delta_and_histogram_bound(self):
+        before = ("same-container", profile.parse_pool_metrics(self.scrape()))
+        after = ("same-container", profile.parse_pool_metrics(self.scrape(6, .14, 1, 3)))
+        result = profile.pool_delta(before, after)
+        self.assertEqual(result["state"], "MEASURED")
+        self.assertEqual(result["checkoutTimeouts"], 1)
+        for kind in ("checkout", "usage"):
+            self.assertEqual(result[kind]["observations"], 4)
+            self.assertAlmostEqual(result[kind]["meanMs"], 30)
+            self.assertEqual(result[kind]["p95UpperBoundMs"], 100)
+
+    def test_missing_malformed_reset_and_restarted_process_are_unmeasured(self):
+        text = self.scrape()
+        for malformed in ("", text.replace(profile.POOL_TIMEOUTS, "absent"),
+                          text.replace('le="+Inf"', 'le="0.1"'),
+                          text.replace(" 0.02", " NaN"), text.replace(" 2.0", " -1"),
+                          text.replace('le="0.01"', 'le="NaN"'),
+                          text + f"{profile.POOL_TIMEOUTS} 0\n"):
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                profile.parse_pool_metrics(malformed)
+        before = ("original", profile.parse_pool_metrics(self.scrape(6, .14, 2, 3)))
+        for after in (None, ("restarted", before[1]),
+                      ("original", profile.parse_pool_metrics(self.scrape(2, .02, 0, 1))),
+                      ("original", profile.parse_pool_metrics(self.scrape(6, .14, 2, 3))),
+                      ("original", profile.parse_pool_metrics(self.scrape(8, .2, 2, 2)))):
+            with self.subTest(after=after):
+                self.assertEqual(profile.pool_delta(before, after), {"state": "NOT_MEASURED"})
+        self.assertEqual(profile.pool_delta(None, before), {"state": "NOT_MEASURED"})
+
+    def test_snapshot_is_local_bounded_and_closes_on_failure(self):
+        class Connection:
+            def __init__(self, *args, **kwargs):
+                self.closed = False
+                self.requested = None
+
+            def request(self, method, path, headers):
+                self.requested = (method, path, headers)
+
+            def getresponse(self):
+                return self
+
+            status = 200
+
+            def read(self, limit):
+                self.limit = limit
+                return b"x" * limit
+
+            def close(self):
+                self.closed = True
+
+        connection = Connection()
+        identity = "a" * 64 + " 2026-12-17T00:00:00.000000000Z true"
+        with patch.object(profile.stack, "_run", return_value=SimpleNamespace(stdout=identity.encode())), \
+                patch.object(profile.http.client, "HTTPConnection", return_value=connection) as factory:
+            self.assertIsNone(profile.pool_snapshot("container"))
+        factory.assert_called_once_with("127.0.0.1", profile.stack.MEDIA_PORT, timeout=5)
+        self.assertEqual(connection.requested[:2], ("GET", "/metrics"))
+        self.assertEqual(connection.limit, profile.POOL_METRICS_LIMIT + 1)
+        self.assertTrue(connection.closed)
+
+
+class PostgresDiagnosticsTest(unittest.TestCase):
+    def setUp(self):
+        self.sample = {"visible": True, "transactions": 3, "maxTransactionAgeMs": 125,
+                       "lockWaiters": 1, "unknownLockWaitAges": 0, "maxLockWaitAgeMs": 42}
+        self.diagnostics = profile.PostgresDiagnostics("state", "shared", "isolated_media")
+
+    def test_sample_reads_only_aggregate_ages_from_selected_database(self):
+        with patch.object(profile.stack, "_psql", return_value=json.dumps(self.sample).encode()) as sql:
+            self.assertEqual(self.diagnostics.sample(), {"transactions": 3, "maxTransactionAgeMs": 125,
+                             "lockWaiters": 1, "maxLockWaitAgeMs": 42})
+        state, shared, db, query = sql.call_args.args
+        self.assertEqual((state, shared, db), ("state", "shared", "isolated_media"))
+        self.assertIn("BEGIN READ ONLY", query)
+        self.assertIn("statement_timeout", query)
+        self.assertIn("pg_stat_activity", query)
+        self.assertIn("pg_locks", query)
+        self.assertIn("current_database()", query)
+        self.assertIn("pid <> pg_backend_pid()", query)
+        self.assertNotRegex(query, r"\b(query|usename|application_name)\b")
+
+    def test_invalid_or_incomplete_measurements_fail_closed(self):
+        for value in (b"not json", b"null", json.dumps({**self.sample, "visible": False}).encode(),
+                      json.dumps({**self.sample, "unknownLockWaitAges": 1}).encode(),
+                      json.dumps({**self.sample, "transactions": True}).encode(),
+                      json.dumps({**self.sample, "maxLockWaitAgeMs": -1}).encode(),
+                      json.dumps({**self.sample, "lockWaiters": 0}).encode(),
+                      json.dumps({**self.sample, "query": "private details"}).encode()):
+            with self.subTest(value=value), patch.object(profile.stack, "_psql", return_value=value):
+                self.diagnostics.loop()
+                self.assertTrue(self.diagnostics.failed)
+                self.assertEqual(self.diagnostics.finish(), {"state": "NOT_MEASURED"})
+                self.assertNotIn("private details", repr(self.diagnostics.finish()))
+                self.diagnostics = profile.PostgresDiagnostics("state", "shared", "isolated_media")
+
+    def test_sql_failure_is_sanitized_and_stops_sampling(self):
+        with patch.object(profile.stack, "_psql", side_effect=RuntimeError("private connection details")) as sql:
+            self.diagnostics.start()
+            self.diagnostics.thread.join(2)
+            result = self.diagnostics.finish()
+        self.assertFalse(self.diagnostics.thread.is_alive())
+        self.assertEqual(result, {"state": "NOT_MEASURED"})
+        self.assertEqual(sql.call_count, 1)
+        self.assertNotIn("private", repr(result))
+
+    def test_stop_joins_worker_and_returns_only_observed_peaks(self):
+        ready = threading.Event()
+        count = 0
+
+        def sample():
+            nonlocal count
+            count += 1
+            if count == 2:
+                ready.set()
+            return {"transactions": count, "maxTransactionAgeMs": 100 * count,
+                    "lockWaiters": 1, "maxLockWaitAgeMs": 20 * count}
+
+        self.diagnostics.INTERVAL_SECONDS = .01
+        with patch.object(self.diagnostics, "sample", side_effect=sample):
+            self.diagnostics.start()
+            self.assertTrue(ready.wait(2))
+            result = self.diagnostics.finish()
+        self.assertFalse(self.diagnostics.thread.is_alive())
+        self.assertEqual(result["state"], "MEASURED")
+        self.assertGreaterEqual(result["samples"], 2)
+        self.assertEqual(result["peakTransactionAgeMs"], 100 * result["peakTransactions"])
+        self.assertEqual(result["peakLockWaitAgeMs"], 20 * result["peakTransactions"])
+        self.assertNotIn("query", result)
+
+    def test_sample_limit_and_late_failure_do_not_qualify(self):
+        self.diagnostics.MAX_SAMPLES = 2
+        self.diagnostics.INTERVAL_SECONDS = 0
+        sample = {k: v for k, v in self.sample.items() if k not in ("visible", "unknownLockWaitAges")}
+        with patch.object(self.diagnostics, "sample", return_value=sample) as sql:
+            self.diagnostics.start()
+            self.diagnostics.thread.join(2)
+            self.assertEqual(self.diagnostics.finish(), {"state": "NOT_MEASURED"})
+        self.assertEqual(sql.call_count, 2)
+        self.assertFalse(self.diagnostics.thread.is_alive())
 
 
 if __name__ == "__main__":

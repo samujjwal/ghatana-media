@@ -398,6 +398,9 @@ export function createBrowserCameraMediaDevicePort(
           canvas.toBlob((result) => { clearTimeout(timer); result ? resolve(result) : reject(new Error("browser camera JPEG encoding failed")); }, "image/jpeg");
         });
         if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live") return null;
+        // Canvas may fall back to PNG when JPEG encoding is unavailable.
+        // Never publish those bytes under the bound JPEG codec profile.
+        if (blob.type !== "image/jpeg") throw new Error("browser camera did not encode a JPEG frame");
         if (blob.size === 0 || blob.size > maxFrameBytes) throw new Error("browser camera frame exceeded the configured byte bound");
         // Blob conversion is host work too. Bound it independently so a
         // stalled browser implementation cannot hold a live camera session

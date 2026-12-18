@@ -1,0 +1,32 @@
+{
+  "archiveSha256": "9f0cd8441370ce6a7fe2693c306a83d699d7d05608170f8a1d42b0556bf3d9bc",
+  "attribution": "Google, Crowdsourcing Latin American Spanish for Low-Resource Text-to-Speech (Guevara-Rukoz et al., 2020)",
+  "claims": {
+    "disjointFromModelTraining": false,
+    "disjointSelectionFromDevelopment": true,
+    "j16Qualification": false,
+    "productionEligible": false,
+    "verifiedSpeakerDisjointness": false
+  },
+  "cliSha256": "317a49f84b54d5bca8a55095bbc017496da557837d39c664178663f32bef1e5f",
+  "configSha256": "a8d4cc0c425ae57fc8dc33d32ad273b2e47fe2199ed2d01191c83002b970152b",
+  "ffmpegSha256": "bdf6aabffdba7411edff8d36c389d695257fcdf823d196020176e117612862f6",
+  "indexSha256": "cd3e47467638e14c6173e8eb82058e97f512b231e116e364d9f3967c2f839826",
+  "license": "CC-BY-SA-4.0",
+  "modelSha256": "80345e749f165c908a4790f13191894c57bae4681872495cf0f4c302639c8076",
+  "profileId": "media.stt.whisper-small-spanish-validation.v1",
+  "results": {
+    "clips": 24,
+    "decoderFailures": 0,
+    "emptyOutputs": 0,
+    "referenceWords": 225,
+    "wer": 0.08444444444444445,
+    "wordErrors": 19
+  },
+  "scope": "SPANISH_ASR_VALIDATION_DIAGNOSTIC_ONLY",
+  "selectionSha256": "8a9c7b38af89c5516349d4d47e65e21de789fd12d924e31e67f3f37ba3a849bd",
+  "source": "OpenSLR 61 es_ar_male",
+  "sourceUrl": "https://www.openslr.org/61/",
+  "werMax": 0.3,
+  "withinWerCeiling": true
+}

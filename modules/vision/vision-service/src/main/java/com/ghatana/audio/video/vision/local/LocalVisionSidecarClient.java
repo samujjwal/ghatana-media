@@ -187,6 +187,16 @@ public final class LocalVisionSidecarClient {
                 response.path("imageSize").path("height").asInt());
     }
 
+    /** Fixed single-query endpoint used only by the opt-in frozen DEV detector. */
+    JsonNode groundingDino(byte[] image, String targetClass) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("imageBase64", Base64.getEncoder().encodeToString(image));
+        body.put("tasks", List.of("detect"));
+        body.put("targetClasses", List.of(targetClass));
+        body.put("maxNewTokens", 256);
+        return post("/v1/analyze", body);
+    }
+
     public AskResponse ask(byte[] image, String question, int maxNewTokens) {
         return ask(image, question, maxNewTokens, null);
     }

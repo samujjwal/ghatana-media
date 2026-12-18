@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.audio.video.vision.local.LocalModelAdmission;
+import com.ghatana.audio.video.vision.local.GroundingDinoDetector;
 import com.ghatana.audio.video.vision.local.LocalVisionEngine;
 import com.ghatana.audio.video.vision.local.LocalVisionSidecarClient;
 import com.ghatana.audiovideo.observability.MediaWorkflowMetrics.LocalProvider;
@@ -46,7 +47,7 @@ import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
- * DEV_ONLY catalog of the local providers (Whisper STT, Kokoro TTS, Florence-2, Qwen2.5-VL and the FFmpeg
+ * DEV_ONLY catalog of the local providers (Whisper STT, Kokoro TTS, Florence-2, Qwen2.5-VL, Grounding DINO and the FFmpeg
  * render/encode toolchain) with their real readiness. The state is observed, never configured:
  *
  * <ul>
@@ -348,9 +349,11 @@ final class MediaDevProviderCatalog {
                 .toSeconds();
         List<Probe> probes = List.of(
                 new WhisperProbe(stt, environment),
-                new KokoroProbe(tts),
+                new KokoroProbe(tts, !runtime.config().productionLike() && "dev".equalsIgnoreCase(runtime.config().profile())),
                 new VisionProbe(LocalProvider.FLORENCE, "VISION", vision, false),
                 new VisionProbe(LocalProvider.QWEN, "MULTIMODAL_QA", vision, true),
+                new DinoProbe(!runtime.config().productionLike() && "dev".equalsIgnoreCase(runtime.config().profile())
+                        ? MediaDevGroundingDinoComposition.detectorFrom(environment).orElse(null) : null),
                 new FfmpegProbe(environment));
         var metrics = runtime.workflowMetrics();
         return new MediaDevProviderCatalog(probes, ttl, concurrency, runtime.config().productionLike(),
@@ -471,6 +474,12 @@ final class MediaDevProviderCatalog {
                 }
                 if (!run.succeeded()) return identity.build(State.UNAVAILABLE, "BINARY_NOT_EXECUTABLE", "");
                 if (!stt.ready()) return identity.build(State.UNAVAILABLE, "RUNTIME_NOT_READY", "");
+                if ("true".equalsIgnoreCase(environment.get("MEDIA_DEV_SPEECH_STREAM_ENABLED"))) {
+                    String binding = stt.streamConfigurationDigest();
+                    if (binding != null && binding.matches("[0-9a-f]{64}")) {
+                        identity.extras.put("devStreamModelConfigurationSha256", binding);
+                    }
+                }
                 everReady = true;
                 return identity.build(elapsed > SLOW_PROBE.toMillis() ? State.DEGRADED : State.READY,
                         elapsed > SLOW_PROBE.toMillis() ? "PROBE_SLOW" : "VERIFIED_AND_PROBED", "");
@@ -483,8 +492,14 @@ final class MediaDevProviderCatalog {
     /** Kokoro: manifest digests, the pinned worker script and the persistent worker's own authenticated health. */
     static final class KokoroProbe implements Probe {
         private final LocalKokoroTtsProvider tts;
+        private final boolean devStockPolicyEnabled;
 
-        KokoroProbe(LocalKokoroTtsProvider tts) { this.tts = tts; }
+        KokoroProbe(LocalKokoroTtsProvider tts) { this(tts, false); }
+
+        KokoroProbe(LocalKokoroTtsProvider tts, boolean devStockPolicyEnabled) {
+            this.tts = tts;
+            this.devStockPolicyEnabled = devStockPolicyEnabled;
+        }
 
         @Override public LocalProvider provider() { return LocalProvider.KOKORO; }
         @Override public String kind() { return "TEXT_TO_SPEECH"; }
@@ -503,19 +518,52 @@ final class MediaDevProviderCatalog {
                 identity.extras.put("runtimeVersion", tts.install().manifest().runtime().version());
             }
             LocalKokoroSynthesizer synthesizer = tts.synthesizer();
-            if (synthesizer == null) return identity.build(State.UNAVAILABLE, "RUNTIME_NOT_READY", "");
+            if (synthesizer == null) {
+                identity.languages = Set.of();
+                return identity.build(State.UNAVAILABLE, "RUNTIME_NOT_READY", "");
+            }
             identity.voices = tts.voices();
+            identity.languages = MediaDevSpeechRuntime.offeredVoiceLanguages(identity.languages, identity.voices);
+            identity.extras.put("stockSynthesisPolicy", devStockPolicyEnabled
+                    ? "DEV_SCOPED_AUTHORIZATION_REQUIRED" : "UNAVAILABLE");
+            identity.extras.put("stockSynthesisPolicyCompatibleVoices", compatibleVoices(
+                    devStockPolicyEnabled, tts.install().manifest(), identity.voices));
             LocalKokoroWorker worker = synthesizer.worker();
             if (worker == null) {
                 identity.device = unreportedDevice("no persistent worker: each call starts a process that is not probed");
                 return identity.build(State.DEGRADED, "NO_PERSISTENT_WORKER_TO_PROBE", "");
             }
-            return probeWorker(identity, worker);
+            return probeWorker(identity, worker, manifestVoiceInventory(tts.install().manifest()));
         }
 
-        static Observation probeWorker(Observation.Builder identity, LocalKokoroWorker worker) {
+        /** Static compatibility is not an actor/workspace decision or quality qualification. */
+        static List<String> compatibleVoices(boolean enabled, LocalModelManifest manifest, Set<String> offered) {
+            if (!enabled || manifest == null) return List.of();
+            return offered.stream().filter(voice -> {
+                String language = MediaDevSpeechRuntime.voiceLanguage(voice);
+                return !language.isEmpty() && MediaDevStockVoicePolicy.matches(
+                        manifest, voice, language, "media.dev.speech.synthesize.v1");
+            }).sorted().toList();
+        }
+
+        // The worker verifies the entire manifest, even when this host serves only a configured
+        // subset of its voices. Verify that full inventory without advertising unselected packs.
+        static Set<String> manifestVoiceInventory(LocalModelManifest manifest) {
+            Set<String> voices = new TreeSet<>();
+            for (LocalModelManifest.FileEntry file : manifest.files()) {
+                String path = file.path();
+                if (file.role() == LocalModelManifest.FileRole.VOICE && path.startsWith("voices/")
+                        && path.endsWith(".pt") && path.length() > "voices/.pt".length()) {
+                    voices.add(path.substring("voices/".length(), path.length() - ".pt".length()));
+                }
+            }
+            return Set.copyOf(voices);
+        }
+
+        static Observation probeWorker(Observation.Builder identity, LocalKokoroWorker worker,
+                                       Set<String> workerInventory) {
             if (!worker.running()) {
-                identity.voices = Set.of();
+                clearVoiceOfferings(identity);
                 return identity.build(State.UNAVAILABLE, "WORKER_NOT_RUNNING", "");
             }
             int generation = worker.startCount();
@@ -525,40 +573,42 @@ final class MediaDevProviderCatalog {
             // A slow reply belongs to the worker that answered it. Never transfer its readiness
             // or voice inventory to another process started by concurrent synthesis recovery.
             if (!worker.running()) {
-                identity.voices = Set.of();
+                clearVoiceOfferings(identity);
                 return identity.build(State.UNAVAILABLE, "WORKER_NOT_RUNNING", "");
             }
             if (worker.startCount() != generation) {
-                identity.voices = Set.of();
+                clearVoiceOfferings(identity);
                 return identity.build(State.UNAVAILABLE, "WORKER_CHANGED_DURING_PROBE", "");
             }
             if (health == null) {
-                identity.voices = Set.of();
+                clearVoiceOfferings(identity);
                 return identity.build(State.DEGRADED, "WORKER_HEALTH_UNREACHABLE", "");
             }
-            return observeHealth(identity, health, elapsed);
+            return observeHealth(identity, health, elapsed, workerInventory);
         }
 
-        static Observation observeHealth(Observation.Builder identity, String health, long elapsed) {
+        static Observation observeHealth(Observation.Builder identity, String health, long elapsed,
+                                         Set<String> workerInventory) {
             Map<String, Object> body;
             try {
                 body = JSON.readValue(health, new TypeReference<Map<String, Object>>() { });
             } catch (RuntimeException malformed) {
-                identity.voices = Set.of();
+                clearVoiceOfferings(identity);
                 return identity.build(State.DEGRADED, "WORKER_HEALTH_MALFORMED", "");
             }
             if (body == null) {
-                identity.voices = Set.of();
+                clearVoiceOfferings(identity);
                 return identity.build(State.DEGRADED, "WORKER_HEALTH_MALFORMED", "");
             }
             String status = String.valueOf(body.get("status"));
             if (!"UP".equals(status)) {
-                identity.voices = Set.of();
+                clearVoiceOfferings(identity);
                 return identity.build(State.WITHDRAWN, "WORKER_REFUSED", String.valueOf(body.getOrDefault("reason", "")));
             }
-            if (!Boolean.TRUE.equals(body.get("verified"))
-                    || !matchesVoiceInventory(identity.voices, body.get("voices"))) {
-                identity.voices = Set.of();
+            if (!Boolean.TRUE.equals(body.get("verified")) || identity.voices.isEmpty()
+                    || !workerInventory.containsAll(identity.voices)
+                    || !matchesVoiceInventory(workerInventory, body.get("voices"))) {
+                clearVoiceOfferings(identity);
                 return identity.build(State.NOT_ADMITTED, "WORKER_INVENTORY_NOT_VERIFIED", "");
             }
             String reported = String.valueOf(body.getOrDefault("device", "unknown"));
@@ -569,6 +619,14 @@ final class MediaDevProviderCatalog {
             if (body.get("deviceNote") != null) identity.extras.put("deviceNote", String.valueOf(body.get("deviceNote")));
             return identity.build(elapsed > SLOW_PROBE.toMillis() ? State.DEGRADED : State.READY,
                     elapsed > SLOW_PROBE.toMillis() ? "PROBE_SLOW" : "VERIFIED_AND_PROBED", "");
+        }
+
+        private static void clearVoiceOfferings(Observation.Builder identity) {
+            identity.voices = Set.of();
+            identity.languages = Set.of();
+            if (identity.extras.containsKey("stockSynthesisPolicyCompatibleVoices")) {
+                identity.extras.put("stockSynthesisPolicyCompatibleVoices", List.of());
+            }
         }
 
         private static boolean matchesVoiceInventory(Set<String> expected, Object inventory) {
@@ -663,6 +721,52 @@ final class MediaDevProviderCatalog {
                     }
                     yield identity.build(health.elapsedMillis() > SLOW_PROBE.toMillis() ? State.DEGRADED : State.READY,
                             health.elapsedMillis() > SLOW_PROBE.toMillis() ? "PROBE_SLOW" : "VERIFIED_AND_PROBED", "");
+                }
+            };
+        }
+    }
+
+    /** Frozen single-class DEV detector. A matching authenticated health report establishes readiness only. */
+    static final class DinoProbe implements Probe {
+        private final GroundingDinoDetector detector;
+        private volatile boolean everReady;
+
+        DinoProbe(GroundingDinoDetector detector) { this.detector = detector; }
+
+        @Override public LocalProvider provider() { return LocalProvider.GROUNDING_DINO; }
+        @Override public String kind() { return "OBJECT_DETECTION"; }
+
+        @Override public Observation observe() {
+            if (detector == null) return Observation.of(State.UNAVAILABLE, "NOT_CONFIGURED");
+            var health = detector.health(SIDECAR_PROBE_BUDGET);
+            return switch (health.state()) {
+                case UNREACHABLE -> Observation.of(State.UNAVAILABLE, "SIDECAR_UNREACHABLE");
+                case REJECTED -> Observation.of(State.UNAVAILABLE, "SIDECAR_REJECTED");
+                case TIMED_OUT -> Observation.of(State.DEGRADED, "SIDECAR_HEALTH_TIMEOUT");
+                case UP -> {
+                    Map<String, String> expected = GroundingDinoDetector.IDENTITY;
+                    if (!expected.equals(health.body().get("groundingDino"))) {
+                        yield Observation.of(everReady ? State.WITHDRAWN : State.NOT_ADMITTED,
+                                "SIDECAR_MODEL_IDENTITY_MISMATCH");
+                    }
+                    everReady = true;
+                    var identity = new Observation.Builder();
+                    identity.modelId = expected.get("modelId");
+                    identity.revision = expected.get("revision");
+                    for (String key : List.of("fileSetSha256", "candidateConfigSha256", "candidateRuntimeSha256", "baseRuntimeSha256")) {
+                        identity.digests.put(key, expected.get(key));
+                    }
+                    identity.extras.put("artifactAdmission", "DEV_ONLY");
+                    identity.extras.put("qualityQualification", "NOT_QUALIFIED");
+                    identity.extras.put("targetClass", detector.targetClass());
+                    identity.device = unreportedDevice("the detector health response does not report a device");
+                    if (detector.brokerBound()) {
+                        identity.digests.put("ociImageId", detector.brokerImageId());
+                        yield identity.build(State.DEGRADED, "BROKER_PREFLIGHT_ONLY",
+                                "The broker verified configuration and image; worker execution was not observed by this probe");
+                    }
+                    boolean slow = health.elapsedMillis() > SLOW_PROBE.toMillis();
+                    yield identity.build(slow ? State.DEGRADED : State.READY, slow ? "PROBE_SLOW" : "VERIFIED_AND_PROBED", "");
                 }
             };
         }

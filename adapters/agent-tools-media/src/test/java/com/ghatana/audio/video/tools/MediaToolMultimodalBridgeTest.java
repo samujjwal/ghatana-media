@@ -81,7 +81,7 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
     }
 
     @Test void submitsOnlyTheOwnedClockBoundCanonicalRequestWithHostContext() {
-        when(runtime.artifact("tenant", "owner", "source")).thenReturn(Optional.of(source));
+        when(runtime.artifact("tenant", "owner", MediaArtifactVersionReference.from(source))).thenReturn(Optional.of(source));
         when(authority.resolve(eq(actor), eq(source), any())).thenReturn(Optional.of(children()));
         when(runtime.submit(any(), eq(actor), eq("workspace"), eq("test-bearer"))).thenAnswer(call -> {
             ProcessingJobRequest request = call.getArgument(0);
@@ -100,24 +100,24 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
     }
 
     @Test void missingAuthorityOrClockCannotSubmit() {
-        when(runtime.artifact("tenant", "owner", "source")).thenReturn(Optional.of(source));
+        when(runtime.artifact("tenant", "owner", MediaArtifactVersionReference.from(source))).thenReturn(Optional.of(source));
         assertThat(call().status()).isEqualTo(ToolExecutionStatus.FAILED);
         when(authority.resolve(eq(actor), any(), any())).thenReturn(Optional.of(children()));
-        when(runtime.artifact("tenant", "owner", "source"))
+        when(runtime.artifact("tenant", "owner", MediaArtifactVersionReference.from(source)))
                 .thenReturn(Optional.of(artifact("source", "av1_source", Map.of())));
         assertThat(call().status()).isEqualTo(ToolExecutionStatus.FAILED);
         verify(runtime, never()).submit(any(), any(), anyString(), anyString());
     }
 
     @Test void unavailablePlanAuthorityIsRefusedBeforeSubmission() {
-        when(runtime.artifact("tenant", "owner", "source")).thenReturn(Optional.of(source));
+        when(runtime.artifact("tenant", "owner", MediaArtifactVersionReference.from(source))).thenReturn(Optional.of(source));
         when(authority.resolve(eq(actor), eq(source), any())).thenThrow(new IllegalStateException("unavailable"));
         assertThat(call().status()).isEqualTo(ToolExecutionStatus.FAILED);
         verify(runtime, never()).submit(any(), any(), anyString(), anyString());
     }
 
     @Test void mismatchedSourceVersionAndRevokedReplayFailClosed() {
-        when(runtime.artifact("tenant", "owner", "source"))
+        when(runtime.artifact("tenant", "owner", MediaArtifactVersionReference.from(source)))
                 .thenReturn(Optional.of(artifact("source", "av1_other", Map.of())));
         assertThat(call().status()).isEqualTo(ToolExecutionStatus.FAILED);
         assertThat(bridge().current(envelope, actor)).isFalse();
@@ -127,7 +127,7 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
     @Test void replayRejectsJobsFromAnotherInvocationOwnerOrOperationBeforeCheckingAuthority() {
         String requestId = MediaToolJobBridge.requestIdFor(envelope.invocationId());
         String operation = "media.operation.capability.media-multimodal-analyze-cross-modal";
-        when(runtime.artifact("tenant", "owner", "source")).thenReturn(Optional.of(source));
+        when(runtime.artifact("tenant", "owner", MediaArtifactVersionReference.from(source))).thenReturn(Optional.of(source));
         record Identity(String request, String tenant, String owner, String operation, long version) { }
         for (var identity : List.of(
                 new Identity("other-request", "tenant", "owner", operation, 1),
@@ -147,7 +147,7 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
     }
 
     @Test void revokedAuthorityPreventsReadingCompletedResult() throws Exception {
-        when(runtime.artifact("tenant", "owner", "source")).thenReturn(Optional.of(source));
+        when(runtime.artifact("tenant", "owner", MediaArtifactVersionReference.from(source))).thenReturn(Optional.of(source));
         when(authority.resolve(eq(actor), eq(source), any())).thenReturn(Optional.of(children()));
         when(runtime.submit(any(), eq(actor), eq("workspace"), eq("test-bearer"))).thenAnswer(call -> {
             ProcessingJobRequest request = call.getArgument(0);
@@ -182,8 +182,8 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
                 Map.of("outputs", List.of(pointer), "outputVersionRefs",
                         List.of(MediaArtifactVersionReference.from(output).canonicalRef())), "", 1,
                 source.version().value(), fingerprint, "media.operation.capability.media-multimodal-analyze-cross-modal", 1L);
-        when(runtime.artifact("tenant", "owner", "source")).thenReturn(Optional.of(source));
-        when(runtime.artifact("tenant", "owner", "result")).thenReturn(Optional.of(output));
+        when(runtime.artifact("tenant", "owner", MediaArtifactVersionReference.from(source))).thenReturn(Optional.of(source));
+        when(runtime.artifact("tenant", "owner", MediaArtifactVersionReference.from(output))).thenReturn(Optional.of(output));
         when(runtime.job("tenant", "owner", "job")).thenReturn(Optional.of(job));
         when(runtime.jobByRequestId(job.requestId(), actor)).thenReturn(Optional.of(job));
         when(runtime.copyArtifactContent(eq("tenant"), eq("owner"), eq("result"), eq(output.version()),
@@ -226,8 +226,11 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
                 .isInstanceOf(IllegalArgumentException.class);
         var ownedAuthority = new MediaOwnedChildPlanAuthority(runtime, plan);
         var selected = ownedAuthority.resolve(actor, source, binding).orElseThrow();
-        var prepared = new MediaCanonicalOperationExecutor(runtime).prepareExistingCrossModal(binding, actor, selected);
+        assertThat(selected).extracting(ChildOperationSpec::providerVersion).containsExactly("v1", "v1");
+        var prepared = new MediaCanonicalOperationExecutor(runtime).prepareExistingCrossModal(
+                binding, actor, selected, ownedAuthority.parentProvider());
         var spec = MultimodalOperationSpec.from(prepared);
+        assertThat(spec.parentProvider()).contains(new MultimodalOperationSpec.ProviderBinding("provider", "v1"));
         var snapshot = new MultimodalOperationSnapshot(MultimodalOperationSnapshot.AUTHORIZED_VERSION,
                 spec.toParametersValue(), "rights", "policy", "policy-v1", "NOT_APPLICABLE_HUMAN_CONSENT",
                 "clock-evidence", 0L);

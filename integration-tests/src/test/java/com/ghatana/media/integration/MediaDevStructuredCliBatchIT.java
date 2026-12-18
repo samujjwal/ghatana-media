@@ -892,7 +892,7 @@ class MediaDevStructuredCliBatchIT {
 
     private static Process startLauncher(String classpath, Map<String, String> env, Path log) throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        ProcessBuilder builder = new ProcessBuilder(java, "-cp", classpath, "com.ghatana.media.launcher.MediaLauncher");
+        ProcessBuilder builder = new ProcessBuilder(java, "-cp", classpath, "com.ghatana.media.integration.MediaLauncherProcessFixtures");
         builder.environment().putAll(env);
         builder.redirectErrorStream(true);
         builder.redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));

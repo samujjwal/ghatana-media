@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.ghatana.media.runtime.MediaProcessingRuntimePort;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceipt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
@@ -36,7 +37,7 @@ class SourceGroundedCrossModalResultReaderTest {
         byte[] bytes = RESULT.getBytes(StandardCharsets.UTF_8);
         MediaArtifact owned = artifact("owner", "result-version-7", bytes);
         var port = mock(MediaProcessingRuntimePort.class);
-        when(port.artifact(ACTOR.tenantId(), ACTOR.principalId(), owned.artifactId())).thenReturn(Optional.of(owned));
+        when(port.artifact(ACTOR.tenantId(), ACTOR.principalId(), MediaArtifactVersionReference.from(owned))).thenReturn(Optional.of(owned));
         copy(port, owned, bytes);
 
         var reader = new SourceGroundedCrossModalResultReader(port, 1024);
@@ -54,7 +55,7 @@ class SourceGroundedCrossModalResultReaderTest {
     void rejectsUnownedStaleOrOversizedArtifactsBeforeContentRead() throws Exception {
         byte[] bytes = RESULT.getBytes(StandardCharsets.UTF_8);
         var port = mock(MediaProcessingRuntimePort.class);
-        when(port.artifact(ACTOR.tenantId(), ACTOR.principalId(), "result-artifact"))
+        when(port.artifact(ACTOR.tenantId(), ACTOR.principalId(), new MediaArtifactVersionReference("result-artifact", "result-version-7")))
                 .thenReturn(Optional.of(artifact("other", "result-version-7", bytes)),
                         Optional.of(artifact("owner", "result-version-other", bytes)),
                         Optional.of(artifact("owner", "result-version-7", bytes)));
@@ -72,7 +73,7 @@ class SourceGroundedCrossModalResultReaderTest {
         byte[] bytes = RESULT.getBytes(StandardCharsets.UTF_8);
         var owned = artifact("owner", "result-version-7", bytes);
         var port = mock(MediaProcessingRuntimePort.class);
-        when(port.artifact(ACTOR.tenantId(), ACTOR.principalId(), owned.artifactId())).thenReturn(Optional.of(owned));
+        when(port.artifact(ACTOR.tenantId(), ACTOR.principalId(), MediaArtifactVersionReference.from(owned))).thenReturn(Optional.of(owned));
         byte[] changed = RESULT.replace("reason.unresolved", "reason.conflicted").getBytes(StandardCharsets.UTF_8);
         assertThat(changed.length).isEqualTo(bytes.length);
         copy(port, owned, changed);
@@ -80,7 +81,7 @@ class SourceGroundedCrossModalResultReaderTest {
         assertThat(reader.read(ACTOR, pointer(owned.versionId(), bytes.length), DIMENSIONS)).isEmpty();
 
         copy(port, owned, bytes);
-        when(port.artifact(ACTOR.tenantId(), ACTOR.principalId(), owned.artifactId())).thenReturn(Optional.of(owned),
+        when(port.artifact(ACTOR.tenantId(), ACTOR.principalId(), MediaArtifactVersionReference.from(owned))).thenReturn(Optional.of(owned),
                 Optional.of(artifact("owner", "result-version-next", bytes)));
         assertThat(reader.read(ACTOR, pointer(owned.versionId(), bytes.length), DIMENSIONS)).isEmpty();
 
@@ -88,7 +89,7 @@ class SourceGroundedCrossModalResultReaderTest {
                 "\"resultDisposition\":\"UNKNOWN\",\"resultDisposition\":\"UNKNOWN\",")
                 .getBytes(StandardCharsets.UTF_8);
         var invalidJson = artifact("owner", "result-version-7", duplicated);
-        when(port.artifact(ACTOR.tenantId(), ACTOR.principalId(), invalidJson.artifactId()))
+        when(port.artifact(ACTOR.tenantId(), ACTOR.principalId(), MediaArtifactVersionReference.from(invalidJson)))
                 .thenReturn(Optional.of(invalidJson));
         copy(port, invalidJson, duplicated);
         assertThat(reader.read(ACTOR, pointer(invalidJson.versionId(), duplicated.length), DIMENSIONS)).isEmpty();

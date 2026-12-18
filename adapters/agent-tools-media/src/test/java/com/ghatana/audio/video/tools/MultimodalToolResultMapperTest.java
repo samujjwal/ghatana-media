@@ -64,8 +64,8 @@ class MultimodalToolResultMapperTest {
                 "", 1, "sha256:" + "b".repeat(64), "a".repeat(64), operation, 1L);
         var port = mock(MediaProcessingRuntimePort.class);
         when(port.job("tenant", "owner", "job")).thenReturn(Optional.of(job));
-        when(port.artifact("tenant", "owner", "source")).thenReturn(Optional.of(input));
-        when(port.artifact("tenant", "owner", "result")).thenReturn(Optional.of(output));
+        when(port.artifact("tenant", "owner", MediaArtifactVersionReference.from(input))).thenReturn(Optional.of(input));
+        when(port.artifact("tenant", "owner", MediaArtifactVersionReference.from(output))).thenReturn(Optional.of(output));
         when(port.copyArtifactContent(eq("tenant"), eq("owner"), eq("result"), eq(output.version()),
                 any(OutputStream.class), eq(output.sizeBytes()))).thenAnswer(call -> {
                     call.getArgument(4, OutputStream.class).write(bytes);

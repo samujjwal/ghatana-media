@@ -559,6 +559,11 @@ class MediaCanonicalRenderRecoveryTest {
                 case "findProcessingAttempt" -> Optional.ofNullable(persistedAttempt);
                 case "lifecycleWorkspaceId" -> Optional.of(workspaceId);
                 case "workloadDelegationReference" -> Optional.ofNullable(workloadDelegationRef);
+                case "workloadDelegationBinding" -> job.tenantId().equals(args[0])
+                        && job.jobId().equals(args[1]) && Integer.valueOf(1).equals(args[2])
+                        && workloadDelegationRef != null && workspaceId != null
+                        ? Optional.of(new MediaJobStore.WorkloadDelegationBinding(workloadDelegationRef, workspaceId))
+                        : Optional.empty();
                 case "persistWorkloadDelegationReference" -> {
                     if (failNextDelegationPersist) {
                         failNextDelegationPersist = false;

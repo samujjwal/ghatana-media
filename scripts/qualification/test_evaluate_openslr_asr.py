@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import tempfile
+import subprocess
 from types import SimpleNamespace
 import unittest
 from unittest.mock import call, patch
@@ -8,9 +9,73 @@ from unittest.mock import call, patch
 SPEC = importlib.util.spec_from_file_location('openslr_asr', Path(__file__).with_name('evaluate-openslr-asr.py'))
 ASR = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ASR)
+PILOT_SPEC = importlib.util.spec_from_file_location('large_v3_pilot', Path(__file__).with_name('evaluate-openslr-large-v3-pilot.py'))
+PILOT = importlib.util.module_from_spec(PILOT_SPEC)
+PILOT_SPEC.loader.exec_module(PILOT)
 
 
 class OpenSlrDiagnosticTest(unittest.TestCase):
+    def test_large_v3_pilot_requires_frozen_development_prefix(self):
+        import json
+        profile = json.loads(PILOT.PROFILE.read_text())
+        rows = [(str(i), str(i // 2), 'reference', str(i)) for i in range(ASR.CLIPS)]
+        profile['sourceSelectionSha256'] = PILOT.selection_digest(rows)
+        profile['pilotSelectionSha256'] = PILOT.selection_digest(rows[:4])
+        self.assertEqual(PILOT.pilot_selection(profile, rows), rows[:4])
+        with self.assertRaises(PILOT.ASR.DiagnosticError):
+            # The pilot imports its own evaluator module.
+            PILOT.pilot_selection(profile, list(reversed(rows)))
+
+    def test_whisper_batch_pairs_inputs_and_outputs_and_cleans_private_files(self):
+        args = SimpleNamespace(whisper_cli=Path('/bin/whisper'), model=Path('/model'), threads=8)
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+
+            def prepare(data, args, work, suffix):
+                wav = work / (suffix + '.wav')
+                wav.write_bytes(data)
+                return wav, 1.0
+
+            def run(command, **kwargs):
+                inputs = [Path(command[i + 1]) for i, value in enumerate(command) if value == '-f']
+                outputs = [Path(command[i + 1]) for i, value in enumerate(command) if value == '-of']
+                self.assertEqual([p.read_bytes() for p in inputs], [b'a', b'b'])
+                self.assertEqual(kwargs['timeout'], 2 * ASR.DECODER_SECONDS_PER_ITEM)
+                for index, output in enumerate(outputs):
+                    output.with_suffix('.json').write_text('{"transcription":[{"text":"%d"}]}' % index)
+
+            with patch.object(ASR, 'prepare_wav', side_effect=prepare), patch.object(ASR.subprocess, 'run', side_effect=run):
+                result = ASR.whisper_batch([b'a', b'b'], 'ne', args, work)
+            self.assertEqual([r[:4] for r in result], [('0', False, False, False), ('1', False, False, False)])
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_whisper_batch_discards_partial_output_on_timeout(self):
+        args = SimpleNamespace(whisper_cli=Path('/bin/whisper'), model=Path('/model'), threads=8)
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+
+            def prepare(data, args, work, suffix):
+                return work / (suffix + '.wav'), 1.0
+
+            def timeout(command, **kwargs):
+                output = Path(command[command.index('-of') + 1]).with_suffix('.json')
+                output.write_text('{"transcription":[{"text":"partial"}]}')
+                raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+
+            with patch.object(ASR, 'prepare_wav', side_effect=prepare), patch.object(ASR.subprocess, 'run', side_effect=timeout):
+                result = ASR.whisper_batch([b'a', b'b'], 'ne', args, work)
+            self.assertEqual([r[:4] for r in result], [('', True, True, False)] * 2)
+            self.assertEqual(list(work.iterdir()), [])
+            with self.assertRaises(ASR.DiagnosticError):
+                ASR.whisper_batch([b'a'] * (ASR.WHISPER_BATCH_SIZE + 1), 'ne', args, work)
+
+    def test_model_candidates_have_distinct_sha256_pins(self):
+        self.assertEqual(ASR.MODEL_PINS['large-v3-turbo'],
+                         '1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69')
+        self.assertEqual(len(set(ASR.MODEL_PINS.values())), len(ASR.MODEL_PINS))
+        for pin in ASR.MODEL_PINS.values():
+            self.assertRegex(pin, r'^[0-9a-f]{64}$')
+
     def test_single_locale_verifies_and_selects_only_its_sources(self):
         en, ne, index = map(Path, ('english', 'nepali', 'index'))
         for locale, expected in (
@@ -51,6 +116,24 @@ class OpenSlrDiagnosticTest(unittest.TestCase):
         self.assertTrue(all(sum(r[1] == row[1] for r in selected) <= 3 for row in selected))
         with self.assertRaises(ValueError):
             ASR.select(rows[:5], 'source')
+
+    def test_development_selection_excludes_all_historical_speakers(self):
+        rows = [(str(i), str(i // 5), 'reference', str(i)) for i in range(1000)]
+        historical = ASR.select(rows, 'source')
+        development = ASR.select(rows, 'source', 'development-disjoint-v1')
+        self.assertEqual(development, ASR.select(list(reversed(rows)), 'source', 'development-disjoint-v1'))
+        self.assertFalse({row[1] for row in historical} & {row[1] for row in development})
+        self.assertEqual(len(development), 100)
+        with self.assertRaises(ValueError):
+            ASR.select(rows, 'source', 'unknown')
+
+    def test_speaker_bootstrap_is_reproducible_and_rejects_invalid_counts(self):
+        rows = [('a', 1, 10), ('a', 2, 10), ('b', 4, 10)]
+        interval = ASR.speaker_bootstrap(rows)
+        self.assertEqual(interval, ASR.speaker_bootstrap(rows))
+        self.assertLessEqual(interval['lower'], interval['upper'])
+        with self.assertRaises(ValueError):
+            ASR.speaker_bootstrap([('a', 1, 0)])
 
     def test_source_pin_rejects_modified_and_linked_files(self):
         with tempfile.TemporaryDirectory() as root:

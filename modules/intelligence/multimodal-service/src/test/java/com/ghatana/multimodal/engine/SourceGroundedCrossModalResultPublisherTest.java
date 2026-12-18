@@ -111,6 +111,21 @@ class SourceGroundedCrossModalResultPublisherTest {
     }
 
     @Test
+    void publicationReadsBoundVersionsWhenArtifactHeadsAreUnavailable() throws Exception {
+        configure(JSON);
+        when(port.artifact("tenant", "owner", "speech")).thenReturn(Optional.empty());
+        when(port.artifact("tenant", "owner", "vision")).thenReturn(Optional.empty());
+
+        assertThat(publish()).isPresent();
+        verify(port, atLeastOnce()).artifact("tenant", "owner", REF);
+        verify(port, atLeastOnce()).artifact("tenant", "owner", MediaArtifactVersionReference.from(childArtifact("speech")));
+        verify(port, atLeastOnce()).artifact("tenant", "owner", MediaArtifactVersionReference.from(childArtifact("vision")));
+        verify(port, never()).artifact("tenant", "owner", "src");
+        verify(port, never()).artifact("tenant", "owner", "speech");
+        verify(port, never()).artifact("tenant", "owner", "vision");
+    }
+
+    @Test
     void refusesUnadmittedIncompleteAndMalformedResultsBeforeUpload() throws Exception {
         assertThat(publish()).isEmpty();
         configure(JSON.replace(REF.canonicalRef(), "other-source"));
@@ -157,6 +172,21 @@ class SourceGroundedCrossModalResultPublisherTest {
             assertThat(publish()).isEmpty();
         }
         verify(dispatcher, never()).beginCrossModalResult(any(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    void changedOrMissingDurableChildWithholdsPublication() throws Exception {
+        configure(JSON);
+        var speech = children.getFirst();
+        when(port.job("tenant", "owner", speech.jobId())).thenReturn(Optional.empty());
+        assertThat(publish()).isEmpty();
+        verify(dispatcher, never()).beginCrossModalResult(any(), anyString(), any(), any(), any());
+
+        configure(JSON);
+        when(port.job("tenant", "owner", speech.jobId()))
+                .thenReturn(Optional.of(speech), Optional.of(speech), Optional.empty());
+        assertThat(publish()).isEmpty();
+        verify(registration, never()).complete();
     }
 
     @Test
@@ -225,10 +255,20 @@ class SourceGroundedCrossModalResultPublisherTest {
                 new SourceGroundedCrossModalResultPublisher.Resolved(ACTOR, json.getBytes(StandardCharsets.UTF_8))));
         when(authority.current(any(), any(), any(), any())).thenReturn(true);
         when(port.job("tenant", "owner", "job")).thenAnswer(call -> Optional.of(parent));
+        for (var child : children) {
+            when(port.job("tenant", "owner", child.jobId())).thenReturn(Optional.of(child));
+        }
         when(port.artifact("tenant", "owner", "src")).thenReturn(Optional.of(SOURCE));
         when(port.artifact("tenant", "owner", "speech")).thenReturn(Optional.of(childArtifact("speech")));
         when(port.artifact("tenant", "owner", "vision")).thenReturn(Optional.of(childArtifact("vision")));
-        when(port.artifact("tenant", "owner", "result")).thenAnswer(call -> Optional.ofNullable(stored));
+        when(port.artifact("tenant", "owner", com.ghatana.media.runtime.MediaArtifactVersionReference.from(SOURCE)))
+                .thenReturn(Optional.of(SOURCE));
+        when(port.artifact("tenant", "owner", com.ghatana.media.runtime.MediaArtifactVersionReference.from(childArtifact("speech"))))
+                .thenReturn(Optional.of(childArtifact("speech")));
+        when(port.artifact("tenant", "owner", com.ghatana.media.runtime.MediaArtifactVersionReference.from(childArtifact("vision"))))
+                .thenReturn(Optional.of(childArtifact("vision")));
+        when(port.artifact("tenant", "owner", new com.ghatana.media.runtime.MediaArtifactVersionReference("result", "v1")))
+                .thenAnswer(call -> Optional.ofNullable(stored));
         doAnswer(call -> {
             upload = call.getArgument(0);
             profileCheck = call.getArgument(4);

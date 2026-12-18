@@ -50,6 +50,7 @@ import java.util.regex.Pattern;
  * a fabricated success. A call is retried once after a crash because synthesis has no external effect.</p>
  */
 public final class LocalKokoroWorker implements AutoCloseable {
+    public static final int DEFAULT_CPU_THREADS = 4;
     static final int MAX_RESPONSE_BYTES = (int) LocalKokoroSynthesizer.MAX_WAV_BYTES;
     private static final int MAX_BODY_BYTES = 64 * 1024;
     private static final Pattern ERROR_CODE = Pattern.compile("\"error\"\\s*:\\s*\"([A-Z_]{1,40})\"");
@@ -98,6 +99,7 @@ public final class LocalKokoroWorker implements AutoCloseable {
     public record Result(byte[] wav, String device, long samples, long elapsedMillis, KokoroPhonemeTiming timing) { }
 
     private final Config config;
+    private final int cpuThreads;
     private final String pinnedScriptSha256;
     private final BooleanSupplier installCurrent;
     private final String scriptStamp;
@@ -119,7 +121,15 @@ public final class LocalKokoroWorker implements AutoCloseable {
      *                       a false answer withdraws the worker permanently (it is stopped and refuses to serve).
      */
     public LocalKokoroWorker(Config config, String pinnedScriptSha256, BooleanSupplier installCurrent) {
+        this(config, pinnedScriptSha256, installCurrent, DEFAULT_CPU_THREADS);
+    }
+
+    private LocalKokoroWorker(Config config, String pinnedScriptSha256, BooleanSupplier installCurrent, int cpuThreads) {
+        if (cpuThreads < 1 || cpuThreads > DEFAULT_CPU_THREADS) {
+            throw new IllegalArgumentException("Kokoro CPU threads must be within [1, 4]");
+        }
         this.config = Objects.requireNonNull(config, "config");
+        this.cpuThreads = cpuThreads;
         if (!pinnedScriptSha256.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("pinnedScriptSha256");
         this.pinnedScriptSha256 = pinnedScriptSha256;
         this.installCurrent = Objects.requireNonNull(installCurrent, "installCurrent");
@@ -132,6 +142,11 @@ public final class LocalKokoroWorker implements AutoCloseable {
      */
     public static LocalKokoroWorker forVerified(LocalModelManifest manifest, Path manifestFile, Config config,
                                                 BooleanSupplier installCurrent) {
+        return forVerified(manifest, manifestFile, config, installCurrent, DEFAULT_CPU_THREADS);
+    }
+
+    public static LocalKokoroWorker forVerified(LocalModelManifest manifest, Path manifestFile, Config config,
+                                                BooleanSupplier installCurrent, int cpuThreads) {
         LocalModelManifest.RuntimeBinding binding = manifest.runtime();
         if (binding == null || !"kokoro".equals(binding.name()) || binding.workerSha256().isEmpty()) return null;
         if (!Files.isExecutable(config.python())
@@ -144,7 +159,7 @@ public final class LocalKokoroWorker implements AutoCloseable {
             return null;
         }
         if (!binding.acceptsWorkerSha256(scriptSha256)) return null;
-        return new LocalKokoroWorker(config, scriptSha256, installCurrent);
+        return new LocalKokoroWorker(config, scriptSha256, installCurrent, cpuThreads);
     }
 
     /**
@@ -153,10 +168,16 @@ public final class LocalKokoroWorker implements AutoCloseable {
      */
     public static LocalKokoroWorker shared(LocalModelManifest manifest, Path manifestFile, Config config,
                                            BooleanSupplier installCurrent) {
-        String key = config.python() + "|" + config.script() + "|" + config.modelDir() + "|" + config.device();
+        return shared(manifest, manifestFile, config, installCurrent, DEFAULT_CPU_THREADS);
+    }
+
+    public static LocalKokoroWorker shared(LocalModelManifest manifest, Path manifestFile, Config config,
+                                           BooleanSupplier installCurrent, int cpuThreads) {
+        String key = config.python() + "|" + config.script() + "|" + config.modelDir() + "|" + config.device()
+                + "|" + cpuThreads;
         LocalKokoroWorker existing = SHARED.get(key);
         if (existing != null && !existing.closed && !existing.withdrawn) return existing;
-        LocalKokoroWorker created = forVerified(manifest, manifestFile, config, installCurrent);
+        LocalKokoroWorker created = forVerified(manifest, manifestFile, config, installCurrent, cpuThreads);
         if (created == null) return null;
         SHARED.put(key, created);
         installHook();
@@ -182,6 +203,9 @@ public final class LocalKokoroWorker implements AutoCloseable {
 
     /** Number of worker processes started so far (1 after the first call, more after crash restarts). */
     public int startCount() { return startCount; }
+
+    /** Per-process OpenMP CPU thread limit. */
+    public int cpuThreads() { return cpuThreads; }
 
     /** True while a worker process is alive (it may still be starting). */
     public boolean running() {
@@ -420,7 +444,7 @@ public final class LocalKokoroWorker implements AutoCloseable {
         builder.environment().putAll(Map.of("GHATANA_KOKORO_WORKER_TOKEN", token, "PATH", "/usr/bin:/bin",
                 "HOME", home.toString(), "LC_ALL", "C.UTF-8", "HF_HUB_OFFLINE", "1", "TRANSFORMERS_OFFLINE", "1",
                 "XDG_CACHE_HOME", home.toString(), "TORCH_HOME", home.toString(), "PYTHONDONTWRITEBYTECODE", "1",
-                "OMP_NUM_THREADS", "4"));
+                "OMP_NUM_THREADS", Integer.toString(cpuThreads)));
         builder.directory(home.toFile());
         builder.redirectInput(ProcessBuilder.Redirect.from(new File("/dev/null")));
         builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);

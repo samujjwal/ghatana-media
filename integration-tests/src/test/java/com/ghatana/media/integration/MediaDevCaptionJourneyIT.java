@@ -17,11 +17,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -63,6 +66,271 @@ class MediaDevCaptionJourneyIT {
             + "not a legal determination";
 
     // ---- the whole journey ----
+
+    /** Real generated stock, with an isolated test principal's explicit rights statement. No review is claimed. */
+    private static String correctionJwt(String secret, String principal, String tenant) throws Exception {
+        var jwt = new com.nimbusds.jwt.SignedJWT(new com.nimbusds.jose.JWSHeader(com.nimbusds.jose.JWSAlgorithm.HS256),
+                new com.nimbusds.jwt.JWTClaimsSet.Builder().subject(principal).claim("tenantId", tenant)
+                        .claim("roles", List.of("av:user")).expirationTime(java.util.Date.from(
+                                Instant.now().plusSeconds(1800))).build());
+        jwt.sign(new com.nimbusds.jose.crypto.MACSigner(secret.getBytes(StandardCharsets.UTF_8)));
+        return jwt.serialize();
+    }
+
+    private static Process startCorrectionLauncher(String classpath, Map<String, String> environment,
+            Path options, Path log) throws Exception {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        var builder = new ProcessBuilder(java, "@" + options, "-cp", classpath,
+                "com.ghatana.media.launcher.MediaLauncher").redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
+        builder.environment().putAll(environment);
+        for (String name : List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")) {
+            builder.environment().remove(name);
+        }
+        return builder.start();
+    }
+
+    private static String correctionRegistrarToken(Map<String, String> environment) throws Exception {
+        String secret = Files.readString(Path.of(environment.get("MEDIA_LICENSE_REGISTRAR_CLIENT_SECRET_FILE")));
+        String form = "grant_type=client_credentials&client_id=media-license-registrar&client_secret="
+                + java.net.URLEncoder.encode(secret, StandardCharsets.UTF_8);
+        var response = java.net.http.HttpClient.newHttpClient().send(java.net.http.HttpRequest.newBuilder(
+                        java.net.URI.create(environment.get("MEDIA_LICENSE_REGISTRAR_TOKEN_URL")))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(java.net.http.HttpRequest.BodyPublishers.ofString(form)).build(),
+                java.net.http.HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as("isolated product registrar token").isEqualTo(200);
+        return JSON.readTree(response.body()).path("access_token").asString();
+    }
+
+    private static com.ghatana.stt.core.grpc.proto.STTServiceGrpc.STTServiceBlockingStub correctionStub(
+            io.grpc.ManagedChannel channel, String jwt, String oidc) {
+        var headers = new io.grpc.Metadata();
+        headers.put(io.grpc.Metadata.Key.of("authorization", io.grpc.Metadata.ASCII_STRING_MARSHALLER), "Bearer " + jwt);
+        headers.put(io.grpc.Metadata.Key.of("x-media-oidc-authorization", io.grpc.Metadata.ASCII_STRING_MARSHALLER),
+                "Bearer " + oidc);
+        return com.ghatana.stt.core.grpc.proto.STTServiceGrpc.newBlockingStub(io.grpc.ClientInterceptors.intercept(
+                channel, io.grpc.stub.MetadataUtils.newAttachHeadersInterceptor(headers)))
+                .withWaitForReady().withDeadlineAfter(180, TimeUnit.SECONDS);
+    }
+
+    private static io.grpc.Status.Code correctionStatus(
+            com.ghatana.stt.core.grpc.proto.STTServiceGrpc.STTServiceBlockingStub stub,
+            com.ghatana.stt.core.grpc.proto.CorrectionRequest request) {
+        try {
+            stub.submitCorrection(request);
+            throw new AssertionError("expected correction refusal");
+        } catch (io.grpc.StatusRuntimeException failure) {
+            return failure.getStatus().getCode();
+        }
+    }
+
+    @Test
+    void licensedStockSpeechProducesReviewableExactSourceCaptionWithoutApproval() throws Exception {
+        String tinyRoot = System.getenv("MEDIA_WHISPER_TINY_ROOT");
+        assumeTrue(tinyRoot != null && !tinyRoot.isBlank(), "Set the verified private DEV Tiny bundle root");
+        Path tiny = Path.of(tinyRoot).toRealPath();
+        assertThat(Files.isRegularFile(tiny.resolve("models/whisper-tiny-multilingual/manifest.json"))).isTrue();
+        assertThat(Files.isExecutable(tiny.resolve("runtimes/whisper-tiny-v1/whisper-cli"))).isTrue();
+        Path root = Path.of("").toAbsolutePath();
+        while (root != null && !Files.isRegularFile(root.resolve("examples/media-reference-pack/j03-generated-stock-v1/manifest.json"))) {
+            root = root.getParent();
+        }
+        assertThat(root).as("Media repository root").isNotNull();
+        Path pack = root.resolve("examples/media-reference-pack/j03-generated-stock-v1");
+        byte[] audio = Files.readAllBytes(pack.resolve("stock-speech.wav"));
+        assertThat(sha256(audio)).isEqualTo("635b236f3eb05dbe1e5fcf81114df0d3c3388091bcf4ac68ec8183b4485bddef");
+        String reference = JSON.readTree(Files.readAllBytes(pack.resolve("manifest.json")))
+                .path("referenceText").asString();
+        // The source is PCM16 mono; obtain the duration from its actual sample count.
+        ByteBuffer wav = ByteBuffer.wrap(audio).order(ByteOrder.LITTLE_ENDIAN);
+        assertThat(wav.getShort(20)).isEqualTo((short) 1);
+        assertThat(wav.getShort(22)).isEqualTo((short) 1);
+        assertThat(wav.getShort(34)).isEqualTo((short) 16);
+        long durationMillis = wav.getInt(40) / 2L * 1_000 / wav.getInt(24);
+
+        String run = UUID.randomUUID().toString().replace("-", "");
+        String tenant = "tenant-j03-stock-" + run;
+        String bucket = "media-j03-stock-" + run;
+        String schema = "media_dev_j03_stock_" + run;
+        int port, grpcPort;
+        try (var httpSocket = new java.net.ServerSocket(0); var grpcSocket = new java.net.ServerSocket(0)) {
+            port = httpSocket.getLocalPort();
+            grpcPort = grpcSocket.getLocalPort();
+        }
+        Path work = Files.createTempDirectory("media-j03-stock-");
+        Path services = Files.createDirectories(work.resolve("services"));
+        Process launcher = null;
+        io.grpc.ManagedChannel grpcChannel = null;
+        boolean bucketCreated = false;
+        try (var auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, services.resolve("shared-auth"),
+                run, tenant, "j03-stock-owner-" + run, java.util.Set.of(
+                        "media.operation.artifact.derive.v1", "media.operation.transcription-submission.v1",
+                        "media.operation.caption-draft-write.v1", "media.operation.caption-version-write.v1"))) {
+            String principal = auth.principal();
+            String token = auth.token(List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+                    "media:artifact:derive", "media:project:dev:read", "media:project:dev:write"), 900);
+            try (var s3 = s3(LOCALSTACK)) {
+                s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
+                bucketCreated = true;
+            }
+            installDescriptors(services);
+            String childClasspath = System.getProperty("media.child.classpath", "");
+            assertThat(childClasspath).isNotBlank();
+            String classpath = services + java.io.File.pathSeparator + childClasspath;
+            Map<String, String> env = environment(POSTGRES, LOCALSTACK, bucket, port, schema);
+            env.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
+            env.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+            env.put("MEDIA_RIGHTS_AUTHORITY", "postgresql");
+            env.put("MEDIA_SOURCE_AUTHORIZATION_AUTHORITY_ID", "postgresql-media-source-authorization");
+            env.put("MEDIA_WHISPER_MODEL_ROOT", tiny.toString());
+            env.put("MEDIA_WHISPER_DEV_MODEL_KEY", "whisper-tiny-multilingual");
+            env.put("MEDIA_WHISPER_CPP_BIN", tiny.resolve("runtimes/whisper-tiny-v1/whisper-cli").toString());
+            env.put("MEDIA_WHISPER_CPP_THREADS", "4");
+            env.put("MEDIA_DEV_SPEECH_TIMEOUT_SECONDS", "90");
+            env.put("MEDIA_LICENSE_SOURCE_CATALOG_FILE", root.resolve(
+                    "config/development/verified-source-license-catalog.json").toString());
+            env.put("MEDIA_LICENSE_EVIDENCE_ROOT", root.toString());
+            auth.configure(env);
+            Path options = auth.writeJavaOptionsArgFile(services.resolve("launcher-private.jvmargs"));
+            env.remove("JAVA_TOOL_OPTIONS");
+            String grpcSecret = UUID.randomUUID() + "-" + UUID.randomUUID();
+            env.put("AV_JWT_SECRET", grpcSecret);
+            Path cert = root.resolve("libs/common/src/test/resources/tls/rotation-a-cert.pem");
+            Path key = Files.copy(root.resolve("libs/common/src/test/resources/tls/rotation-a-key.pem"),
+                    services.resolve("speech-test-key.pem"));
+            Files.setPosixFilePermissions(key, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+            env.put("MEDIA_DEV_SPEECH_GRPC_PORT", Integer.toString(grpcPort));
+            env.put("MEDIA_DEV_SPEECH_GRPC_TRUST_ROOTS", cert.toString());
+            env.put("MEDIA_DEV_SPEECH_GRPC_SERVER_CERT", cert.toString());
+            env.put("MEDIA_DEV_SPEECH_GRPC_SERVER_KEY", key.toString());
+            auth.configureProductLicenseRegistrar(env, "j03-product-registrar-" + run, work.resolve("registrar.secret"));
+            auth.configureLicenseRegistrar(env, "j03-derived-registrar-" + run, work.resolve("derived-registrar.secret"));
+            Path log = work.resolve("launcher.log");
+            launcher = startCorrectionLauncher(classpath, env, options, log);
+            awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, token);
+
+            String sourceId = upload(port, tenant, principal, token, run, "stock-speech.wav", "audio/wav", audio);
+            StoredArtifact source = storedArtifact(POSTGRES, tenant, principal, sourceId);
+            assertThat(source.sha256()).isEqualTo(sha256(audio));
+            JsonNode rights = get(port, tenant, token, "/dev/v1/rights/artifacts/" + sourceId
+                    + "/versions/" + source.versionId() + "/attestations", 200);
+            assertThat(rights.path("processingAdmissionByPurpose").path("transcription").path("verdict").asString())
+                    .isEqualTo("ADMITTED");
+            assertThat(rights.path("processingAdmissionByPurpose").path("caption-correction").path("verdict").asString())
+                    .isEqualTo("ADMITTED");
+            assertThat(rights.path("attestations").get(0).path("origin").asString()).isEqualTo("VERIFIED_LICENSE");
+            String attestation = rights.path("attestations").get(0).path("attestationId").asString();
+            var request = Map.of("requestId", "stock-stt-" + run, "artifactId", sourceId,
+                    "artifactVersionId", source.versionId(), "language", "en");
+            JsonNode stt = post(port, tenant, token, "/dev/v1/speech/transcriptions", request, 201);
+            JsonNode machine = stt.path("captions").path("artifact");
+            String machineId = machine.path("artifactId").asString();
+            String machineVersion = machine.path("artifactVersionId").asString();
+            JsonNode base = get(port, tenant, token, "/dev/v1/captions/" + machineId, 200);
+            assertThat(base.path("lineage").path("source").path("artifactId").asString()).isEqualTo(sourceId);
+            assertThat(base.path("lineage").path("source").path("artifactVersionId").asString()).isEqualTo(source.versionId());
+            assertThat(base.path("lineage").path("source").path("sha256").asString()).isEqualTo(source.sha256());
+            assertThat(base.path("lineage").path("language").asString()).isEqualTo("en");
+            assertThat(base.path("lineage").path("rightsDecision").asString()).contains(attestation);
+            assertThat(base.path("lineage").path("model").path("weightsSha256").asString()).isNotBlank();
+            JsonNode clock = base.path("lineage").path("sourceClockEvidence");
+            assertThat(clock.path("source").path("artifactVersionId").asString()).isEqualTo(source.versionId());
+            assertThat(clock.path("source").path("sha256").asString()).isEqualTo(source.sha256());
+            assertThat(clock.path("ticksPerSecond").asLong()).isEqualTo(24_000);
+            assertThat(clock.path("durationTicks").asLong()).isEqualTo(144_000);
+            assertThat(clock.path("evidenceRef").asString()).matches("sha256:[0-9a-f]{64}");
+            assertThat(base.path("review").path("acceptedByAssignedReviewer").asBoolean()).isFalse();
+
+            List<String> machineTexts = new ArrayList<>();
+            for (JsonNode cue : base.path("cues")) machineTexts.add(cue.path("text").asString());
+            String corrected = reference.equals(String.join(" ", machineTexts)) ? reference.replaceFirst(" ", "\n") : reference;
+            var correction = Map.of("requestId", "stock-correction-" + run, "baseArtifactId", machineId,
+                    "expectedVersionId", machineVersion, "correctedText", corrected);
+            grpcChannel = io.grpc.Grpc.newChannelBuilderForAddress("localhost", grpcPort,
+                    io.grpc.TlsChannelCredentials.newBuilder().trustManager(cert.toFile())
+                            .keyManager(cert.toFile(), key.toFile()).build()).build();
+            String jwt = correctionJwt(grpcSecret, principal, tenant);
+            var stub = correctionStub(grpcChannel, jwt, token);
+            var wire = com.ghatana.stt.core.grpc.proto.CorrectionRequest.newBuilder()
+                    .setTextOnlyRevision(true).setRequestId("stock-correction-" + run)
+                    .setTenantId(tenant).setWorkspaceId(auth.workspace())
+                    .setBaseCaptionArtifactId(machineId).setBaseCaptionVersionId(machineVersion)
+                    .setParentTranscriptVersionRef(stt.path("transcript").path("artifact").path("artifactVersionId").asString())
+                    .setExpectedSourceVersionId(source.versionId()).setOriginalText(stt.path("text").asString())
+                    .setCorrectedText(corrected).build();
+            assertThat(correctionStatus(stub, wire.toBuilder().setExpectedSourceVersionId("wrong-source").build()))
+                    .isEqualTo(io.grpc.Status.Code.FAILED_PRECONDITION);
+            assertThat(correctionStatus(stub, wire.toBuilder().setParentTranscriptVersionRef("wrong-transcript").build()))
+                    .isEqualTo(io.grpc.Status.Code.FAILED_PRECONDITION);
+            assertThat(correctionStatus(stub, wire.toBuilder().setOriginalText("wrong original").build()))
+                    .isEqualTo(io.grpc.Status.Code.ABORTED);
+            assertThat(correctionStatus(stub, wire.toBuilder().setProfileId("adaptation").build()))
+                    .isEqualTo(io.grpc.Status.Code.INVALID_ARGUMENT);
+            assertThat(correctionStatus(stub, wire.toBuilder().setTenantId("other").build()))
+                    .isEqualTo(io.grpc.Status.Code.PERMISSION_DENIED);
+            var grpcCreated = stub.submitCorrection(wire);
+            assertThat(grpcCreated.getAccepted()).isTrue();
+            assertThat(grpcCreated.getRevision()).isEqualTo(1);
+            assertThat(grpcCreated.getAdmissionStatus()).isEqualTo("CANDIDATE");
+            assertThat(grpcCreated.getVocabularyUpdates()).isZero();
+            JsonNode created = post(port, tenant, token, "/dev/v1/captions/transcript-revisions", correction, 200);
+            assertThat(created.path("lineage").path("transcript").path("artifactId").asString())
+                    .isEqualTo(grpcCreated.getTranscriptId());
+            assertThat(stub.submitCorrection(wire).getTranscriptId()).isEqualTo(grpcCreated.getTranscriptId());
+            JsonNode replay = post(port, tenant, token, "/dev/v1/captions/transcript-revisions", correction, 200);
+            String captionId = created.path("captionId").asString();
+            assertThat(replay.path("captionId").asString()).isEqualTo(captionId);
+            assertThat(replay.path("replayed").asBoolean()).isTrue();
+            stopLauncher(launcher);
+            launcher = startCorrectionLauncher(classpath, env, options, log);
+            awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, token);
+            JsonNode reread = get(port, tenant, token, "/dev/v1/captions/" + captionId, 200);
+            assertThat(reread.path("lineage")).isEqualTo(created.path("lineage"));
+            assertThat(reread.path("cues")).isEqualTo(created.path("cues"));
+            JsonNode lineage = reread.path("lineage");
+            assertThat(lineage.path("parent").path("artifactId").asString()).isEqualTo(machineId);
+            assertThat(lineage.path("parent").path("artifactVersionId").asString()).isEqualTo(machineVersion);
+            assertThat(lineage.path("source").path("artifactVersionId").asString()).isEqualTo(source.versionId());
+            assertThat(lineage.path("correctedByPrincipalId").asString()).isEqualTo(principal);
+            assertThat(lineage.path("rightsDecision").asString()).contains(attestation);
+            assertThat(lineage.path("language").asString()).isEqualTo("en");
+            assertThat(lineage.path("sourceClockEvidence")).isEqualTo(clock);
+            assertThat(reread.path("review").path("acceptedByAssignedReviewer").asBoolean()).isFalse();
+            assertThat(reread.path("review").path("establishesApproval").asBoolean()).isFalse();
+            assertThat(reread.path("cues").size()).isEqualTo(1);
+            JsonNode cue = reread.path("cues").get(0);
+            assertThat(cue.path("text").asString()).isEqualTo(corrected);
+            assertThat(cue.path("startMillis").asLong()).isGreaterThanOrEqualTo(0);
+            assertThat(cue.path("endMillis").asLong()).isGreaterThan(cue.path("startMillis").asLong())
+                    .isLessThanOrEqualTo(durationMillis);
+            StoredArtifact caption = storedArtifact(POSTGRES, tenant, principal, captionId);
+            byte[] vtt = s3Bytes(LOCALSTACK, bucket, caption);
+            assertThat(sha256(vtt)).isEqualTo(caption.sha256());
+            assertThat(new String(vtt, StandardCharsets.UTF_8)).startsWith("WEBVTT\n").contains(corrected);
+            Instant now = Instant.now();
+            auth.reviseOwnerMembership(run, 2, Set.of("media.operation.caption-draft-write.v1"),
+                    now.minusSeconds(1), now.plusSeconds(600));
+            assertThat(correctionStatus(stub, wire)).isEqualTo(io.grpc.Status.Code.PERMISSION_DENIED);
+            auth.reviseOwnerMembership(run, 3, Set.of("media.operation.artifact.derive.v1",
+                    "media.operation.transcription-submission.v1", "media.operation.caption-draft-write.v1",
+                    "media.operation.caption-version-write.v1"), now.minusSeconds(1), now.plusSeconds(600));
+            JsonNode revoked = post(port, tenant, correctionRegistrarToken(env),
+                    "/api/v1/rights/verified-license-registrations/" + attestation + "/revoke",
+                    Map.of("catalogEntryId", "media-verified-generated-j03-stock-speech-v1", "artifactId", sourceId,
+                            "artifactVersionId", source.versionId(), "reason", "Isolated correction source revocation"), 200);
+            assertThat(revoked.path("status").asString()).isEqualTo("REVOKED");
+            assertThat(correctionStatus(stub, wire)).isEqualTo(io.grpc.Status.Code.PERMISSION_DENIED);
+        } finally {
+            if (grpcChannel != null) grpcChannel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+            if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            dropSchema(POSTGRES, schema);
+            if (bucketCreated) deleteBucket(LOCALSTACK, bucket);
+            deleteTree(work);
+        }
+    }
 
     @Test
     void realAudioBecomesAnExactReviewedCaptionButRenderStaysBlockedWithoutWorkspaceSourceAuthority() throws Exception {

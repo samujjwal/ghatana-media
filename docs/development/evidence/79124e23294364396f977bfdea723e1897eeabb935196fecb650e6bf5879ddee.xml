@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.audio.video.vision.video.MediaOciBrokerClientTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-12-18T02:37:40.369Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="1.102">
+  <properties/>
+  <testcase name="clientTreatsMalformedOutputManifestAsUnknown()" classname="com.ghatana.audio.video.vision.video.MediaOciBrokerClientTest" time="0.177"/>
+  <testcase name="clientRejectsBroadlyReadableOrSymlinkedTokenFilesBeforeConnecting()" classname="com.ghatana.audio.video.vision.video.MediaOciBrokerClientTest" time="0.016"/>
+  <testcase name="clientTreatsInvalidResponseMacAsUnknownWithoutRetry()" classname="com.ghatana.audio.video.vision.video.MediaOciBrokerClientTest" time="0.011"/>
+  <testcase name="stalledBrokerResponseTimesOutAsUnknownOutcomeWithoutRetry()" classname="com.ghatana.audio.video.vision.video.MediaOciBrokerClientTest" time="0.413"/>
+  <testcase name="clientAcceptsOnlyNonceBoundSignedOutputManifest()" classname="com.ghatana.audio.video.vision.video.MediaOciBrokerClientTest" time="0.023"/>
+  <testcase name="dinoImageRequestUsesItsBoundedLargerAuthenticatedFrame()" classname="com.ghatana.audio.video.vision.video.MediaOciBrokerClientTest" time="0.419"/>
+  <testcase name="clientTreatsExplicitPreDispatchRejectionAsDefinitive()" classname="com.ghatana.audio.video.vision.video.MediaOciBrokerClientTest" time="0.003"/>
+  <testcase name="clientTreatsSignedMalformedDiagnosticEscapeAsUnknown()" classname="com.ghatana.audio.video.vision.video.MediaOciBrokerClientTest" time="0.004"/>
+  <testcase name="clientTreatsSignedResponseWithMissingTerminalFieldsAsUnknown()" classname="com.ghatana.audio.video.vision.video.MediaOciBrokerClientTest" time="0.004"/>
+  <testcase name="clientTreatsMissingOuterStatusAsUnknown()" classname="com.ghatana.audio.video.vision.video.MediaOciBrokerClientTest" time="0.003"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

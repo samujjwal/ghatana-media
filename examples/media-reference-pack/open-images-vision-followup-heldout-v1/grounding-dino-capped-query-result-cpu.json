@@ -1,0 +1,378 @@
+{
+  "schemaVersion": "ghatana.media.grounding-dino-capped-result.v1",
+  "stage": "heldout",
+  "binding": {
+    "configSha256": "e3221dfa04e97a77ed39fe7557d37b23b1983ef8e3668747fe7bd43f87bd1875",
+    "runnerSha256": "6bbb4ffd47dba11e5d2ecfcff7e7f1d6f6a598f8726e29c9a82769b249bf3d7b",
+    "runtimeSha256": "17d6e450b088dae2593394a760303fcace61e5d3808b2e6e263bbe3d6dd63453",
+    "baseRuntimeSha256": "ace976f48dfcb18d572bfb39278e1c6d34c534bc4012c5855deffb20bd3f7766",
+    "developmentResultSha256": "ef99e05412da0046313010aa40a27293c88169487c7d098bdb1649acf16c0688"
+  },
+  "manifestSha256": "be89ee2d704d636a0d2f2f89d162727e20308ed753b37a60e08c61473ca5b68a",
+  "licenseEvidenceSha256": "824543147b9f9a42c0aef6fd9670f16827ef35790a0e8bed73642b315d1a6f43",
+  "modelId": "IDEA-Research/grounding-dino-tiny",
+  "revision": "a2bb814dd30d776dcf7e30523b00659f4f141c71",
+  "fileSetSha256": "e6e9230ddaa1829b440023e999092a72b4dcca17c502e2f54542e521f100f008",
+  "runtimeVersions": {
+    "torch": "2.15.0+cu132",
+    "transformers": "5.23.0",
+    "pillow": "13.0.0",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0"
+  },
+  "device": "cpu",
+  "dtype": "float32",
+  "development": {
+    "counts": {
+      "truePositive": 3,
+      "falsePositive": 3,
+      "falseNegative": 3,
+      "ignoredPrediction": 2
+    },
+    "microPrecision": 0.5,
+    "microRecall": 0.5,
+    "thresholdsMet": true
+  },
+  "measurements": {
+    "samples": [
+      {
+        "imageId": "cbc8443a05cf29cc",
+        "predictions": [
+          [
+            0.7965800762176514,
+            0.6708804766337076,
+            0.8761394023895264,
+            0.8200942675272623
+          ],
+          [
+            0.46980223059654236,
+            0.0002467334270477295,
+            0.6112768054008484,
+            0.07893763979276021
+          ]
+        ],
+        "truePositive": 1,
+        "falsePositive": 1,
+        "falseNegative": 0,
+        "ignoredPrediction": 0
+      },
+      {
+        "imageId": "0e88bb0edb41c82c",
+        "predictions": [
+          [
+            0.05152623727917671,
+            0.22897656758626303,
+            0.17126010358333588,
+            0.9609778722127279
+          ]
+        ],
+        "truePositive": 1,
+        "falsePositive": 0,
+        "falseNegative": 0,
+        "ignoredPrediction": 0
+      },
+      {
+        "imageId": "516a089e0750d8d5",
+        "predictions": [
+          [
+            0.5435863733291626,
+            0.4875733455022176,
+            0.9991989135742188,
+            0.993798017501831
+          ]
+        ],
+        "truePositive": 1,
+        "falsePositive": 0,
+        "falseNegative": 0,
+        "ignoredPrediction": 0
+      },
+      {
+        "imageId": "c0818fa38d34f5cd",
+        "predictions": [
+          [
+            0.061533600091934204,
+            0.19077795021682795,
+            0.9434680938720703,
+            0.9023622771955324
+          ],
+          [
+            0.2682107388973236,
+            0.6084997020707428,
+            0.5205038785934448,
+            0.9111288530590193
+          ]
+        ],
+        "truePositive": 0,
+        "falsePositive": 2,
+        "falseNegative": 1,
+        "ignoredPrediction": 0
+      },
+      {
+        "imageId": "10dc868dcca25738",
+        "predictions": [
+          [
+            0.5878093838691711,
+            0.3835170851968567,
+            0.8193508982658386,
+            0.7094444621185259
+          ],
+          [
+            0.6366702914237976,
+            0.5172364889789989,
+            0.7803505063056946,
+            0.7779885958089312
+          ]
+        ],
+        "truePositive": 1,
+        "falsePositive": 1,
+        "falseNegative": 0,
+        "ignoredPrediction": 0
+      },
+      {
+        "imageId": "29de4e35add89b69",
+        "predictions": [
+          [
+            0.23763432114888605,
+            0.03250628709793091,
+            0.7721026114869917,
+            0.9662541747093201
+          ]
+        ],
+        "truePositive": 1,
+        "falsePositive": 0,
+        "falseNegative": 0,
+        "ignoredPrediction": 0
+      },
+      {
+        "imageId": "c8df8dacf9b9ba42",
+        "predictions": [
+          [
+            0.00023043155670166016,
+            0.14144331216812134,
+            0.9996274709701538,
+            0.713843027750651
+          ]
+        ],
+        "truePositive": 1,
+        "falsePositive": 0,
+        "falseNegative": 0,
+        "ignoredPrediction": 0
+      },
+      {
+        "imageId": "826a1256e88e800c",
+        "predictions": [
+          [
+            0.2750047743320465,
+            0.07797640562057495,
+            0.9009592533111572,
+            0.8823862075805664
+          ],
+          [
+            0.27491798996925354,
+            0.21854992707570395,
+            0.5863779783248901,
+            0.7377526760101318
+          ]
+        ],
+        "truePositive": 1,
+        "falsePositive": 0,
+        "falseNegative": 0,
+        "ignoredPrediction": 1
+      }
+    ],
+    "counts": {
+      "truePositive": 7,
+      "falsePositive": 4,
+      "falseNegative": 1,
+      "ignoredPrediction": 1
+    },
+    "microPrecision": 0.6363636363636364,
+    "microRecall": 0.875,
+    "thresholdsMet": true
+  },
+  "samples": [
+    {
+      "imageId": "cbc8443a05cf29cc",
+      "predictions": [
+        {
+          "box": [
+            0.7965800762176514,
+            0.6708804766337076,
+            0.8761394023895264,
+            0.8200942675272623
+          ],
+          "score": 0.7038854360580444,
+          "label": "lamp",
+          "phrase": "lamp"
+        },
+        {
+          "box": [
+            0.46980223059654236,
+            0.0002467334270477295,
+            0.6112768054008484,
+            0.07893763979276021
+          ],
+          "score": 0.636910617351532,
+          "label": "lamp",
+          "phrase": "lamp"
+        }
+      ],
+      "seconds": 25.951
+    },
+    {
+      "imageId": "0e88bb0edb41c82c",
+      "predictions": [
+        {
+          "box": [
+            0.05152623727917671,
+            0.22897656758626303,
+            0.17126010358333588,
+            0.9609778722127279
+          ],
+          "score": 0.7900410890579224,
+          "label": "fork",
+          "phrase": "fork"
+        }
+      ],
+      "seconds": 22.704
+    },
+    {
+      "imageId": "516a089e0750d8d5",
+      "predictions": [
+        {
+          "box": [
+            0.5435863733291626,
+            0.4875733455022176,
+            0.9991989135742188,
+            0.993798017501831
+          ],
+          "score": 0.8716750144958496,
+          "label": "spoon",
+          "phrase": "spoon"
+        }
+      ],
+      "seconds": 33.629
+    },
+    {
+      "imageId": "c0818fa38d34f5cd",
+      "predictions": [
+        {
+          "box": [
+            0.061533600091934204,
+            0.19077795021682795,
+            0.9434680938720703,
+            0.9023622771955324
+          ],
+          "score": 0.41377902030944824,
+          "label": "knife",
+          "phrase": "knife"
+        },
+        {
+          "box": [
+            0.2682107388973236,
+            0.6084997020707428,
+            0.5205038785934448,
+            0.9111288530590193
+          ],
+          "score": 0.31995826959609985,
+          "label": "knife",
+          "phrase": "knife"
+        }
+      ],
+      "seconds": 16.201
+    },
+    {
+      "imageId": "10dc868dcca25738",
+      "predictions": [
+        {
+          "box": [
+            0.5878093838691711,
+            0.3835170851968567,
+            0.8193508982658386,
+            0.7094444621185259
+          ],
+          "score": 0.41024279594421387,
+          "label": "vase",
+          "phrase": "vase"
+        },
+        {
+          "box": [
+            0.6366702914237976,
+            0.5172364889789989,
+            0.7803505063056946,
+            0.7779885958089312
+          ],
+          "score": 0.38581952452659607,
+          "label": "vase",
+          "phrase": "vase"
+        }
+      ],
+      "seconds": 24.097
+    },
+    {
+      "imageId": "29de4e35add89b69",
+      "predictions": [
+        {
+          "box": [
+            0.23763432114888605,
+            0.03250628709793091,
+            0.7721026114869917,
+            0.9662541747093201
+          ],
+          "score": 0.9372718930244446,
+          "label": "guitar",
+          "phrase": "guitar"
+        }
+      ],
+      "seconds": 32.993
+    },
+    {
+      "imageId": "c8df8dacf9b9ba42",
+      "predictions": [
+        {
+          "box": [
+            0.00023043155670166016,
+            0.14144331216812134,
+            0.9996274709701538,
+            0.713843027750651
+          ],
+          "score": 0.9091213345527649,
+          "label": "train",
+          "phrase": "train"
+        }
+      ],
+      "seconds": 13.793
+    },
+    {
+      "imageId": "826a1256e88e800c",
+      "predictions": [
+        {
+          "box": [
+            0.2750047743320465,
+            0.07797640562057495,
+            0.9009592533111572,
+            0.8823862075805664
+          ],
+          "score": 0.4982534945011139,
+          "label": "piano",
+          "phrase": "piano"
+        },
+        {
+          "box": [
+            0.27491798996925354,
+            0.21854992707570395,
+            0.5863779783248901,
+            0.7377526760101318
+          ],
+          "score": 0.29060739278793335,
+          "label": "piano",
+          "phrase": "piano"
+        }
+      ],
+      "seconds": 17.036
+    }
+  ],
+  "peakRssKiB": 2936408,
+  "scope": "SINGLE_REQUESTED_CLASS_TARGET_ANNOTATIONS_ONLY",
+  "qualification": "HELDOUT_MEASUREMENT_ONLY_NOT_PRODUCTION_QUALIFICATION"
+}

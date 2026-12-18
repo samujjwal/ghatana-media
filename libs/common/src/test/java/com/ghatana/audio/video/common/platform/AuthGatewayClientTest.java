@@ -206,6 +206,42 @@ class AuthGatewayClientTest {
     }
 
     @Test
+    void membershipTimeoutAlsoBoundsAStalledResponseBody() throws Exception {
+        var headersSent = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/auth/membership/resolve", exchange -> {
+            try {
+                exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                exchange.sendResponseHeaders(200, 0);
+                exchange.getResponseBody().write('{');
+                exchange.getResponseBody().flush();
+                headersSent.countDown();
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            AuthGatewayClient client = new AuthGatewayClient("http://127.0.0.1:" + server.getAddress().getPort(),
+                    HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(), true);
+            var request = new AuthGatewayClient.WorkspaceMembershipResolveRequest("workspace-a",
+                    java.util.List.of("media.operation-slice.list-projects.v1"));
+            long started = System.nanoTime();
+            assertThat(client.resolveMembership(request, "signed-user-token", "tenant-a", Duration.ofSeconds(1)))
+                    .isEmpty();
+            assertThat(headersSent.getCount()).isZero();
+            assertThat(java.time.Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(4));
+        } finally {
+            release.countDown();
+            server.stop(0);
+        }
+    }
+
+    @Test
     void productionTransportRejectsUnencryptedOrCredentialBearingGatewayUrls() {
         assertThat(new AuthGatewayClient("http://gateway.example.test", null, false).isEnabled()).isFalse();
         assertThat(new AuthGatewayClient("https://user:secret@gateway.example.test", null, false).isEnabled()).isFalse();

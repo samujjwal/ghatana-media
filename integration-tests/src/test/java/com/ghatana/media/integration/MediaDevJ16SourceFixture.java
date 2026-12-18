@@ -17,6 +17,7 @@ import java.sql.DriverManager;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -28,13 +29,16 @@ import static com.ghatana.media.integration.MediaDevLiveFixtures.*;
 final class MediaDevJ16SourceFixture implements AutoCloseable {
     static final String TENANT = "media-local";
     static final String AUDIO_CATALOG = "media-verified-generated-j16-stock-speech-project-v1";
-    static final String VIDEO_CATALOG = "media-verified-generated-j16-stock-video-project-v2";
+    static final String VIDEO_CATALOG = "media-verified-generated-j16-animated-video-project-v3";
     record Source(byte[] wav, byte[] mp4) { }
 
     private final PostgreSQLContainer<?> postgres;
     private final String schema;
     private final Path catalogSnapshot;
     private final MediaSharedAuthGatewayFixture gateway;
+    private final MediaDevIssuerHeadlessAuthFixture localAuth;
+    private final Map<String, String> localEnvironment = new HashMap<>();
+    private final String localRegistrarSubject;
     final String principal;
     final String workspace;
     private String ownerToken;
@@ -44,6 +48,37 @@ final class MediaDevJ16SourceFixture implements AutoCloseable {
     MediaDevJ16SourceFixture(PostgreSQLContainer<?> postgres, Path services) throws Exception {
         this.postgres = postgres;
         catalogSnapshot = services.resolve("j16-license-catalog.json").toAbsolutePath();
+        if ("true".equals(System.getenv("MEDIA_DEV_J16_LOCAL_OIDC"))) {
+            Path root = repositoryRoot();
+            snapshotCatalog(root.resolve("config/development/verified-source-license-catalog.json"), catalogSnapshot);
+            schema = null;
+            gateway = null;
+            String run = UUID.randomUUID().toString().replace("-", "");
+            localRegistrarSubject = "j16-dev-registrar-" + run;
+            localAuth = new MediaDevIssuerHeadlessAuthFixture(postgres, services.resolve("shared-auth"), run,
+                    TENANT, "j16-owner-" + run, Set.of("media.operation-slice.create-project.v1",
+                    "media.operation.artifact.derive.v1", "media.operation.transcription-submission.v1",
+                    "media.operation.synthesis.v1", "media.operation.project-timeline.read.v1",
+                    "media.operation.project-timeline.write.v1", "media.operation.action.submit-render.v1"));
+            principal = localAuth.principal();
+            workspace = localAuth.workspace();
+            try {
+                localAuth.configure(localEnvironment);
+                localAuth.configureLicenseRegistrar(localEnvironment, localRegistrarSubject,
+                        services.resolve("j16-registrar.secret"));
+                localEnvironment.put("MEDIA_DEV_LICENSE_INPUT_SUBJECT", localAuth.subject());
+                localEnvironment.put("MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE", catalogSnapshot.toString());
+                localEnvironment.put("MEDIA_DEV_LICENSE_EVIDENCE_ROOT", root.toString());
+                MediaDevJ16CatalogPreflight.verify(localEnvironment);
+                refreshLocalTokens();
+            } catch (Exception | AssertionError failure) {
+                try { localAuth.close(); } catch (Exception cleanup) { failure.addSuppressed(cleanup); }
+                throw failure;
+            }
+            return;
+        }
+        localAuth = null;
+        localRegistrarSubject = null;
         snapshotCatalog(Path.of(required("MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE")), catalogSnapshot);
         schema = "media_auth_" + UUID.randomUUID().toString().replace("-", "");
         String issuer = required("MEDIA_OIDC_ISSUER");
@@ -104,11 +139,20 @@ final class MediaDevJ16SourceFixture implements AutoCloseable {
         Files.setPosixFilePermissions(destination, java.nio.file.attribute.PosixFilePermissions.fromString("r--------"));
     }
 
+    Path writeJavaOptionsArgFile(Path destination) throws java.io.IOException {
+        return localAuth != null ? localAuth.writeJavaOptionsArgFile(destination)
+                : gateway.writeJavaOptionsArgFile(destination);
+    }
+
     void configure(Map<String, String> environment) {
         environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
         environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
         environment.put("MEDIA_DEV_IDENTITY_ENABLED", "false");
         environment.remove("MEDIA_DEV_JWT_HMAC_SECRET");
+        if (localAuth != null) {
+            environment.putAll(localEnvironment);
+            return;
+        }
         for (String key : List.of("MEDIA_OIDC_ISSUER", "MEDIA_OIDC_JWKS_URI", "MEDIA_OIDC_AUDIENCE",
                 "MEDIA_OIDC_TENANT_CLAIM", "MEDIA_OIDC_PERMISSION_CLAIMS",
                 "MEDIA_DEV_LICENSE_REGISTRAR_SUBJECT", "MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_ID",
@@ -128,10 +172,19 @@ final class MediaDevJ16SourceFixture implements AutoCloseable {
     String registrarToken() throws Exception { refresh(); return registrarToken; }
     private void refresh() throws Exception {
         if (System.nanoTime() >= tokenUntil) {
+            if (localAuth != null) { refreshLocalTokens(); return; }
             ownerToken = token("INPUT");
             registrarToken = token("REGISTRAR");
             tokenUntil = System.nanoTime() + Duration.ofSeconds(180).toNanos();
         }
+    }
+
+    private void refreshLocalTokens() throws Exception {
+        ownerToken = localAuth.token(List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+                "media:artifact:derive", "media:project:dev:create", "media:project:dev:read", "media:project:dev:write",
+                "media:job:create", "media:job:read"), 300);
+        registrarToken = localAuth.syntheticLicenseRegistrarToken(TENANT, localRegistrarSubject, 300);
+        tokenUntil = System.nanoTime() + Duration.ofSeconds(180).toNanos();
     }
 
     String register(int port, String artifact, String version, String catalog) throws Exception {
@@ -148,19 +201,24 @@ final class MediaDevJ16SourceFixture implements AutoCloseable {
     }
 
     static Source source() throws Exception {
-        Path root = Path.of("").toAbsolutePath();
-        while (root != null && !Files.isRegularFile(root.resolve("examples/media-reference-pack/j16-generated-stock-v2/manifest.json"))) {
-            root = root.getParent();
-        }
-        if (root == null) throw new AssertionError("J16 source root missing");
-        Path dir = root.resolve("examples/media-reference-pack/j16-generated-stock-v2");
-        byte[] wav = Files.readAllBytes(dir.resolve("stock-speech.wav"));
-        byte[] mp4 = Files.readAllBytes(dir.resolve("source.mp4"));
+        Path root = repositoryRoot();
+        Path dir = root.resolve("examples/media-reference-pack");
+        byte[] wav = Files.readAllBytes(dir.resolve("j16-generated-stock-v2/stock-speech.wav"));
+        byte[] mp4 = Files.readAllBytes(dir.resolve("j16-animated-stock-v3/source.mp4"));
         if (!sha256(wav).equals("1ce6942625a39df70e2663907111cc661a542127fa86a67abfd55a888e7d5fbe")
-                || !sha256(mp4).equals("139e3052ed399f692c16ce539cf42ddd01f5cc44c3c34d81eae8fbcbf914f96e")) {
+                || !sha256(mp4).equals("b6ccabfd2382b2756e9eacd35ee470751965dafdbfc365d19b65fcb649b2b774")) {
             throw new AssertionError("J16 pinned source changed");
         }
         return new Source(wav, mp4);
+    }
+
+    private static Path repositoryRoot() {
+        for (Path root = Path.of("").toAbsolutePath(); root != null; root = root.getParent()) {
+            if (Files.isRegularFile(root.resolve("examples/media-reference-pack/j16-generated-stock-v2/manifest.json"))) {
+                return root;
+            }
+        }
+        throw new AssertionError("J16 source root missing");
     }
 
     private static String required(String key) {
@@ -194,6 +252,7 @@ final class MediaDevJ16SourceFixture implements AutoCloseable {
     }
 
     @Override public void close() throws Exception {
+        if (localAuth != null) { localAuth.close(); return; }
         gateway.close();
         try (var connection = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
              var statement = connection.createStatement()) {

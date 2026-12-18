@@ -424,7 +424,7 @@ class MediaRuntimeMultimodalRestartTest {
                 MediaLifecyclePublisher.disabled(),
                 providers,
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()),
-                List.of(), allowAll(), transcriptStore(), Clock.systemUTC());
+                List.of(), allowAll(), transcriptStore(), MediaSttFixtureQualifications.profileA(), Clock.systemUTC());
     }
 
     /** MM provider: submits children through the canonical dispatcher, then never returns. */

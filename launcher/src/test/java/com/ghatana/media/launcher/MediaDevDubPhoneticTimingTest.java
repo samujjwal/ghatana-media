@@ -28,7 +28,7 @@ class MediaDevDubPhoneticTimingTest {
     void bindsPredictedSpansToExactTextAudioAndPlacement() throws Exception {
         var placed = MediaDevDubTiming.fit(new MediaDevDubTiming.Segment("s", 100, 300, SAMPLES), null);
         var view = MediaDevDubPhoneticTiming.view(List.of(placed), List.of(synthesis("hola")), List.of(TEXT),
-                Map.of("version", "v1"), "track");
+                Map.of("version", "v1"), "track", "en");
         var segment = (Map<?, ?>) ((List<?>) view.get("segments")).getFirst();
         assertThat(segment.get("status")).isEqualTo("PARTIALLY_MAPPED");
         var spans = (List<?>) segment.get("spans");
@@ -36,7 +36,7 @@ class MediaDevDubPhoneticTimingTest {
         assertThat(((Map<?, ?>) spans.get(1)).get("visemeId")).isEqualTo(8);
         assertThat(((Map<?, ?>) spans.get(2)).containsKey("visemeId")).isFalse();
         assertThatThrownBy(() -> MediaDevDubPhoneticTiming.view(List.of(placed), List.of(synthesis("wrong")),
-                List.of(TEXT), Map.of(), "track")).isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
+                List.of(TEXT), Map.of(), "track", "en")).isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
     }
 
     @Test
@@ -44,9 +44,36 @@ class MediaDevDubPhoneticTimingTest {
         var placed = new MediaDevDubTiming.Placed("s", 100, 300, 200, 100, 1.1, 90, 100, 190,
                 MediaDevDubTiming.Fit.TEMPO_ADJUSTED, 0, new short[2160]);
         var view = MediaDevDubPhoneticTiming.view(List.of(placed), List.of(synthesis("hola")), List.of(TEXT),
-                Map.of(), "track");
+                Map.of(), "track", "es");
         var segment = (Map<?, ?>) ((List<?>) view.get("segments")).getFirst();
         assertThat(segment.get("status")).isEqualTo("TEMPO_MAPPING_UNAVAILABLE");
         assertThat(segment.containsKey("spans")).isFalse();
+    }
+
+    @Test
+    void spanishUsesLocaleVisemesAndLeavesUnknownSymbolsUnmapped() throws Exception {
+        short[] samples = new short[3600];
+        var placed = MediaDevDubTiming.fit(new MediaDevDubTiming.Segment("s", 100, 300, samples), null);
+        var timing = new KokoroPhonemeTiming(MediaDevProjectRenderRuntime.sha256Hex("hola".getBytes(StandardCharsets.UTF_8)),
+                MediaDevProjectRenderRuntime.sha256Hex(MediaDevDubTiming.encodeWav(samples)), List.of(
+                        new KokoroPhonemeTiming.Span("a", 0, 600), new KokoroPhonemeTiming.Span("e", 600, 1200),
+                        new KokoroPhonemeTiming.Span("ɾ", 1200, 1800), new KokoroPhonemeTiming.Span("β", 1800, 2400),
+                        new KokoroPhonemeTiming.Span("ʝ", 2400, 3000)));
+        var synthesized = new MediaDevDubbingRuntime.Synthesized(samples, "weights", timing);
+        var view = MediaDevDubPhoneticTiming.view(List.of(placed), List.of(synthesized), List.of(TEXT),
+                Map.of(), "track", "es");
+        var segment = (Map<?, ?>) ((List<?>) view.get("segments")).getFirst();
+        var spans = (List<?>) segment.get("spans");
+        assertThat(view.get("targetLanguage")).isEqualTo("es");
+        assertThat(view.get("mappingSource").toString()).endsWith("speech-ssml-phonetic-sets");
+        assertThat(segment.get("status")).isEqualTo("PARTIALLY_MAPPED");
+        assertThat(List.of(((Map<?, ?>) spans.get(0)).get("visemeId"), ((Map<?, ?>) spans.get(1)).get("visemeId"),
+                ((Map<?, ?>) spans.get(2)).get("visemeId"), ((Map<?, ?>) spans.get(3)).get("visemeId")))
+                .containsExactly(2, 4, 19, 21);
+        assertThat(((Map<?, ?>) spans.get(4)).containsKey("visemeId")).isFalse();
+        var unsupported = MediaDevDubPhoneticTiming.view(List.of(placed), List.of(synthesized), List.of(TEXT),
+                Map.of(), "track", "fr");
+        assertThat(unsupported.containsKey("mappingSource")).isFalse();
+        assertThat(((Map<?, ?>) ((List<?>) unsupported.get("segments")).getFirst()).get("status")).isEqualTo("UNMAPPED");
     }
 }

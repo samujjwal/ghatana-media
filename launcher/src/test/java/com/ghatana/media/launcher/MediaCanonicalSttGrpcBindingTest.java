@@ -46,12 +46,27 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 /** Exercises the actual generated service and interceptors with controlled speech and Shared responses. */
 class MediaCanonicalSttGrpcBindingTest {
     @TempDir Path temporary;
+
+    @Test void streamFailuresPreserveTypedDenialAndHideUnexpectedDetails() {
+        var denied = MediaCanonicalSttGrpcBinding.streamFailure("frame",
+                new MediaDevSpeechRuntime.SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "private source"));
+        assertThat(denied.getStatus().getCode()).isEqualTo(Status.Code.PERMISSION_DENIED);
+        var mismatch = MediaCanonicalSttGrpcBinding.streamFailure("frame",
+                MediaDevSpeechStream.bindingUnavailable());
+        assertThat(mismatch.getStatus().getCode()).isEqualTo(Status.Code.FAILED_PRECONDITION);
+        assertThat(mismatch.getStatus().getDescription()).isEqualTo("STT_STREAM_SOURCE_MISMATCH");
+        var unexpected = MediaCanonicalSttGrpcBinding.streamFailure("finish",
+                new IllegalStateException("private source"));
+        assertThat(unexpected.getStatus().getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+        assertThat(unexpected.getStatus().getDescription()).doesNotContain("private source");
+    }
 
     @Test void bindsVerifiedActorsAndRechecksSharedMembershipBeforeDisclosure() throws Exception {
         String previousSecret = System.getProperty("AV_JWT_SECRET");
@@ -99,7 +114,8 @@ class MediaCanonicalSttGrpcBindingTest {
             var artifact = new MediaArtifact(tenant, principal, "audio-1", "av1_source", "source.wav",
                     "audio/wav", 100, "a".repeat(64), "object", "INTERNAL",
                     Instant.now(), Instant.now().plusSeconds(3600), Map.of());
-            when(runtime.artifact(tenant, principal, "audio-1")).thenReturn(Optional.of(artifact));
+            when(runtime.artifact(tenant, principal,
+                    com.ghatana.media.runtime.MediaArtifactVersionReference.from(artifact))).thenReturn(Optional.of(artifact));
             when(runtime.streamWorkspaceId(tenant, principal, "stream-1")).thenReturn(Optional.of("workspace-1"));
             when(runtime.artifactWorkspaceId(tenant, principal, "audio-1", "av1_source"))
                     .thenReturn(Optional.of("workspace-1"));
@@ -150,6 +166,59 @@ class MediaCanonicalSttGrpcBindingTest {
                         .extracting(Transcription::getText).containsExactly("partial", "final");
                 assertThat(status(call(remote, jwt, null, chunk, () -> {})))
                         .isEqualTo(Status.Code.UNAUTHENTICATED);
+                var statusStub = unaryStub(remote, jwt, oidc);
+                assertThat(statusStub.getStatus(com.ghatana.stt.core.grpc.proto.StatusRequest.getDefaultInstance())
+                        .getState()).isEqualTo(com.ghatana.stt.core.grpc.proto.EngineState.ENGINE_STATE_ERROR);
+                assertThat(statusStub.listModels(com.ghatana.stt.core.grpc.proto.ListModelsRequest.getDefaultInstance())
+                        .getTotalCount()).isZero();
+                assertThat(statusStub.healthCheck(com.ghatana.stt.core.grpc.proto.HealthCheckRequest.getDefaultInstance())
+                        .getStatus()).isEqualTo(com.ghatana.stt.core.grpc.proto.HealthStatus.HEALTH_STATUS_UNHEALTHY);
+                var load = com.ghatana.stt.core.grpc.proto.LoadModelRequest.getDefaultInstance();
+                var unload = com.ghatana.stt.core.grpc.proto.UnloadModelRequest.getDefaultInstance();
+                var adapt = com.ghatana.stt.core.grpc.proto.AdaptRequest.getDefaultInstance();
+                assertRpcRefusal(() -> statusStub.loadModel(load), Status.Code.PERMISSION_DENIED, null);
+                assertRpcRefusal(() -> statusStub.unloadModel(unload), Status.Code.PERMISSION_DENIED, null);
+                assertRpcRefusal(() -> statusStub.adaptModel(adapt), Status.Code.PERMISSION_DENIED, null);
+                var admin = unaryStub(remote, jwt(secret, principal, tenant, "av:admin"), oidc);
+                assertRpcRefusal(() -> admin.loadModel(load), Status.Code.FAILED_PRECONDITION,
+                        "STT_RESIDENT_MODEL_MANAGEMENT_NOT_ADMITTED");
+                assertRpcRefusal(() -> admin.unloadModel(unload), Status.Code.FAILED_PRECONDITION,
+                        "STT_RESIDENT_MODEL_MANAGEMENT_NOT_ADMITTED");
+                assertRpcRefusal(() -> admin.adaptModel(adapt), Status.Code.FAILED_PRECONDITION,
+                        "STT_ADAPTATION_NOT_ADMITTED");
+                assertRpcRefusal(() -> statusStub.createProfile(com.ghatana.stt.core.grpc.proto.CreateProfileRequest
+                        .getDefaultInstance()), Status.Code.FAILED_PRECONDITION, "STT_SPEAKER_PROFILE_NOT_ADMITTED");
+                assertRpcRefusal(() -> statusStub.getProfile(com.ghatana.stt.core.grpc.proto.GetProfileRequest
+                        .getDefaultInstance()), Status.Code.FAILED_PRECONDITION, "STT_SPEAKER_PROFILE_NOT_ADMITTED");
+                assertRpcRefusal(() -> statusStub.updateProfile(com.ghatana.stt.core.grpc.proto.UpdateProfileRequest
+                        .getDefaultInstance()), Status.Code.FAILED_PRECONDITION, "STT_SPEAKER_PROFILE_NOT_ADMITTED");
+                assertRpcRefusal(() -> unaryStub(remote, jwt, null).getProfile(
+                        com.ghatana.stt.core.grpc.proto.GetProfileRequest.getDefaultInstance()),
+                        Status.Code.UNAUTHENTICATED, null);
+                var output = new MediaDevSpeechRuntime.SpeechOutput(artifact,
+                        Map.of("model", Map.of("modelId", "test-model"), "rightsDecision", "test-rights"), false);
+                var transcribed = new MediaDevSpeechRuntime.TranscriptionResult(output, output, "recognized", 1);
+                when(speech.transcribe(any(), eq(tenant), eq(principal), any())).thenReturn(transcribed);
+                var unary = com.ghatana.stt.core.grpc.proto.TranscribeRequest.newBuilder()
+                        .setTenantId(tenant).setArtifactId("audio-1").setArtifactVersionId("av1_source")
+                        .setWorkspaceId("workspace-1").setRequestId("request-1").setLanguage("en").build();
+                var result = transcribe(remote, jwt, oidc, unary);
+                assertThat(result.getText()).isEqualTo("recognized");
+                assertThat(result.getTranscriptVersionId()).isEqualTo("av1_source");
+                assertThat(result.getCaptionsVersionId()).isEqualTo("av1_source");
+                assertThat(result.getConfidenceCalibration()).isEqualTo(
+                        com.ghatana.stt.core.grpc.proto.ConfidenceCalibration.CONFIDENCE_CALIBRATION_UNCALIBRATED);
+                verify(speech).requireCurrentTranscription(eq(tenant), eq(principal), any(), eq(transcribed));
+                assertThat(unaryStatus(remote, jwt, oidc, unary.toBuilder().setWorkspaceId("other").build()))
+                        .isEqualTo(Status.Code.PERMISSION_DENIED);
+                assertThat(unaryStatus(remote, jwt, oidc, unary.toBuilder().clearArtifactVersionId().build()))
+                        .isEqualTo(Status.Code.INVALID_ARGUMENT);
+                assertThat(unaryStatus(remote, jwt, oidc, unary.toBuilder()
+                        .setAudioData(ByteString.copyFromUtf8("untrusted")).build()))
+                        .isEqualTo(Status.Code.INVALID_ARGUMENT);
+                allowed.set(false);
+                assertThat(unaryStatus(remote, jwt, oidc, unary)).isEqualTo(Status.Code.PERMISSION_DENIED);
+                allowed.set(true);
             } finally {
                 remote.shutdownNow();
                 network.shutdownNow();
@@ -181,9 +250,20 @@ class MediaCanonicalSttGrpcBindingTest {
         }
     }
 
+    private static void assertRpcRefusal(Runnable call, Status.Code code, String description) {
+        assertThatThrownBy(call::run).isInstanceOfSatisfying(io.grpc.StatusRuntimeException.class, failure -> {
+            assertThat(failure.getStatus().getCode()).isEqualTo(code);
+            if (description != null) assertThat(failure.getStatus().getDescription()).isEqualTo(description);
+        });
+    }
+
     private static String jwt(String secret, String principal, String tenant) throws Exception {
+        return jwt(secret, principal, tenant, "av:user");
+    }
+
+    private static String jwt(String secret, String principal, String tenant, String role) throws Exception {
         var claims = new JWTClaimsSet.Builder().subject(principal).claim("tenantId", tenant)
-                .claim("roles", List.of("av:user"))
+                .claim("roles", List.of(role))
                 .expirationTime(Date.from(Instant.now().plusSeconds(600))).build();
         var jwt = new SignedJWT(new JWSHeader(JWSAlgorithm.HS256), claims);
         jwt.sign(new MACSigner(secret.getBytes(StandardCharsets.UTF_8)));
@@ -211,6 +291,31 @@ class MediaCanonicalSttGrpcBindingTest {
         request.onNext(chunk);
         request.onCompleted();
         return result;
+    }
+
+    private static com.ghatana.stt.core.grpc.proto.TranscribeResponse transcribe(
+            ManagedChannel channel, String jwt, String oidc,
+            com.ghatana.stt.core.grpc.proto.TranscribeRequest request) {
+        return unaryStub(channel, jwt, oidc).transcribe(request);
+    }
+
+    private static STTServiceGrpc.STTServiceBlockingStub unaryStub(ManagedChannel channel, String jwt, String oidc) {
+        var headers = new Metadata();
+        headers.put(Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER), "Bearer " + jwt);
+        if (oidc != null) headers.put(Metadata.Key.of("x-media-oidc-authorization", Metadata.ASCII_STRING_MARSHALLER), "Bearer " + oidc);
+        return STTServiceGrpc.newBlockingStub(ClientInterceptors.intercept(channel,
+                MetadataUtils.newAttachHeadersInterceptor(headers)))
+                .withDeadlineAfter(10, TimeUnit.SECONDS);
+    }
+
+    private static Status.Code unaryStatus(ManagedChannel channel, String jwt, String oidc,
+            com.ghatana.stt.core.grpc.proto.TranscribeRequest request) {
+        try {
+            transcribe(channel, jwt, oidc, request);
+            throw new AssertionError("expected gRPC refusal");
+        } catch (io.grpc.StatusRuntimeException failure) {
+            return failure.getStatus().getCode();
+        }
     }
 
     private static Status.Code status(CompletableFuture<?> result) {

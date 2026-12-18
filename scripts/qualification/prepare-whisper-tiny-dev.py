@@ -1,4 +1,4 @@
-"""Install the pinned, locally converted Tiny artifact for DEV only.
+"""Install a pinned, locally converted Whisper candidate for DEV only.
 
 No downloads or authorization changes occur here. Inputs must already exist;
 the destination must be a new directory under the private model root.
@@ -51,7 +51,20 @@ def digest(path):
     return h.hexdigest()
 
 
-def prepare(root, model, executable, openai_license, cpp_license):
+def prepare(root, model, executable, openai_license, cpp_license, candidate='tiny'):
+    if candidate not in ('tiny', 'small'):
+        raise ValueError('unknown Whisper candidate')
+    small = candidate == 'small'
+    model_key = 'whisper-small-multilingual' if small else MODEL_KEY
+    weights = '80345e749f165c908a4790f13191894c57bae4681872495cf0f4c302639c8076' if small else WEIGHTS
+    checkpoint = ('https://openaipublic.azureedge.net/main/whisper/models/'
+                  '9ecf779972d90ba49c06d968637d720dd632c55bbf19d441fb42bf17a411e794/small.pt') if small else CHECKPOINT
+    decision = ('Select the official multilingual Whisper Small checkpoint as the next recognition candidate '
+                'if the existing Tiny model is responsible for the quality failure.') if small else 'Existing Whisper Tiny multilingual'
+    evidence_path = 'config/qualification/whisper-small-spanish-development.v1.json'
+    evidence_sha = '8f1706b32ee835e8177f4bf4b82a25be080c2e0d928fab2f2cc7c9b12340b1f2'
+    if small and digest(Path(__file__).resolve().parents[2] / evidence_path) != evidence_sha:
+        raise ValueError('Spanish development observation does not match its pin')
     root = root.resolve(strict=True)
     info = root.stat()
     repository = Path(__file__).resolve().parents[2]
@@ -60,7 +73,7 @@ def prepare(root, model, executable, openai_license, cpp_license):
         raise ValueError("use an owner-only model root outside the repository")
     if not os.access(executable, os.X_OK):
         raise ValueError("runtime is not executable")
-    inputs = [(model, WEIGHTS), (executable, RUNTIME), (openai_license, OPENAI_LICENSE),
+    inputs = [(model, weights), (executable, RUNTIME), (openai_license, OPENAI_LICENSE),
               (cpp_license, CPP_LICENSE)]
     for path, pin in inputs:
         if path.is_symlink() or not path.is_file() or digest(path) != pin:
@@ -76,10 +89,21 @@ def prepare(root, model, executable, openai_license, cpp_license):
     for name, (path, pin) in ABI_NOTICES.items():
         if not path.is_file() or digest(path) != pin:
             raise ValueError(f"runtime license notice does not match its pin: {name}")
-    target = root / "models" / MODEL_KEY
+    target = root / "models" / model_key
     runtime_target = root / "runtimes" / "whisper-tiny-v1"
-    if target.exists() or target.is_symlink() or runtime_target.exists() or runtime_target.is_symlink():
+    if target.exists() or target.is_symlink() or runtime_target.is_symlink():
         raise ValueError("destination already exists; inspect it before replacing it")
+    reuse_runtime = small and runtime_target.is_dir()
+    if runtime_target.exists() and not reuse_runtime:
+        raise ValueError("destination already exists; inspect it before replacing it")
+    if reuse_runtime:
+        pins = {"whisper-cli": RUNTIME, **RUNTIME_LIBRARIES}
+        if {path.name for path in runtime_target.iterdir()} != set(pins):
+            raise ValueError('existing runtime has unexpected files')
+        for name, pin in pins.items():
+            path = runtime_target / name
+            if path.is_symlink() or not path.is_file() or digest(path) != pin:
+                raise ValueError('existing runtime does not match its pin')
     target.parent.mkdir(parents=True, exist_ok=True)
     runtime_target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".whisper-tiny-", dir=root) as temp:
@@ -95,7 +119,7 @@ def prepare(root, model, executable, openai_license, cpp_license):
             if digest(dest) != pin:
                 raise ValueError("runtime changed while copying")
         files = []
-        for source, name, role, pin in [(model, "ggml-tiny.bin", "WEIGHTS", WEIGHTS),
+        for source, name, role, pin in [(model, f"ggml-{candidate}.bin", "WEIGHTS", weights),
                                        (openai_license, "LICENSE-openai-whisper.txt", "LICENSE", OPENAI_LICENSE),
                                        (cpp_license, "LICENSE-whisper.cpp.txt", "LICENSE", CPP_LICENSE),
                                        *((path, name, "LICENSE", pin) for name, (path, pin) in ABI_NOTICES.items())]:
@@ -106,18 +130,18 @@ def prepare(root, model, executable, openai_license, cpp_license):
                 raise ValueError("input changed while copying")
             files.append({"role": role, "path": name, "sha256": pin, "sizeBytes": dest.stat().st_size})
         manifest = {
-            "schema": "ghatana.media.local-model-manifest.v1", "modelKey": MODEL_KEY,
-            "modality": "SPEECH_TO_TEXT", "modelId": "openai/whisper-tiny multilingual (local ggml conversion)",
-            "source": {"url": CHECKPOINT, "revision": SOURCE_REVISION}, "files": files,
+            "schema": "ghatana.media.local-model-manifest.v1", "modelKey": model_key,
+            "modality": "SPEECH_TO_TEXT", "modelId": f"openai/whisper-{candidate} multilingual (local ggml conversion)",
+            "source": {"url": checkpoint, "revision": SOURCE_REVISION}, "files": files,
             "license": {"spdx": "MIT", "licenseSourceUrl": f"https://raw.githubusercontent.com/openai/whisper/{SOURCE_REVISION}/LICENSE",
                         "verifiedOn": "2026-12-16"},
-            "ownerDecision": {"date": "2026-12-16", "quote": "Existing Whisper Tiny multilingual", "licenseStatement": "MIT"},
+            "ownerDecision": {"date": "2026-12-16", "quote": decision, "licenseStatement": "MIT"},
             "attribution": {"noticeRequired": True, "notice": "Whisper (c) 2022 OpenAI, MIT; whisper.cpp (c) The ggml authors, MIT. The private Linux runtime includes glibc and GCC libraries; preserve the included Ubuntu copyright and license notices."},
             "admission": {"scope": "DEV_ONLY_ARTIFACT_IDENTITY_AND_LICENSE_ONLY", "productionEligible": False},
-            "verifiedLanguages": ["en"],
+            "verifiedLanguages": ["en", "es"] if small else ["en"],
             "runtime": {"name": "whisper.cpp", "version": "v1.9.6", "revision": CPP_REVISION,
                         "executableSha256": RUNTIME, "librarySha256": RUNTIME_LIBRARIES},
-            "provenance": {"checkpointSha256": CHECKPOINT.split("/")[-2],
+            "provenance": {"checkpointSha256": checkpoint.split("/")[-2],
                            "runtimeAbi": "Ubuntu amd64 glibc 2.43-2ubuntu2.8; GCC runtime 16-20260322-1ubuntu1.1",
                            "runtimeAbiLicenses": "glibc LGPL-2.1-or-later; GCC runtime GPL-3.0-or-later with GCC Runtime Library Exception",
                            "conversionScriptSha256": "e874333f95c52725c23541b39e71594e01442a2a687c96e2e882493c45b887a2",
@@ -132,14 +156,23 @@ def prepare(root, model, executable, openai_license, cpp_license):
                            "pilotInferenceSecondsIncludingModelLoadsApprox": 51.04,
                            "qualification": "NOT_QUALIFIED"}
         }
+        if small:
+            manifest["languageAdmissions"] = [{"language": "es", "ownerDecisionDate": "2026-12-16",
+                "ownerDecisionQuote": decision, "evidencePath": evidence_path, "evidenceSha256": evidence_sha}]
+            manifest["provenance"] = {"checkpointSha256": checkpoint.split("/")[-2],
+                "conversionScriptSha256": "e874333f95c52725c23541b39e71594e01442a2a687c96e2e882493c45b887a2",
+                "developmentObservation": evidence_path, "developmentObservationSha256": evidence_sha,
+                "qualification": "NOT_QUALIFIED", "productionEligible": False}
         manifest_file = stage / "manifest.json"
         manifest_file.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         manifest_file.chmod(0o600)
-        runtime_stage.rename(runtime_target)
+        if not reuse_runtime:
+            runtime_stage.rename(runtime_target)
         try:
             stage.rename(target)
         except OSError:
-            shutil.rmtree(runtime_target)
+            if not reuse_runtime:
+                shutil.rmtree(runtime_target)
             raise
     return target
 
@@ -148,5 +181,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("root", "model", "executable", "openai-license", "cpp-license"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--candidate", choices=("tiny", "small"), default="tiny")
     args = parser.parse_args()
-    print(prepare(args.root, args.model, args.executable, args.openai_license, args.cpp_license))
+    print(prepare(args.root, args.model, args.executable, args.openai_license, args.cpp_license, args.candidate))

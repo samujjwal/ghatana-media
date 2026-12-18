@@ -48,3 +48,31 @@ Native work uses `mac-native` and `linux-arm64-native` with the source-pinned to
 ## Non-functional scope
 
 Rights, source ownership, tenant isolation and biometric authorization apply before effects; diagnostics must not expose content or model paths. Native processing needs hard resource controls or rejection. GUI accessibility is N/A for this backend; locale, script and scene-text semantics remain applicable. AI/ML quality, weights/corpus provenance and dependency/codec licensing remain qualification obligations.
+# DEV Grounding DINO through the protected OCI broker
+
+The opt-in broker binding runs the frozen single-class candidate with an
+allowlisted local image ID. It remains DEV_ONLY and is ineligible for production.
+The broker must set `MEDIA_OCI_BROKER_DINO_SCOPE=DEV_ONLY` and provide
+`MEDIA_OCI_BROKER_DINO_PROFILE_ID`, `MEDIA_OCI_BROKER_DINO_IMAGE`,
+`MEDIA_OCI_BROKER_DINO_APP_ROOT` and `MEDIA_OCI_BROKER_DINO_MODEL_ROOT`.
+The image must also appear in the broker image allowlist. The app root contains
+only the pinned worker, its runtime modules and the two candidate configuration
+files named in `GroundingDinoWorkerConfig`. The model root contains exactly the
+files in the pinned candidate manifest. Both trees must be broker-owned,
+non-symlink, readable by the worker and protected from writes by other users.
+Their ancestors must be owned by root or the broker and protected from writes by
+other users, except root-owned sticky directories.
+
+The Media DEV host binds `MEDIA_DEV_GROUNDING_DINO_BROKER_SOCKET`,
+`MEDIA_DEV_GROUNDING_DINO_BROKER_TOKEN_FILE`, `MEDIA_DEV_GROUNDING_DINO_BROKER_PROFILE`,
+`MEDIA_DEV_GROUNDING_DINO_BROKER_IMAGE` and `MEDIA_DEV_GROUNDING_DINO_TARGET_CLASS`.
+The token file is the Media peer's owner-only copy. The profile and image must
+match the broker's pins. The sidecar URL/token configuration cannot be combined
+with this binding. The broker accepts at most 4 MiB of encoded image bytes and
+runs one fixed offline worker with a 4 GiB memory limit. The catalog reports
+broker preflight as degraded because it does not execute inference. Successful
+execution does not establish detector quality, host qualification or rights.
+The detector call is synchronous. A caller cancellation or socket disconnect
+does not stop an already dispatched DINO worker. The broker enforces the
+invocation deadline and removes the container on completion or timeout.
+There is no DINO status-by-invocation or cancellation operation.

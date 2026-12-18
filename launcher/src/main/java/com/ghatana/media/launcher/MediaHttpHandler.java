@@ -793,7 +793,7 @@ public final class MediaHttpHandler implements HttpHandler {
         this.devRig = rigRuntime == null ? null
                 : new MediaDevRigRoutes(rigRuntime, runtime, devProjectTimeline,
                         this::simulationRegistrationContext,
-                        this::simulationReadWorkspace);
+                        this::rigReadWorkspace);
         return this;
     }
 
@@ -2617,6 +2617,11 @@ public final class MediaHttpHandler implements HttpHandler {
             String tenantId,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal,
             byte[] body) throws IOException {
+        long handlerStarted = System.nanoTime();
+        Long gatewayQueueNanos = MediaHttpService.dispatchDelayNanos();
+        if (gatewayQueueNanos != null) {
+            runtime.transcodeAdmissionMetrics.record(MediaTranscodeAdmissionMetrics.Stage.GATEWAY_QUEUE, gatewayQueueNanos);
+        }
         MediaCanonicalJobSubmitRequest.TranscodeRequest request;
         try {
             request = MediaCanonicalJobSubmitRequest.parseTranscode(body);
@@ -2630,7 +2635,8 @@ public final class MediaHttpHandler implements HttpHandler {
         var sourceReference = request.inputs().source();
         // The immutable workspace attribution is owner-scoped. Resolve current membership first;
         // the runtime then reads and validates the exact live source before admission.
-        String sourceWorkspace = runtime.artifactWorkspaceId(
+        String sourceWorkspace = runtime.transcodeAdmissionMetrics.measure(
+                MediaTranscodeAdmissionMetrics.Stage.SOURCE_WORKSPACE, () -> runtime.artifactWorkspaceId(
                         tenantId, principal.principalId(), sourceReference.artifactId(), sourceReference.versionId())
                 .orElseGet(() -> {
                     // Preserve the existing missing-source response on the failure path only.
@@ -2638,9 +2644,13 @@ public final class MediaHttpHandler implements HttpHandler {
                         throw new IllegalArgumentException("Canonical transcode source artifact version is unavailable");
                     }
                     throw new WorkspaceProducerAuthorityUnavailableException();
-                });
-        String workspaceId = requireCurrentWorkspaceProducerAuthority(
-                exchange, sourceWorkspace, MediaSharedWorkspaceMembership.SUBMIT_JOB_SCOPE);
+                }));
+        long authorityStarted = System.nanoTime();
+        String workspaceId = runtime.transcodeAdmissionMetrics.measure(
+                MediaTranscodeAdmissionMetrics.Stage.WORKSPACE_AUTHORITY,
+                () -> resolveCurrentWorkspaceProducerAuthority(
+                        exchange, sourceWorkspace, MediaSharedWorkspaceMembership.SUBMIT_JOB_SCOPE, null, true).workspaceId());
+        double authorityMs = (System.nanoTime() - authorityStarted) / 1_000_000.0;
         MediaSecurityFilter.VerifiedOidcBearer userBearer = MediaSecurityFilter.verifiedOidcBearer(exchange);
         Map<String, Object> response = runtime.submitCanonicalTranscodeJob(
                 request, principal, workspaceId, userBearer == null ? null : userBearer.token());
@@ -2658,6 +2668,13 @@ public final class MediaHttpHandler implements HttpHandler {
             String jobId = (String) receipt.get("jobId");
             operationStatusHeaders(exchange, "/api/v2/jobs/" + jobId);
         }
+        double handlerMs = (System.nanoTime() - handlerStarted) / 1_000_000.0;
+        String timing = String.format(java.util.Locale.ROOT,
+                "media-handler;dur=%.3f, workspace-authority;dur=%.3f", handlerMs, authorityMs);
+        if (gatewayQueueNanos != null) {
+            timing += String.format(java.util.Locale.ROOT, ", gateway-dispatch;dur=%.3f", gatewayQueueNanos / 1_000_000.0);
+        }
+        exchange.getResponseHeaders().set("Server-Timing", timing);
         json(exchange, status, response);
     }
 
@@ -3946,10 +3963,13 @@ public final class MediaHttpHandler implements HttpHandler {
             J18RenderPreparationQuery query) {
         var requestedRevision = new MediaCanonicalJobSubmitRequest.ProjectRevisionRef(
                 authenticated.tenantId(), authorizedProject.projectId(), revisionId);
-        var owner = MediaCanonicalRecorderRenderPlanResolver.resolveOwnerForProfile(
-                requestedRevision, authenticated, devProjectTimeline,
-                query.generatedCreative() ? MediaCanonicalRecorderRenderPlanResolver.J18_GENERATED_PROFILE_ID
-                        : MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID);
+        String profile = query.generatedCreative() ? MediaCanonicalRecorderRenderPlanResolver.J18_GENERATED_PROFILE_ID
+                : MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID;
+        var owner = devCompositeRuntime == null
+                ? MediaCanonicalRecorderRenderPlanResolver.resolveOwnerForProfile(
+                        requestedRevision, authenticated, devProjectTimeline, profile)
+                : devCompositeRuntime.prepareRecorderOwner(requestedRevision, authenticated, devProjectTimeline,
+                        profile, query.purposeRef());
         if (!authorizedProject.workspaceId().equals(owner.workspaceId())) {
             throw new WorkspaceProducerAuthorityUnavailableException();
         }
@@ -4367,6 +4387,12 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private MediaDevProjectRenderRuntime.RegistrationAuthority resolveCurrentWorkspaceProducerAuthority(
             HttpExchange exchange, String workspaceId, String operationScope, MediaOperationDeadline deadline) {
+        return resolveCurrentWorkspaceProducerAuthority(exchange, workspaceId, operationScope, deadline, false);
+    }
+
+    private MediaDevProjectRenderRuntime.RegistrationAuthority resolveCurrentWorkspaceProducerAuthority(
+            HttpExchange exchange, String workspaceId, String operationScope, MediaOperationDeadline deadline,
+            boolean measureTranscode) {
         if (deadline != null) deadline.requireRemainingNanos();
         if (workspaceId == null || workspaceId.isBlank() || !workspaceId.equals(workspaceId.strip())) {
             throw new WorkspaceProducerAuthorityUnavailableException();
@@ -4377,8 +4403,14 @@ public final class MediaHttpHandler implements HttpHandler {
         }
         final MediaSharedWorkspaceMembership.DirectResolutionResult resolution;
         try {
-            resolution = sharedWorkspaceMembership.resolveCurrentSelectedWorkspaceResult(
-                    exchange, workspaceId, operationScope, deadline);
+            if (measureTranscode) {
+                resolution = runtime.transcodeAdmissionMetrics.measure(MediaTranscodeAdmissionMetrics.Stage.AUTH_GATEWAY,
+                        () -> sharedWorkspaceMembership.resolveCurrentSelectedWorkspaceResult(
+                                exchange, workspaceId, operationScope, deadline));
+            } else {
+                resolution = sharedWorkspaceMembership.resolveCurrentSelectedWorkspaceResult(
+                        exchange, workspaceId, operationScope, deadline);
+            }
         } catch (RuntimeException unavailable) {
             throw new WorkspaceProducerAuthorityUnavailableException();
         }
@@ -4517,6 +4549,64 @@ public final class MediaHttpHandler implements HttpHandler {
                     return resolveCurrentWorkspaceProducerAuthority(exchange, projectWorkspaceId, operationScope,
                             deadline);
                 });
+    }
+
+    /** Reopens only a manifest bound to this owner's exact persisted project revision and current read scope. */
+    private String rigReadWorkspace(HttpExchange exchange, String tenantId, String principalId, String manifestId) {
+        if (devProjectTimeline == null) {
+            throw new MediaDevRigRuntime.RigRefusedException(503, "RIG_PROJECT_AUTHORITY_UNAVAILABLE",
+                    "The project timeline owner is unavailable", Map.of());
+        }
+        final MediaArtifact manifest;
+        final String artifactWorkspace;
+        try {
+            manifest = runtime.artifact(tenantId, principalId, manifestId).orElseThrow(MediaHttpHandler::rigReadNotFound);
+            artifactWorkspace = runtime.artifactWorkspaceId(tenantId, principalId, manifestId, manifest.versionId())
+                    .orElse(null);
+        } catch (MediaDevRigRuntime.RigRefusedException missing) {
+            throw missing;
+        } catch (RuntimeException unavailable) {
+            throw new MediaDevRigRuntime.RigRefusedException(503, "RIG_WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    "The exact rig workspace could not be verified", Map.of());
+        }
+        if (!manifest.metadata().containsKey("projectBinding") && localDevOwnerAuthority(exchange)) {
+            String localWorkspace = devProjectTimeline.workspaceId(tenantId, principalId);
+            if (!localWorkspace.equals(artifactWorkspace)) throw rigReadNotFound();
+            return localWorkspace;
+        }
+        if (!(manifest.metadata().get("projectBinding") instanceof Map<?, ?> binding)
+                || !tenantId.equals(binding.get("tenantId"))
+                || !(binding.get("projectId") instanceof String projectId) || projectId.isBlank()
+                || !(binding.get("revisionId") instanceof String revisionId) || revisionId.isBlank()
+                || !(binding.get("revisionDigest") instanceof String revisionDigest)) {
+            throw rigReadNotFound();
+        }
+        final Project project;
+        try {
+            project = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId, projectId,
+                    MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);
+        } catch (ProjectNotFoundException missing) {
+            throw rigReadNotFound();
+        }
+        if (artifactWorkspace == null || !artifactWorkspace.equals(project.workspaceId())) throw rigReadNotFound();
+        final com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision revision;
+        try {
+            revision = devProjectTimeline.revision(tenantId, principalId, projectId, revisionId);
+        } catch (ProjectNotFoundException missing) {
+            throw rigReadNotFound();
+        } catch (RuntimeException unavailable) {
+            throw new MediaDevRigRuntime.RigRefusedException(503, "RIG_PROJECT_AUTHORITY_UNAVAILABLE",
+                    "The exact rig project revision could not be verified", Map.of());
+        }
+        if (!tenantId.equals(revision.tenantId()) || !projectId.equals(revision.projectId())
+                || !revisionId.equals(revision.revisionId())
+                || !revisionDigest.equals(MediaDevRigRoutes.immutableRevisionDigest(revision))) throw rigReadNotFound();
+        return project.workspaceId();
+    }
+
+    private static MediaDevRigRuntime.RigRefusedException rigReadNotFound() {
+        return new MediaDevRigRuntime.RigRefusedException(404, "RIG_RENDER_NOT_FOUND",
+                "Rig render is not available in this tenant and owner scope", Map.of());
     }
 
     private String simulationReadWorkspace(HttpExchange exchange, String tenantId, String principalId) {

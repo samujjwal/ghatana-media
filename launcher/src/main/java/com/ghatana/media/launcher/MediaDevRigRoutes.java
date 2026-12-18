@@ -67,7 +67,7 @@ final class MediaDevRigRoutes {
 
     @FunctionalInterface
     interface ReadWorkspaceResolver {
-        String resolve(HttpExchange exchange, String tenantId, String principalId);
+        String resolve(HttpExchange exchange, String tenantId, String principalId, String manifestArtifactId);
     }
 
     MediaDevRigRoutes(MediaDevRigRuntime rig, MediaRuntime runtime, MediaDevProjectTimelineRuntime projects,
@@ -181,7 +181,7 @@ final class MediaDevRigRoutes {
             }
             Map<String, Object> body = requestBody(exchange, maxBody);
             requireKeys(body, Set.of("requestId", "projectRevision", "rigSpec", "animationIntent"),
-                    Set.of("encoder"), "rig operation-binding request");
+                    Set.of("encoder", "assetBindings"), "rig operation-binding request");
             String animationIntent = animationIntent(body.get("animationIntent"));
             int crf = encoderCrf(body);
             if (!(body.get("requestId") instanceof String requestId)) {
@@ -190,7 +190,7 @@ final class MediaDevRigRoutes {
             var context = registrationContextResolver.resolve(exchange, tenantId, principalId, requestId);
             context.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
             ResolvedRigInput input = resolveRigInput(context, body.get("projectRevision"), body.get("rigSpec"),
-                    animationIntent);
+                    animationIntent, body);
             MediaDevRigRuntime.CanonicalOperationResponse binding = rig.bindCanonicalOperation(context,
                     new MediaDevRigRuntime.RenderRequest(requestId, input.spec(), crf, input.projectBinding(), null,
                             input.projectRevisionRevalidator()));
@@ -214,7 +214,7 @@ final class MediaDevRigRoutes {
                         Map.of());
             }
             requireKeys(body, Set.of("requestId", "projectRevision", "rigSpec", "animationIntent"),
-                    Set.of("encoder"), "project-bound rig render request");
+                    Set.of("encoder", "assetBindings"), "project-bound rig render request");
             int crf = encoderCrf(body);
             if (!(body.get("requestId") instanceof String requestId)) {
                 throw new IllegalArgumentException("requestId must be a string");
@@ -223,7 +223,7 @@ final class MediaDevRigRoutes {
             registrationContext.authorize(MediaSharedWorkspaceMembership.ARTIFACT_DERIVE_SCOPE);
             String animationIntent = animationIntent(body.get("animationIntent"));
             ResolvedRigInput input = resolveRigInput(registrationContext, body.get("projectRevision"),
-                    body.get("rigSpec"), animationIntent);
+                    body.get("rigSpec"), animationIntent, body);
             MediaDevRigRuntime.Render render = rig.render(registrationContext,
                     new MediaDevRigRuntime.RenderRequest(requestId, input.spec(), crf, input.projectBinding(), null,
                             input.projectRevisionRevalidator()));
@@ -240,7 +240,7 @@ final class MediaDevRigRoutes {
                 return;
             }
             String manifestArtifactId = pathSegment(one.group(1));
-            String workspaceId = readWorkspaceResolver.resolve(exchange, tenantId, principalId);
+            String workspaceId = readWorkspaceResolver.resolve(exchange, tenantId, principalId, manifestArtifactId);
             var found = rig.reopenInWorkspace(tenantId, principalId, manifestArtifactId, workspaceId);
             if (found.isEmpty()) {
                 out.error(exchange, 404, "RIG_RENDER_NOT_FOUND",
@@ -289,7 +289,7 @@ final class MediaDevRigRoutes {
 
     private ResolvedRigInput resolveRigInput(MediaDevProjectRenderRuntime.RegistrationContext context,
                                              Object rawProjectRevision, Object rawRigSpec,
-                                             String animationIntent) throws IOException {
+                                             String animationIntent, Map<String, Object> requestBody) throws IOException {
         if (projects == null) {
             throw new MediaDevRigRuntime.RigRefusedException(503, "RIG_PROJECT_AUTHORITY_UNAVAILABLE",
                     "the existing project timeline owner is unavailable", Map.of());
@@ -351,10 +351,11 @@ final class MediaDevRigRoutes {
             throw new MediaDevRigRuntime.RigRefusedException(404, "RIG_SPEC_SOURCE_NOT_FOUND",
                     "the exact registered rig specification version is not available", Map.of());
         }
-        final Object spec;
+        final Map<String, Object> spec;
         final MediaDevRigSpec.Parsed parsed;
         try {
-            spec = JSON.readValue(bytes.toByteArray(), new TypeReference<Map<String, Object>>() { });
+            Map<String, Object> original = JSON.readValue(bytes.toByteArray(), new TypeReference<Map<String, Object>>() { });
+            spec = bindProjectAssets(context.tenantId(), original, requestBody);
             parsed = MediaDevRigSpec.parse(context.tenantId(), spec);
         } catch (tools.jackson.core.JacksonException malformed) {
             throw MediaDevRigSpec.invalid("$", "the registered rig specification is not a valid JSON object");
@@ -385,6 +386,45 @@ final class MediaDevRigRoutes {
                 "sha256:" + MediaDevProjectRenderRuntime.sha256Hex(animationIntent.getBytes(StandardCharsets.UTF_8)),
                 sources.getFirst(), sources);
         return new ResolvedRigInput(spec, binding, expected -> revalidateProjectRevision(context, expected));
+    }
+
+    /** Resolves explicit project asset slots without changing the registered source specification. */
+    static Map<String, Object> bindProjectAssets(String tenant, Map<String, Object> original,
+                                                 Map<String, Object> requestBody) {
+        MediaDevRigSpec.Parsed parsed = MediaDevRigSpec.parse(tenant, original);
+        boolean supplied = requestBody.containsKey("assetBindings");
+        if (!supplied) {
+            if (parsed.assets().stream().anyMatch(a -> a.artifactId().startsWith("project-binding:")
+                    || a.artifactVersionId().startsWith("project-binding:"))) {
+                throw MediaDevRigSpec.invalid("$.assetBindings", "explicit project asset bindings are required");
+            }
+            return original;
+        }
+        Map<String, Object> bindings = object(requestBody.get("assetBindings"), "assetBindings");
+        Set<String> slots = new HashSet<>();
+        for (var asset : parsed.assets()) slots.add(asset.id());
+        if (slots.isEmpty() || !bindings.keySet().equals(slots)) {
+            throw MediaDevRigSpec.invalid("$.assetBindings", "must bind exactly the declared asset slots");
+        }
+        List<Map<String, Object>> assets = new ArrayList<>();
+        Set<MediaArtifactVersionReference> distinct = new HashSet<>();
+        for (var asset : parsed.assets()) {
+            String placeholder = "project-binding:" + asset.id();
+            if (!placeholder.equals(asset.artifactId()) || !placeholder.equals(asset.artifactVersionId())) {
+                throw MediaDevRigSpec.invalid(asset.path(), "only explicit project binding placeholders may be substituted");
+            }
+            Map<String, Object> binding = object(bindings.get(asset.id()), "assetBindings." + asset.id());
+            requireKeys(binding, Set.of("artifactId", "versionId"), Set.of(), "asset binding");
+            String id = opaqueId(binding.get("artifactId"), "assetBindings." + asset.id() + ".artifactId");
+            String version = opaqueVersion(binding.get("versionId"), "assetBindings." + asset.id() + ".versionId");
+            if (!distinct.add(new MediaArtifactVersionReference(id, version))) {
+                throw MediaDevRigSpec.invalid("$.assetBindings", "asset bindings must identify distinct versions");
+            }
+            assets.add(Map.of("id", asset.id(), "artifactId", id, "artifactVersionId", version));
+        }
+        Map<String, Object> resolved = new LinkedHashMap<>(original);
+        resolved.put("assets", assets);
+        return resolved;
     }
 
     private void revalidateProjectRevision(MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -428,7 +468,7 @@ final class MediaDevRigRoutes {
         if (!expected.revisionDigest().equals(immutableRevisionDigest(revision))) throw staleProjectRevision();
     }
 
-    private static String immutableRevisionDigest(Revision revision) {
+    static String immutableRevisionDigest(Revision revision) {
         try {
             Object canonicalRevision = JSON.readValue(JSON.writeValueAsBytes(revision), Object.class);
             return "sha256:" + MediaDevProjectRenderRuntime.sha256Hex(

@@ -741,6 +741,30 @@ groups:
           summary: "A canonical Media capture frame has unknown outcome"
           description: "The launcher observed an audio/video frame that did not reach acknowledged finality for {{ $labels.kind }} capture. Reconcile the canonical stream state before retrying; UNKNOWN does not establish that the frame failed or was accepted."
 
+  - name: media.postgresql.pool
+    rules:
+      - alert: MediaPostgresqlPoolCheckoutTimeout
+        expr: increase(media_postgresql_pool_checkout_timeouts_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+          product: audio-video
+          component: postgresql
+        annotations:
+          summary: Media PostgreSQL pool checkout timed out
+          description: A Media PostgreSQL pool checkout timed out in the last five minutes. Check database availability, connection usage and pool contention before changing capacity.
+
+      - alert: MediaPostgresqlPoolCheckoutLatencyHigh
+        expr: histogram_quantile(0.95, sum by (job, instance, le) (rate(media_postgresql_pool_checkout_duration_seconds_bucket[5m]))) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          product: audio-video
+          component: postgresql
+        annotations:
+          summary: Media PostgreSQL pool checkout latency is high
+          description: The Media PostgreSQL pool p95 checkout duration exceeded 100 ms for five minutes. Check pool contention and database connection usage.
+
   - name: media.runtime.resource_pressure
     rules:
       - alert: MediaRuntimeCgroupCpuQuotaPressure

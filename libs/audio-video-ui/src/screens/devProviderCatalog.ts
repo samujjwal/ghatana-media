@@ -42,6 +42,8 @@ export interface DevProviderEntry {
   readonly qualityQualification: string | null;
   readonly modelLoaded: boolean | null;
   readonly voiceCloning: string | null;
+  readonly stockSynthesisPolicy: "DEV_SCOPED_AUTHORIZATION_REQUIRED" | "UNAVAILABLE" | null;
+  readonly stockSynthesisPolicyCompatibleVoices: readonly string[];
   readonly productionEligible: false;
   readonly lastCheckedAt: string;
 }
@@ -80,6 +82,18 @@ export function parseDevProviderEntry(raw: unknown): DevProviderEntry {
   for (const [key, value] of Object.entries(digestsRaw)) digests[text(key, "digest name", 64)] = text(value, `digests.${key}`, 128);
   const device = row.device === undefined ? {} : record(row.device, "device");
   const runtime = row.runtime === undefined ? {} : record(row.runtime, "runtime");
+  const voices = row.voices === undefined ? [] : strings(row.voices, "voices");
+  const stockPolicy = runtime.stockSynthesisPolicy ?? null;
+  if (stockPolicy !== null && stockPolicy !== "DEV_SCOPED_AUTHORIZATION_REQUIRED" && stockPolicy !== "UNAVAILABLE") {
+    throw new TypeError("unknown stock synthesis policy");
+  }
+  const compatibleVoices = runtime.stockSynthesisPolicyCompatibleVoices === undefined ? []
+    : strings(runtime.stockSynthesisPolicyCompatibleVoices, "runtime.stockSynthesisPolicyCompatibleVoices");
+  if (new Set(compatibleVoices).size !== compatibleVoices.length
+    || compatibleVoices.some((voice) => !voices.includes(voice))
+    || (compatibleVoices.length > 0 && stockPolicy !== "DEV_SCOPED_AUTHORIZATION_REQUIRED")) {
+    throw new TypeError("stock synthesis policy voices do not match the provider inventory");
+  }
   return {
     providerId: text(row.providerId, "providerId", 64),
     kind: text(row.kind, "kind", 64),
@@ -93,7 +107,7 @@ export function parseDevProviderEntry(raw: unknown): DevProviderEntry {
     noticeRequired: typeof license.noticeRequired === "boolean" ? license.noticeRequired : null,
     digests,
     verifiedLanguages: row.verifiedLanguages === undefined ? [] : strings(row.verifiedLanguages, "verifiedLanguages"),
-    voices: row.voices === undefined ? [] : strings(row.voices, "voices"),
+    voices,
     deviceKind: typeof device.kind === "string" ? device.kind : "UNREPORTED",
     deviceName: typeof device.name === "string" ? device.name : "",
     deviceReported: device.reported === true,
@@ -101,6 +115,8 @@ export function parseDevProviderEntry(raw: unknown): DevProviderEntry {
     qualityQualification: optionalText(runtime.qualityQualification, "runtime.qualityQualification", 64),
     modelLoaded: typeof runtime.modelLoaded === "boolean" ? runtime.modelLoaded : null,
     voiceCloning: optionalText(runtime.voiceCloning, "runtime.voiceCloning", 64),
+    stockSynthesisPolicy: stockPolicy,
+    stockSynthesisPolicyCompatibleVoices: compatibleVoices,
     productionEligible: false,
     lastCheckedAt: text(row.lastCheckedAt, "lastCheckedAt", 64),
   };

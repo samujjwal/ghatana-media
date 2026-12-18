@@ -113,16 +113,20 @@ final class MediaDevFileNarrationApprovalRuntime implements AutoCloseable {
         var voiceRecord = rights.find(actor.tenantId(), actor.principalId(), selection.voiceRightsRef())
                 .orElseThrow(() -> refused("VOICE_RIGHTS_NOT_FOUND", "the selected voice-rights record is unavailable"));
         var attestation = voiceRecord.attestation();
-        if (!attestation.artifactId().equals(audio.artifactId())
+        Scope narrationScope = MediaRecorderStockNarration.rightsScope(audio, selection.purposeRef());
+        boolean stockLicense = narrationScope == Scope.PROCESSING;
+        if (narrationScope == null || (stockLicense
+                ? !MediaRecorderStockNarration.verified(voiceRecord, actor, audio, selection.purposeRef(), now)
+                : !attestation.artifactId().equals(audio.artifactId())
                 || !attestation.artifactVersion().equals(audio.versionId())
                 || !attestation.contentSha256().equals(audio.sha256())
                 || !attestation.attestingPrincipalId().equals(actor.principalId())
                 || attestation.statementKind() != StatementKind.IDENTIFIABLE_PERSON_CONSENT
-                || !voiceRecord.admits(Scope.VOICE_OR_LIKENESS_USE, now)) {
-            throw refused("VOICE_RIGHTS_NOT_CURRENT", "the selected exact audio version lacks current confirmed voice consent");
+                || !voiceRecord.admits(Scope.VOICE_OR_LIKENESS_USE, now))) {
+            throw refused("VOICE_RIGHTS_NOT_CURRENT", "the selected exact audio version lacks current narration rights");
         }
         var resolution = rights.resolver().resolve(new ResolutionRequest(actor.tenantId(), audio.artifactId(),
-                audio.versionId(), audio.sha256(), Scope.VOICE_OR_LIKENESS_USE, selection.purposeRef()));
+                audio.versionId(), audio.sha256(), narrationScope, selection.purposeRef()));
         if (resolution == null || !resolution.admitted()
                 || !resolution.attestationIds().contains(selection.voiceRightsRef())) {
             throw refused("VOICE_RIGHTS_NOT_CURRENT", "the selected voice-rights record no longer admits this use");
@@ -189,8 +193,13 @@ final class MediaDevFileNarrationApprovalRuntime implements AutoCloseable {
                     approval.purposeRef(), clip, script, audio, clock.instant())) return false;
             Instant scriptExpiry = requireCurrentSourceRights(actor, script, approval.purposeRef());
             Instant audioExpiry = requireCurrentSourceRights(actor, audio, approval.purposeRef());
+            Scope narrationScope = MediaRecorderStockNarration.rightsScope(audio, approval.purposeRef());
+            if (narrationScope == null) return false;
+            if (narrationScope == Scope.PROCESSING && !rights.find(actor.tenantId(), actor.principalId(),
+                    approval.voiceRightsRef()).filter(license -> MediaRecorderStockNarration.verified(
+                            license, actor, audio, approval.purposeRef(), clock.instant())).isPresent()) return false;
             var consent = rights.resolver().resolve(new ResolutionRequest(actor.tenantId(), audio.artifactId(),
-                    audio.versionId(), audio.sha256(), Scope.VOICE_OR_LIKENESS_USE, approval.purposeRef()));
+                    audio.versionId(), audio.sha256(), narrationScope, approval.purposeRef()));
             if (consent == null || !consent.admitted() || !consent.attestationIds().contains(approval.voiceRightsRef())) {
                 return false;
             }

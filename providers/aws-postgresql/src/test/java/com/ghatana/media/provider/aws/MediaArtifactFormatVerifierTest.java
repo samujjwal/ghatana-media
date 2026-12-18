@@ -107,6 +107,23 @@ class MediaArtifactFormatVerifierTest {
     }
 
     @Test
+    void acceptsDeclaredPlainTextWithBoundedUtf8AndRejectsBinaryOrConflictingFormats() {
+        byte[] script = "Narration — stock voice.\n".getBytes(StandardCharsets.UTF_8);
+        assertThat(MediaArtifactFormatVerifier.matches("text/plain", script)).isTrue();
+        assertThat(MediaArtifactFormatVerifier.verify("script.txt", "text/plain", script).state())
+                .isEqualTo("SIGNATURE_MATCH");
+        assertThat(MediaArtifactFormatVerifier.verify("script.txt", "audio/wav", script).state())
+                .isEqualTo("SIGNATURE_MISMATCH");
+        assertThat(MediaArtifactFormatVerifier.verify("script.txt", "text/plain", bytes("RIFFxxxxWAVE")).state())
+                .isEqualTo("SIGNATURE_MISMATCH");
+        assertThat(MediaArtifactFormatVerifier.verify("script.txt", "text/plain", new byte[] {'a', 0, 'b'}).state())
+                .isEqualTo("SIGNATURE_MISMATCH");
+        assertThat(MediaArtifactFormatVerifier.verify("script.txt", "text/plain", new byte[] {'a', (byte) 0xff}).state())
+                .isEqualTo("SIGNATURE_MISMATCH");
+        assertThat(MediaArtifactFormatVerifier.matches("text/plain", new byte[] {'a', 1, 'b'})).isFalse();
+    }
+
+    @Test
     void acceptsWebVttOnlyWithSignatureAndValidUtf8WithoutNul() {
         byte[] vtt = bytes("WEBVTT\n\n00:00.000 --> 00:01.000\nhello\n");
         assertThat(MediaArtifactFormatVerifier.matches("text/vtt", vtt)).isTrue();

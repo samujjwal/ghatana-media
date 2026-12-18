@@ -117,6 +117,7 @@ class MediaCaptureContainerClockTest {
                 "version".getBytes(java.nio.charset.StandardCharsets.UTF_8)), "governance.purpose", "capture"));
         when(session.sourceRef()).thenReturn("artifact");
         when(session.clockDomainRef()).thenReturn(clock.clockId());
+        when(session.streamKind()).thenReturn(com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind.MULTIMODAL);
         when(runtime.streamWorkspaceId("tenant", "principal", "session")).thenReturn(Optional.of("workspace"));
         when(runtime.captureSourceConsentAllowed(session)).thenReturn(true);
         when(runtime.artifact("tenant", "principal", new MediaArtifactVersionReference("artifact", "version")))
@@ -151,6 +152,26 @@ class MediaCaptureContainerClockTest {
         assertThat(MediaCaptureSourceIndex.load(index, MediaDevProjectRenderRuntime.sha256Hex(Files.readAllBytes(index)),
                 runtime, rights, sourceRights).resolve(certificate, scope).status())
                 .isEqualTo(com.ghatana.media.capture.v1.Decision.Status.REVOKED);
+
+        // V3 binds the session only after the canonical owner has created it. Every other
+        // dimension remains pinned, and the live session and rights are checked on each read.
+        var template = new java.util.LinkedHashMap<String, Object>(entry);
+        template.remove("session");
+        Path v3 = Files.write(directory.resolve("index-v3.json"), json.writeValueAsBytes(
+                Map.of("schemaVersion", "media.capture.source-index.v3", "sources", List.of(template))));
+        when(sourceRights.record("tenant", "artifact", "version"))
+                .thenReturn(Optional.of(record(digest, clock.evidenceRef(), pairs)));
+        var live = MediaCaptureSourceIndex.load(v3, MediaDevProjectRenderRuntime.sha256Hex(Files.readAllBytes(v3)),
+                runtime, rights, sourceRights, ffprobe);
+        var bound = live.resolve(certificate, scope);
+        assertThat(bound.status()).isEqualTo(com.ghatana.media.capture.v1.Decision.Status.AUTHORIZED);
+        assertThat(bound.source().scope()).isEqualTo(scope);
+        assertThat(live.resolve(certificate, scope.toBuilder().setSession("unowned").build()).status())
+                .isEqualTo(com.ghatana.media.capture.v1.Decision.Status.REVOKED);
+        assertThat(live.resolve(certificate, scope.toBuilder().setWorkspace("other").build()).status())
+                .isEqualTo(com.ghatana.media.capture.v1.Decision.Status.DENIED);
+        assertThat(live.resolve(certificate, scope.toBuilder().clearSession().build()).status())
+                .isEqualTo(com.ghatana.media.capture.v1.Decision.Status.DENIED);
     }
 
     private static MediaSourceRightsAdministration.SourceRecord record(String digest, String clockRef,

@@ -10,7 +10,11 @@ import org.testcontainers.utility.DockerImageName;
 import tools.jackson.databind.JsonNode;
 
 import java.awt.image.BufferedImage;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
@@ -18,6 +22,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static com.ghatana.media.integration.MediaDevCompositeSupport.*;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.JSON;
@@ -89,9 +94,140 @@ class MediaDevStoryboardJourneyIT {
     }
 
     @Test
+    void licensedNonhumanBriefIsRenderedAndMachineReviewedWithoutExternalRights() throws Exception {
+        Path root = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        while (root != null && !Files.isRegularFile(root.resolve("config/development/verified-source-license-catalog.json"))) {
+            root = root.getParent();
+        }
+        assertThat(root).as("Media catalog root").isNotNull();
+        Path source = root.resolve("examples/media-reference-pack/j16-generated-stock-v2/source.mp4");
+        byte[] sourceBytes = Files.readAllBytes(source);
+        String sourceDigest = "139e3052ed399f692c16ce539cf42ddd01f5cc44c3c34d81eae8fbcbf914f96e";
+        assertThat(sha256(sourceBytes)).isEqualTo(sourceDigest);
+        try (var receiver = new PrivateAckReceiverFixture(MediaDevAckRig.RECEIVER_IDENTITY);
+             var host = StoryboardOidcHost.start(POSTGRES, LOCALSTACK, withEnv(Map.of(
+                     "MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE", root.resolve("config/development/verified-source-license-catalog.json").toString(),
+                     "MEDIA_DEV_LICENSE_EVIDENCE_ROOT", root.toString(), "MEDIA_DELIVERY_DEV_ENABLED", "true")),
+                     (tenant, env) -> {
+                         try {
+                             env.put("MEDIA_DELIVERY_DEV_RECEIVER_URL", receiver.url());
+                             env.put("MEDIA_DELIVERY_DEV_RECEIVER_IDENTITY", MediaDevAckRig.RECEIVER_IDENTITY);
+                             env.put("MEDIA_DELIVERY_DEV_RECEIVER_CREDENTIAL_REFERENCE", "secret:env:MEDIA_J22_RECEIVER_CREDENTIAL");
+                             env.put("MEDIA_J22_RECEIVER_CREDENTIAL", receiver.credential());
+                             env.put("MEDIA_DELIVERY_DEV_RECEIVER_ACK_KEY_REFERENCE", "secret:env:MEDIA_J22_RECEIVER_ACK_KEY");
+                             env.put("MEDIA_J22_RECEIVER_ACK_KEY", receiver.signingKey());
+                             env.put("MEDIA_DELIVERY_DEV_RECEIVER_TENANTS", tenant);
+                             env.put("MEDIA_DELIVERY_DEV_RECEIVER_TIMEOUT_MS", "15000");
+                         } catch (java.io.IOException failure) {
+                             throw new java.io.UncheckedIOException(failure);
+                         }
+                     })) {
+            String assetId = host.upload("licensed-title-card.mp4", "video/mp4", sourceBytes);
+            String assetVersion = version(host, assetId);
+            String base = "/dev/v1/storyboards";
+            JsonNode brief = host.ownerPost(base, Map.of("requestId", "licensed-j09-create", "storyboardId", "licensed-j09",
+                    "brief", Map.of("title", "Title card", "text", "Opening.\n\nMain title.\n\nClosing.")), 201);
+            assertThat(brief.path("versionNumber").asInt()).isEqualTo(1);
+            var scenes = List.of(
+                    scene("opening", "Opening", null, shot("s1", 1000, MediaDevStoryboardSupport.asset(assetId, assetVersion, 0))),
+                    scene("main", "Main title", null, shot("s2", 1000, MediaDevStoryboardSupport.asset(assetId, assetVersion, 1000))),
+                    scene("closing", "Closing", null, shot("s3", 1000, MediaDevStoryboardSupport.asset(assetId, assetVersion, 2000))));
+            Map<String, Object> plan = board(scenes, null);
+            plan.put("brief", Map.of("title", "Title card", "text", "Opening.\n\nMain title.\n\nClosing."));
+            host.ownerPost(base + "/licensed-j09/versions", edit("licensed-j09-edit", 1, plan), 201);
+            String renderPath = base + "/licensed-j09/renders";
+            HttpResponse<String> denied = host.owner("POST", renderPath, render("licensed-j09-render", 2));
+            assertThat(denied.statusCode()).as(denied.body()).isEqualTo(403);
+            assertThat(storyboardRenderRows(host, "licensed-j09", 2)).isZero();
+            JsonNode license = host.licenseRegistrarPost("/dev/v1/rights/license-registrations", Map.of(
+                    "catalogEntryId", "media-verified-generated-j16-stock-video-project-v2",
+                    "artifactId", assetId, "artifactVersionId", assetVersion), 201);
+            assertThat(license.path("origin").asString()).isEqualTo("VERIFIED_LICENSE");
+            assertThat(license.path("contentSha256").asString()).isEqualTo(sourceDigest);
+            assertThat(license.path("licenseProvenance").path("licenseId").asString()).isEqualTo("CC0-1.0");
+            JsonNode rendered = host.ownerPost(renderPath, render("licensed-j09-render", 2), 201);
+            String renderId = rendered.path("renderId").asString();
+            String renderVersion = version(host, renderId);
+            assertThat(rendered.path("lineage").path("sources")).hasSize(3);
+            for (JsonNode input : rendered.path("lineage").path("sources")) {
+                assertThat(input.path("artifactId").asString()).isEqualTo(assetId);
+                assertThat(input.path("artifactVersionId").asString()).isEqualTo(assetVersion);
+            }
+            byte[] bytes = host.artifactBytes(renderId);
+            assertThat(sha256(bytes)).isEqualTo(rendered.path("artifact").path("sha256").asString());
+            Path output = host.work.resolve("licensed-j09.mp4");
+            Files.write(output, bytes);
+            JsonNode video = probe(output).path("streams").get(0);
+            assertThat(video.path("codec_name").asString()).isEqualTo("h264");
+            assertThat(video.path("nb_read_frames").asString()).isEqualTo("75");
+            for (int i = 0; i < 3; i++) {
+                BufferedImage actual = frame(output, i * 25);
+                assertThat(actual.getWidth()).isEqualTo(W);
+                assertThat(actual.getHeight()).isEqualTo(H);
+                assertThat(letterboxedFrameError(frame(source, i * 10), actual))
+                        .as("decoded shot %s against its licensed source frame", i).isLessThan(25.0);
+            }
+
+            var machine = host.auth.addMember(host.tenant, "licensed-j09-machine-" + host.run, Set.of());
+            String machineToken = host.auth.tokenForTenant(host.tenant, machine.subject(), List.of(
+                    "media:project:dev:read", "media:project:dev:write", "media:artifact:read"));
+            host.auth.selectWorkspaceContext(host.port, machineToken, host.tenant, machine.workspace());
+            JsonNode handoff = host.ownerPost(base + "/licensed-j09/versions/2/review", Map.of(), 201);
+            String caseId = handoff.path("review").path("reviewCaseId").asString();
+            String reviewPath = "/dev/v1/reviews/" + caseId;
+            host.ownerPost(reviewPath + "/assignments", assignment("licensed-j09-assign",
+                    caseRevision(host, caseId, true), machine.principal()), 201);
+            HttpResponse<byte[]> content = reviewerBytes(host, machineToken, reviewPath + "/content");
+            assertThat(content.statusCode()).isEqualTo(200);
+            assertThat(content.body()).isEqualTo(bytes);
+            JsonNode subject = MediaDevLiveFixtures.get(host.port, host.tenant, machineToken, reviewPath, 200).path("subject");
+            assertThat(subject.path("artifactId").asString()).isEqualTo(renderId);
+            assertThat(subject.path("artifactVersionId").asString()).isEqualTo(renderVersion);
+            JsonNode quality = MediaDevLiveFixtures.post(host.port, host.tenant, machineToken, reviewPath + "/decisions",
+                    decodedQualityDecision("licensed-j09-quality", machineRevision(host, machineToken, reviewPath),
+                            renderId, renderVersion, sha256(content.body()), 75), 201);
+            assertThat(quality.path("establishesApproval").asBoolean()).isFalse();
+            Map<String, Object> decision = decision("licensed-j09-accept", machineRevision(host, machineToken, reviewPath),
+                    "ACCEPT", "APPROVAL");
+            decision.put("reason", "TEST_ONLY machine checked exact licensed source lineage, 75 decoded frames and output sha256="
+                    + sha256(content.body()));
+            JsonNode accepted = MediaDevLiveFixtures.post(host.port, host.tenant, machineToken, reviewPath + "/decisions", decision, 201);
+            assertThat(accepted.path("currentness").asString()).isEqualTo("CURRENT");
+            assertThat(accepted.path("establishesApproval").asBoolean()).isFalse();
+
+            // PROCESSING permission and technical acceptance cannot authorize external delivery.
+            String ownerToken = host.auth.syntheticHumanExplorerToken(host.tenant, host.auth.subject(), List.of(
+                    "media:project:dev:read", "media:project:dev:write", "media:artifact:read",
+                    "media:delivery:dev:export", "media:delivery:dev:read"), 840);
+            Map<String, Object> export = Map.of("requestId", "licensed-j09-export", "artifactId", renderId,
+                    "artifactVersionId", renderVersion, "destinationId", MediaDevAckRig.DEST);
+            HttpResponse<String> noExternalRights = MediaDevLiveFixtures.send(host.port, host.tenant, ownerToken,
+                    "POST", "/dev/v1/exports", JSON.writeValueAsString(export));
+            assertThat(noExternalRights.statusCode()).as(noExternalRights.body()).isEqualTo(403);
+            assertThat(code(noExternalRights)).isEqualTo("EXPORT_RIGHTS_NOT_ADMITTED");
+            assertThat(receiver.putRequests()).as("the receiver gets no unauthorized bytes").isZero();
+            host.restart();
+            assertThat(host.ownerGet(base + "/licensed-j09/versions/2/review", 200).path("review")
+                    .path("acceptedByAssignedReviewer").asBoolean()).isTrue();
+            assertThat(host.artifactBytes(renderId)).isEqualTo(bytes);
+            assertThat(sha256(host.artifactBytes(assetId))).isEqualTo(sourceDigest);
+            host.markPassed();
+        }
+    }
+
+    @Test
     void briefBecomesAVersionedStoryboardRendersExactlyAndIsReviewedPerVersion() throws Exception {
+        Path destination = Files.createTempDirectory("media-dev-j09-destination-").toRealPath();
         try (StoryboardOidcHost host = StoryboardOidcHost.start(POSTGRES, LOCALSTACK,
-                withEnv(Map.of("MEDIA_DEV_ERASURE_REQUIRE_OIDC", "true")))) {
+                withEnv(Map.of("MEDIA_DEV_ERASURE_REQUIRE_OIDC", "true", "MEDIA_DELIVERY_DEV_ENABLED", "true",
+                        "MEDIA_DELIVERY_DEV_DESTINATION_DIR", destination.toString())))) {
+            var machine = host.auth.addMember(host.tenant, "j09-test-machine-" + host.run, Set.of());
+            String machineToken = host.auth.tokenForTenant(host.tenant, machine.subject(), List.of(
+                    "media:project:dev:read", "media:project:dev:write", "media:artifact:read"));
+            host.auth.selectWorkspaceContext(host.port, machineToken, host.tenant, machine.workspace());
+            String deliveryToken = host.auth.syntheticHumanExplorerToken(host.tenant, host.auth.subject(), List.of(
+                    "media:project:dev:read", "media:project:dev:write", "media:artifact:read",
+                    "media:delivery:dev:export", "media:delivery:dev:read"), 840);
             Media media = generate(host.work.resolve("gen"));
             byte[] narrationBytes = narration(host.work.resolve("gen"), 1.5);
             String a = host.upload("a.mp4", "video/mp4", media.videoA());
@@ -267,7 +403,14 @@ class MediaDevStoryboardJourneyIT {
             assertThat(JSON.readTree(second.body()).path("renderId").asString()).isEqualTo(renderId);
             assertThat(storyboardRenderRows(host, "j09", 2)).isEqualTo(1);
 
-            // ---- 8. review handoff of this exact render; a reviewer accepts it; it is CURRENT ----
+            // ---- 8. review handoff of this exact render; an assigned machine evaluates it ----
+            String renderVersion = version(host, renderId);
+            Map<String, Object> export = Map.of("requestId", "j09-delivery", "artifactId", renderId,
+                    "artifactVersionId", renderVersion, "destinationId", "dev-local-directory");
+            HttpResponse<String> beforeReview = MediaDevLiveFixtures.send(host.port, host.tenant, deliveryToken,
+                    "POST", "/dev/v1/exports", JSON.writeValueAsString(export));
+            assertThat(beforeReview.statusCode()).as(beforeReview.body()).isEqualTo(409);
+            assertThat(code(beforeReview)).isEqualTo("EXPORT_REVIEW_REQUIRED");
             JsonNode handoff = host.ownerPost(base + "/j09/versions/2/review", Map.of(), 201);
             String caseId = handoff.path("review").path("reviewCaseId").asString();
             assertThat(caseId).isNotBlank();
@@ -276,18 +419,62 @@ class MediaDevStoryboardJourneyIT {
             assertThat(host.ownerPost(base + "/j09/versions/2/review", Map.of(), 200).path("review").path("reviewCaseId").asString())
                     .as("the handoff is idempotent").isEqualTo(caseId);
             host.ownerPost("/dev/v1/reviews/" + caseId + "/assignments", assignment("j09-assign", caseRevision(host, caseId, true),
-                    host.other), 201);
-            JsonNode accepted = JSON.readTree(host.other("POST", "/dev/v1/reviews/" + caseId + "/decisions",
-                    decision("j09-accept", caseRevision(host, caseId, false), "ACCEPT", "APPROVAL")).body());
+                    machine.principal()), 201);
+            String reviewPath = "/dev/v1/reviews/" + caseId;
+            // The machine reads the assigned immutable output and checks the independently decoded fixture.
+            HttpResponse<byte[]> content = reviewerBytes(host, machineToken, reviewPath + "/content");
+            assertThat(content.statusCode()).isEqualTo(200);
+            assertThat(content.body()).isEqualTo(bytes);
+            assertThat(sha256(content.body())).isEqualTo(render.path("artifact").path("sha256").asString());
+            JsonNode subject = MediaDevLiveFixtures.get(host.port, host.tenant, machineToken, reviewPath, 200)
+                    .path("subject");
+            assertThat(subject.path("artifactId").asString()).isEqualTo(renderId);
+            assertThat(subject.path("artifactVersionId").asString()).isEqualTo(renderVersion);
+            JsonNode quality = MediaDevLiveFixtures.post(host.port, host.tenant, machineToken, reviewPath + "/decisions",
+                    decodedQualityDecision("j09-quality", machineRevision(host, machineToken, reviewPath), renderId,
+                            renderVersion, sha256(content.body()), 113), 201);
+            assertThat(quality.path("currentness").asString()).isEqualTo("CURRENT");
+            assertThat(quality.path("establishesApproval").asBoolean()).isFalse();
+            JsonNode qualityView = host.ownerGet("/dev/v1/reviews/" + caseId, 200);
+            assertThat(qualityView.path("subject").path("artifactVersionId").asString()).isEqualTo(renderVersion);
+            assertThat(qualityView.path("reviewState").path("humanReviewApproval").asBoolean()).isFalse();
+            Map<String, Object> machineDecision = decision("j09-accept", machineRevision(host, machineToken, reviewPath),
+                    "ACCEPT", "APPROVAL");
+            machineDecision.put("reason", "TEST_ONLY assigned machine accepted the exact decoded 113-frame output, "
+                    + "stream and scene checks; sha256=" + sha256(content.body()) + "; no human approval");
+            JsonNode accepted = MediaDevLiveFixtures.post(host.port, host.tenant, machineToken, reviewPath + "/decisions",
+                    machineDecision, 201);
             assertThat(accepted.path("currentness").asString()).isEqualTo("CURRENT");
             assertThat(accepted.path("establishesApproval").asBoolean()).isFalse();
             JsonNode accepted1 = host.ownerGet(base + "/j09/versions/2/review", 200);
             assertThat(accepted1.path("review").path("acceptedByAssignedReviewer").asBoolean()).isTrue();
             assertThat(accepted1.path("review").path("currentness").asString()).isEqualTo("CURRENT");
-            // the reviewer reads exactly the rendered bytes
-            HttpResponse<byte[]> content = reviewerBytes(host, "/dev/v1/reviews/" + caseId + "/content");
-            assertThat(content.statusCode()).isEqualTo(200);
-            assertThat(content.body()).isEqualTo(bytes);
+            // Review alone cannot export. Record and independently confirm the synthetic fixture's exact rights.
+            HttpResponse<String> beforeRights = MediaDevLiveFixtures.send(host.port, host.tenant, deliveryToken,
+                    "POST", "/dev/v1/exports", JSON.writeValueAsString(export));
+            assertThat(beforeRights.statusCode()).as(beforeRights.body()).isEqualTo(403);
+            assertThat(code(beforeRights)).isEqualTo("EXPORT_RIGHTS_NOT_ADMITTED");
+            JsonNode rights = host.ownerPost("/dev/v1/rights/attestations", Map.of("artifactId", renderId,
+                    "artifactVersionId", renderVersion, "statementKind", "MEDIA_RIGHTS",
+                    "scopes", List.of("EXTERNAL_DELIVERY"), "requestedConfirmerPrincipalId", host.other,
+                    "basis", "TEST_ONLY: generated media and procedural animation created by this test; "
+                            + "synthetic fixture statement, not a legal determination"), 201);
+            String rightsId = rights.path("attestationId").asString();
+            HttpResponse<String> confirmed = host.other("POST", "/dev/v1/rights/attestations/" + rightsId + "/confirm",
+                    Map.of("note", "TEST_ONLY: confirmed against the generated fixture source"));
+            assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(200);
+            JsonNode delivered = MediaDevLiveFixtures.post(host.port, host.tenant, deliveryToken, "/dev/v1/exports", export, 201);
+            assertThat(delivered.path("status").asString()).isEqualTo("DESTINATION_CONFIRMED");
+            assertThat(delivered.path("destinationConfirmed").asBoolean()).isTrue();
+            assertThat(delivered.path("destinationReceiptRef").asString()).startsWith("dev-local-directory-receipt:");
+            Path deliveredFile = destination.resolve(sha256((host.tenant + "\0" + host.principal + "\0j09-delivery")
+                    .getBytes(StandardCharsets.UTF_8)) + ".bin");
+            assertThat(Files.readAllBytes(deliveredFile)).isEqualTo(bytes);
+            long modified = Files.getLastModifiedTime(deliveredFile).toMillis();
+            JsonNode replayed = MediaDevLiveFixtures.post(host.port, host.tenant, deliveryToken, "/dev/v1/exports", export, 200);
+            assertThat(replayed.path("replayed").asBoolean()).isTrue();
+            assertThat(replayed.path("destinationReceiptRef")).isEqualTo(delivered.path("destinationReceiptRef"));
+            assertThat(Files.getLastModifiedTime(deliveredFile).toMillis()).isEqualTo(modified);
 
             // ---- 9. stale edit: against version 1 -> 409 and nothing written; against head -> version 3 ----
             HttpResponse<String> stale = host.owner("POST", base + "/j09/versions", edit("j09-e-stale", 1,
@@ -322,10 +509,17 @@ class MediaDevStoryboardJourneyIT {
             assertThat(staleReview.path("review").path("currentness").asString()).isEqualTo("STALE");
             assertThat(staleReview.path("review").path("acceptedByAssignedReviewer").asBoolean()).isFalse();
             assertThat(host.ownerGet("/dev/v1/reviews/" + caseId, 200).path("currentness").asString()).isEqualTo("STALE");
-            HttpResponse<String> late = host.other("POST", "/dev/v1/reviews/" + caseId + "/decisions",
-                    decision("j09-late", caseRevision(host, caseId, false), "ACCEPT", "APPROVAL"));
+            HttpResponse<String> late = MediaDevLiveFixtures.send(host.port, host.tenant, machineToken, "POST",
+                    reviewPath + "/decisions", JSON.writeValueAsString(
+                            decision("j09-late", machineRevision(host, machineToken, reviewPath), "ACCEPT", "APPROVAL")));
             assertThat(late.statusCode()).as(late.body()).isEqualTo(409);
             assertThat(code(late)).isEqualTo("REVIEW_SUBJECT_STALE");
+            Map<String, Object> staleExport = new LinkedHashMap<>(export);
+            staleExport.put("requestId", "j09-stale-delivery");
+            HttpResponse<String> staleDelivery = MediaDevLiveFixtures.send(host.port, host.tenant, deliveryToken,
+                    "POST", "/dev/v1/exports", JSON.writeValueAsString(staleExport));
+            assertThat(staleDelivery.statusCode()).as(staleDelivery.body()).isEqualTo(409);
+            assertThat(code(staleDelivery)).isEqualTo("EXPORT_REVIEW_SUPERSEDED");
             JsonNode staleHandoff = host.ownerPost(base + "/j09/versions/2/review", Map.of(), 200);
             assertThat(staleHandoff.path("review").path("currentness").asString()).isEqualTo("STALE");
             // version 2 no longer renders; version 3 has no statement of its own (rights are per exact version)
@@ -355,6 +549,10 @@ class MediaDevStoryboardJourneyIT {
             assertThat(host.owner("POST", base + "/j09/renders", render("r-v3", 3)).statusCode()).isEqualTo(200);
             assertThat(host.ownerGet(base + "/j09/versions/2/review", 200).path("review").path("currentness").asString())
                     .isEqualTo("STALE");
+            JsonNode reopenedDelivery = MediaDevLiveFixtures.get(host.port, host.tenant, deliveryToken,
+                    "/dev/v1/exports/j09-delivery", 200);
+            assertThat(reopenedDelivery.path("destinationReceiptRef")).isEqualTo(delivered.path("destinationReceiptRef"));
+            assertThat(Files.readAllBytes(deliveredFile)).isEqualTo(bytes);
             assertThat(host.owner("POST", base + "/j09/versions", edit("j09-e3", 2,
                     board(scenes(host, a, b, nar, 560), ref(host, vtt)))).statusCode())
                     .as("the edit replay survives the restart").isEqualTo(200);
@@ -411,6 +609,7 @@ class MediaDevStoryboardJourneyIT {
             HttpResponse<String> erased = host.owner("POST", "/dev/v1/erasures", Map.of("erasureId", "j09-erase-" + host.run,
                     "artifactId", nar, "confirm", true));
             assertThat(erased.statusCode()).as(erased.body()).isEqualTo(201);
+            assertThat(Files.exists(deliveredFile)).as("the delivered local copy is erased with its source").isFalse();
             assertThat(host.owner("GET", "/dev/v1/composite-renders/" + renderId, null).statusCode()).isEqualTo(404);
             assertThat(host.owner("GET", "/dev/v1/composite-renders/" + render3.path("renderId").asString(), null).statusCode())
                     .isEqualTo(404);
@@ -422,6 +621,8 @@ class MediaDevStoryboardJourneyIT {
             HttpResponse<String> erasedRender = host.owner("POST", base + "/j09/renders", render("r-v3", 3));
             assertThat(erasedRender.statusCode()).as("a blocked storyboard never replays an erased render").isGreaterThanOrEqualTo(403);
             host.markPassed();
+        } finally {
+            MediaDevLiveFixtures.deleteTree(destination);
         }
     }
 
@@ -454,10 +655,34 @@ class MediaDevStoryboardJourneyIT {
                         + "synthetic test-principal statement, not a legal determination"), 201).path("attestationId").asString();
     }
 
-    static HttpResponse<byte[]> reviewerBytes(StoryboardOidcHost host, String path) throws Exception {
-        return java.net.http.HttpClient.newHttpClient().send(java.net.http.HttpRequest.newBuilder(
-                        java.net.URI.create("http://127.0.0.1:" + host.port + path))
-                .header("Authorization", "Bearer " + host.otherToken).header("X-Tenant-Id", host.tenant).GET().build(),
+    private static long machineRevision(StoryboardOidcHost host, String token, String path) throws Exception {
+        return MediaDevLiveFixtures.get(host.port, host.tenant, token, path, 200).path("caseRevision").asLong();
+    }
+
+    /** Compares the independently decoded source to the letterboxed 320x240 render. */
+    private static double letterboxedFrameError(BufferedImage source, BufferedImage actual) {
+        BufferedImage expected = new BufferedImage(W, H, BufferedImage.TYPE_INT_RGB);
+        var graphics = expected.createGraphics();
+        try {
+            graphics.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
+                    java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            int height = W * source.getHeight() / source.getWidth();
+            graphics.drawImage(source, 0, (H - height) / 2, W, height, null);
+        } finally {
+            graphics.dispose();
+        }
+        long error = 0;
+        for (int y = 0; y < H; y += 2) for (int x = 0; x < W; x += 2) {
+            int a = actual.getRGB(x, y), b = expected.getRGB(x, y);
+            for (int shift : new int[] {0, 8, 16}) error += Math.abs(((a >> shift) & 255) - ((b >> shift) & 255));
+        }
+        return error / (double) ((W / 2) * (H / 2) * 3);
+    }
+
+    static HttpResponse<byte[]> reviewerBytes(StoryboardOidcHost host, String token, String path) throws Exception {
+        return HttpClient.newHttpClient().send(HttpRequest.newBuilder(
+                        URI.create("http://127.0.0.1:" + host.port + path))
+                .header("Authorization", "Bearer " + token).header("X-Tenant-Id", host.tenant).GET().build(),
                 HttpResponse.BodyHandlers.ofByteArray());
     }
 

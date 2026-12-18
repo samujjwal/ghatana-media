@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.stt.local.LocalSpeechException;
 import com.ghatana.stt.local.PcmWav;
 
@@ -29,11 +30,16 @@ final class MediaDevSpeechSynthesisStream {
         this.current = current;
     }
 
+    MediaDevSpeechSynthesisStream withReadAdmission(MediaDevSpeechReadAdmission admission) {
+        return new MediaDevSpeechSynthesisStream(output, pcm, () -> admission.run(current));
+    }
+
     static MediaDevSpeechSynthesisStream prepare(MediaRuntime runtime, MediaDevSpeechRuntime speech,
             MediaDevProjectRenderRuntime.RegistrationContext context, String tenant, String principal,
-            MediaDevSpeechRuntime.SynthesizeRequest request, boolean replayOnly, Runnable current,
-            java.util.function.Consumer<MediaDevSpeechRuntime.SpeechOutput> bindEvidence) {
-        var output = speech.synthesize(context, tenant, principal, request, replayOnly);
+            MediaDevSpeechRuntime.SynthesizeRequest request, boolean replayOnly,
+            com.ghatana.media.production.rendering.BoundedProcessRunner.CancellationToken cancellation,
+            Runnable current, java.util.function.Consumer<MediaDevSpeechRuntime.SpeechOutput> bindEvidence) {
+        var output = speech.synthesize(context, tenant, principal, request, replayOnly, cancellation);
         bindEvidence.accept(output);
         current.run();
         MediaArtifact artifact = output.artifact();
@@ -51,7 +57,7 @@ final class MediaDevSpeechSynthesisStream {
             }
             Runnable authorized = () -> {
                 current.run();
-                var live = runtime.artifact(tenant, principal, artifact.artifactId()).orElseThrow(
+                var live = runtime.artifact(tenant, principal, MediaArtifactVersionReference.from(artifact)).orElseThrow(
                         MediaDevSpeechSynthesisStream::unavailable);
                 if (!live.versionId().equals(artifact.versionId()) || !live.sha256().equals(artifact.sha256())) {
                     throw unavailable();

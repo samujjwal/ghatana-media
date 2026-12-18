@@ -13,6 +13,8 @@ import java.util.Map;
 final class MediaDevDubPhoneticTiming {
     private static final String MAPPING_SOURCE =
             "https://learn.microsoft.com/en-us/azure/ai-services/speech-service/how-to-speech-synthesis-viseme";
+    private static final String LOCALE_MAPPING_SOURCE =
+            "https://learn.microsoft.com/en-us/azure/ai-services/speech-service/speech-ssml-phonetic-sets";
     private static final Map<String, Integer> VISEMES = Map.ofEntries(
             Map.entry("æ", 1), Map.entry("ə", 1), Map.entry("ʌ", 1), Map.entry("ɑ", 2), Map.entry("ɔ", 3),
             Map.entry("ɛ", 4), Map.entry("ʊ", 4), Map.entry("ɝ", 5), Map.entry("j", 6), Map.entry("i", 6),
@@ -23,13 +25,26 @@ final class MediaDevDubPhoneticTiming {
             Map.entry("t", 19), Map.entry("n", 19), Map.entry("θ", 19), Map.entry("k", 20), Map.entry("g", 20),
             Map.entry("ŋ", 20), Map.entry("p", 21), Map.entry("b", 21), Map.entry("m", 21));
 
+    // Spanish es-ES IPA entries from the locale table. Affricates retain their
+    // individual model-token intervals to represent the published 19,16 sequence.
+    private static final Map<String, Integer> SPANISH_VISEMES = Map.ofEntries(
+            Map.entry("a", 2), Map.entry("i", 6), Map.entry("e", 4), Map.entry("o", 8), Map.entry("u", 7),
+            Map.entry("b", 21), Map.entry("β", 21), Map.entry("t", 19), Map.entry("ʃ", 16),
+            Map.entry("d", 19), Map.entry("ð", 17), Map.entry("f", 18), Map.entry("g", 20), Map.entry("ɡ", 20),
+            Map.entry("ɣ", 20), Map.entry("j", 6), Map.entry("k", 20), Map.entry("l", 14), Map.entry("ʎ", 14),
+            Map.entry("m", 21), Map.entry("n", 19), Map.entry("ɲ", 19), Map.entry("p", 21), Map.entry("ɾ", 19),
+            Map.entry("r", 13), Map.entry("s", 15), Map.entry("θ", 19), Map.entry("w", 7), Map.entry("x", 12));
+
     private MediaDevDubPhoneticTiming() { }
 
     static Map<String, Object> view(List<MediaDevDubTiming.Placed> placed,
                                     List<MediaDevDubbingRuntime.Synthesized> synthesized,
                                     List<MediaDevTranslationRuntime.Segment> translated,
-                                    Map<String, Object> transcriptRef, String trackSha256) {
+                                    Map<String, Object> transcriptRef, String trackSha256, String targetLanguage) {
         if (placed.size() != synthesized.size() || placed.size() != translated.size()) throw mismatch();
+        boolean spanish = "es".equals(targetLanguage);
+        boolean english = "en".equals(targetLanguage);
+        Map<String, Integer> visemes = spanish ? SPANISH_VISEMES : english ? VISEMES : Map.of();
         List<Map<String, Object>> segments = new ArrayList<>();
         for (int i = 0; i < placed.size(); i++) {
             var p = placed.get(i);
@@ -58,7 +73,7 @@ final class MediaDevDubPhoneticTiming {
                         var span = timing.spans().get(j);
                         String symbol = span.symbol();
                         long end = span.endSampleExclusive();
-                        if (j + 1 < timing.spans().size()) {
+                        if (english && j + 1 < timing.spans().size()) {
                             var next = timing.spans().get(j + 1);
                             String pair = symbol + next.symbol();
                             if (end == next.startSample() && VISEMES.containsKey(pair)) {
@@ -71,11 +86,11 @@ final class MediaDevDubPhoneticTiming {
                         item.put("symbol", symbol);
                         item.put("startTick", offset + span.startSample());
                         item.put("endTickExclusive", offset + end);
-                        Integer viseme = VISEMES.get(symbol);
+                        Integer viseme = visemes.get(symbol);
                         if (viseme != null) { item.put("visemeId", viseme); mapped++; }
                         spans.add(item);
                     }
-                    segment.put("status", mapped == spans.size() ? "MAPPED" : "PARTIALLY_MAPPED");
+                    segment.put("status", mapped == 0 ? "UNMAPPED" : mapped == spans.size() ? "MAPPED" : "PARTIALLY_MAPPED");
                     segment.put("spans", List.copyOf(spans));
                 }
             }
@@ -84,7 +99,8 @@ final class MediaDevDubPhoneticTiming {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("basis", "KOKORO_PREDICTED_TOKEN_DURATIONS");
         result.put("ticksPerSecond", MediaDevDubTiming.SAMPLE_RATE);
-        result.put("mappingSource", MAPPING_SOURCE);
+        if (spanish || english) result.put("mappingSource", spanish ? LOCALE_MAPPING_SOURCE : MAPPING_SOURCE);
+        result.put("targetLanguage", targetLanguage);
         result.put("translatedTranscript", transcriptRef);
         result.put("trackSha256", trackSha256);
         result.put("segments", List.copyOf(segments));

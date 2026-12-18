@@ -141,6 +141,12 @@ public interface MediaProcessingRuntimePort {
 
     Optional<MediaArtifact> artifact(String tenantId, String principalId, String artifactId);
 
+    /** Read one exact immutable artifact version in the authenticated owner scope. */
+    default Optional<MediaArtifact> artifact(String tenantId, String principalId,
+            MediaArtifactVersionReference reference) {
+        return Optional.empty();
+    }
+
     /**
      * Copies exact immutable artifact bytes to a caller-owned sink after owner/version checks.
      * Implementations must enforce maxBytes before exposing content and verify the completed

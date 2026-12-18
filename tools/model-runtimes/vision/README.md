@@ -79,3 +79,127 @@ loopback HTTP server; they do not download weights or qualify real inference.
 See `THIRD_PARTY_NOTICES.md` (MIT notice for Florence-2; Apache-2.0 for Qwen2.5-VL, with the nf4 quantization applied in
 memory so the on-disk weights are unmodified). Florence-2 scene text is its own OCR task and is not the Document
 Intelligence OCR gateway. No accuracy or quality claim is made for either model.
+
+## Grounding DINO candidate
+
+The opt-in DEV launcher can register the frozen single-class detector through
+`MEDIA_DEV_GROUNDING_DINO_URL`, `MEDIA_DEV_GROUNDING_DINO_TOKEN`, and
+`MEDIA_DEV_GROUNDING_DINO_TARGET_CLASS`. Supply the loopback origin and the token
+of a separately supervised `grounding_dino_sidecar.py` process. The target must
+be in the pinned candidate vocabulary. The provider remains ineligible for
+production and still uses canonical source authorization and attempt fencing.
+
+The separate `IDEA-Research/grounding-dino-tiny` candidate is pinned in
+`config/qualification/grounding-dino-tiny-candidate.v1.json`. The publisher declares Apache-2.0.
+The file hashes cover the model, tokenizer, configuration and model card. Keep the model card and
+provide the Apache-2.0 license and applicable notices when redistributing the weights.
+
+Use a new directory outside the checkout and the existing vision runtime. The preparation command
+downloads only the pinned public files and verifies each digest before publishing the directory.
+
+```bash
+python3 scripts/qualification/prepare-grounding-dino.py --model-dir /path/to/new/grounding-dino-tiny
+~/.local/share/ghatana-media/runtimes/vision-venv/bin/python \
+  scripts/qualification/evaluate-open-images-grounding-dino.py \
+  --model-dir /path/to/new/grounding-dino-tiny --stage development
+```
+
+The evaluator uses the same fixed vocabulary for every image and scores only independently
+annotated target classes. It selects a threshold on the disjoint development pack using the
+unchanged precision, recall and IoU floors. Run `--stage heldout` once only when a threshold was
+selected. An interrupted held-out run leaves a marker to prevent an unrecorded retry. The results
+do not establish precision on unannotated classes, tracking quality, or provider admission.
+Florence results and its existing runtime binding remain unchanged.
+
+The separately bound single-query experiment accepts one requested class per image. Run its development evaluation
+with the same pinned model directory and runtime.
+
+```bash
+~/.local/share/ghatana-media/runtimes/vision-venv/bin/python \
+  scripts/qualification/evaluate-open-images-grounding-dino-single-query.py \
+  --model-dir /path/to/new/grounding-dino-tiny
+```
+
+Its recorded development result did not meet the joint precision and recall floors. No holdout inference or
+provider promotion was performed.
+
+The tiled query experiment adds four overlapping crops, maps their boxes to the source image, removes detections
+cut by internal edges, and applies nonmaximum suppression to the crops and pinned full-frame predictions. Run it with
+the same pinned model directory.
+
+```bash
+~/.local/share/ghatana-media/runtimes/vision-venv/bin/python \
+  scripts/qualification/evaluate-open-images-grounding-dino-tiled-query.py \
+  --model-dir /path/to/new/grounding-dino-tiny
+```
+
+The development result also missed the joint floors. Its saved crop predictions and bounds permit independent
+recomputation. No holdout inference was performed.
+
+The capped single-query candidate applies deterministic overlap suppression and returns at most two
+results for one requested class. Its frozen development selection can be recomputed from the saved
+single-query predictions without running inference.
+
+```bash
+python3 scripts/qualification/evaluate-open-images-grounding-dino-capped-query.py --stage development
+~/.local/share/ghatana-media/runtimes/vision-venv/bin/python \
+  scripts/qualification/evaluate-open-images-grounding-dino-capped-query.py \
+  --model-dir /path/to/new/grounding-dino-tiny --stage heldout
+```
+
+The recorded development result was 50% precision and 50% recall at IoU 0.50. The single held-out
+run measured 63.64% precision and 87.5% recall over eight images. Its start marker prevents a silent
+retry. These measurements cover requested target classes and do not establish tracking or production
+provider admission.
+
+## Frozen Grounding DINO development worker
+
+`grounding_dino_sidecar.py` uses the existing loopback sidecar process and bearer
+authentication. Pass the directory containing the exact pinned model files as
+`--models-root`. The worker verifies the candidate and runtime digests before
+loading, restricts the CPU thread count and address space, and permits one
+inference at a time. Each request specifies one class from the frozen candidate
+vocabulary. The adapter fixes the threshold and overlap suppression and returns
+at most two source-coordinate boxes.
+
+The Java `GroundingDinoDetector.developmentProvider()` is explicitly
+production-ineligible. The worker's process limits do not establish OCI
+cgroup, OOM, PID, deadline or production-host qualification. The authenticated
+sidecar supports cooperative cancellation, which cannot interrupt an in-progress
+native inference step.
+
+The no-model worker tests run with
+`python3 -m unittest -v test_grounding_dino_sidecar` from this directory.
+The opt-in Java smoke test `GroundingDinoSidecarRealIT` requires
+`MEDIA_DINO_SMOKE_REPO`, `MEDIA_DINO_SMOKE_PYTHON` and
+`MEDIA_DINO_SMOKE_MODEL_DIR`. It uses one licensed development image and never
+reads the held-out set.
+
+## Isolated DEV OCI inference
+
+The separate one-request OCI runner exercises the frozen model and capped
+selection in a read-only, network-disabled Linux amd64 container. It uses the
+CPU PyTorch wheel, so its runtime identity differs from the frozen CUDA-build
+CPU evaluation. It carries no quality or production qualification. The runner
+checks the container configuration before starting and removes only its own
+identified container. It limits memory to 4 GiB, CPU to two cores, PIDs to 64,
+file descriptors to 128, and input, output and elapsed time. Source and model
+mounts are read-only. The worker verifies the pinned model files.
+
+Build the image without a build context and use its immutable local image ID.
+The request JSON uses the same `imageBase64`, `tasks`, `targetClasses` and
+`maxNewTokens` fields as the sidecar.
+
+```bash
+docker build --platform=linux/amd64 -t media-dino-dev:local - < tools/model-runtimes/vision/grounding-dino-oci.Dockerfile
+image=$(docker image inspect --format '{{.Id}}' media-dino-dev:local)
+python3 scripts/qualification/run-grounding-dino-oci.py \
+  --image "$image" --model-dir /path/to/pinned/grounding-dino-tiny --request /path/to/request.json
+```
+
+This qualification runner uses Docker directly. The separate DEV Media binding
+uses the protected OCI broker with an allowlisted image, broker-owned pinned
+model and app trees, authenticated peer requests and durable nonce replay
+protection. See [the Vision service setup](../../../modules/vision/vision-service/README.md#dev-grounding-dino-through-the-protected-oci-broker).
+The broker bounds execution and cleans up its worker on timeout. Caller
+disconnect does not currently provide an explicit cancellation operation.

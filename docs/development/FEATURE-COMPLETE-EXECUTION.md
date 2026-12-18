@@ -1,6 +1,6 @@
 # Media implementation plan for Luna — last 30 tasks (2026-12-16)
 
-Baseline: `8dae83427cacbb4aa6e0c73da465f259de801c1e`, **72/102 VERIFIED, 30 OPEN (19 engineering, 11 journeys), one optional deferred.** This active plan replaces stale 62/40 and 71/31 allocations. The [canonical register](remaining-work.json) owns all original task states and historical evidence. The previous plan remains in Git at the baseline. Ten new verified rows are tracked-region-reversible-edits and J10/J11/J20/J22/J23/J24/J26/J27/J28; reuse their actual scoped results. DI engineering is also already verified. Do not reopen a completed row due to a new commit, related open journey, or generic review.
+Baseline: `8dae83427cacbb4aa6e0c73da465f259de801c1e`, **72/102 VERIFIED, 30 OPEN (19 engineering, 11 journeys), one optional deferred.** Current register: **75/102 VERIFIED, 27 OPEN (18 engineering, 9 journeys)**. J-18’s generated-stock DEV path passed real publication, independent decode, restart, lost acknowledgment, cancellation and revocation; the owner-authored PXD-299 scenario remains separate. This active plan replaces stale 62/40 and 71/31 allocations. The [canonical register](remaining-work.json) owns all original task states and historical evidence. The previous plan remains in Git at the baseline. Ten new verified rows are tracked-region-reversible-edits and J10/J11/J20/J22/J23/J24/J26/J27/J28; reuse their actual scoped results. DI engineering is also already verified. Do not reopen a completed row due to a new commit, related open journey, or generic review.
 
 ## Autonomous completion policy
 
@@ -14,7 +14,7 @@ Run the read-only compact view (no Gradle, browser, manifest validation, or exte
 node scripts/check-journey-selectors.mjs --open-tasks
 ```
 
-It derives all OPEN IDs, owning paths, immediate open predecessors and the first current NEXT action from the existing register; it never reads historic evidence into agent output or executes a selector. Read full evidence only for the exact task being implemented. Keep the first NEXT line current by replacing it when the action changes; do not append repeated preflights. One coordinator owns register writes. The current 30 NEXT actions were reconciled from baseline; original states, acceptance and evidence are preserved.
+It derives all OPEN IDs, owning paths, immediate open predecessors and the first current NEXT action from the existing register; it never reads historic evidence into agent output or executes a selector. Read full evidence only for the exact task being implemented. Keep the first NEXT line current by replacing it when the action changes; do not append repeated preflights. One coordinator owns register writes. The original 30 NEXT actions were reconciled from baseline; original states, acceptance and evidence are preserved.
 
 ### P0 — turn blockers into automatic resolutions
 

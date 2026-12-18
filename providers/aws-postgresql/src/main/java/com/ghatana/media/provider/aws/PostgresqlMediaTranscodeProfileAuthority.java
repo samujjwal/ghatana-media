@@ -66,7 +66,11 @@ public final class PostgresqlMediaTranscodeProfileAuthority implements MediaTran
     @Override
     public Decision resolve(MediaTranscodeSubmissionSnapshot.Inputs inputs,
                              MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
-        requireReady();
+        // The query below verifies the current approval, qualification and destination together.
+        // Readiness probes are for health reporting and would duplicate a connection per request.
+        if (closed.get() || state == null || !state.postgresqlConfigured()) {
+            throw new IllegalStateException("Media transcode profile authority is unavailable");
+        }
         if (!bindsExactSource(inputs) || authenticated == null) return null;
         Instant now = clock.instant();
         try (Connection connection = state.connection();
@@ -100,10 +104,6 @@ public final class PostgresqlMediaTranscodeProfileAuthority implements MediaTran
     @Override
     public void close() {
         if (closed.compareAndSet(false, true) && state != null) state.release();
-    }
-
-    private void requireReady() {
-        if (!ready()) throw new IllegalStateException("Media transcode profile authority is unavailable");
     }
 
     private static boolean bindsExactSource(MediaTranscodeSubmissionSnapshot.Inputs inputs) {

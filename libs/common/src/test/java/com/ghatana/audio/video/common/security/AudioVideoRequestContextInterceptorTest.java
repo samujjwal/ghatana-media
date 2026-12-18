@@ -222,7 +222,7 @@ class AudioVideoRequestContextInterceptorTest {
                     .filter(method -> AudioVideoMethodRbacRegistry.methodDisposition(method)
                             == AudioVideoMethodRbacRegistry.MethodDisposition.EXPLICIT_DENY)
                     .collect(java.util.stream.Collectors.toUnmodifiableSet());
-            assertThat(explicitDenials).hasSize(30).contains(TRANSCRIBE_METHOD);
+            assertThat(explicitDenials).hasSize(27).doesNotContain(TRANSCRIBE_METHOD);
 
             Set<String> coveredMethods = new HashSet<>();
             for (String method : explicitDenials) {
@@ -250,7 +250,7 @@ class AudioVideoRequestContextInterceptorTest {
                     coveredMethods.add(method);
                 }
             }
-            assertThat(coveredMethods).hasSize(30).containsExactlyInAnyOrderElementsOf(explicitDenials);
+            assertThat(coveredMethods).hasSize(27).containsExactlyInAnyOrderElementsOf(explicitDenials);
         }
 
         @Test
@@ -411,7 +411,8 @@ class AudioVideoRequestContextInterceptorTest {
         @DisplayName("denied record excludes caller role metadata and retains verified identity")
         @SuppressWarnings("unchecked")
         void allowedRecordHasCorrectFields() throws InterruptedException {
-            ServerCall<Object, Object> call = mockCall(TRANSCRIBE_METHOD);
+            String deniedMethod = "com.ghatana.audio.video.tts.grpc.TTSService/GetMetrics";
+            ServerCall<Object, Object> call = mockCall(deniedMethod);
             Metadata headers = rolesHeader("av:user");
             ServerCallHandler<Object, Object> handler = mockHandler();
 
@@ -423,7 +424,7 @@ class AudioVideoRequestContextInterceptorTest {
             assertThat(record.tenantId()).isEqualTo("acme");
             assertThat(record.principal()).isEqualTo("alice");
             assertThat(record.roles()).isBlank();
-            assertThat(record.grpcMethod()).isEqualTo(TRANSCRIBE_METHOD);
+            assertThat(record.grpcMethod()).isEqualTo(deniedMethod);
             assertThat(record.outcome()).isEqualTo(Outcome.DENIED_INSUFFICIENT_ROLE);
             assertThat(record.reason()).contains("insufficient");
         }

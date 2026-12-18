@@ -48,6 +48,41 @@ class MediaRuntimeMultimodalAdmissionTest {
     private static final String TARGET_CAPABILITY_REF = "media.multimodal.observe.source-grounded";
 
     @Test
+    void pinnedParentProviderVersionRejectsReplacement() {
+        var provider = mmProvider(new AtomicInteger());
+        String digest = "a".repeat(64);
+        var spec = new MultimodalOperationSpec(MultimodalOperationSpec.SPEC_VERSION, TARGET_CAPABILITY_REF,
+                TARGET_OPERATION_REF, 1, "source", "sha256:" + digest, digest,
+                List.of(new MultimodalOperationSpec.ChildOperationSpec(
+                        "stt", JobType.SPEECH_TO_TEXT, "source", "sha256:" + digest, digest, "", Map.of())),
+                null, Map.of());
+        MediaRuntime.requireParentProviderVersion(spec, provider);
+        MediaRuntime.requireParentProviderVersion(spec.withParentProvider(
+                new MultimodalOperationSpec.ProviderBinding(provider.providerId(), "v1")), provider);
+        for (var pin : List.of(new MultimodalOperationSpec.ProviderBinding(provider.providerId(), "v2"),
+                new MultimodalOperationSpec.ProviderBinding("other-provider", "v1"))) {
+            assertThatThrownBy(() -> MediaRuntime.requireParentProviderVersion(spec.withParentProvider(pin), provider))
+                    .isInstanceOf(MediaCapabilityNotAdmittedException.class)
+                    .satisfies(failure -> assertThat(((MediaCapabilityNotAdmittedException) failure).reason())
+                            .isEqualTo(MediaCapabilityNotAdmittedException.Reason.PROVIDER_UNAVAILABLE));
+        }
+    }
+
+    @Test
+    void pinnedChildProviderVersionRejectsReplacementAndDisablesFallback() {
+        var provider = sttProvider();
+        assertThat(MediaRuntime.requireChildProviderVersion(List.of(provider), "v1", JobType.SPEECH_TO_TEXT))
+                .containsExactly(provider);
+        assertThat(MediaRuntime.requireChildProviderVersion(List.of(provider), "", JobType.SPEECH_TO_TEXT))
+                .containsExactly(provider);
+        assertThatThrownBy(() -> MediaRuntime.requireChildProviderVersion(
+                List.of(provider), "v2", JobType.SPEECH_TO_TEXT))
+                .isInstanceOf(MediaCapabilityNotAdmittedException.class)
+                .satisfies(failure -> assertThat(((MediaCapabilityNotAdmittedException) failure).reason())
+                        .isEqualTo(MediaCapabilityNotAdmittedException.Reason.PROVIDER_UNAVAILABLE));
+    }
+
+    @Test
     void jobByRequestIdUsesTheAuthenticatedTenantAndPrincipalScope() throws Exception {
         var root = Files.createTempDirectory("media-mm-request-readback-");
         var jobStore = new LocalMediaRuntimeSupport.JobStore();
@@ -74,8 +109,27 @@ class MediaRuntimeMultimodalAdmissionTest {
         }
     }
 
+    @FunctionalInterface
+    interface QualifiedHostProbe {
+        void verify(MediaRuntime runtime, MediaSourceAuthorizationContracts.AuthenticatedPrincipal actor,
+                    com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact source, java.nio.file.Path root,
+                    Map<String, Object> sttParameters, AtomicInteger resolutions, AtomicInteger checks,
+                    com.ghatana.media.runtime.MediaSourceRightsAdministration rights) throws Exception;
+    }
+
     static void explicitlyQualifiedCrossModalRunsThroughCanonicalRuntimeAndReadsTypedResult(
             java.nio.file.Path root) throws Exception {
+        var actor = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal("tenant-a", "principal-a", Instant.now());
+        explicitlyQualifiedCrossModalRunsThroughCanonicalRuntimeAndReadsTypedResult(root, actor,
+                (runtime, principal, source, directory, parameters, resolutions, checks, rights) ->
+                        new MediaJ25QualifiedHostProbe().verify(runtime, principal, source, directory, parameters,
+                                resolutions, checks, rights));
+    }
+
+    static void explicitlyQualifiedCrossModalRunsThroughCanonicalRuntimeAndReadsTypedResult(
+            java.nio.file.Path root, MediaSourceAuthorizationContracts.AuthenticatedPrincipal actor,
+            QualifiedHostProbe hostProbe) throws Exception {
+        String principalId = actor.principalId();
         // The authority and child providers are test fixtures. This exercises the real
         // runtime, orchestration, upload and typed readback without asserting model qualification.
         var store = new com.ghatana.media.provider.aws.PostgresqlMediaJobStore();
@@ -97,7 +151,7 @@ class MediaRuntimeMultimodalAdmissionTest {
                             MediaSourceAuthorizationContracts.AuthenticatedPrincipal actor) {
                 // Test-only abstention: bind both actual durable child results and the exact
                 // admitted source clock. No semantic claim or production qualification is asserted.
-                if (!"tenant-a".equals(actor.tenantId()) || !"principal-a".equals(actor.principalId())) {
+                if (!"tenant-a".equals(actor.tenantId()) || !principalId.equals(actor.principalId())) {
                     return java.util.Optional.empty();
                 }
                 var spec = MultimodalOperationSpec.from(context.request());
@@ -138,7 +192,7 @@ class MediaRuntimeMultimodalAdmissionTest {
                     MediaSourceAuthorizationContracts.AuthenticatedPrincipal actor,
                     com.ghatana.multimodal.engine.SourceGroundedCrossModalResultValidator.ResultContent content) {
                 publicationChecks.incrementAndGet();
-                return actor.tenantId().equals("tenant-a") && actor.principalId().equals("principal-a");
+                return actor.tenantId().equals("tenant-a") && actor.principalId().equals(principalId);
             }
             @Override public java.util.Optional<com.ghatana.multimodal.engine.SourceGroundedCrossModalResultPublisher.Admission>
                     resolveAdmission(ProcessingJobRequest request,
@@ -167,9 +221,9 @@ class MediaRuntimeMultimodalAdmissionTest {
                 MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(20)), MediaLifecyclePublisher.disabled(),
                 List.of(provider, qualifiedFixtureChild(sttProvider()), qualifiedFixtureChild(visionProvider(Map.of("caption", "fixture")))),
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(), sourceAuthority,
-                new com.ghatana.media.provider.aws.PostgresqlMediaTranscriptStore(), Clock.systemUTC())) {
+                new com.ghatana.media.provider.aws.PostgresqlMediaTranscriptStore(),
+                MediaSttFixtureQualifications.profileA(), Clock.systemUTC())) {
             target.set(runtime);
-            var actor = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal("tenant-a", "principal-a", Instant.now());
             // A real PCM WAV container with a one-second silent test signal.
             var wav = java.nio.ByteBuffer.allocate(44 + 32_000).order(java.nio.ByteOrder.LITTLE_ENDIAN);
             wav.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(36 + 32_000)
@@ -180,18 +234,18 @@ class MediaRuntimeMultimodalAdmissionTest {
             byte[] bytes = wav.array();
             String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
             var upload = runtime.beginUpload(new com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest(
-                    "tenant-a", "principal-a", "source.wav", "audio/wav", bytes.length, sha,
+                    "tenant-a", principalId, "source.wav", "audio/wav", bytes.length, sha,
                     "CONFIDENTIAL", Duration.ofMinutes(10), sourceClockMetadata()), "qualified-upload",
                     actor, "qualified-upload-correlation", "workspace-a");
             for (int offset = 0, index = 0; offset < bytes.length; offset += 4096, index++) {
-                runtime.appendChunk("tenant-a", "principal-a", upload.uploadId(), index,
+                runtime.appendChunk("tenant-a", principalId, upload.uploadId(), index,
                         java.util.Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + 4096)));
             }
             var source = runtime.completeUpload(actor, upload.uploadId());
             var forgedAttempt = new com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext(
                     "tenant-a", "parent-a", "request-a", 1, 1, "a".repeat(64), "operation-a", "receipt-a");
             var ordinary = new com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest(
-                    "tenant-a", "principal-a", "cross-modal-result.json", "application/json", 2,
+                    "tenant-a", principalId, "cross-modal-result.json", "application/json", 2,
                     "b".repeat(64), "CONFIDENTIAL", Duration.ofMinutes(1), Map.of());
             assertThatThrownBy(() -> artifacts.beginWithLifecycleIntent(ordinary, "mm-result:" + "b".repeat(64),
                     "CONFIDENTIAL", "correlation-a", "workspace-a"))
@@ -199,11 +253,11 @@ class MediaRuntimeMultimodalAdmissionTest {
             assertThatThrownBy(() -> artifacts.beginCrossModalResult(ordinary, "mm-result:" + "b".repeat(64),
                     "CONFIDENTIAL", "correlation-a", "workspace-a", forgedAttempt))
                     .isInstanceOf(SecurityException.class).hasMessageContaining("exact dispatch");
-            assertThatThrownBy(() -> artifacts.completeCrossModalResult("tenant-a", "principal-a", upload.uploadId(),
+            assertThatThrownBy(() -> artifacts.completeCrossModalResult("tenant-a", principalId, upload.uploadId(),
                     "CONFIDENTIAL", "workspace-a", forgedAttempt))
                     .isInstanceOf(SecurityException.class).hasMessageContaining("exact dispatch");
             rights.register(new com.ghatana.media.runtime.MediaSourceRightsAdministration.RegisterRequest(
-                    "tenant-a", "principal-a", source.artifactId(), source.versionId(), source.sha256(), "principal-a",
+                    "tenant-a", principalId, source.artifactId(), source.versionId(), source.sha256(), principalId,
                     MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                     MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT, "",
                     Set.of("multimodal", "speech_to_text", "vision", "caption_version_write"), Set.of("mm-observe"),
@@ -225,14 +279,17 @@ class MediaRuntimeMultimodalAdmissionTest {
                             "criteria", Map.of("subjectRefs", List.of("fixture-subject"),
                                     "analysisMethodRef", "fixture-method", "profileRef", "fixture-profile",
                                     "configurationDigest", "sha256:" + "a".repeat(64), "purposeRef", "mm-observe"))));
-            var request = mmRequest(source, spec);
+            var request = new ProcessingJobRequest("req-mm", "tenant-a", principalId, "correlation-mm",
+                    source.artifactId(), source.version().value(), JobType.MULTIMODAL, "",
+                    Map.of(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue()),
+                    governance(), spec.operationRef(), (long) spec.operationVersion());
             var submitted = runtime.submit(request, actor, "workspace-a");
             ProcessingJob observed = submitted;
             long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
             while ((observed.status() == JobStatus.ACCEPTED || observed.status() == JobStatus.RUNNING)
                     && System.nanoTime() < deadline) {
                 Thread.sleep(30);
-                observed = runtime.job("tenant-a", "principal-a", submitted.jobId()).orElseThrow();
+                observed = runtime.job("tenant-a", principalId, submitted.jobId()).orElseThrow();
             }
             assertThat(observed.status()).as("parent result: %s", observed).isEqualTo(JobStatus.COMPLETED);
             var result = new com.ghatana.multimodal.engine.SourceGroundedCrossModalResultReader(port, 4096)
@@ -243,7 +300,7 @@ class MediaRuntimeMultimodalAdmissionTest {
             assertThat(runtime.submit(request, actor, "workspace-a").jobId()).isEqualTo(submitted.jobId());
             assertThat(store.list("tenant-a", 100)).hasSize(3);
             // Exercise the actual Tools host against this same isolated typed-result runtime.
-            new MediaJ25QualifiedHostProbe().verify(runtime, actor, source, root, sttParameters(),
+            hostProbe.verify(runtime, actor, source, root, sttParameters(),
                     publicationResolutions, publicationChecks, rights);
         }
     }
@@ -419,7 +476,9 @@ class MediaRuntimeMultimodalAdmissionTest {
                         MultimodalOperationSpec.SPEC_VERSION,
                         operation.getKey(), operation.getValue(), 1,
                         source.artifactId(), source.version().value(), source.sha256(),
-                        List.of(sttChild, visionChild), null, Map.of("purpose", "mm-observe"));
+                        List.of(sttChild, visionChild), null, Map.of("purpose", "mm-observe",
+                                "sourceVersionId", source.versionId(),
+                                "childVersionIds", Map.of("stt", source.versionId(), "vision", source.versionId())));
                 assertMappedMultimodalNotAdmitted(
                         () -> submitAuthenticated(runtime, mmRequest(source, spec)),
                         jobStore, providerCalls);
@@ -823,7 +882,7 @@ class MediaRuntimeMultimodalAdmissionTest {
                 lifecyclePublisher,
                 providers,
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()),
-                List.of(), authority, transcriptStore(), Clock.systemUTC());
+                List.of(), authority, transcriptStore(), MediaSttFixtureQualifications.profileA(), Clock.systemUTC());
     }
 
     private static MediaJobStore recordingNativeCancellationStore(

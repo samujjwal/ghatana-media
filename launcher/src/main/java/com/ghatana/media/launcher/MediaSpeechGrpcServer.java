@@ -31,6 +31,11 @@ final class MediaSpeechGrpcServer implements AutoCloseable {
 
     static Optional<MediaSpeechGrpcServer> compose(Map<String, String> env, MediaRuntime runtime,
             MediaDevSpeechRuntime speech, Optional<MediaWorkspaceSelectionStore> selections) {
+        return compose(env, runtime, speech, null, selections);
+    }
+
+    static Optional<MediaSpeechGrpcServer> compose(Map<String, String> env, MediaRuntime runtime,
+            MediaDevSpeechRuntime speech, MediaDevCaptionRuntime captions, Optional<MediaWorkspaceSelectionStore> selections) {
         if (env.keySet().stream().noneMatch(key -> key.startsWith(PREFIX))) return Optional.empty();
         if (!runtime.config().isolatedDevelopmentExecution() || speech == null || selections.isEmpty()) {
             throw new IllegalStateException("DEV speech gRPC requires isolated development, speech and workspace selection");
@@ -45,7 +50,7 @@ final class MediaSpeechGrpcServer implements AutoCloseable {
         Path roots = file(env, "TRUST_ROOTS");
         Path cert = file(env, "SERVER_CERT");
         Path key = file(env, "SERVER_KEY");
-        var stt = MediaCanonicalSttGrpcBinding.create(runtime, speech, env, Clock.systemUTC());
+        var stt = MediaCanonicalSttGrpcBinding.create(runtime, speech, captions, env, Clock.systemUTC());
         var tts = MediaCanonicalTtsGrpcBinding.create(runtime, speech, selections.orElseThrow(), env, Clock.systemUTC());
         try {
             return Optional.of(new MediaSpeechGrpcServer(start(port, roots, cert, key,

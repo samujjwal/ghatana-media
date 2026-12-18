@@ -34,6 +34,7 @@ import java.util.concurrent.locks.LockSupport;
  * secure gRPC transport. Recovery reads the existing ledger entry and never dispatches synthesis.
  */
 public final class MediaCanonicalTtsGrpcBinding {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(MediaCanonicalTtsGrpcBinding.class);
     private final ServerServiceDefinition definition;
 
     public static MediaCanonicalTtsGrpcBinding create(MediaRuntime runtime, MediaDevSpeechRuntime speech,
@@ -60,6 +61,10 @@ public final class MediaCanonicalTtsGrpcBinding {
         Objects.requireNonNull(selections);
         Objects.requireNonNull(verifier);
         Objects.requireNonNull(membership);
+        // Each stream repeatedly checks live Shared membership. Bound those remote checks
+        // separately from artifact read admission so concurrent delivery cannot exhaust
+        // the gateway's database pool. No membership decisions are cached or reused.
+        var membershipReads = new MediaDevSpeechReadAdmission(2, java.time.Duration.ofSeconds(60));
         var interceptors = new ArrayList<>(GrpcInterceptorChain.build());
         interceptors.add(MediaCanonicalSttGrpcBinding.oidcInterceptor(verifier, Set.of(
                 TTSServiceGrpc.getStreamSynthesizeMethod().getFullMethodName(),
@@ -79,8 +84,11 @@ public final class MediaCanonicalTtsGrpcBinding {
                     String workspace = wire.getWorkspaceId();
                     requireSelection(selections, tenant, principal, workspace);
                     var request = request(wire);
-                    var authority = MediaCanonicalSttGrpcBinding.registrationContext(
+                    var liveAuthority = MediaCanonicalSttGrpcBinding.registrationContext(
                             credential, verifier, membership, workspace, request.requestId());
+                    var authority = new MediaDevProjectRenderRuntime.RegistrationContext(
+                            liveAuthority.authenticatedPrincipal(), workspace, request.requestId(),
+                            scope -> membershipReads.call(() -> liveAuthority.authorize(scope)));
                     var context = new MediaDevProjectRenderRuntime.RegistrationContext(
                             authority.authenticatedPrincipal(), workspace, request.requestId(), scope -> {
                                 requireSelection(selections, tenant, principal, workspace);
@@ -133,7 +141,13 @@ public final class MediaCanonicalTtsGrpcBinding {
                 } catch (RuntimeException | IOException failure) {
                     if (Context.current().isCancelled() || response instanceof ServerCallStreamObserver<?> server
                             && server.isCancelled()) return;
-                    response.onError(status(failure));
+                    Throwable mapped = status(failure);
+                    if (mapped instanceof io.grpc.StatusRuntimeException grpc
+                            && "TTS_OUTCOME_UNKNOWN".equals(grpc.getStatus().getDescription())) {
+                        // Keep diagnostics useful without logging request text, tokens, or exception messages.
+                        LOG.warn("MEDIA_TTS_STREAM_FAILURE type={} origin={}", failure.getClass().getName(), failureOrigin(failure));
+                    }
+                    response.onError(mapped);
                 }
             }
         };
@@ -198,8 +212,11 @@ public final class MediaCanonicalTtsGrpcBinding {
         }
     }
 
-    private static Throwable status(Exception failure) {
+    static Throwable status(Exception failure) {
         if (failure instanceof io.grpc.StatusRuntimeException grpc) return grpc;
+        if (failure instanceof MediaDevRenderAdmission.CapacityExhaustedException) {
+            return Status.RESOURCE_EXHAUSTED.withDescription(MediaDevRenderAdmission.CAPACITY_CODE).asRuntimeException();
+        }
         if (failure instanceof MediaDevSpeechRuntime.SpeechRefusedException refused) {
             return (refused.status() == 403 ? Status.PERMISSION_DENIED
                     : refused.status() == 422 ? Status.INVALID_ARGUMENT : Status.UNAVAILABLE)
@@ -211,10 +228,27 @@ public final class MediaCanonicalTtsGrpcBinding {
         if (failure instanceof MediaHttpHandler.WorkspaceProducerAuthorityDeniedException) {
             return Status.PERMISSION_DENIED.withDescription("WORKSPACE_ACCESS_DENIED").asRuntimeException();
         }
+        if (failure instanceof MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException) {
+            return Status.UNAVAILABLE.withDescription("WORKSPACE_AUTHORITY_UNAVAILABLE").asRuntimeException();
+        }
         if (failure instanceof MediaDevRequestLedger.LedgerRefusedException refused) {
             return (refused.status() == 409 ? Status.ALREADY_EXISTS : Status.UNAVAILABLE)
                     .withDescription(refused.code()).asRuntimeException();
         }
         return Status.UNAVAILABLE.withDescription("TTS_OUTCOME_UNKNOWN").asRuntimeException();
+    }
+
+    private static String failureOrigin(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; depth < 4 && current.getCause() != null && current.getCause() != current; depth++) {
+            current = current.getCause();
+        }
+        for (StackTraceElement frame : current.getStackTrace()) {
+            if (frame.getClassName().startsWith("com.ghatana.")) {
+                return current.getClass().getName() + "@" + frame.getClassName() + "." + frame.getMethodName()
+                        + ":" + frame.getLineNumber();
+            }
+        }
+        return current.getClass().getName();
     }
 }

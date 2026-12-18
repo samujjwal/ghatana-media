@@ -18,6 +18,7 @@ import com.ghatana.media.runtime.MediaTranscriptContracts.TranscriptRevision;
 import com.ghatana.media.runtime.MediaProcessingRuntimePort;
 import com.ghatana.media.runtime.MediaSpeechToTextAdmission;
 import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
+import com.ghatana.media.runtime.MediaSttLanguageQualification;
 import com.ghatana.media.runtime.MediaSpeechToTextAdmission.Decision;
 import com.ghatana.media.runtime.MediaSpeechToTextAdmission.LanguageMode;
 import com.ghatana.media.runtime.MediaSpeechToTextAdmission.Profile;
@@ -425,6 +426,85 @@ class MediaRuntimeSpeechAdmissionTest {
     }
 
     @Test
+    void qualifiedProfileWithoutCurrentExactLanguageEvidenceCannotDispatch() throws Exception {
+        Instant now = Instant.now();
+        Profile profile = qualifiedProfile("profile-a");
+        var expired = new MediaSttLanguageQualification.Entry("en-US", MediaSttLanguageQualification.Status.QUALIFIED,
+                profile.profileId(), profile.profileVersion(), profile.configurationDigest(), "fixture-evidence",
+                now.minusSeconds(20), now.minusSeconds(1));
+        var wrongLanguage = new MediaSttLanguageQualification.Entry("ne", MediaSttLanguageQualification.Status.QUALIFIED,
+                profile.profileId(), profile.profileVersion(), profile.configurationDigest(), "fixture-evidence",
+                now.minusSeconds(1), now.plusSeconds(60));
+        for (var registry : List.of(MediaSttLanguageQualification.Registry.empty(),
+                new MediaSttLanguageQualification.Registry(List.of(expired, wrongLanguage)))) {
+            var root = Files.createTempDirectory("media-stt-language-refusal-");
+            var jobs = new LocalMediaRuntimeSupport.JobStore();
+            var calls = new AtomicInteger();
+            var runtime = runtimeWithAuthority(root, jobs, List.of(admittedProvider(calls, profile)),
+                    authority(true, false, new AtomicInteger()), transcriptStore(), registry);
+            try {
+                var source = artifact(runtime, sourceClockMetadata());
+                var request = request(source.artifactId(), source.version().value(),
+                        speechParameters("profile-a", "en-US"), governance());
+                assertThatThrownBy(() -> runtime.submit(request,
+                        new MediaSourceAuthorizationContracts.AuthenticatedPrincipal("tenant-a", "principal-a", Instant.now())))
+                        .isInstanceOf(MediaSpeechToTextAdmission.NotAdmittedException.class)
+                        .satisfies(failure -> assertThat(((MediaSpeechToTextAdmission.NotAdmittedException) failure)
+                                .decision().reasons()).contains(Reason.LANGUAGE_NOT_INDIVIDUALLY_QUALIFIED));
+                assertNoJobOrProviderEffect(jobs, calls);
+            } finally {
+                runtime.close();
+            }
+        }
+    }
+
+    @Test
+    void languageQualificationExpiringAfterAdmissionCannotReachProvider() throws Exception {
+        Instant now = Instant.now();
+        var time = new java.util.concurrent.atomic.AtomicReference<>(now);
+        Clock clock = new Clock() {
+            @Override public java.time.ZoneId getZone() { return java.time.ZoneOffset.UTC; }
+            @Override public Clock withZone(java.time.ZoneId zone) { return Clock.fixed(time.get(), zone); }
+            @Override public Instant instant() { return time.get(); }
+        };
+        Profile profile = qualifiedProfile("profile-a");
+        var registry = new MediaSttLanguageQualification.Registry(List.of(new MediaSttLanguageQualification.Entry(
+                "en-US", MediaSttLanguageQualification.Status.QUALIFIED, profile.profileId(), profile.profileVersion(),
+                profile.configurationDigest(), "fixture-language-evidence", now.minusSeconds(1), now.plusSeconds(30))));
+        var delegate = authority(true, false, new AtomicInteger());
+        var expiring = new MediaSourceAuthorizationContracts.Authority() {
+            @Override public String authorityId() { return delegate.authorityId(); }
+            @Override public boolean ready() { return delegate.ready(); }
+            @Override public boolean productionEligible() { return delegate.productionEligible(); }
+            @Override public MediaSourceAuthorizationContracts.Decision resolve(MediaSourceAuthorizationContracts.Request request,
+                    MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+                return delegate.resolve(request, authenticated);
+            }
+            @Override public MediaSourceAuthorizationContracts.Decision revalidate(MediaSourceAuthorizationContracts.Request request,
+                    MediaSourceAuthorizationContracts.Evidence evidence,
+                    MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+                time.set(now.plusSeconds(40));
+                return delegate.revalidate(request, evidence, authenticated);
+            }
+        };
+        var jobs = new LocalMediaRuntimeSupport.JobStore();
+        var calls = new AtomicInteger();
+        var runtime = runtimeWithAuthority(Files.createTempDirectory("media-stt-language-expiry-"), jobs,
+                List.of(admittedProvider(calls, profile)), expiring, transcriptStore(), registry, clock);
+        try {
+            var source = artifact(runtime, sourceClockMetadata());
+            var request = request(source.artifactId(), source.version().value(), speechParameters("profile-a", "en-US"), governance());
+            var accepted = runtime.submit(request, new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                    "tenant-a", "principal-a", now));
+            assertThat(time.get()).isAfter(now.plusSeconds(30));
+            assertThat(runtime.job("tenant-a", "principal-a", accepted.jobId()).orElseThrow().status()).isEqualTo(JobStatus.FAILED);
+            assertThat(calls).hasValue(0);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void speechAdmissionReportsImplicitUnsupportedAndUnqualifiedTimeInputs() throws Exception {
         var root = Files.createTempDirectory("media-stt-admission-contract-");
         var runtime = runtime(root, new LocalMediaRuntimeSupport.JobStore(), List.of(), null);
@@ -476,6 +556,25 @@ class MediaRuntimeSpeechAdmissionTest {
             List<MediaProcessingProvider> providers,
             MediaSourceAuthorizationContracts.Authority authority,
             MediaTranscriptStore transcriptStore) {
+        Profile profile = qualifiedProfile("profile-a");
+        Instant now = Instant.now();
+        var registry = new MediaSttLanguageQualification.Registry(List.of(new MediaSttLanguageQualification.Entry(
+                "en-US", MediaSttLanguageQualification.Status.QUALIFIED, profile.profileId(), profile.profileVersion(),
+                profile.configurationDigest(), "fixture-language-evidence", now.minusSeconds(1), now.plusSeconds(3600))));
+        return runtimeWithAuthority(root, jobStore, providers, authority, transcriptStore, registry);
+    }
+
+    private static MediaRuntime runtimeWithAuthority(
+            java.nio.file.Path root, LocalMediaRuntimeSupport.JobStore jobStore, List<MediaProcessingProvider> providers,
+            MediaSourceAuthorizationContracts.Authority authority, MediaTranscriptStore transcriptStore,
+            MediaSttLanguageQualification.Registry registry) {
+        return runtimeWithAuthority(root, jobStore, providers, authority, transcriptStore, registry, Clock.systemUTC());
+    }
+
+    private static MediaRuntime runtimeWithAuthority(
+            java.nio.file.Path root, LocalMediaRuntimeSupport.JobStore jobStore, List<MediaProcessingProvider> providers,
+            MediaSourceAuthorizationContracts.Authority authority, MediaTranscriptStore transcriptStore,
+            MediaSttLanguageQualification.Registry registry, Clock clock) {
         return new MediaRuntime(
                 new MediaRuntimeConfig(
                         true, "local", 8093, 1_024, 64, 1_024, Duration.ofSeconds(2), 1,
@@ -488,7 +587,8 @@ class MediaRuntimeSpeechAdmissionTest {
                 MediaLifecyclePublisher.disabled(),
                 providers,
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()),
-                List.of(), authority, transcriptStore, Clock.systemUTC());
+                List.of(), authority, transcriptStore, clock, null,
+                MediaNativeLifecycleFeedService.unavailable(), null, null, null, null, registry);
     }
 
     private static MediaSourceAuthorizationContracts.Authority authority(

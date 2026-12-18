@@ -1825,11 +1825,15 @@ class PostgresqlMediaTerminalOutputManifestTest {
             expireTranscodeLease(running);
             try (var restarted = new PostgresqlMediaJobStore()) {
                 assertThat(restarted.recoverable(1_000)).noneMatch(job -> job.jobId().equals(accepted.jobId()));
-                JobLease reclaimed = restarted.activateTranscodeReservation(running, snapshot, reservation,
+                var activation = restarted.activateTranscodeReservationWithReadback(running, snapshot, reservation,
                         transcodeDispatchAuthority(running, acquired.fencingToken(), "reclaim"),
                         "worker-after-restart", Instant.now().plusSeconds(60));
+                JobLease reclaimed = activation.lease();
                 assertThat(reclaimed.fencingToken()).isEqualTo(3);
                 ProcessingJob active = restarted.find(tenant, running.jobId()).orElseThrow();
+                assertThat(activation.running()).isEqualTo(active);
+                assertThat(activation.attempt()).isEqualTo(
+                        restarted.findProcessingAttempt(tenant, running.jobId(), 1).orElseThrow());
                 assertThat(active.version()).isEqualTo(3);
                 assertThat(restarted.findProcessingAttempt(tenant, running.jobId(), 1)).hasValueSatisfying(attempt ->
                         assertThat(attempt.fencingToken()).isEqualTo(reclaimed.fencingToken()));

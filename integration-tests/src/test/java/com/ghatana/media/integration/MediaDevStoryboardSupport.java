@@ -226,6 +226,15 @@ final class MediaDevStoryboardSupport {
         return body;
     }
 
+    /** A quality-only test statement about independently decoded bytes, with no human approval claim. */
+    static Map<String, Object> decodedQualityDecision(String requestId, long revision, String artifactId,
+                                                     String versionId, String digest, int frames) {
+        Map<String, Object> body = decision(requestId, revision, "ACCEPT", "QUALITY");
+        body.put("reason", "TEST objective decode: artifact=" + artifactId + ", version=" + versionId
+                + ", sha256=" + digest + ", decodedFrames=" + frames + "; no human or delivery approval");
+        return body;
+    }
+
     static byte[] utf8(String text) {
         return text.getBytes(StandardCharsets.UTF_8);
     }

@@ -4,6 +4,7 @@ import com.ghatana.media.launcher.MediaDevRigFrames;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.containers.localstack.LocalStackContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -74,6 +75,9 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 class MediaDevRigRenderIT {
     private static final String RENDERS = "/dev/v1/rigs/renders";
     private static final String ANIMATION_INTENT = "Animate the supplied rig using its exact registered keyframes.";
+    private static final List<String> EXPLORER = List.of("media:project:dev:create", "media:project:dev:read",
+            "media:project:dev:write", "media:artifact:create", "media:artifact:write", "media:artifact:read",
+            "media:job:create", "media:job:read", "media:job:cancel");
     private static final int W = 320;
     private static final int H = 240;
     private static final int FRAMES = 48;
@@ -98,6 +102,169 @@ class MediaDevRigRenderIT {
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
 
     @Test
+    @EnabledIfEnvironmentVariable(named = "MEDIA_J13_STUDIO_BROWSER", matches = "true")
+    @SuppressWarnings("unchecked")
+    void hostedStudioVerifiesLicensedJ13RigInWebGl() throws Exception {
+        String run = UUID.randomUUID().toString().replace("-", "");
+        String tenant = "tenant-dev-rig-license-" + run;
+        String subject = "media-dev-rig-license-" + run;
+        String bucket = "media-dev-rig-license-" + run.substring(0, 16);
+        String schema = "media_dev_rig_license_" + run;
+        String registrar = "media-j13-license-registrar-" + run;
+        int port = MediaDevProjectTimelineRestartIT.freePort();
+        Path services = Files.createTempDirectory("media-dev-rig-license-services-");
+        Path log = Files.createTempFile("media-dev-rig-license-process-", ".log");
+        Process launcher = null;
+        boolean passed = false;
+        try (var auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, services, run, tenant, subject,
+                java.util.Set.of("media.operation-slice.create-project.v1", "media.operation.project-timeline.read.v1",
+                        "media.operation.project-timeline.write.v1", "media.operation.artifact.derive.v1",
+                        "media.operation.job.submit.v1", "media.operation.action.submit-render.v1"))) {
+            String principal = auth.principal();
+            try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
+            installDescriptors(services);
+            String childClasspath = System.getProperty("media.child.classpath", "");
+            assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
+            String classpath = services + java.io.File.pathSeparator + childClasspath;
+            Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            auth.configure(environment);
+            auth.configureLicenseRegistrar(environment, registrar, services.resolve("license-registrar-secret"));
+            auth.writeJavaOptionsArgFile(services.resolve("launcher-private.jvmargs"));
+            environment.remove("JAVA_TOOL_OPTIONS");
+            Path repo = mediaRepoRoot();
+            environment.put("MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE",
+                    repo.resolve("config/development/verified-source-license-catalog.json").toString());
+            environment.put("MEDIA_DEV_LICENSE_EVIDENCE_ROOT", repo.toString());
+            environment.put("MEDIA_SOURCE_AUTHORIZATION_AUTHORITY_ID", "postgresql-media-source-authorization");
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
+            environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+            environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
+            environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
+            launcher = startLicensedRigLauncher(classpath, environment, services, log);
+            awaitReady(launcher, port);
+            String token = auth.syntheticHumanExplorerToken(EXPLORER, 600);
+            String registrarToken = auth.syntheticLicenseRegistrarToken(tenant, registrar, 600);
+            auth.selectWorkspaceContext(port, token);
+            Path pack = repo.resolve("examples/media-reference-pack/j13-generated-rig-v1");
+            byte[] textureBytes = Files.readAllBytes(pack.resolve("tile.png"));
+            byte[] specBytes = Files.readAllBytes(pack.resolve("rig.json"));
+            assertThat(sha256(textureBytes)).isEqualTo("405d9844ccae868f5775de49a9bb499dd9d45f0799e7f996a92257f6789c4b62");
+            assertThat(sha256(specBytes)).isEqualTo("9da124b74e0ddb7deaa0175ae1af918723a3bfe33bfca07079e4e1a3a8274597");
+            String textureId = upload(port, tenant, principal, token, run + "-tile", "tile.png", "image/png", textureBytes);
+            String textureVersion = storedArtifact(POSTGRES, tenant, principal, textureId).versionId();
+            Map<String, Object> spec = JSON.readValue(specBytes, Map.class);
+            RigProjectFixture project = registerRigSourcesAndProject(port, tenant, principal, token, run,
+                    Map.of("licensed", spec), textureId, textureVersion, null, null, registrarToken);
+            writeJ13TestOnlyAttachPolicy(services.resolve("j13-exact-attach-policy.json"), environment,
+                    run, tenant, principal, project);
+            stopLauncher(launcher);
+            launcher = startLicensedRigLauncher(classpath, environment, services, log);
+            awaitReady(launcher, port);
+            token = auth.syntheticHumanExplorerToken(EXPLORER, 600);
+            auth.selectWorkspaceContext(port, token);
+            project = attachRigSourcesToProject(port, tenant, token, run, project);
+            Map<String, Object> renderBody = JSON.readValue(request("licensed-browser-" + run, spec, 14, project), Map.class);
+            renderBody.put("assetBindings", Map.of("tile", Map.of("artifactId", textureId, "versionId", textureVersion)));
+            JsonNode rendered = render(port, tenant, token, JSON.writeValueAsString(renderBody), 201);
+            JsonNode sources = rendered.path("manifest").path("projectBinding").path("orderedSourceVersions");
+            assertThat(sources).hasSize(2);
+            assertThat(sources.get(0).path("sha256").asString()).isEqualTo(sha256(specBytes));
+            assertThat(sources.get(1).path("artifactId").asString()).isEqualTo(textureId);
+            assertThat(sources.get(1).path("versionId").asString()).isEqualTo(textureVersion);
+            assertThat(sources.get(1).path("sha256").asString()).isEqualTo(sha256(textureBytes));
+            verifyStudioRigPreview(services, auth, token, tenant, principal, project, rendered, port);
+            stopLauncher(launcher);
+            launcher = startLicensedRigLauncher(classpath, environment, services, log);
+            awaitReady(launcher, port);
+            token = auth.syntheticHumanExplorerToken(EXPLORER, 600);
+            auth.selectWorkspaceContext(port, token);
+            JsonNode reopened = get(port, tenant, token, RENDERS + "/" + rendered.path("renderId").asString(), 200);
+            assertThat(reopened.path("glb").path("sha256").asString())
+                    .isEqualTo(rendered.path("glb").path("sha256").asString());
+            passed = true;
+        } finally {
+            if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            dropSchema(POSTGRES, schema);
+            deleteBucket(LOCALSTACK, bucket);
+            if (passed) Files.deleteIfExists(log);
+            else System.err.println("J-13 licensed Studio browser failure log retained at " + log);
+            deleteTree(services);
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "MEDIA_J13_STUDIO_BROWSER", matches = "true")
+    @SuppressWarnings("unchecked")
+    void hostedStudioVerifiesExactJ13RigInWebGl() throws Exception {
+        String run = UUID.randomUUID().toString().replace("-", "");
+        String tenant = "tenant-dev-rig-browser-" + run;
+        String subject = "media-dev-rig-browser-" + run;
+        String bucket = "media-dev-rig-browser-" + run.substring(0, 16);
+        String schema = "media_dev_rig_browser_" + run;
+        int port = MediaDevProjectTimelineRestartIT.freePort();
+        Path services = Files.createTempDirectory("media-dev-rig-browser-services-");
+        Path log = Files.createTempFile("media-dev-rig-browser-process-", ".log");
+        Process launcher = null;
+        boolean passed = false;
+        try (var auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, services, run, tenant, subject,
+                java.util.Set.of("media.operation-slice.create-project.v1", "media.operation.project-timeline.read.v1",
+                        "media.operation.project-timeline.write.v1", "media.operation.artifact.derive.v1",
+                        "media.operation.job.submit.v1", "media.operation.action.submit-render.v1"))) {
+            String principal = auth.principal();
+            try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
+            installDescriptors(services);
+            String childClasspath = System.getProperty("media.child.classpath", "");
+            assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
+            String classpath = services + java.io.File.pathSeparator + childClasspath;
+            Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            auth.configure(environment);
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
+            environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+            environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
+            environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port);
+            String token = auth.syntheticHumanExplorerToken(EXPLORER, 600);
+            auth.selectWorkspaceContext(port, token);
+
+            Path pack = mediaRepoRoot().resolve("examples/media-reference-pack/geometry-animation-v1");
+            byte[] textureBytes = Files.readAllBytes(pack.resolve("j13-courtyard-tile.png"));
+            byte[] specBytes = Files.readAllBytes(pack.resolve("j13-rig-geometry.spec.json"));
+            assertThat(sha256(textureBytes)).isEqualTo("cf2dcd209fba2f4748ffe8f9baf4b631dc8873128705f4c772ca22b14b97e119");
+            assertThat(sha256(specBytes)).isEqualTo("689319ea26ed7a005c8ebbb4c75bb809ebbe012f847ce514b937c61d2f55f3e3");
+            // These isolated TEST statements exercise the rights gate and do not provision owner rights.
+            String textureA = upload(port, tenant, principal, token, run + "-a", "j13-courtyard-tile.png", "image/png", textureBytes);
+            String versionA = storedArtifact(POSTGRES, tenant, principal, textureA).versionId();
+            attest(port, tenant, token, textureA, versionA, "generated J13 reference-pack texture");
+            Map<String, Object> golden = JSON.readValue(specBytes, Map.class);
+            Map<String, Object> asset = new LinkedHashMap<>((Map<String, Object>) ((List<?>) golden.get("assets")).getFirst());
+            asset.put("artifactId", textureA);
+            asset.put("artifactVersionId", versionA);
+            golden.put("assets", List.of(asset));
+            RigProjectFixture project = registerRigSourcesAndProject(port, tenant, principal, token, run,
+                    Map.of("golden", golden), textureA, versionA, null, null);
+            writeJ13TestOnlyAttachPolicy(services.resolve("j13-test-only-exact-attach-policy.json"), environment,
+                    run, tenant, principal, project);
+            stopLauncher(launcher);
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port);
+            token = auth.syntheticHumanExplorerToken(EXPLORER, 600);
+            auth.selectWorkspaceContext(port, token);
+            project = attachRigSourcesToProject(port, tenant, token, run, project);
+            JsonNode rendered = render(port, tenant, token, request("golden-browser-" + run, golden, 14, project), 201);
+            verifyStudioRigPreview(services, auth, token, tenant, principal, project, rendered, port);
+            passed = true;
+        } finally {
+            if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            dropSchema(POSTGRES, schema);
+            deleteBucket(LOCALSTACK, bucket);
+            if (passed) Files.deleteIfExists(log);
+            else System.err.println("J-13 Studio browser failure log retained at " + log);
+            deleteTree(services);
+        }
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void realLauncherRendersRigWithIndependentlyVerifiedKinematicsGlbAndPixelsAndSurvivesTheFaultSuite() throws Exception {
         assertThat(ffmpeg()).as("MEDIA_DEV_RENDER_FFMPEG").isNotBlank();
@@ -105,7 +272,7 @@ class MediaDevRigRenderIT {
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-rig-" + run;
         String otherTenant = "tenant-dev-rig-other-" + run;
-        String principal = "media-dev-rig-" + run;
+        String subject = "media-dev-rig-" + run;
         String bucket = "media-dev-rig-" + run.substring(0, 16);
         String schema = "media_dev_rig_" + run;
         int port;
@@ -115,7 +282,11 @@ class MediaDevRigRenderIT {
         Path log = Files.createTempFile("media-dev-rig-process-", ".log");
         Process launcher = null;
         boolean passed = false;
-        try {
+        try (var auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, services, run, tenant, subject,
+                java.util.Set.of("media.operation-slice.create-project.v1", "media.operation.project-timeline.read.v1",
+                        "media.operation.project-timeline.write.v1", "media.operation.artifact.derive.v1",
+                        "media.operation.job.submit.v1", "media.operation.action.submit-render.v1"))) {
+            String principal = auth.principal();
             try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
             installDescriptors(services);
             String childClasspath = System.getProperty("media.child.classpath", "");
@@ -125,6 +296,7 @@ class MediaDevRigRenderIT {
             Path ffmpegEncodes = services.resolve("ffmpeg-encode-invocations.log");
             Path observedFfmpeg = writeEncodeObserver(services, wrapper.path(), ffmpegEncodes);
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            auth.configure(environment);
             // This DEV_ONLY journey requires core execution readiness while full-product feed/policy readiness stays false.
             environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
@@ -132,7 +304,8 @@ class MediaDevRigRenderIT {
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            String token = issueDevToken(tenant, principal);
+            String token = auth.syntheticHumanExplorerToken(EXPLORER, 600);
+            auth.selectWorkspaceContext(port, token);
 
             JsonNode status = get(port, tenant, token, "/dev/v1/rigs/status", 200);
             assertThat(status.path("ready").asBoolean()).isTrue();
@@ -194,7 +367,8 @@ class MediaDevRigRenderIT {
             stopLauncher(launcher);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            token = issueDevToken(tenant, principal, "media:job:read");
+            token = auth.syntheticHumanExplorerToken(EXPLORER, 600);
+            auth.selectWorkspaceContext(port, token);
             rigProject = attachRigSourcesToProject(port, tenant, token, run, rigProject);
             int jsonSourcesBeforeRendering = rows(tenant, principal, "application/json");
             assertThat(rows(tenant, principal, "video/mp4")).isZero();
@@ -348,7 +522,8 @@ class MediaDevRigRenderIT {
             // ---- canonical operation cancellation: TEST-only sources, real encoder, durable no-output retry ----
             String cancelledBindingRequestId = "canonical-cancel-" + run;
             JsonNode cancelledBindingBody = JSON.readTree(request(cancelledBindingRequestId, golden, 14, rigProject));
-            String cancellationToken = issueDevToken(tenant, principal, "media:job:read", "media:job:cancel");
+            String cancellationToken = auth.syntheticHumanExplorerToken(EXPLORER, 600);
+            auth.selectWorkspaceContext(port, cancellationToken);
             int objectsBeforeCancelledBinding = s3ObjectCount(LOCALSTACK, bucket);
             int encodesBeforeCancelledBinding = lineCount(ffmpegEncodes);
             wrapper.mode("hang");
@@ -619,13 +794,22 @@ class MediaDevRigRenderIT {
             assertThat(rows(tenant, principal, "video/mp4")).isEqualTo(videosBefore);
 
             // ---- wrong tenant: the texture and the render are invisible; nothing is registered there ----
-            String otherToken = issueDevToken(otherTenant, principal);
+            var otherMember = auth.addMember(otherTenant, subject, java.util.Set.of(
+                    "media.operation.artifact.derive.v1", "media.operation.action.submit-render.v1"));
+            String otherToken = auth.syntheticHumanExplorerToken(otherTenant, subject, EXPLORER, 600);
+            auth.selectWorkspaceContext(port, otherToken, otherTenant, otherMember.workspace());
             expect(port, otherTenant, otherToken, request("foreign-" + run, golden, 14, rigProject),
                     404, "RIG_PROJECT_NOT_FOUND");
-            assertThat(send(port, otherTenant, otherToken, "GET", RENDERS + "/" + renderId, null).statusCode()).isEqualTo(404);
+            assertRigNotFound(port, otherTenant, otherToken, renderId);
             assertThat(rows(otherTenant, principal, "video/mp4")).isZero();
-            assertThat(send(port, tenant, issueDevToken(tenant, "someone-else-" + run), "GET", RENDERS + "/" + renderId, null).statusCode())
-                    .isEqualTo(404);
+            var otherActor = auth.addMember(tenant, "someone-else-" + run, java.util.Set.of(
+                    "media.operation.artifact.derive.v1", "media.operation.action.submit-render.v1"));
+            String otherPrincipalToken = auth.syntheticHumanExplorerToken(tenant, "someone-else-" + run, EXPLORER, 600);
+            auth.selectWorkspaceContext(port, otherPrincipalToken, tenant, otherActor.workspace());
+            expect(port, tenant, otherPrincipalToken, request("other-owner-" + run, golden, 14, rigProject),
+                    404, "RIG_PROJECT_NOT_FOUND");
+            assertRigNotFound(port, tenant, otherPrincipalToken, renderId);
+            auth.selectWorkspaceContext(port, token);
 
             // ---- revoked rights: a NEW request and a REPLAY of the stored render are both refused ----
             assertThat(post(port, tenant, token, "/dev/v1/rights/attestations/" + attestationA + "/revoke",
@@ -689,7 +873,8 @@ class MediaDevRigRenderIT {
             wrapper.mode("ok");
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
-            token = issueDevToken(tenant, principal, "media:job:read");
+            token = auth.syntheticHumanExplorerToken(EXPLORER, 600);
+            auth.selectWorkspaceContext(port, token);
             JsonNode afterCrash = render(port, tenant, token, crashBody, 201);
             assertThat(afterCrash.path("replayed").asBoolean()).isFalse();
             assertThat(render(port, tenant, token, crashBody, 200).path("renderId").asString()).isEqualTo(afterCrash.path("renderId").asString());
@@ -764,9 +949,25 @@ class MediaDevRigRenderIT {
             byte[] glbBefore = s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, retried.path("glb").path("artifactId").asString()));
             assertThat(Glb.decode(glbAfter).bin).as("GLB animation data identical across the restart").isEqualTo(Glb.decode(glbBefore).bin);
             assertThat(Glb.decode(glbAfter).bin).as("texture B does not change the rig data").isEqualTo(glb.bin);
-            // revoked texture A: the stored golden render is still readable by id (reads are not processing)
+            // Revocation blocks processing and replay. Historical readback remains available to the current owner.
             JsonNode reopened = get(port, tenant, token, RENDERS + "/" + renderId, 200);
             assertThat(reopened.path("manifest").path("frameSetSha256").asString()).isEqualTo(manifest.path("frameSetSha256").asString());
+            var historicalManifest = storedArtifact(POSTGRES, tenant, principal,
+                    created.path("manifestArtifact").path("artifactId").asString());
+            byte[] historicalBytes = s3Bytes(LOCALSTACK, bucket, historicalManifest);
+            assertThat(sha256(historicalBytes)).isEqualTo(created.path("manifestArtifact").path("sha256").asString());
+            assertThat(JSON.readTree(historicalBytes)).isEqualTo(manifest);
+            // The current owner still needs the exact project-read scope on every read.
+            Instant now = Instant.now();
+            auth.reviseOwnerMembership(run, 2, java.util.Set.of("media.operation.action.submit-render.v1"),
+                    now.minusSeconds(1), now.plusSeconds(3600));
+            HttpResponse<String> deniedRead = send(port, tenant, token, "GET", RENDERS + "/" + renderId, null);
+            assertThat(deniedRead.statusCode()).as(deniedRead.body()).isEqualTo(403);
+            assertThat(deniedRead.body()).contains("WORKSPACE_ACCESS_DENIED");
+            auth.reviseOwnerMembership(run, 3, java.util.Set.of("media.operation.project-timeline.read.v1"),
+                    now.minusSeconds(7200), now.minusSeconds(3600));
+            HttpResponse<String> expiredRead = send(port, tenant, token, "GET", RENDERS + "/" + renderId, null);
+            assertThat(expiredRead.statusCode()).as(expiredRead.body()).isIn(403, 503);
             System.out.println("J13-IT-DETERMINISM frameSetSha256(textureA)=" + manifest.path("frameSetSha256").asString()
                     + " identical across two requests and the in-process render; textureB set=" + again.path("manifest").path("frameSetSha256").asString()
                     + " identical across three requests incl. a launcher kill+restart; GLB animation buffers identical in all five renders");
@@ -924,28 +1125,50 @@ class MediaDevRigRenderIT {
     private static RigProjectFixture registerRigSourcesAndProject(int port, String tenant, String principal,
             String token, String run, Map<String, Map<String, Object>> specFixtures,
             String textureAId, String textureAVersion, String textureBId, String textureBVersion) throws Exception {
+        return registerRigSourcesAndProject(port, tenant, principal, token, run, specFixtures,
+                textureAId, textureAVersion, textureBId, textureBVersion, null);
+    }
+
+    private static RigProjectFixture registerRigSourcesAndProject(int port, String tenant, String principal,
+            String token, String run, Map<String, Map<String, Object>> specFixtures,
+            String textureAId, String textureAVersion, String textureBId, String textureBVersion,
+            String licenseRegistrarToken) throws Exception {
         Map<Map<String, Object>, RigSpecRef> rigSpecs = new IdentityHashMap<>();
         List<RigSourceRef> projectSources = new ArrayList<>();
         for (Map.Entry<String, Map<String, Object>> fixture : specFixtures.entrySet()) {
-            byte[] bytes = JSON.writeValueAsBytes(fixture.getValue());
+            byte[] bytes = licenseRegistrarToken == null ? JSON.writeValueAsBytes(fixture.getValue())
+                    : Files.readAllBytes(mediaRepoRoot().resolve("examples/media-reference-pack/j13-generated-rig-v1/rig.json"));
+            if (licenseRegistrarToken != null) {
+                assertThat(JSON.readValue(bytes, Map.class)).as("licensed rig bytes match requested source")
+                        .isEqualTo(fixture.getValue());
+            }
             String artifactId = upload(port, tenant, principal, token, run + "-rig-spec-" + fixture.getKey(),
                     "j13-rig-" + fixture.getKey() + ".json", "application/json", bytes);
             StoredArtifact stored = storedArtifact(POSTGRES, tenant, principal, artifactId);
             assertThat(stored.contentType()).isEqualTo("application/json");
             assertThat(stored.sha256()).isEqualTo(sha256(bytes));
             String versionId = stored.versionId();
-            attest(port, tenant, token, artifactId, versionId, "generated rig specification " + fixture.getKey());
+            String provenance = licenseRegistrarToken == null
+                    ? "TEST_FIXTURE:j13-rig-spec-provenance:" + run + ":" + fixture.getKey()
+                    : registerJ13License(port, tenant, token, licenseRegistrarToken,
+                            "media-verified-generated-j13-rig-v1", artifactId, versionId, stored.sha256());
+            if (licenseRegistrarToken == null) {
+                attest(port, tenant, token, artifactId, versionId, "generated rig specification " + fixture.getKey());
+            }
             RigSpecRef ref = new RigSpecRef(artifactId, versionId);
             rigSpecs.put(fixture.getValue(), ref);
-            projectSources.add(new RigSourceRef(artifactId, versionId, stored.sha256(),
-                    "TEST_FIXTURE:j13-rig-spec-provenance:" + run + ":" + fixture.getKey()));
+            projectSources.add(new RigSourceRef(artifactId, versionId, stored.sha256(), provenance));
         }
         StoredArtifact textureA = storedArtifact(POSTGRES, tenant, principal, textureAId);
-        StoredArtifact textureB = storedArtifact(POSTGRES, tenant, principal, textureBId);
-        projectSources.add(new RigSourceRef(textureAId, textureAVersion, textureA.sha256(),
-                "TEST_FIXTURE:j13-texture-provenance:" + run + ":a"));
-        projectSources.add(new RigSourceRef(textureBId, textureBVersion, textureB.sha256(),
-                "TEST_FIXTURE:j13-texture-provenance:" + run + ":b"));
+        String textureProvenance = licenseRegistrarToken == null ? "TEST_FIXTURE:j13-texture-provenance:" + run + ":a"
+                : registerJ13License(port, tenant, token, licenseRegistrarToken,
+                        "media-verified-generated-j13-tile-v1", textureAId, textureAVersion, textureA.sha256());
+        projectSources.add(new RigSourceRef(textureAId, textureAVersion, textureA.sha256(), textureProvenance));
+        if (textureBId != null) {
+            StoredArtifact textureB = storedArtifact(POSTGRES, tenant, principal, textureBId);
+            projectSources.add(new RigSourceRef(textureBId, textureBVersion, textureB.sha256(),
+                    "TEST_FIXTURE:j13-texture-provenance:" + run + ":b"));
+        }
 
         String workspaceId = get(port, tenant, token, "/dev/v1/context", 200)
                 .path("selectedAuthorizedWorkspaceId").asString();
@@ -981,11 +1204,48 @@ class MediaDevRigRenderIT {
         String timelineSemanticVersionId = scaffoldRevision.path("timelines").get(0)
                 .path("semanticVersionId").asString();
         assertThat(timelineSemanticVersionId).isNotBlank();
-        for (RigSourceRef source : projectSources) {
-            insertTestOnlyRigSourceRecord(tenant, principal, workspaceId, source);
+        if (licenseRegistrarToken == null) {
+            for (RigSourceRef source : projectSources) insertTestOnlyRigSourceRecord(tenant, principal, workspaceId, source);
         }
         return new RigProjectFixture(projectId, scaffoldRevisionId, timelineId, workspaceId,
                 timelineSemanticVersionId, List.copyOf(projectSources), rigSpecs);
+    }
+
+    private static String registerJ13License(int port, String tenant, String ownerToken, String registrarToken,
+            String catalogId, String artifactId, String versionId, String digest) throws Exception {
+        Map<String, Object> body = Map.of("catalogEntryId", catalogId, "artifactId", artifactId,
+                "artifactVersionId", versionId);
+        JsonNode registered = post(port, tenant, registrarToken, "/dev/v1/rights/license-registrations", body, 201);
+        assertThat(registered.path("origin").asString()).isEqualTo("VERIFIED_LICENSE");
+        assertThat(registered.path("artifactId").asString()).isEqualTo(artifactId);
+        assertThat(registered.path("artifactVersionId").asString()).isEqualTo(versionId);
+        assertThat(registered.path("contentSha256").asString()).isEqualTo(digest);
+        assertThat(registered.path("licenseProvenance").path("catalogEntryId").asString()).isEqualTo(catalogId);
+        assertThat(registered.path("licenseProvenance").path("licenseId").asString()).isEqualTo("CC0-1.0");
+        String attestationId = registered.path("attestationId").asString();
+        assertThat(attestationId).isNotBlank();
+        JsonNode replay = post(port, tenant, registrarToken, "/dev/v1/rights/license-registrations", body, 200);
+        assertThat(replay.path("attestationId").asString()).isEqualTo(attestationId);
+        JsonNode readback = get(port, tenant, ownerToken,
+                "/dev/v1/rights/artifacts/" + artifactId + "/versions/" + versionId + "/attestations", 200);
+        assertThat(readback.path("attestations")).hasSize(1);
+        for (String purpose : List.of("media.project.source-asset.attach", "media.project.render", "media.spatial.export")) {
+            assertThat(readback.path("processingAdmissionByPurpose").path(purpose).path("verdict").asString())
+                    .isEqualTo("ADMITTED");
+        }
+        return "verified-license:" + attestationId;
+    }
+
+    private static Process startLicensedRigLauncher(String classpath, Map<String, String> environment,
+            Path services, Path log) throws Exception {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        ProcessBuilder builder = new ProcessBuilder(java, "@" + services.resolve("launcher-private.jvmargs"),
+                "-cp", classpath, "com.ghatana.media.launcher.MediaLauncher");
+        builder.environment().putAll(environment);
+        for (String key : List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")) {
+            builder.environment().remove(key);
+        }
+        return builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile())).start();
     }
 
     private static RigProjectFixture attachRigSourcesToProject(int port, String tenant, String token, String run,
@@ -1486,6 +1746,83 @@ class MediaDevRigRenderIT {
     }
 
     // ------------------------------------------------------------------------------------------ HTTP and database helpers
+
+    private static Path mediaRepoRoot() {
+        Path root = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        while (!Files.isRegularFile(root.resolve("scripts/media-dev-identity-token.mjs"))) {
+            root = root.getParent();
+            if (root == null) throw new AssertionError("Could not locate Media repository");
+        }
+        return root;
+    }
+
+    /** Run the real Studio in Chromium against this fixture's already registered exact rig. */
+    private static void verifyStudioRigPreview(Path work, MediaDevIssuerHeadlessAuthFixture auth, String token,
+            String tenant, String principal, RigProjectFixture project, JsonNode rendered, int mediaPort) throws Exception {
+        Path root = mediaRepoRoot();
+        Path script = root.resolve("apps/media-studio/test/media-studio-j13-browser.mjs");
+        Path vite = root.resolve("apps/media-studio/node_modules/vite/bin/vite.js");
+        Path playwright = null;
+        String configured = System.getenv("MEDIA_DEV_PLAYWRIGHT_MODULE");
+        if (configured != null && !configured.isBlank()) playwright = Path.of(configured);
+        if (playwright == null) {
+            try (var packages = Files.list(root.resolve("node_modules/.pnpm"))) {
+                playwright = packages.filter(path -> path.getFileName().toString().startsWith("playwright@1.63.0"))
+                        .map(path -> path.resolve("node_modules/playwright/index.mjs"))
+                        .filter(Files::isRegularFile).findFirst().orElse(null);
+            }
+        }
+        assertThat(Files.isRegularFile(script) && Files.isRegularFile(vite)
+                && playwright != null && Files.isRegularFile(playwright)).as("Studio browser dependencies").isTrue();
+        int studioPort = MediaDevProjectTimelineRestartIT.freePort();
+        Path stdout = work.resolve("studio-j13-browser-output.json");
+        Path stderr = work.resolve("studio-j13-browser-errors.log");
+        ProcessBuilder builder = new ProcessBuilder("node", script.toString()).directory(root.toFile())
+                .redirectOutput(stdout.toFile()).redirectError(stderr.toFile());
+        Map<String, String> env = builder.environment();
+        env.put("VITE_MEDIA_OIDC_ISSUER", auth.issuer());
+        env.put("VITE_MEDIA_OIDC_CLIENT_ID", "studio-j13");
+        env.put("MEDIA_J01_STUDIO_PORT", Integer.toString(studioPort));
+        env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(mediaPort));
+        env.put("MEDIA_DEV_VITE_BINARY", vite.toString());
+        env.put("MEDIA_DEV_PLAYWRIGHT_MODULE", playwright.toString());
+        env.put("MEDIA_J13_STUDIO_TEST_ACCESS_TOKEN", token);
+        env.put("MEDIA_J13_STUDIO_TENANT", tenant);
+        env.put("MEDIA_J13_STUDIO_PRINCIPAL", principal);
+        env.put("MEDIA_J13_STUDIO_WORKSPACE", project.workspaceId());
+        env.put("MEDIA_J13_STUDIO_PROJECT_ID", project.projectId());
+        env.put("MEDIA_J13_STUDIO_REVISION_ID", project.revisionId());
+        env.put("MEDIA_J13_STUDIO_RENDER_ID", rendered.path("renderId").asString());
+        env.put("MEDIA_J13_STUDIO_GLB_ID", rendered.path("glb").path("artifactId").asString());
+        env.put("MEDIA_J13_STUDIO_GLB_VERSION", rendered.path("glb").path("artifactVersionId").asString());
+        env.put("MEDIA_J13_STUDIO_GLB_SHA256", rendered.path("glb").path("sha256").asString());
+        Process browser = builder.start();
+        try {
+            if (!browser.waitFor(240, TimeUnit.SECONDS)) {
+                throw new AssertionError("Studio J13 browser timed out");
+            }
+            String errors = Files.readString(stderr);
+            assertThat(browser.exitValue()).as("Studio J13 browser: %s", errors.substring(0, Math.min(errors.length(), 4000)))
+                    .isZero();
+            JsonNode result = JSON.readTree(Files.readString(stdout).trim());
+            assertThat(result.path("outcome").asString()).isEqualTo("VERIFIED_STUDIO_J13_WEBGL");
+            assertThat(result.path("renderId").asString()).isEqualTo(rendered.path("renderId").asString());
+            assertThat(result.path("glbSha256").asString()).isEqualTo(rendered.path("glb").path("sha256").asString());
+        } finally {
+            var descendants = browser.toHandle().descendants().toList();
+            for (int i = descendants.size() - 1; i >= 0; i--) descendants.get(i).destroyForcibly();
+            if (browser.isAlive()) browser.destroyForcibly();
+            browser.waitFor(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static void assertRigNotFound(int port, String tenant, String token, String renderId)
+            throws Exception {
+        HttpResponse<String> response = send(port, tenant, token, "GET", RENDERS + "/" + renderId, null);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(404);
+        assertThat(JSON.readTree(response.body()).path("error").path("code").asString())
+                .isEqualTo("RIG_RENDER_NOT_FOUND");
+    }
 
     private static JsonNode expect(int port, String tenant, String token, String body, int status, String code) throws Exception {
         HttpResponse<String> response = send(port, tenant, token, "POST", RENDERS, body);

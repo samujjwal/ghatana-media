@@ -13,8 +13,8 @@ public final class MediaDevJ16CatalogPreflight {
         require(catalog, "media-verified-generated-j16-stock-speech-project-v1",
                 "1ce6942625a39df70e2663907111cc661a542127fa86a67abfd55a888e7d5fbe",
                 "media.project.source-asset.attach", "media.project.render");
-        require(catalog, "media-verified-generated-j16-stock-video-project-v2",
-                "139e3052ed399f692c16ce539cf42ddd01f5cc44c3c34d81eae8fbcbf914f96e",
+        require(catalog, "media-verified-generated-j16-animated-video-project-v3",
+                "b6ccabfd2382b2756e9eacd35ee470751965dafdbfc365d19b65fcb649b2b774",
                 "media.project.source-asset.attach", "media.project.render");
     }
 

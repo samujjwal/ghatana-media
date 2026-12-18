@@ -63,6 +63,7 @@ public final class RuntimeMediaJobSubmissionPort implements MediaJobSubmissionPo
     public ProcessingJob submit(ProcessingJobRequest request, AuthenticatedPrincipal authenticated,
             MediaJobSubmissionContext context) {
         Objects.requireNonNull(context, "context");
+        context.requireCurrentAuthority();
         return remember(request, authenticated,
                 runtime.submit(request, authenticated, context.workspaceId(), context.userBearerToken()));
     }

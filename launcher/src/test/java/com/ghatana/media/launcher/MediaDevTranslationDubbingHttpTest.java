@@ -51,6 +51,14 @@ import static org.mockito.Mockito.spy;
  * fit, tempo and overflow case below is exact.
  */
 class MediaDevTranslationDubbingHttpTest {
+    @org.junit.jupiter.api.io.TempDir Path stockDirectory;
+    private com.ghatana.media.runtime.localmodel.LocalModelInstall stockInstall;
+
+    @org.junit.jupiter.api.BeforeEach
+    void installSyntheticStockFixture() throws Exception {
+        stockInstall = StockVoiceInstallFixture.create(stockDirectory);
+        assertThat(stockInstall.usable()).isTrue();
+    }
     private static final String OWNER = "test-principal-owner";
     private static final String OTHER = "test-principal-other";
     private static final String WORKSPACE = MediaDevProjectTimelineRuntime.developmentWorkspaceId(TENANT, OWNER);
@@ -103,7 +111,9 @@ class MediaDevTranslationDubbingHttpTest {
         @Override public Set<String> voices() { return Set.of("af_heart", "ef_dora", "em_alex"); }
         @Override public Set<String> verifiedLanguages() { return Set.of("en", "es"); }
         @Override public boolean ready() { return true; }
-        @Override public Map<String, Object> model() { return Map.of("modelId", "test/fake-tts", "weightsSha256", "0".repeat(64)); }
+        @Override public Map<String, Object> model() { return Map.of("modelId", "test/fake-tts", "weightsSha256", "0".repeat(64),
+                "manifestSha256", "2".repeat(64)); }
+        @Override public com.ghatana.media.runtime.localmodel.LocalModelInstall install() { return stockInstall; }
         @Override public Map<String, Object> runtime() { return Map.of("name", "fake"); }
         @Override public String engine() { return "fake-kokoro"; }
         @Override public MediaDevDubbingRuntime.Synthesized synthesize(String text, String voice) {
@@ -689,12 +699,22 @@ class MediaDevTranslationDubbingHttpTest {
             // 3. The derivative is revoked, stale or mismatching: refused.
             for (Verdict verdict : List.of(Verdict.REVOKED, Verdict.STALE, Verdict.MISMATCH)) {
                 overrides.put(transcript, new Resolution(verdict, Set.of(Reason.REVOKED), List.of(), "test-resolver"));
-                assertCode(translate(base, "dr-3-" + verdict, fixture.transcript, "en", "es"), 403, "RIGHTS_DECISION_" + verdict);
+                HttpResponse<String> refused = translate(base, "dr-3-" + verdict, fixture.transcript, "en", "es");
+                assertCode(refused, 403, "RIGHTS_DECISION_" + verdict);
+                Map<String, Object> subject = object(object(object(read(refused.body()).get("error")).get("details")).get("subject"));
+                assertThat(subject).containsEntry("subject", "input")
+                        .containsEntry("artifactId", fixture.transcript.artifactId())
+                        .containsEntry("artifactVersionId", fixture.transcript.versionId());
             }
             // 4. A revoked root refuses even a derivative with no statement.
             overrides.put(transcript, new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION), List.of(), "test-resolver"));
             verdicts.put(fixture.source.artifactId(), Verdict.REVOKED);
-            assertCode(translate(base, "dr-4", fixture.transcript, "en", "es"), 403, "RIGHTS_DECISION_REVOKED");
+            HttpResponse<String> rootRevoked = translate(base, "dr-4", fixture.transcript, "en", "es");
+            assertCode(rootRevoked, 403, "RIGHTS_DECISION_REVOKED");
+            Map<String, Object> subject = object(object(object(read(rootRevoked.body()).get("error")).get("details")).get("subject"));
+            assertThat(subject).containsEntry("subject", "source")
+                    .containsEntry("artifactId", fixture.source.artifactId())
+                    .containsEntry("artifactVersionId", fixture.source.versionId());
             // 5. An unavailable resolver refuses.
             verdicts.put(fixture.source.artifactId(), Verdict.UNAVAILABLE);
             assertCode(translate(base, "dr-5", fixture.transcript, "en", "es"), 422, "RIGHTS_AUTHORITY_UNAVAILABLE");
@@ -757,8 +777,7 @@ class MediaDevTranslationDubbingHttpTest {
                 MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), null, null,
                 MediaDevSpeechRuntime.SpeechRightsGate.unavailable(), MediaDevSpeechRuntime.SpeechRightsGate.unavailable());
         MediaDevDubbingRuntime dubbing = new MediaDevDubbingRuntime(runtime, support, translations, speech, synthesizer, tempo,
-                (tenant, principal, operation, source) -> new MediaDevSpeechRuntime.SpeechRightsGate.Decision(
-                        MediaDevSpeechRuntime.SpeechRightsGate.Outcome.ALLOWED, "", "dev-lane:test"), ledger);
+                StockVoiceInstallFixture.gate(), ledger);
         MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, projects)
                 .withDevDub(new MediaDevDubRoutes(translations, dubbing, runtime).withVideoRuntime(
                         new MediaDevDubVideoRuntime(runtime, support, dubbing, ledger,

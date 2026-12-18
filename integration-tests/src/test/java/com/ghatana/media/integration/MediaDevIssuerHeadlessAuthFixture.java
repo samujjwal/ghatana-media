@@ -65,6 +65,12 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
     MediaDevIssuerHeadlessAuthFixture(
             PostgreSQLContainer<?> postgres, Path workDirectory, String run, String tenant, String subject,
             Set<String> additionalMembershipScopes) throws Exception {
+        this(postgres, workDirectory, run, tenant, subject, additionalMembershipScopes, 1_000);
+    }
+
+    MediaDevIssuerHeadlessAuthFixture(
+            PostgreSQLContainer<?> postgres, Path workDirectory, String run, String tenant, String subject,
+            Set<String> additionalMembershipScopes, int requestsPerMinute) throws Exception {
         this.postgres = postgres;
         this.tenant = tenant;
         this.subject = subject;
@@ -92,7 +98,7 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
                     membershipNow.plusSeconds(3600), null, membershipScopes);
             authGateway = MediaSharedAuthGatewayFixture.start(workDirectory, authJdbcUrl,
                     postgres.getUsername(), postgres.getPassword(), MediaDevProjectTimelineRestartIT.freePort(),
-                    issuer, jwksUri, "ghatana-media", "workspace-membership");
+                    issuer, jwksUri, "ghatana-media", "workspace-membership", null, 900, requestsPerMinute);
         } catch (Exception failure) {
             try {
                 close();
@@ -110,6 +116,15 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
     String subject() { return subject; }
 
     String workspace() { return workspace; }
+
+    void reviseOwnerMembership(String run, long revision, Set<String> scopes, Instant issuedAt, Instant expiresAt)
+            throws Exception {
+        MediaSharedAuthGatewayFixture.insertMembershipRevision(schemaJdbcUrl(authSchema), postgres.getUsername(),
+                postgres.getPassword(), tenant, principal, workspace,
+                UUID.nameUUIDFromBytes(("media-dev-headless-membership-" + run)
+                        .getBytes(StandardCharsets.UTF_8)).toString(),
+                revision, "ACTIVE", issuedAt, expiresAt, null, scopes);
+    }
 
     String ownerToken() {
         return token(List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
@@ -188,6 +203,10 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
 
     String otherOwnerToken(String otherSubject, List<String> permissions) {
         return tokenForTenant(tenant, otherSubject, permissions);
+    }
+
+    Path writeJavaOptionsArgFile(Path destination) throws java.io.IOException {
+        return authGateway.writeJavaOptionsArgFile(destination);
     }
 
     void configure(Map<String, String> environment) {
@@ -341,6 +360,14 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
 
     void selectWorkspaceContext(int port, String token) throws Exception {
         MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, token, workspace);
+    }
+
+    String continuationStatusCounts() { return authGateway.continuationStatusCounts(); }
+
+    String membershipStatusCounts() { return authGateway.membershipStatusCounts(); }
+
+    HttpResponse<String> resolveMembership(String token, String scope) throws Exception {
+        return authGateway.resolveMembership(token, tenant, workspace, scope);
     }
 
     void selectWorkspaceContext(int port, String token, String tokenTenant, String tokenWorkspace) throws Exception {

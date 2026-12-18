@@ -198,6 +198,17 @@ public final class MediaOciBrokerDaemon {
                 System.err.println("Whisper worker not admitted: orphan cleanup or journal recovery unavailable");
             }
         }
+        GroundingDinoWorkerSupervisor dino = null;
+        var dinoConfig = GroundingDinoWorkerConfig.load(System.getenv(), java.util.Set.copyOf(images),
+                Files.getOwner(tokenPath, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        if (dinoConfig.isPresent()) {
+            String instance = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(socket.toString().getBytes(StandardCharsets.UTF_8)));
+            var candidate = new GroundingDinoWorkerSupervisor(docker, uid, gid, dinoConfig.get(), instance,
+                    new WhisperOciWorkerSupervisor.ProcessBuilderCommandRunner());
+            if (candidate.start()) dino = candidate;
+            else System.err.println("DEV DINO worker not admitted");
+        }
         MediaOciBrokerPolicy.NonceReplayGuard nonces =
                 new MediaOciBrokerPolicy.NonceReplayGuard(nonceJournal);
         removeStaleSocket(socket, brokerOsUser, allowedPeerGid);
@@ -208,10 +219,12 @@ public final class MediaOciBrokerDaemon {
                     return thread;
                 }, new ThreadPoolExecutor.AbortPolicy());
         WhisperOciWorkerSupervisor finalWhisperSupervisor = whisperSupervisor;
+        GroundingDinoWorkerSupervisor finalDino = dino;
         MediaOciBrokerWhisperJournal finalWhisperJournal = whisperJournal;
         MediaOciBrokerNonceJournal finalNonceJournal = nonceJournal;
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             requests.shutdown();
+            if (finalDino != null) finalDino.close();
             if (finalWhisperSupervisor != null) {
                 try { finalWhisperSupervisor.close(); }
                 catch (IOException shutdownFailure) {
@@ -242,7 +255,8 @@ public final class MediaOciBrokerDaemon {
                     requests.execute(() -> {
                         try (SocketChannel client = accepted) {
                             handle(client, token, docker, policy, nonces, allowedPeerUser,
-                                    MediaOciBrokerDaemon::readPeerUsername, finalWhisperSupervisor);
+                                    MediaOciBrokerDaemon::readPeerUsername, finalWhisperSupervisor,
+                                    finalDino, System::currentTimeMillis);
                         } catch (Exception failure) {
                             System.err.println("broker request failed: " + failure.getClass().getSimpleName());
                         }
@@ -281,6 +295,15 @@ public final class MediaOciBrokerDaemon {
             MediaOciBrokerPolicy.Policy policy, MediaOciBrokerPolicy.NonceReplayGuard nonces,
             String allowedPeerUser, PeerCredentialsReader credentialsReader,
             WhisperOciWorkerSupervisor whisperSupervisor, LongSupplier wallClockMillis) throws Exception {
+        handle(client, token, docker, policy, nonces, allowedPeerUser, credentialsReader,
+                whisperSupervisor, null, wallClockMillis);
+    }
+
+    static void handle(SocketChannel client, String token, String docker,
+            MediaOciBrokerPolicy.Policy policy, MediaOciBrokerPolicy.NonceReplayGuard nonces,
+            String allowedPeerUser, PeerCredentialsReader credentialsReader,
+            WhisperOciWorkerSupervisor whisperSupervisor, GroundingDinoWorkerSupervisor dino,
+            LongSupplier wallClockMillis) throws Exception {
         if (!peerUserAllowed(client, allowedPeerUser, credentialsReader)) {
             writeResult(client, -1, "unauthenticated");
             return;
@@ -306,6 +329,10 @@ public final class MediaOciBrokerDaemon {
             writeResult(client, -1, "unauthenticated"); return;
         }
         String operation = field(payload, "op");
+        if (operation != null && operation.startsWith("DINO_")) {
+            handleDino(client, token, nonce, issuedAt, operation, payload, dino, wallClockMillis);
+            return;
+        }
         if (operation != null && operation.startsWith("WHISPER_")) {
             handleWhisper(client, token, nonce, issuedAt, operation, payload, policy,
                     whisperSupervisor, wallClockMillis);
@@ -364,6 +391,53 @@ public final class MediaOciBrokerDaemon {
         } finally {
             WORKER_ADMISSION.release();
         }
+    }
+
+    /** DEV-only fixed candidate protocol. The peer cannot choose a command, image, mount or limit. */
+    private static void handleDino(SocketChannel client, String token, String nonce, long timestamp,
+            String operation, String payload, GroundingDinoWorkerSupervisor dino, LongSupplier wallClock) throws Exception {
+        String profile = field(payload, "profileId");
+        String imageId = field(payload, "imageId");
+        String status = "NOT_ADMITTED";
+        String source = null;
+        String result = null;
+        if ("DINO_STATUS".equals(operation) && payloadHasOnlyFields(payload, java.util.Set.of("op", "profileId", "imageId"))) {
+            if (dino != null && dino.profileId().equals(profile) && dino.imageId().equals(imageId) && dino.ready()) status = "READY";
+        } else if ("DINO_EXECUTE".equals(operation) && payloadHasOnlyFields(payload,
+                java.util.Set.of("op", "profileId", "imageId", "targetClass", "sourceSha256", "imageBase64", "budgetMillis"))) {
+            source = field(payload, "sourceSha256");
+            String target = field(payload, "targetClass");
+            String encoded = field(payload, "imageBase64");
+            long budget = strictNumber(payload, "budgetMillis", 1, 300_000);
+            try {
+                if (encoded == null || encoded.length() > 5_592_408 || source == null
+                        || !source.matches("[a-f0-9]{64}") || target == null
+                        || !GroundingDinoWorkerConfig.CLASSES.contains(target) || budget < 1) {
+                    throw new IllegalArgumentException();
+                }
+                byte[] image = Base64.getDecoder().decode(encoded);
+                long remaining = remainingAuthenticatedBudget(timestamp, budget, wallClock.getAsLong());
+                if (dino != null && dino.imageId().equals(imageId) && remaining > 0 && WORKER_ADMISSION.tryAcquire()) {
+                    try {
+                        var output = dino.execute(profile, target, source, image, remaining);
+                        result = Base64.getEncoder().encodeToString(
+                                output.toString().getBytes(StandardCharsets.UTF_8));
+                        status = "OK";
+                    } finally {
+                        WORKER_ADMISSION.release();
+                    }
+                }
+            } catch (IOException | RuntimeException rejectedOrFailed) {
+                status = "FAILED_OR_UNKNOWN";
+            }
+        } else {
+            status = "INVALID_REQUEST";
+        }
+        String body = "{\"status\":" + json(status) + ",\"profileId\":" + json(profile == null ? "" : profile)
+                + ",\"imageId\":" + json(imageId == null ? "" : imageId)
+                + (source == null ? "" : ",\"sourceSha256\":" + json(source))
+                + (result == null ? "" : ",\"resultBase64\":" + json(result)) + "}";
+        writeVisionResult(client, token, nonce, timestamp, body);
     }
 
     static boolean isVersionProbe(List<String> args) {

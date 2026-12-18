@@ -70,6 +70,25 @@ class MediaDevProjectRenderHttpTest {
     private static final String OTHER = "principal-other";
 
     @Test
+    void renderFingerprintDiagnosticsReportOnlyChangedKnownFields() {
+        var original = new com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession(
+                "upload", TENANT, PRINCIPAL, "render.mp4", "video/mp4", 42, "a".repeat(64),
+                "INTERNAL", Duration.ofDays(30), Instant.EPOCH, Instant.EPOCH.plusSeconds(60),
+                42, 1, com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus.COMPLETED,
+                Map.of("width", 320L, "sources", List.of(Map.of("count", 2L)), "purpose", "project-render"));
+        var same = new UploadRequest(TENANT, PRINCIPAL, "render.mp4", "video/mp4", 42, "a".repeat(64),
+                "INTERNAL", Duration.ofDays(30),
+                Map.of("width", 320, "sources", List.of(Map.of("count", 2)), "purpose", "project-render"));
+        assertThat(MediaDevProjectRenderRuntime.changedRenderUploadFields(same, original)).isEmpty();
+        var changed = new UploadRequest(TENANT, PRINCIPAL, "render.mp4", "video/mp4", 43, "b".repeat(64),
+                "INTERNAL", Duration.ofDays(30),
+                Map.of("width", 320, "sources", List.of(Map.of("count", 3)), "purpose", "project-render",
+                        "untrusted-key", "untrusted-value"));
+        assertThat(MediaDevProjectRenderRuntime.changedRenderUploadFields(changed, original))
+                .containsExactly("outputSize", "outputSha256", "sources", "otherMetadata");
+    }
+
+    @Test
     void deadlineBoundRegistrationRejectsLegacyResolverAndFencesResolverCompletion() {
         var principal = new AuthenticatedPrincipal(TENANT, PRINCIPAL, CLOCK.instant());
         var authority = new MediaDevProjectRenderRuntime.RegistrationAuthority(TENANT, PRINCIPAL, WORKSPACE,
@@ -545,6 +564,76 @@ class MediaDevProjectRenderHttpTest {
         } finally {
             server.stop(0);
             runtime.close();
+        }
+    }
+
+    @Test
+    void videoAudioCaptionRenderReplaysAfterRuntimeRestart() throws Exception {
+        String ffmpeg = tool("GHATANA_MEDIA_FFMPEG");
+        String ffprobe = tool("GHATANA_MEDIA_FFPROBE");
+        org.junit.jupiter.api.Assumptions.assumeTrue(ffmpeg != null && ffprobe != null,
+                "set GHATANA_MEDIA_FFMPEG and GHATANA_MEDIA_FFPROBE to runnable absolute tool paths");
+        Path asset = null;
+        for (Path dir = Path.of("").toAbsolutePath(); dir != null; dir = dir.getParent()) {
+            Path candidate = dir.resolve("examples/media-reference-pack/j16-animated-stock-v3/source.mp4");
+            if (Files.isRegularFile(candidate)) { asset = candidate; break; }
+        }
+        assertThat(asset).as("authored J16 video fixture").isNotNull();
+        Path root = Files.createTempDirectory("media-render-video-replay-");
+        var status = new AtomicReference<>(MediaSourceAuthorizationContracts.Status.ALLOWED);
+        var store = new InMemoryManagedStore();
+        var tools = Map.of(MediaDevProjectRenderRuntime.FFMPEG_ENV, ffmpeg,
+                MediaDevProjectRenderRuntime.FFPROBE_ENV, ffprobe);
+        MediaRuntime runtime = runtimeWithTestOnlyProjectRenderAuthority(root, status);
+        var projects = new MediaDevProjectTimelineRuntime(store);
+        HttpServer server = server(runtime, projects, new MediaDevProjectRenderRuntime(runtime, projects,
+                MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), MediaDevProjectRenderRuntime.mp4RendererFrom(tools)));
+        String projectId;
+        String body;
+        Map<String, Object> first;
+        try {
+            String base = base(server);
+            MediaArtifact video = upload(runtime, "source.mp4", "video/mp4", Files.readAllBytes(asset), "video-replay-source");
+            MediaArtifact audio = upload(runtime, "audio.wav", "audio/wav", toneWav(48_000, 1), "video-replay-audio");
+            MediaArtifact caption = upload(runtime, "captions.vtt", "text/vtt",
+                    "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nCaption\n".getBytes(StandardCharsets.UTF_8), "video-replay-caption");
+            projectId = createProject(base, "video-replay-project");
+            String head = edit(base, projectId, null, currentHead(base, projectId), List.of(), true);
+            head = edit(base, projectId, "timeline-main", head, List.of(
+                    Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
+                    Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main", "trackKind", "VIDEO", "order", 0),
+                    Map.of("type", "addTrack", "trackId", "audio-main", "sceneId", "scene-main", "trackKind", "AUDIO", "order", 1),
+                    Map.of("type", "addTrack", "trackId", "caption-main", "sceneId", "scene-main", "trackKind", "CAPTION", "order", 2)), false);
+            List<Map<String, Object>> clips = new java.util.ArrayList<>();
+            for (var entry : Map.of("video-main", video, "audio-main", audio, "caption-main", caption).entrySet()) {
+                clips.add(Map.of("type", "putClip", "clip", Map.of("clipId", "clip-" + entry.getKey(),
+                        "sceneId", "scene-main", "trackId", entry.getKey(), "source", Map.of("artifactId", entry.getValue().artifactId(),
+                                "artifactVersionId", entry.getValue().versionId()), "sourceIn", time(0, "SOURCE_PRESENTATION"),
+                        "sourceOut", time(24, "SOURCE_PRESENTATION"), "storyStart", time(0, "STORY"), "storyDuration", time(24, "STORY"))));
+            }
+            head = edit(base, projectId, "timeline-main", head, clips, false);
+            body = JSON.writeValueAsString(Map.of("requestId", "video-replay", "revisionId", head,
+                    "timelineId", "timeline-main", "width", 320, "height", 180, "framesPerSecond", 10, "format", "mp4"));
+            HttpResponse<String> response = send(base, "POST", "/dev/v1/projects/" + projectId + "/renders", body, PRINCIPAL, RENDER_PERMISSIONS);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+            first = read(response.body());
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+        MediaRuntime restarted = runtimeWithTestOnlyProjectRenderAuthority(root, status);
+        var reopenedProjects = new MediaDevProjectTimelineRuntime(store);
+        HttpServer again = server(restarted, reopenedProjects, new MediaDevProjectRenderRuntime(restarted, reopenedProjects,
+                MediaDevProjectRenderRuntime.canonicalRegistrar(restarted), MediaDevProjectRenderRuntime.mp4RendererFrom(tools)));
+        try {
+            HttpResponse<String> replay = send(base(again), "POST", "/dev/v1/projects/" + projectId + "/renders", body,
+                    PRINCIPAL, RENDER_PERMISSIONS);
+            assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
+            assertThat(read(replay.body())).containsEntry("renderId", first.get("renderId"))
+                    .containsEntry("lineage", first.get("lineage"));
+        } finally {
+            again.stop(0);
+            restarted.close();
         }
     }
 

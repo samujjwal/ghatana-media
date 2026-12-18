@@ -11,6 +11,7 @@ import concurrent.futures as futures
 import hashlib
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -103,6 +104,7 @@ class LocalHttpClient:
         self.local.connection = None
 
     def __call__(self, token, path, method="GET", body=None, expected=200, headers=None):
+        self.local.server_timing = None
         if not path.startswith("/") or path.startswith("//") or "\r" in path or "\n" in path:
             raise stack.StackError("invalid local destination path")
         hdr = {"Authorization": "Bearer " + token, "X-Tenant-Id": "media-local", **(headers or {})}
@@ -120,6 +122,14 @@ class LocalHttpClient:
         try:
             connection.request(method, path, body=body, headers=hdr)
             response = connection.getresponse()
+            header = response.getheader("Server-Timing") if hasattr(response, "getheader") else None
+            match = re.fullmatch(r"media-handler;dur=([0-9]{1,6}\.[0-9]{3}), workspace-authority;dur=([0-9]{1,6}\.[0-9]{3})(?:, gateway-dispatch;dur=([0-9]{1,6}\.[0-9]{3}))?", header or "")
+            if match:
+                handler_ms, authority_ms = map(float, match.groups()[:2])
+                if 0 <= authority_ms <= handler_ms <= 600000:
+                    self.local.server_timing = {"handlerMs": handler_ms, "workspaceAuthorityMs": authority_ms}
+                    if match[3] is not None and float(match[3]) <= 600000:
+                        self.local.server_timing["gatewayDispatchMs"] = float(match[3])
             data = response.read(1048577)
             if response.will_close or len(data) > 1048576:
                 self.discard(connection)
@@ -131,6 +141,9 @@ class LocalHttpClient:
             self.discard(connection)
             raise stack.StackError("destination request failed; outcome may be unknown") from error
         return json.loads(data) if data else None
+
+    def server_timing(self):
+        return getattr(self.local, "server_timing", None)
 
     def close(self):
         with self.lock:
@@ -172,6 +185,10 @@ class Backend:
         self.sequence = 0
         self.failure = None
         self.requests = dict.fromkeys(("status", "admission", "holdReadback", "cleanupReadback", "cleanupCancel"), 0)
+        self.local = threading.local()
+
+    def admission_timing(self):
+        return getattr(self.local, "admission_timing", None)
 
     def request_counts(self):
         with self.lock:
@@ -194,6 +211,7 @@ class Backend:
         return result
 
     def submit(self, arrival=None, on_dispatch=None):
+        self.local.admission_timing = None
         with self.lock:
             if self.halted.is_set() or self.sequence >= MAX_SUBMISSIONS:
                 raise RuntimeError("capacity run stopped")
@@ -219,6 +237,9 @@ class Backend:
             response = self.call(token, "/api/v2/jobs", "POST", request, (202, 422, 503))
             stage = "RECEIPT"
             elapsed = (time.monotonic() - started) * 1000
+            timing = getattr(self.call, "server_timing", lambda: None)()
+            if timing and timing["handlerMs"] <= elapsed:
+                self.local.admission_timing = {**timing, "outsideHandlerMs": elapsed - timing["handlerMs"]}
             receipt = response.get("durableAdmissionReceipt", {})
             if response.get("outcome") == "REJECTED" and response.get("requestId") == request_id:
                 raw_code = (response.get("error") or {}).get("code")
@@ -446,6 +467,7 @@ def run_window(backend, lanes, count, rate):
     samples = {name: [] for name in results}
     workflows = {name: [] for name in results}
     dispatch_lag = {name: [] for name in results}
+    admission_timings = {name: [] for name in ("handlerMs", "workspaceAuthorityMs", "gatewayDispatchMs", "outsideHandlerMs")}
     cleanup = {"started": 0, "succeeded": 0, "failed": 0, "peakInFlight": 0}
     cleanup_times = []
     lock = threading.Lock()
@@ -514,7 +536,12 @@ def run_window(backend, lanes, count, rate):
             sent = True
         try:
             job, latency = backend.submit(arrival, on_dispatch=on_dispatch)
+            timing = getattr(backend, "admission_timing", lambda: None)()
             with lock:
+                if timing:
+                    for name, values in admission_timings.items():
+                        if name in timing:
+                            values.append(timing[name])
                 lanes[lane] = job
                 status_jobs[lane] = job
                 results["admission"]["succeeded"] += 1
@@ -607,6 +634,16 @@ def run_window(backend, lanes, count, rate):
         results[kind]["scheduledIntervalMs"] = 1000 / rate
         results[kind]["drainMs"] = max(0, time.monotonic() - (start + (count - 1) / rate)) * 1000
         results[kind]["elapsedMs"] = (time.monotonic() - start) * 1000
+    results["admission"]["serverTiming"] = {
+        "observed": len(admission_timings["handlerMs"]),
+        "handler": summary(admission_timings["handlerMs"]),
+        "workspaceAuthority": summary(admission_timings["workspaceAuthorityMs"]),
+        "outsideHandler": summary(admission_timings["outsideHandlerMs"]),
+        "outsideHandlerScope": "TRANSPORT_SECURITY_AND_PRE_HANDLER_QUEUE",
+        "gatewayDispatch": summary(admission_timings["gatewayDispatchMs"]),
+        "gatewayDispatchObservations": len(admission_timings["gatewayDispatchMs"]),
+        "gatewayDispatchScope": "HTTP_EXECUTOR_SUBMISSION_TO_TASK_START",
+    }
     results["admission"]["cleanup"] = {**cleanup, "latency": summary(cleanup_times), "unfilledLanes": unfilled}
     if counts_before is not None:
         counts_after = backend.request_counts()
@@ -700,6 +737,289 @@ class Resources:
                 "withinLimits": reservation_within_limits(tier) and peak_cpu <= .8
                     and 5 * peak_memory <= 4 * memory * 1024 * 1024
                     and 5 * peak_tasks <= 4 * tasks and 5 * peak_fds <= 4 * descriptors}
+
+
+class PostgresDiagnostics:
+    """Sample only aggregate transaction and lock ages in the isolated Media database."""
+
+    INTERVAL_SECONDS = 5
+    MAX_SAMPLES = 10000
+    # The observer is excluded. No query text, PID, user, application or database
+    # names are returned. A lock can briefly have no waitstart, in which case
+    # its age cannot be established from this snapshot.
+    QUERY = """BEGIN READ ONLY;
+SET LOCAL statement_timeout = '3s';
+WITH stamp AS MATERIALIZED (SELECT clock_timestamp() AS ts),
+sessions AS MATERIALIZED (
+  SELECT pid, xact_start, wait_event_type FROM pg_stat_activity
+  WHERE datname = current_database() AND pid <> pg_backend_pid()
+), waiting AS MATERIALIZED (
+  SELECT l.pid, min(l.waitstart) AS started FROM pg_locks l
+  JOIN sessions s ON s.pid = l.pid WHERE NOT l.granted GROUP BY l.pid
+)
+SELECT json_build_object(
+  'visible', (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)
+             OR pg_has_role(current_user, 'pg_read_all_stats', 'USAGE'),
+  'transactions', count(*) FILTER (WHERE s.xact_start IS NOT NULL),
+  'maxTransactionAgeMs', coalesce(max(greatest(0, floor(extract(epoch FROM
+      (stamp.ts - s.xact_start)) * 1000)::bigint)) FILTER (WHERE s.xact_start IS NOT NULL), 0),
+  'lockWaiters', count(*) FILTER (WHERE s.wait_event_type = 'Lock'),
+  'unknownLockWaitAges', count(*) FILTER (WHERE s.wait_event_type = 'Lock' AND w.started IS NULL),
+  'maxLockWaitAgeMs', coalesce(max(greatest(0, floor(extract(epoch FROM
+      (stamp.ts - w.started)) * 1000)::bigint)) FILTER (WHERE s.wait_event_type = 'Lock'), 0)
+)
+FROM sessions s CROSS JOIN stamp LEFT JOIN waiting w ON w.pid = s.pid;
+COMMIT;"""
+
+    def __init__(self, state, shared, database):
+        self.state, self.shared, self.database = state, shared, database
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+        self.count = 0
+        self.peaks = dict.fromkeys(("transactions", "maxTransactionAgeMs", "lockWaiters", "maxLockWaitAgeMs"), 0)
+        self.failed = False
+
+    def sample(self):
+        raw = stack._psql(self.state, self.shared, self.database, self.QUERY)
+        value = json.loads(raw)
+        keys = set(self.peaks) | {"visible", "unknownLockWaitAges"}
+        if (not isinstance(value, dict) or set(value) != keys or value["visible"] is not True
+                or any(type(value[k]) is not int or not 0 <= value[k] <= 2**63 - 1 for k in keys - {"visible"})
+                or value["unknownLockWaitAges"] != 0
+                or (value["transactions"] == 0 and value["maxTransactionAgeMs"] != 0)
+                or (value["lockWaiters"] == 0 and value["maxLockWaitAgeMs"] != 0)):
+            raise ValueError("PostgreSQL diagnostics unavailable")
+        return {k: value[k] for k in self.peaks}
+
+    def loop(self):
+        while not self.stop.is_set():
+            try:
+                if self.count >= self.MAX_SAMPLES:
+                    raise ValueError("PostgreSQL diagnostics sample limit reached")
+                sample = self.sample()
+                self.count += 1
+                for key, value in sample.items():
+                    self.peaks[key] = max(self.peaks[key], value)
+            except Exception:
+                # External errors can include connection details. Never retain them.
+                self.failed = True
+                return
+            self.stop.wait(self.INTERVAL_SECONDS)
+
+    def start(self):
+        self.thread.start()
+
+    def close(self):
+        self.stop.set()
+        # stack._psql has a 30-second command timeout.
+        if self.thread.ident is not None:
+            self.thread.join(35)
+
+    def finish(self):
+        self.close()
+        if self.thread.is_alive() or self.failed or self.count < 2:
+            return {"state": "NOT_MEASURED"}
+        return {"state": "MEASURED", "samples": self.count, "intervalSeconds": self.INTERVAL_SECONDS,
+                "peakTransactions": self.peaks["transactions"],
+                "peakTransactionAgeMs": self.peaks["maxTransactionAgeMs"],
+                "peakLockWaiters": self.peaks["lockWaiters"],
+                "peakLockWaitAgeMs": self.peaks["maxLockWaitAgeMs"]}
+
+
+POOL_METRICS_LIMIT = 8 * 1024 * 1024
+POOL_TIMERS = {"checkout": "media_postgresql_pool_checkout_duration_seconds",
+               "usage": "media_postgresql_pool_usage_duration_seconds"}
+POOL_TIMEOUTS = "media_postgresql_pool_checkout_timeouts_total"
+POOL_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+ADMISSION_TIMER = "media_transcode_admission_duration_seconds"
+ADMISSION_STAGES = ("total", "gateway_queue", "oidc_verification", "source_workspace", "workspace_authority", "auth_gateway",
+                    "profile", "source", "rights", "consent", "durable_read", "durable_write", "delegation",
+                    "dispatch", "activation", "effect_authority", "effect_persist")
+
+
+def parse_admission_metrics(text):
+    """Read only the fixed Media transcode stage histograms, without caller labels."""
+    stages = {stage: {"buckets": {}} for stage in ADMISSION_STAGES}
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        name = re.split(r"[ {\t]", line, maxsplit=1)[0]
+        if name not in (ADMISSION_TIMER + "_bucket", ADMISSION_TIMER + "_count", ADMISSION_TIMER + "_sum"):
+            continue
+        match = re.fullmatch(r"[a-zA-Z0-9_:]+\{([^{}]+)\}\s+([^\s]+)(?:\s+[0-9]+)?", line)
+        if not match or not POOL_NUMBER.fullmatch(match[2]):
+            raise ValueError("invalid admission metric")
+        pairs = [re.fullmatch(r'([a-z_]+)="([^"\\]+)"', item) for item in match[1].split(",")]
+        if not all(pairs):
+            raise ValueError("invalid admission labels")
+        labels = {pair[1]: pair[2] for pair in pairs}
+        if len(labels) != len(pairs) or labels.get("stage") not in stages:
+            raise ValueError("invalid admission labels")
+        value = float(match[2])
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("invalid admission value")
+        stage = stages[labels["stage"]]
+        if name.endswith("_bucket"):
+            bound = labels.get("le", "")
+            if set(labels) != {"stage", "le"} or (bound != "+Inf" and not POOL_NUMBER.fullmatch(bound)):
+                raise ValueError("invalid admission bucket")
+            upper = math.inf if bound == "+Inf" else float(bound)
+            if (upper < 0 or (not math.isfinite(upper) and bound != "+Inf") or upper in stage["buckets"]
+                    or not value.is_integer() or value > 2**53):
+                raise ValueError("invalid admission bucket")
+            stage["buckets"][upper] = int(value)
+        else:
+            key = "count" if name.endswith("_count") else "seconds"
+            if set(labels) != {"stage"} or key in stage:
+                raise ValueError("invalid admission labels")
+            if key == "count" and (not value.is_integer() or value > 2**53):
+                raise ValueError("invalid admission count")
+            stage[key] = int(value) if key == "count" else value
+    for stage in stages.values():
+        buckets = sorted(stage["buckets"].items())
+        if (set(stage) != {"count", "seconds", "buckets"} or len(buckets) < 2
+                or buckets[-1] != (math.inf, stage["count"])
+                or any(a[1] > b[1] for a, b in zip(buckets, buckets[1:]))
+                or (stage["count"] == 0 and stage["seconds"] != 0)):
+            raise ValueError("incomplete admission histogram")
+    return stages
+
+
+def admission_delta(before, after):
+    """Summarize independent stage counters for the same running Media instance."""
+    unavailable = {"state": "NOT_MEASURED"}
+    if before is None or after is None or before[0] != after[0]:
+        return unavailable
+    result = {"state": "MEASURED", "stages": {}}
+    for name in ADMISSION_STAGES:
+        a, b = before[1][name], after[1][name]
+        count, seconds = b["count"] - a["count"], b["seconds"] - a["seconds"]
+        if count < 0 or seconds < 0 or a["buckets"].keys() != b["buckets"].keys():
+            return unavailable
+        buckets = sorted((bound, b["buckets"][bound] - value) for bound, value in a["buckets"].items())
+        if (any(value < 0 for _, value in buckets) or buckets[-1] != (math.inf, count)
+                or any(x[1] > y[1] for x, y in zip(buckets, buckets[1:])) or (count == 0 and seconds != 0)):
+            return unavailable
+        rank = (95 * count + 99) // 100
+        upper = next((bound for bound, value in buckets if value >= rank), None) if count else None
+        result["stages"][name] = {"observations": count, "meanMs": 1000 * seconds / count if count else None,
+                                  "p95UpperBoundMs": 1000 * upper if upper is not None and math.isfinite(upper) else None}
+    return result
+
+
+def parse_pool_metrics(text):
+    """Read the bridge's unlabelled counters and cumulative Prometheus histograms."""
+    values = {}
+    buckets = {name: {} for name in POOL_TIMERS.values()}
+    wanted = {POOL_TIMEOUTS} | {name + suffix for name in POOL_TIMERS.values() for suffix in ("_count", "_sum")}
+    bucket_names = {name + "_bucket": name for name in POOL_TIMERS.values()}
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        name = re.split(r"[ {\t]", line, maxsplit=1)[0]
+        if name not in wanted and name not in bucket_names:
+            continue
+        match = re.fullmatch(r"([a-zA-Z0-9_:]+)(?:\{([^{}]*)\})?\s+([^\s]+)(?:\s+[0-9]+)?", line)
+        if not match:
+            raise ValueError("invalid pool metric")
+        _, labels, raw = match.groups()
+        if not POOL_NUMBER.fullmatch(raw):
+            raise ValueError("invalid pool metric value")
+        number = float(raw)
+        if not math.isfinite(number) or number < 0:
+            raise ValueError("invalid pool metric value")
+        if name in bucket_names:
+            bound = re.fullmatch(r'le="([^"\\]+)"', labels or "")
+            if not bound or not number.is_integer() or number > 2**53:
+                raise ValueError("invalid pool histogram bucket")
+            if bound[1] != "+Inf" and not POOL_NUMBER.fullmatch(bound[1]):
+                raise ValueError("invalid pool histogram bound")
+            upper = math.inf if bound[1] == "+Inf" else float(bound[1])
+            if upper < 0 or math.isnan(upper) or (not math.isfinite(upper) and bound[1] != "+Inf"):
+                raise ValueError("invalid pool histogram bound")
+            histogram = buckets[bucket_names[name]]
+            if upper in histogram:
+                raise ValueError("duplicate pool histogram bucket")
+            histogram[upper] = int(number)
+        else:
+            if labels is not None or name in values:
+                raise ValueError("invalid pool metric labels")
+            if name.endswith("_count") or name == POOL_TIMEOUTS:
+                if not number.is_integer() or number > 2**53:
+                    raise ValueError("invalid pool counter")
+                number = int(number)
+            values[name] = number
+    if set(values) != wanted:
+        raise ValueError("pool metrics unavailable")
+    result = {"timeouts": values[POOL_TIMEOUTS], "timers": {}}
+    for kind, name in POOL_TIMERS.items():
+        histogram = buckets[name]
+        ordered = sorted(histogram.items())
+        count, total = values[name + "_count"], values[name + "_sum"]
+        if (len(ordered) < 2 or ordered[-1] != (math.inf, count)
+                or any(a[1] > b[1] for a, b in zip(ordered, ordered[1:]))
+                or (count == 0 and total != 0)):
+            raise ValueError("incomplete pool histogram")
+        result["timers"][kind] = {"count": count, "seconds": total, "buckets": histogram}
+    return result
+
+
+def metrics_snapshot(container, parser):
+    """Read a bounded local scrape and bind it to the running container incarnation."""
+    try:
+        identity = stack._run(["docker", "inspect", "--format", "{{.Id}} {{.State.StartedAt}} {{.State.Running}}", container],
+                              timeout=10).stdout.decode().strip()
+        if not re.fullmatch(r"[0-9a-f]{64} [0-9T:.+Z-]+ true", identity):
+            return None
+        connection = http.client.HTTPConnection("127.0.0.1", stack.MEDIA_PORT, timeout=5)
+        try:
+            connection.request("GET", "/metrics", headers={"Accept": "text/plain; version=0.0.4"})
+            response = connection.getresponse()
+            if response.status != 200:
+                return None
+            body = response.read(POOL_METRICS_LIMIT + 1)
+            if len(body) > POOL_METRICS_LIMIT:
+                return None
+            return identity, parser(body.decode("utf-8"))
+        finally:
+            connection.close()
+    except Exception:
+        # Scrape and process diagnostics can contain private details.
+        return None
+
+
+def pool_snapshot(container):
+    return metrics_snapshot(container, parse_pool_metrics)
+
+
+def admission_snapshot(container):
+    return metrics_snapshot(container, parse_admission_metrics)
+
+
+def pool_delta(before, after):
+    """Calculate per-tier observations without treating resets as zero waits."""
+    unavailable = {"state": "NOT_MEASURED"}
+    if before is None or after is None or before[0] != after[0]:
+        return unavailable
+    first, last = before[1], after[1]
+    timeouts = last["timeouts"] - first["timeouts"]
+    if timeouts < 0:
+        return unavailable
+    result = {"state": "MEASURED", "checkoutTimeouts": timeouts}
+    for kind in POOL_TIMERS:
+        a, b = first["timers"][kind], last["timers"][kind]
+        count, seconds = b["count"] - a["count"], b["seconds"] - a["seconds"]
+        if count <= 0 or seconds < 0 or a["buckets"].keys() != b["buckets"].keys():
+            return unavailable
+        buckets = sorted((bound, b["buckets"][bound] - value) for bound, value in a["buckets"].items())
+        if (any(value < 0 for _, value in buckets) or buckets[-1] != (math.inf, count)
+                or any(x[1] > y[1] for x, y in zip(buckets, buckets[1:]))):
+            return unavailable
+        rank = (95 * count + 99) // 100
+        upper = next((bound for bound, value in buckets if value >= rank), None) if count else None
+        result[kind] = {"observations": count, "meanMs": 1000 * seconds / count if count else None,
+                        "p95UpperBoundMs": 1000 * upper if upper is not None and math.isfinite(upper) else None}
+    return result
 
 
 def provision(state, shared, tier, source):
@@ -1059,9 +1379,12 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, i
     report = {"schema": "media.dev.capacity-profile.v1", "scope": "DEV_ONLY_CONTROL_PLANE", "qualified": False,
               "schedule": {"rate": RATE, "warmups": WARMUP, "measured": MEASURED, "repetitions": REPETITIONS},
               "externalWork": {"state": "NOT_MEASURED", "intervals": None},
+              "connectionPoolWait": {"state": "NOT_MEASURED"},
               "tiers": []}
     can_restore = False
     resources = None
+    postgres = None
+    pool_tiers_measured = 0
     targets_passed = True
     created_hold = False
     provision_attempted = False
@@ -1077,8 +1400,12 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, i
             transcode.media_call(backend.token(), "/api/v1/workspace-context", "PUT",
                                  {"workspaceId": binding["workspaceId"]}, 204)
             container = stack._verify_installed_dispatch(state, shared)["media"]
+            pool_before = pool_snapshot(container)
+            admission_before = admission_snapshot(container)
             resources = Resources(container)
             resources.start()
+            postgres = PostgresDiagnostics(state, shared, target["mediaDatabase"])
+            postgres.start()
             # The legacy gate also prevents effects if an older launcher is installed.
             with futures.ThreadPoolExecutor(max_workers=16) as pool:
                 seeded = list(pool.map(lambda _: backend.submit()[0], range(tier)))
@@ -1114,14 +1441,29 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, i
                 backend.cancel(job)
             readings = resources.finish(tier)
             resources = None
+            database_readings = postgres.finish()
+            postgres = None
+            pool_readings = pool_delta(pool_before, pool_snapshot(container))
+            admission_readings = admission_delta(admission_before, admission_snapshot(container))
+            if pool_readings["state"] == "MEASURED":
+                pool_tiers_measured += 1
+            else:
+                targets_passed = False
             for row in report["tiers"]:
                 if row["tier"] == tier:
                     row["resources"] = readings
+                    row["postgresql"] = database_readings
+                    row["connectionPoolWait"] = pool_readings
+                    row["admissionStages"] = admission_readings
             if readings.get("state") != "MEASURED" or not readings.get("withinLimits"):
+                targets_passed = False
+            if database_readings.get("state") != "MEASURED":
                 targets_passed = False
             if backend.halted.is_set():
                 break
         can_restore = not backend.unknown and not backend.owned
+        if pool_tiers_measured == len(PROFILES):
+            report["connectionPoolWait"] = {"state": "MEASURED", "scope": "PER_TIER"}
         if can_restore:
             report["externalWork"] = {"state": "EXCLUDED_BY_INSTALLED_HOLD", "intervals": []}
         report["qualified"] = can_restore and targets_passed and not backend.halted.is_set() and len(report["tiers"]) == 9
@@ -1140,6 +1482,11 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, i
         if resources is not None:
             resources.stop.set()
             resources.thread.join(25)
+        if postgres is not None:
+            postgres.close()
+            for row in report["tiers"]:
+                if row["tier"] == tier:
+                    row["postgresql"] = {"state": "NOT_MEASURED"}
         report["unknownRequestIds"] = sorted(backend.unknown)
         report["unresolvedJobIds"] = sorted(backend.owned)
         if backend.failure is not None:

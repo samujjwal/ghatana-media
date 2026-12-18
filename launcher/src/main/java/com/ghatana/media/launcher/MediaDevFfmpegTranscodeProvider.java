@@ -385,7 +385,7 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
         Params params = params(context.request().parameters());
         Path dir = operationDir(attempt.providerOperationId());
         Files.createDirectories(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-        gate(PHASE_BEFORE_EFFECT, context, run);
+        gate(PHASE_BEFORE_EFFECT, context, run, attempt.jobId());
         // Effect start marker: after this point a crash may leave an uncommitted partial output behind.
         writeAtomically(dir.resolve("begin.json"), JSON.writeValueAsBytes(Map.of(
                 "owner", owner, "tenantId", attempt.tenantId(), "jobId", attempt.jobId(),
@@ -716,12 +716,19 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
     }
 
     private void gate(String phase, ProcessingContext context, Active run) {
+        gate(phase, context, run, null);
+    }
+
+    private void gate(String phase, ProcessingContext context, Active run, String jobId) {
         if (gateDir == null) return;
         String tag = phase + "-" + context.artifact().sha256().substring(0, 16);
         Path hold = gateDir.resolve("hold-" + tag);
         if (!Files.exists(hold)) return;
         try {
             Files.writeString(gateDir.resolve("reached-" + tag), Instant.now().toString());
+            if (jobId != null) {
+                Files.writeString(gateDir.resolve("reached-" + tag + "-" + sha256(jobId)), jobId);
+            }
             while (Files.exists(hold) && (run.committed || !run.cancelled.isCancelled())) Thread.sleep(25);
         } catch (IOException failure) {
             throw new IllegalStateException("fault gate unavailable", failure);

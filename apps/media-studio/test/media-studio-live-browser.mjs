@@ -14,6 +14,7 @@ import {
   restoreRecentJobsTimestampMask,
 } from "./media-studio-visual-mask.mjs";
 import { comparePngBuffers } from "../../media-experience-explorer/test/png-visual-diff.mjs";
+import { saveCompletedUploadFailure } from "./media-studio-visual-failure.mjs";
 
 const studioRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(studioRoot, "../..");
@@ -211,7 +212,20 @@ async function checkVisualRegionBaseline(page, name, region, masks = [], prepare
   } else {
     image = await region.screenshot(screenshotOptions);
   }
-  await compareVisualBaseline(name, image);
+  try {
+    await compareVisualBaseline(name, image);
+  } catch (error) {
+    const directory = process.env.MEDIA_STUDIO_FAILURE_DIAGNOSTIC_DIR?.trim();
+    if (visualMode === "strict" && name === "completed-upload.png" && directory) {
+      try {
+        await saveCompletedUploadFailure(directory, image, region, [...masks, ...captureMasks]);
+        process.stderr.write("Saved the failing completed-upload image and geometry to the private diagnostic directory.\n");
+      } catch {
+        process.stderr.write("Could not save the private completed-upload diagnostic.\n");
+      }
+    }
+    throw error;
+  }
 }
 
 async function compareVisualBaseline(name, image) {

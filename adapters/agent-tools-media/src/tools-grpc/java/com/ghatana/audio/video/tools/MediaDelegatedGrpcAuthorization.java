@@ -48,10 +48,22 @@ public final class MediaDelegatedGrpcAuthorization implements ServerInterceptor,
     private final GrpcServerAuthorization tools;
     private final MediaDelegationGrantStore grants;
     private final Clock clock;
+    private final SourceVersionVerifier sourceVersions;
+
+    @FunctionalInterface
+    interface SourceVersionVerifier {
+        boolean matches(AuthenticatedPrincipal actor, String artifactId, String digestVersion, String grantedVersionId);
+    }
 
     public MediaDelegatedGrpcAuthorization(Map<String, AgentBinding> certificateSha256,
             MediaVerifiedSubmissionAuthority identities, GrpcServerAuthorization tools,
             MediaDelegationGrantStore grants, Clock clock) {
+        this(certificateSha256, identities, tools, grants, clock, (actor, id, digest, version) -> false);
+    }
+
+    MediaDelegatedGrpcAuthorization(Map<String, AgentBinding> certificateSha256,
+            MediaVerifiedSubmissionAuthority identities, GrpcServerAuthorization tools,
+            MediaDelegationGrantStore grants, Clock clock, SourceVersionVerifier sourceVersions) {
         this.bindings = Map.copyOf(certificateSha256);
         if (bindings.isEmpty() || bindings.keySet().stream().anyMatch(key -> !key.matches("[a-f0-9]{64}"))) {
             throw new IllegalArgumentException("lowercase SHA-256 certificate bindings are required");
@@ -60,6 +72,7 @@ public final class MediaDelegatedGrpcAuthorization implements ServerInterceptor,
         this.tools = Objects.requireNonNull(tools);
         this.grants = Objects.requireNonNull(grants);
         this.clock = Objects.requireNonNull(clock);
+        this.sourceVersions = Objects.requireNonNull(sourceVersions);
     }
 
     @Override
@@ -108,29 +121,34 @@ public final class MediaDelegatedGrpcAuthorization implements ServerInterceptor,
             String operation;
             String source = null;
             String sourceVersion = null;
+            boolean opaqueVersion = false;
             Map<String, Object> input = envelope.input();
             switch (envelope.toolId()) {
                 case SpeechToTextToolHandler.TOOL_ID -> {
                     operation = MediaLauncherDelegate.Operation.SPEECH_TRANSCRIBE.lane();
                     source = AgentToolInput.sourceArtifactId(
                             AgentToolInput.source(input, "audioSource", "audioBytes", 20 * 1024 * 1024, false));
+                    sourceVersion = AgentToolInput.sourceVersion(input);
                 }
                 case TextToSpeechToolHandler.TOOL_ID -> {
                     operation = MediaLauncherDelegate.Operation.SPEECH_SYNTHESIZE.lane();
                     if (input.containsKey("sourceArtifactId")) {
                         source = AgentToolInput.requiredString(input, "sourceArtifactId", 512);
+                        sourceVersion = AgentToolInput.sourceVersion(input);
                     } else if (input.containsKey("sourceArtifactVersion")) return false;
                 }
                 case VisionAnalysisToolHandler.TOOL_ID -> {
                     operation = MediaLauncherDelegate.Operation.VISION_ANALYZE.lane();
                     source = AgentToolInput.sourceArtifactId(
                             AgentToolInput.source(input, "mediaSource", "imageBytes", 20 * 1024 * 1024, true));
+                    sourceVersion = AgentToolInput.sourceVersion(input);
                 }
                 case MultimodalInferenceToolHandler.TOOL_ID -> {
                     var binding = MultimodalCanonicalRequestAdapter.map(envelope, input).binding();
                     operation = binding.getOperationRef();
                     source = binding.getSourceArtifactId();
                     sourceVersion = binding.getSourceVersionId();
+                    opaqueVersion = true;
                 }
                 default -> { return false; }
             }
@@ -143,11 +161,14 @@ public final class MediaDelegatedGrpcAuthorization implements ServerInterceptor,
                     && grant.principalId().equals(principal.principalId())
                     && grant.agentId().equals(envelope.callerAgentId()) && grant.toolId().equals(envelope.toolId())
                     && !grant.isRevoked() && !now.isBefore(grant.issuedAt()) && now.isBefore(grant.expiresAt())
-                    && grant.operations().contains(operation)
+                    && grant.operations().contains(operation) && grant.workspaceId() != null
                     && (source == null || grant.sourceArtifactIds().contains(source))
                     && (grant.workspaceId() == null || workspace == null || grant.workspaceId().equals(workspace))
-                    && (sourceVersion == null || (grant.workspaceId() != null
-                        && sourceVersion.equals(grant.sourceArtifactVersionIds().get(source))));
+                    && (source == null || (grant.workspaceId() != null && sourceVersion != null
+                        && grant.sourceArtifactVersionIds().containsKey(source)
+                        && (opaqueVersion ? sourceVersion.equals(grant.sourceArtifactVersionIds().get(source))
+                            : sourceVersions.matches(principal, source, sourceVersion,
+                                    grant.sourceArtifactVersionIds().get(source)))));
         } catch (RuntimeException unavailable) {
             return false;
         }

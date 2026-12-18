@@ -526,6 +526,16 @@
       "needsNode": true,
       "needsFfmpeg": true
     },
+    "com.ghatana.media.integration.MediaDevVoiceStreamingJourneyIT": {
+      "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceStreamingJourneyIT.java",
+      "tagIntegration": true,
+      "disabled": false,
+      "hasTestMethod": true,
+      "needsLocalModel": true,
+      "needsChromium": false,
+      "needsNode": true,
+      "needsFfmpeg": true
+    },
     "com.ghatana.media.integration.MediaDevVoiceSynthesisJourneyIT": {
       "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceSynthesisJourneyIT.java",
       "tagIntegration": true,
@@ -595,6 +605,16 @@
       "needsChromium": true,
       "needsNode": true,
       "needsFfmpeg": false
+    },
+    "com.ghatana.media.integration.MediaDevVoicePlacementIT": {
+      "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoicePlacementIT.java",
+      "tagIntegration": true,
+      "disabled": false,
+      "hasTestMethod": true,
+      "needsLocalModel": true,
+      "needsChromium": false,
+      "needsNode": false,
+      "needsFfmpeg": true
     }
   },
   "journeys": [
@@ -710,10 +730,12 @@
       "taskId": "media.dev.outcome-authorized-voice-synthesis",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 2,
+      "selectorCount": 4,
       "classes": [
         "com.ghatana.media.integration.MediaDevExplorerVoiceSynthesisLiveIT",
-        "com.ghatana.media.integration.MediaDevVoiceSynthesisJourneyIT"
+        "com.ghatana.media.integration.MediaDevVoiceStreamingJourneyIT",
+        "com.ghatana.media.integration.MediaDevVoiceSynthesisJourneyIT",
+        "com.ghatana.media.integration.MediaDevVoicePlacementIT"
       ],
       "cpuOnly": false,
       "needsLocalModel": true,
@@ -868,7 +890,7 @@
     {
       "id": "J-09",
       "taskId": "media.dev.outcome-brief-to-reviewed-media",
-      "taskState": "OPEN",
+      "taskState": "VERIFIED",
       "runnable": true,
       "selectorCount": 3,
       "classes": [
@@ -887,7 +909,8 @@
       ],
       "evidenceEmpty": false,
       "evidenceNamesNotInIntegrationTree": [],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "requiresVerifiedLicenseCatalog": true
     },
     {
       "id": "J-10",
@@ -1124,9 +1147,9 @@
     {
       "id": "J-18",
       "taskId": "media.dev.outcome-multitrack-finished-master",
-      "taskState": "OPEN",
+      "taskState": "VERIFIED",
       "runnable": true,
-      "selectorCount": 9,
+      "selectorCount": 10,
       "classes": [
         "com.ghatana.media.integration.MediaDevExplorerCompositeLiveIT",
         "com.ghatana.media.integration.MediaDevExplorerMasterLiveIT",
@@ -1187,6 +1210,14 @@
         {
           "class": "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT",
           "method": "canonicalJ18RenderPublishesAndReplaysAcrossLauncherRestart"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT",
+          "method": "generatedStockNarrationIsApprovedRenderedAndReplayed",
+          "needsLocalModel": false,
+          "needsChromium": false,
+          "needsNode": true,
+          "needsFfmpeg": true
         }
       ]
     },
@@ -1516,11 +1547,12 @@
       "taskId": "media.dev.outcome-live-session-recovery",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 3,
+      "selectorCount": 6,
       "classes": [
         "com.ghatana.media.integration.MediaCapturePostgresqlRestartIT",
         "com.ghatana.media.integration.MediaDevExplorerLiveSessionLiveIT",
-        "com.ghatana.media.integration.MediaDevLiveSessionIT"
+        "com.ghatana.media.integration.MediaDevLiveSessionIT",
+        "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT"
       ],
       "cpuOnly": true,
       "needsLocalModel": false,
@@ -1534,7 +1566,57 @@
       ],
       "evidenceEmpty": false,
       "evidenceNamesNotInIntegrationTree": [],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaCapturePostgresqlRestartIT",
+          "method": "lostCaptureAcknowledgementsResumeAcrossKilledJvmAtOneSixteenAndSixtyFourClients",
+          "needsLocalModel": false,
+          "needsChromium": false,
+          "needsNode": false,
+          "needsFfmpeg": false
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevExplorerLiveSessionLiveIT",
+          "method": "explorerStreamsAWebAudioTonePastANetworkDropStoresItExactlyAndShowsRevocationAndAbort",
+          "needsLocalModel": false,
+          "needsChromium": true,
+          "needsNode": true,
+          "needsFfmpeg": true
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevLiveSessionIT",
+          "method": "realLauncherStreamsLiveMediaStoresExactPtsAndSurvivesTheFaultSuite",
+          "needsLocalModel": false,
+          "needsChromium": false,
+          "needsNode": false,
+          "needsFfmpeg": true
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevLiveSessionIT",
+          "method": "launcherKilledMidStreamResumesFromTheAcknowledgedPrefixAndNeverSilentlyCompletes",
+          "needsLocalModel": false,
+          "needsChromium": false,
+          "needsNode": false,
+          "needsFfmpeg": true
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT",
+          "method": "captureReceiptSurvivesLauncherKillAndRevokedConsentCannotAdvance",
+          "needsLocalModel": false,
+          "needsChromium": false,
+          "needsNode": false,
+          "needsFfmpeg": true
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT",
+          "method": "sealedGeneratedVideoCaptureVerifiesNativePtsRightsAndRevocation",
+          "needsLocalModel": false,
+          "needsChromium": false,
+          "needsNode": false,
+          "needsFfmpeg": true
+        }
+      ]
     },
     {
       "id": "J-30",

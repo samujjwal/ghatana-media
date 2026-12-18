@@ -1005,9 +1005,43 @@ public final class MediaRuntimeContracts {
                         "cross-modal operation requires at least two distinct child modalities");
             }
             plan = immutableJsonObject(plan == null ? Map.of() : plan);
+            if (plan.containsKey("parentProvider")) parseParentProvider(plan.get("parentProvider"));
             if (MediaJobRequestFingerprint.canonicalJson(plan).length() > MAX_SERIALIZED_PLAN) {
                 throw new IllegalArgumentException("multimodal operation plan exceeds its bound");
             }
+        }
+
+        /** Exact provider identity selected by an owning host, when present. */
+        public record ProviderBinding(String id, String version) {
+            public ProviderBinding {
+                id = required(id, "provider id");
+                version = required(version, "provider version");
+                if (id.length() > 256 || version.length() > 256
+                        || id.chars().anyMatch(Character::isISOControl)
+                        || version.chars().anyMatch(Character::isISOControl)) {
+                    throw new IllegalArgumentException("provider binding exceeds its bounds");
+                }
+            }
+        }
+
+        private static ProviderBinding parseParentProvider(Object value) {
+            if (!(value instanceof Map<?, ?> fields) || fields.size() != 2) {
+                throw new IllegalArgumentException("invalid parent provider binding");
+            }
+            return new ProviderBinding(stringField(fields, "id"), stringField(fields, "version"));
+        }
+
+        public Optional<ProviderBinding> parentProvider() {
+            return plan.containsKey("parentProvider")
+                    ? Optional.of(parseParentProvider(plan.get("parentProvider"))) : Optional.empty();
+        }
+
+        public MultimodalOperationSpec withParentProvider(ProviderBinding provider) {
+            java.util.Objects.requireNonNull(provider, "provider");
+            Map<String, Object> bound = new LinkedHashMap<>(plan);
+            bound.put("parentProvider", Map.of("id", provider.id(), "version", provider.version()));
+            return new MultimodalOperationSpec(specVersion, capabilityRef, operationRef, operationVersion,
+                    sourceArtifactId, sourceVersion, sourceSha256, children, sourceClock, bound);
         }
 
         /** JSON-safe form persisted inside {@link ProcessingJobRequest#parameters}. */
@@ -1029,6 +1063,7 @@ public final class MediaRuntimeContracts {
                 item.put("artifactVersion", child.artifactVersion());
                 item.put("artifactSha256", child.artifactSha256());
                 if (!child.providerHint().isBlank()) item.put("providerHint", child.providerHint());
+                if (!child.providerVersion().isBlank()) item.put("providerVersion", child.providerVersion());
                 if (!child.parameters().isEmpty()) item.put("parameters", child.parameters());
                 encodedChildren.add(Map.copyOf(item));
             }
@@ -1383,7 +1418,20 @@ public final class MediaRuntimeContracts {
                     return null;
                 }
             }
-            return number.longValue();
+            // JSON decoders may retain arbitrary-precision numbers. A narrowing
+            // longValue() silently truncates fractions and wraps out-of-range
+            // values, which could falsely align an unrelated source position.
+            try {
+                if (number instanceof java.math.BigDecimal decimal) return decimal.longValueExact();
+                if (number instanceof java.math.BigInteger integer) return integer.longValueExact();
+                if (number instanceof Byte || number instanceof Short || number instanceof Integer
+                        || number instanceof Long || number instanceof Float || number instanceof Double) {
+                    return number.longValue();
+                }
+                return null;
+            } catch (ArithmeticException invalid) {
+                return null;
+            }
         }
 
         record BoundedChildResult(Map<String, Object> values,
@@ -1574,7 +1622,15 @@ public final class MediaRuntimeContracts {
                 String artifactVersion,
                 String artifactSha256,
                 String providerHint,
+                String providerVersion,
                 Map<String, Object> parameters) {
+            /** Compatibility form for callers without a host-selected provider version. */
+            public ChildOperationSpec(String childKey, JobType jobType, String artifactId,
+                    String artifactVersion, String artifactSha256, String providerHint,
+                    Map<String, Object> parameters) {
+                this(childKey, jobType, artifactId, artifactVersion, artifactSha256, providerHint, "", parameters);
+            }
+
             public ChildOperationSpec {
                 childKey = boundedToken(childKey, "childKey");
                 if (childKey.length() > 32) {
@@ -1597,6 +1653,11 @@ public final class MediaRuntimeContracts {
                             "child artifact version and digest must identify the same bytes");
                 }
                 providerHint = optional(providerHint);
+                providerVersion = optional(providerVersion);
+                if (!providerVersion.isEmpty() && (providerHint.isEmpty() || providerVersion.length() > 256
+                        || providerVersion.chars().anyMatch(Character::isISOControl))) {
+                    throw new IllegalArgumentException("child provider version requires a bounded provider identity");
+                }
                 parameters = immutableJsonObject(parameters == null ? Map.of() : parameters);
                 if (MediaJobRequestFingerprint.canonicalJson(parameters).length()
                         > MAX_SERIALIZED_CHILD_PARAMETERS) {
@@ -1612,12 +1673,17 @@ public final class MediaRuntimeContracts {
                 } catch (IllegalArgumentException failure) {
                     throw new IllegalArgumentException("multimodal child jobType is unsupported", failure);
                 }
+                if (value.containsKey("providerVersion")
+                        && (!(value.get("providerVersion") instanceof String version) || version.isBlank())) {
+                    throw new IllegalArgumentException("child providerVersion must be a nonblank string");
+                }
                 return new ChildOperationSpec(
                         stringField(value, "childKey"), type,
                         stringField(value, "artifactId"),
                         stringField(value, "artifactVersion"),
                         stringField(value, "artifactSha256"),
                         value.get("providerHint") instanceof String hint ? hint : "",
+                        value.get("providerVersion") instanceof String version ? version : "",
                         value.get("parameters") == null
                                 ? Map.of() : stringMap(value.get("parameters"), "child parameters"));
             }
@@ -3947,7 +4013,11 @@ public final class MediaRuntimeContracts {
                 MediaTranscodeSubmissionSnapshot.ReservationFacts reservation, MediaLifecycleEvent acceptedEvent) {
             throw new UnsupportedOperationException("durable transcode pre-worker reservation is not supported");
         }
-        /** Atomically reserves typed transcode work with its immutable workspace attribution. */
+        /**
+         * Atomically reserves typed transcode work with its immutable workspace attribution.
+         * An existing request, including a concurrent winner, must match the supplied workspace
+         * before it can be returned as a replay.
+         */
         default ProcessingJob createTranscodeJob(
                 ProcessingJob job, String submissionDigest, MediaTranscodeSubmissionSnapshot snapshot,
                 MediaTranscodeSubmissionSnapshot.ReservationFacts reservation, MediaLifecycleEvent acceptedEvent,
@@ -4110,6 +4180,18 @@ public final class MediaRuntimeContracts {
                 MediaTranscodeSubmissionSnapshot.ReservationFacts reservation,
                 MediaTranscodeSubmissionSnapshot.DispatchAuthority authority, String ownerId, Instant expiresAt) {
             throw new UnsupportedOperationException("typed transcode reservation activation is not supported");
+        }
+        /** Returns the activated durable state, preferably from the activation transaction itself. */
+        default TranscodeActivation activateTranscodeReservationWithReadback(
+                ProcessingJob expected, MediaTranscodeSubmissionSnapshot snapshot,
+                MediaTranscodeSubmissionSnapshot.ReservationFacts reservation,
+                MediaTranscodeSubmissionSnapshot.DispatchAuthority authority, String ownerId, Instant expiresAt) {
+            JobLease lease = activateTranscodeReservation(expected, snapshot, reservation, authority, ownerId, expiresAt);
+            ProcessingJob running = find(expected.tenantId(), expected.jobId()).orElseThrow(() ->
+                    new IllegalStateException("activated transcode job readback is unavailable"));
+            ProcessingAttempt attempt = findProcessingAttempt(expected.tenantId(), expected.jobId(), 1).orElseThrow(() ->
+                    new IllegalStateException("activated transcode attempt readback is unavailable"));
+            return new TranscodeActivation(lease, running, attempt);
         }
         /** Records the one durable pre-effect marker. A retry cannot acquire permission to cross the provider boundary. */
         default void markTranscodeEffectStarted(
@@ -4354,6 +4436,26 @@ public final class MediaRuntimeContracts {
         boolean productionEligible();
         boolean ready();
         @Override default void close() { }
+    }
+
+    /** Durable state associated with a typed transcode activation. */
+    public record TranscodeActivation(JobLease lease, ProcessingJob running, ProcessingAttempt attempt) {
+        public TranscodeActivation {
+            lease = java.util.Objects.requireNonNull(lease, "lease");
+            running = java.util.Objects.requireNonNull(running, "running");
+            attempt = java.util.Objects.requireNonNull(attempt, "attempt");
+            if (running.status() != JobStatus.RUNNING || !running.tenantId().equals(lease.tenantId())
+                    || !running.jobId().equals(lease.jobId()) || !running.tenantId().equals(attempt.tenantId())
+                    || !running.jobId().equals(attempt.jobId()) || !running.requestId().equals(attempt.requestId())
+                    || !running.requestFingerprint().equals("sha256:" + attempt.requestFingerprint())
+                    || !running.providerId().equals(attempt.providerId()) || attempt.attemptNumber() != 1
+                    || attempt.executionKind() != AttemptExecutionKind.PROVIDER
+                    || attempt.finality() != AttemptFinality.UNKNOWN || !attempt.providerOperationId().isBlank()
+                    || !attempt.providerReceiptId().isBlank() || !attempt.resultDigest().isBlank()
+                    || lease.fencingToken() != attempt.fencingToken()) {
+                throw new IllegalArgumentException("transcode activation identities must match");
+            }
+        }
     }
 
     /** Result of the single transaction that enters RUNNING and records dispatch intent. */

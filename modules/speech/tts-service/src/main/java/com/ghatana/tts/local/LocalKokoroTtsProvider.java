@@ -55,6 +55,8 @@ public final class LocalKokoroTtsProvider implements MediaProcessingProvider {
     public static final String ENV_WORKER_SCRIPT = "MEDIA_KOKORO_WORKER_SCRIPT";
     /** {@code auto} (default, CUDA when torch reports it), {@code cpu} or {@code cuda}. */
     public static final String ENV_DEVICE = "MEDIA_KOKORO_DEVICE";
+    /** Per-worker OpenMP CPU threads, within 1–4. Defaults to 4. */
+    public static final String ENV_CPU_THREADS = "MEDIA_KOKORO_CPU_THREADS";
     /** Optional comma-separated subset of manifest-listed stock voices. Invalid selections disable the profile. */
     public static final String ENV_VOICES = "MEDIA_KOKORO_VOICES";
     public static final int MAX_JOB_TEXT_CHARS = 400;
@@ -78,7 +80,8 @@ public final class LocalKokoroTtsProvider implements MediaProcessingProvider {
 
     LocalKokoroTtsProvider(Map<String, String> environment) {
         this(installFrom(environment), path(environment.get(ENV_PYTHON)), path(environment.get(ENV_SCRIPT)),
-                path(environment.get(ENV_FFMPEG)), workerSettings(environment), selectedVoices(environment));
+                path(environment.get(ENV_FFMPEG)), workerSettings(environment), selectedVoices(environment),
+                cpuThreadsFrom(environment));
         if ("true".equalsIgnoreCase(environment.get(ENV_PRELOAD))) warmUp();
     }
 
@@ -101,6 +104,13 @@ public final class LocalKokoroTtsProvider implements MediaProcessingProvider {
                 : script == null || script.getParent() == null ? null : script.resolveSibling("kokoro_worker.py");
         String device = environment.getOrDefault(ENV_DEVICE, "auto");
         return new WorkerSettings(worker, device == null || device.isBlank() ? "auto" : device);
+    }
+
+    static int cpuThreadsFrom(Map<String, String> environment) {
+        String raw = environment.get(ENV_CPU_THREADS);
+        if (raw == null || raw.isBlank()) return LocalKokoroWorker.DEFAULT_CPU_THREADS;
+        if (!raw.matches("[1-4]")) throw new IllegalArgumentException(ENV_CPU_THREADS + " must be 1, 2, 3 or 4");
+        return Integer.parseInt(raw);
     }
 
     /**
@@ -126,6 +136,11 @@ public final class LocalKokoroTtsProvider implements MediaProcessingProvider {
 
     private LocalKokoroTtsProvider(LocalModelInstall install, Path python, Path script, Path ffmpeg,
                                    WorkerSettings worker, Set<String> selected) {
+        this(install, python, script, ffmpeg, worker, selected, LocalKokoroWorker.DEFAULT_CPU_THREADS);
+    }
+
+    private LocalKokoroTtsProvider(LocalModelInstall install, Path python, Path script, Path ffmpeg,
+                                   WorkerSettings worker, Set<String> selected, int cpuThreads) {
         this.install = java.util.Objects.requireNonNull(install, "install");
         LocalKokoroSynthesizer built = null;
         if (install.usable()) {
@@ -139,7 +154,7 @@ public final class LocalKokoroTtsProvider implements MediaProcessingProvider {
                             install.modelDir(), install.modelDir().resolve("manifest.json"))
                             .withDevice(worker.device());
                     LocalKokoroWorker shared = LocalKokoroWorker.shared(install.manifest(),
-                            install.modelDir().resolve("manifest.json"), config, install::stillCurrent);
+                            install.modelDir().resolve("manifest.json"), config, install::stillCurrent, cpuThreads);
                     if (shared != null) {
                         built = LocalKokoroSynthesizer.forVerified(install.manifest(), install.modelDir(), python,
                                 script, MAX_RUN, shared);

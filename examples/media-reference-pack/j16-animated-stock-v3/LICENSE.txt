@@ -1,0 +1,10 @@
+The original programmatic vector face and its generated animation are dedicated
+to the public domain under CC0 1.0 Universal to the extent the project
+contributors hold rights in them.
+
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The unchanged synthetic stock narration is identified in the source manifest.
+The Kokoro-82M model is published under Apache-2.0. The model and runtime are
+not bundled. No human performance or voice cloning is claimed. This statement
+does not establish rights in third-party material or human consent.

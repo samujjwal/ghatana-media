@@ -716,7 +716,7 @@ class MediaDevProjectTimelineRestartIT {
         }
     }
 
-    private static void writeTimelineSourceUsePolicy(
+    static void writeTimelineSourceUsePolicy(
             Path snapshotPath, Map<String, String> environment, String run, String tenant, String principal,
             String workspaceId, String projectId, String revisionId, String timelineId,
             String timelineSemanticVersionId,
@@ -1893,7 +1893,7 @@ class MediaDevProjectTimelineRestartIT {
     private static Process startLauncher(String classpath, Map<String, String> env, Path log) throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         ProcessBuilder builder = new ProcessBuilder(java, "-cp", classpath,
-                "com.ghatana.media.launcher.MediaLauncher");
+                "com.ghatana.media.integration.MediaLauncherProcessFixtures");
         builder.environment().putAll(env);
         builder.redirectErrorStream(true);
         builder.redirectOutput(log.toFile());

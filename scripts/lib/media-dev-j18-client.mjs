@@ -210,7 +210,7 @@ export async function runJ18ClientAction(input, ports) {
       requireText(input.requestId, "requestId"),
       requireText(input.purposeRef, "purposeRef"),
       undefined,
-      input.resourceBudget,
+      { ...input.resourceBudget, ...(input.expectedProfile === J18_GENERATED_PROFILE ? { creativeProfile: "generated" } : {}) },
     );
     assert.equal(preparation.profile.profileRef, input.expectedProfile ?? J18_PROFILE);
     assert.equal(preparation.summary.timelineRef.timelineId, timelineId);

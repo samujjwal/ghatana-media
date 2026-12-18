@@ -1,0 +1,139 @@
+{
+  "width": 320,
+  "height": 180,
+  "background": "#142B38",
+  "fps": {
+    "numerator": 24,
+    "denominator": 1
+  },
+  "frameCount": 48,
+  "coordinateFrame": {
+    "handedness": "RIGHT_HANDED",
+    "upAxis": "Y",
+    "unit": "METRE"
+  },
+  "camera": {
+    "position": [
+      3,
+      2,
+      6
+    ],
+    "lookAt": [
+      0,
+      0.8,
+      0
+    ],
+    "verticalFovDegrees": 46,
+    "near": 0.1,
+    "far": 25
+  },
+  "bones": [
+    {
+      "id": "column",
+      "parent": null,
+      "restPosition": [
+        0,
+        0,
+        0
+      ],
+      "tip": [
+        0,
+        1,
+        0
+      ],
+      "radius": 0.14,
+      "color": "#D29853",
+      "maxDeviationDegrees": 20,
+      "keyframes": [
+        {
+          "frame": 0,
+          "rotation": {
+            "axis": [
+              0,
+              0,
+              1
+            ],
+            "degrees": -8
+          }
+        },
+        {
+          "frame": 47,
+          "rotation": {
+            "axis": [
+              0,
+              0,
+              1
+            ],
+            "degrees": 8
+          }
+        }
+      ]
+    },
+    {
+      "id": "pointer",
+      "parent": "column",
+      "restPosition": [
+        0,
+        1,
+        0
+      ],
+      "tip": [
+        0.9,
+        0,
+        0
+      ],
+      "radius": 0.09,
+      "color": "#69B9B5",
+      "maxDeviationDegrees": 60,
+      "keyframes": [
+        {
+          "frame": 0,
+          "rotation": {
+            "axis": [
+              0,
+              0,
+              1
+            ],
+            "degrees": -30
+          }
+        },
+        {
+          "frame": 47,
+          "rotation": {
+            "axis": [
+              0,
+              0,
+              1
+            ],
+            "degrees": 35
+          }
+        }
+      ]
+    }
+  ],
+  "endEffector": {
+    "bone": "pointer",
+    "offset": [
+      0.9,
+      0,
+      0
+    ],
+    "markerRadius": 0.11,
+    "color": "#F2CA79"
+  },
+  "floor": {
+    "y": -0.4,
+    "halfExtent": 3,
+    "tiles": 6,
+    "colorA": "#527681",
+    "colorB": "#314951",
+    "textureAssetId": "tile"
+  },
+  "assets": [
+    {
+      "id": "tile",
+      "artifactId": "project-binding:tile",
+      "artifactVersionId": "project-binding:tile"
+    }
+  ]
+}

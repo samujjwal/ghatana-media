@@ -50,14 +50,19 @@ const ok = (status: number, body: unknown): Promise<DevVoiceHostResponse> => Pro
 type FakePort = { [K in keyof DevVoiceSynthesisPort]-?: ReturnType<typeof vi.fn> };
 function fakePort(over: Partial<DevVoiceSynthesisPort> = {}, caps: unknown = capabilitiesBody()): FakePort {
   const engine = (caps as { textToSpeech?: Record<string, unknown> }).textToSpeech ?? {};
+  const synthesize = over.synthesize ?? vi.fn((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request, lineage: {
+    model: {
+      modelId: engine.modelId, revision: engine.revision, weightsSha256: "c".repeat(64),
+      manifestSha256: engine.manifestSha256, licenseSpdx: engine.licenseSpdx,
+    },
+  } })));
   return {
     getCapabilities: vi.fn(() => ok(200, caps)),
-    synthesize: vi.fn((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request, lineage: {
-      model: {
-        modelId: engine.modelId, revision: engine.revision, weightsSha256: "c".repeat(64),
-        manifestSha256: engine.manifestSha256, licenseSpdx: engine.licenseSpdx,
-      },
-    } }))),
+    synthesize,
+    replaySynthesis: vi.fn((request: DevVoiceSynthesisRequest) => synthesize(request)),
+    replayStreamSynthesis: over.streamSynthesize
+      ? vi.fn((request: DevVoiceSynthesisRequest, progress: (count: number) => void) => over.streamSynthesize!(request, progress))
+      : undefined,
     readArtifactContent: undefined,
     addToTimeline: undefined,
     ...over,
@@ -144,6 +149,30 @@ describe("VoiceSynthesisPanel", () => {
     await act(async () => result.resolve({ status: 201, body: synthBody({ request }) }));
     await screen.findByRole("heading", { name: "Synthesized clip" });
   });
+  it("opens the rights inspector for the exact result without granting rights", async () => {
+    const inspect = vi.fn();
+    const port = fakePort();
+    const view = render(React.createElement(VoiceSynthesisPanel, {
+      voice: asPort(port), onInspectSourceRights: inspect,
+    }));
+    await waitFor(() => expect(options("Voice").length).toBeGreaterThan(0));
+    type("A stock voice.");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await screen.findByRole("heading", { name: "Synthesized clip" });
+    const button = screen.getByRole("button", { name: "Inspect source rights" });
+    expect(inspect).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(inspect).toHaveBeenCalledWith(expect.objectContaining({
+      artifactId: "art-1", artifactVersionId: "av1_test_voice",
+    }));
+    view.rerender(React.createElement(VoiceSynthesisPanel, {
+      voice: asPort(port), onInspectSourceRights: inspect, locked: true,
+    }));
+    expect(screen.queryByRole("button", { name: "Inspect source rights" })).toBeNull();
+    expect(inspect).toHaveBeenCalledOnce();
+  });
+
   it.each(["valid", "corrupt", "edited"] as const)("hands off only the current verified clip to the mixer: %s", async (scenario) => {
     const bytes = voiceWav();
     const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -751,11 +780,68 @@ describe("VoiceSynthesisPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
     await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
     expect(synthesize.mock.calls[0]![0].requestId).toBe(synthesize.mock.calls[1]![0].requestId);
+    expect(port.replaySynthesis).toHaveBeenCalledWith(synthesize.mock.calls[0]![0]);
     // Changing the text is a different request.
     type("Another sentence.");
     fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
     await waitFor(() => expect(synthesize).toHaveBeenCalledTimes(3));
     expect(synthesize.mock.calls[2]![0].requestId).not.toBe(synthesize.mock.calls[0]![0].requestId);
+  });
+
+  it("keeps a lost stream acknowledgement read-only after an unavailable replay", async () => {
+    const streamSynthesize = vi.fn()
+      .mockRejectedValueOnce(new DevVoiceHostError("OUTCOME_UNKNOWN", 0, "lost acknowledgement"))
+      .mockRejectedValueOnce(new DevVoiceHostError("REQUEST_REPLAY_UNAVAILABLE", 404, "no retained request"))
+      .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(200, synthBody({ request, replayed: true })));
+    const port = fakePort({ streamSynthesize });
+    await mounted(port);
+    type("Read the same stream.");
+    fireEvent.click(screen.getByRole("button", { name: "Stream synthesis" }));
+    await waitFor(() => expect(document.querySelector('[data-failure-tone="unknown"]')).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Stream synthesis" }));
+    await waitFor(() => expect(document.querySelector('[data-failure-code="REQUEST_REPLAY_UNAVAILABLE"]')).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Stream synthesis" }));
+    await screen.findByText("Replayed: the same request identifier returned the existing clip.");
+    const calls = streamSynthesize.mock.calls;
+    expect(calls[0]).toHaveLength(2);
+    expect(calls[1]![0]).toEqual(calls[0]![0]);
+    expect(calls[2]![0]).toEqual(calls[0]![0]);
+    expect(port.replayStreamSynthesis).toHaveBeenCalledTimes(2);
+    expect(port.replayStreamSynthesis).toHaveBeenCalledWith(calls[0]![0], expect.any(Function));
+  });
+
+  it("does not redispatch when a stream is revoked after delivering audio", async () => {
+    const streamSynthesize = vi.fn()
+      .mockImplementationOnce((_request: DevVoiceSynthesisRequest, progress: (count: number) => void) => {
+        progress(480);
+        return Promise.reject(new DevVoiceHostError("RIGHTS_DECISION_REVOKED", 403, "revoked"));
+      })
+      .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(200, synthBody({ request, replayed: true })));
+    const port = fakePort({ streamSynthesize });
+    await mounted(port);
+    type("Revoked during delivery.");
+    fireEvent.click(screen.getByRole("button", { name: "Stream synthesis" }));
+    await waitFor(() => expect(document.querySelector('[data-failure-code="RIGHTS_DECISION_REVOKED"]')).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Stream synthesis" }));
+    await screen.findByText("Replayed: the same request identifier returned the existing clip.");
+    expect(streamSynthesize.mock.calls[1]![0]).toEqual(streamSynthesize.mock.calls[0]![0]);
+    expect(port.replayStreamSynthesis).toHaveBeenCalledWith(streamSynthesize.mock.calls[0]![0], expect.any(Function));
+  });
+
+  it.each([false, true])("never falls back to dispatch when a legacy host lacks read-only replay (stream=%s)", async (streaming) => {
+    const synthesize = vi.fn().mockRejectedValue(new DevVoiceHostError("OUTCOME_UNKNOWN", 0, "lost"));
+    const streamSynthesize = vi.fn().mockRejectedValue(new DevVoiceHostError("OUTCOME_UNKNOWN", 0, "lost"));
+    await mounted(fakePort({ synthesize, streamSynthesize, replaySynthesis: undefined, replayStreamSynthesis: undefined }));
+    type("Do not start another synthesis.");
+    const button = () => screen.getByRole("button", { name: streaming ? "Stream synthesis" : "Synthesize" });
+    fireEvent.click(button());
+    await waitFor(() => expect(document.querySelector('[data-failure-code="OUTCOME_UNKNOWN"]')).toBeTruthy());
+    fireEvent.click(button());
+    await waitFor(() => expect(document.querySelector('[data-failure-code="SYNTHESIS_REPLAY_NOT_SUPPORTED"]')).toBeTruthy());
+    fireEvent.click(button());
+    await waitFor(() => expect(document.querySelector('[data-failure-code="SYNTHESIS_REPLAY_NOT_SUPPORTED"]')).toBeTruthy());
+    expect(synthesize).toHaveBeenCalledTimes(streaming ? 0 : 1);
+    expect(streamSynthesize).toHaveBeenCalledTimes(streaming ? 1 : 0);
   });
 
   it.each([
@@ -1187,6 +1273,7 @@ describe("devVoiceSynthesis parsing", () => {
 
   it("describes an unobserved outcome as unknown, never as success", () => {
     expect(describeVoiceFailure(new DevVoiceHostError("OUTCOME_UNKNOWN", 0, "x")).tone).toBe("unknown");
+    expect(describeVoiceFailure(new DevVoiceHostError("HTTP_ERROR", 503, "x")).tone).toBe("unknown");
     expect(describeVoiceFailure(new DevVoiceHostError("OUTCOME_UNKNOWN", 0, "x")).text).toContain("same request identifier");
     const fenced = describeVoiceFailure(new DevVoiceHostError("REQUEST_OUTCOME_UNKNOWN", 503, "x"));
     expect(fenced.tone).toBe("unknown");

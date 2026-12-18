@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DevRightsPort } from "@audio-video/ui/screens";
 import { TrainingProgress } from "./TrainingProgress";
@@ -572,5 +572,31 @@ describe("VoiceProductionWorkflow", () => {
     expect(screen.getByText(/host has not connected its source rights lane/u).getAttribute("data-source-rights-state")).toBe("unknown");
     expect(screen.getByText(/No voice or likeness use is admitted here, and purpose-specific authorization is unavailable/u)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Record my statement" })).toBeNull();
+  });
+
+  it("keeps statement review bound to the selected voice source", async () => {
+    const rightsPort: DevRightsPort & { readonly principalId: string } = {
+      principalId: "reviewer",
+      listRightsAttestations: vi.fn(async (artifactId, version) => emptyRightsListing(artifactId, version)),
+      getRightsAttestation: vi.fn(async () => ({ status: 200, body: {
+        scope: "DEV_ONLY", establishesApproval: false, attestationId: "statement-1",
+        artifactId: "other-source", artifactVersionId: "version-7", contentSha256: "a".repeat(64),
+        attestingPrincipalId: "uploader", attestedAt: "2026-12-17T10:00:00Z",
+        statementKind: "IDENTIFIABLE_PERSON_CONSENT", origin: "HUMAN_DECLARATION", licenseProvenance: null,
+        scopes: ["VOICE_OR_LIKENESS_USE"], basis: "Fixture statement",
+        requiresSecondPersonConfirmation: true, status: "PENDING_CONFIRMATION", confirmation: null, revocation: null,
+      } })),
+      createRightsAttestation: vi.fn(), confirmRightsAttestation: vi.fn(), revokeRightsAttestation: vi.fn(),
+    };
+    render(<VoiceProductionWorkflow projectName="Voice campaign" currentStep="capture"
+      source={{ fileName: "speaker.wav", artifactVersionRef: exactSourceVersion }}
+      sourceRightsPort={rightsPort} consent={{ rightsAttested: false }} capabilities={activeCapabilities} />);
+    await screen.findByText(/No rights statement exists for this exact version/u);
+    fireEvent.change(screen.getByLabelText("Statement ID to review and confirm"), { target: { value: "statement-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Open statement" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/STATEMENT_SOURCE_MISMATCH/u);
+    expect(screen.queryByRole("button", { name: /Confirm statement statement-1/u })).toBeNull();
+    expect(rightsPort.confirmRightsAttestation).not.toHaveBeenCalled();
+    expect(rightsPort.revokeRightsAttestation).not.toHaveBeenCalled();
   });
 });

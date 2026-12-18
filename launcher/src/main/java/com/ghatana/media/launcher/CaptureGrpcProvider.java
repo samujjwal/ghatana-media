@@ -38,6 +38,7 @@ import java.nio.file.StandardOpenOption;
 import java.security.cert.X509Certificate;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import javax.net.ssl.SSLPeerUnverifiedException;
 
 /**
@@ -93,6 +94,29 @@ public final class CaptureGrpcProvider {
                 video.getDenominator(), source.scope().getClockEpoch());
         return new CaptureFrameProof(fingerprint(segment.sha256(), segment.transportMillis(),
                 video == null ? null : video.getKeyFrame(), pts), pts);
+    }
+
+    /** The source and the canonical committed cursor select the whole interval. A caller's
+     * requested sequence can select a receipt within it, but can never shorten the interval. */
+    record CommittedInterval(long first, long last) {
+        boolean contains(long sequence) { return sequence >= first && sequence <= last; }
+    }
+
+    static Optional<CommittedInterval> committedInterval(Source source, StreamSession session) {
+        Scope scope = source.scope();
+        long first = session.sequenceStart(), last = session.lastSequence();
+        if (!scope.getTenant().equals(session.tenantId()) || !scope.getPrincipal().equals(session.principalId())
+                || !scope.getSession().equals(session.sessionId()) || !scope.getKind().name().equals(session.streamKind().name())
+                || !scope.getSource().equals(session.sourceRef()) || !scope.getVersion().equals(session.sourceVersion())
+                || !scope.getClockEpoch().equals(session.clockDomainRef()) || scope.getSequenceStart() != first
+                || !scope.getPurpose().equals(session.metadata().get("governance.purpose"))
+                || session.inFlightSequence() != null || session.finality() != StreamFinality.NONE
+                || last < first || last - first >= source.frames().size() || session.sourceCursor() == null) {
+            return Optional.empty();
+        }
+        // Source construction bounds firstCursor plus the number of frames against overflow.
+        if (session.sourceCursor() != source.firstCursor() + (last - first)) return Optional.empty();
+        return Optional.of(new CommittedInterval(first, last));
     }
 
     public record Access(Decision.Status status, Source source) {
@@ -312,17 +336,16 @@ public final class CaptureGrpcProvider {
                     || !runtime.streamWorkspaceId(s.getTenant(), s.getPrincipal(), s.getSession())
                             .filter(s.getWorkspace()::equals).isPresent()
                     || !runtime.terminalReceiptDisclosureAllowed(session)) return denied;
-            long first = session.sequenceStart(), head = session.lastSequence(), requested = p.getSequence();
-            if (requested < first || requested > head || head - first >= source.frames().size()
-                    || session.sourceCursor() == null
-                    || session.sourceCursor() != source.firstCursor() + (head - first)) return unknown;
+            var interval = committedInterval(source, session).orElse(null);
+            long requested = p.getSequence();
+            if (interval == null || !interval.contains(requested)) return unknown;
             if (!runtime.matchesCaptureHistory(session, sequence -> proof(source, sequence))) return unknown;
             // Recheck the grant and exact session generation after the durable read.
             Access current = authority.resolveReceipt(peer, s);
             StreamSession refreshed = runtime.stream(s.getTenant(), s.getPrincipal(), s.getSession()).orElse(null);
             if (!source.equals(current.source()) || !session.equals(refreshed)
                     || !runtime.terminalReceiptDisclosureAllowed(refreshed)) return denied;
-            var position = p.toBuilder().setCursor(source.firstCursor() + (requested - first)).build();
+            var position = p.toBuilder().setCursor(source.firstCursor() + (requested - interval.first())).build();
             return Decision.newBuilder().setStatus(Decision.Status.AUTHORIZED).setAuthorizedPosition(position)
                     .setFrameFingerprint(proof(source, requested).fingerprint()).setEndOfStream(false).build();
         }

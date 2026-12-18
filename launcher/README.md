@@ -35,11 +35,29 @@ java -cp "$MEDIA_INSTALL/lib/*" com.ghatana.media.launcher.MediaLauncher
 This uses the installed application and provider libraries. The generated
 `bin/launcher` script uses the same packaged classpath.
 
+Canonical transcode admission records bounded stage histograms under
+`media.transcode.admission.duration`. The `gateway_queue` stage measures the
+HTTP executor's submission-to-task-start delay. It excludes network transit,
+socket acceptance and authentication. The response `Server-Timing` header and
+the local control-plane profiler expose this delay separately from handler and
+workspace-authority time. An absent observation remains unmeasured.
+
 Set `VISION_CAPABILITY_PROFILE=OCR_ONLY` and the required `DI_*` endpoint/provider/model configuration to select the Document Intelligence consumer path. The launcher runtime must also be configured and admitted through the normal `MEDIA_*` environment settings. Missing factory/runtime/rights or DI admission remains fail-closed. This entrypoint does not itself qualify a DI worker, OCR quality, or source rights.
 
 The runtime-backed scene-text source can dispatch to the pinned local DI worker only with current source authority for the exact version, purpose, provider, region and retention policy. A still image uses frame zero. For video, the bounded extractor checks the exact frame ordinal and presentation time before cropping. Human sources also require applicable current consent. External DI dispatch remains disabled because the source probe cannot revalidate external-processing consent.
 
 The Vision module's own `installDist` remains a development-only distribution and does not contain the launcher factory. Use the launcher distribution when starting Vision as a standalone process that requires the canonical Media runtime port.
+
+## Source-grounded multimodal execution
+
+Set `MEDIA_MULTIMODAL_GROUNDED_AUTHORITY_ENABLED=true` to load exactly one
+deployment-provided `com.ghatana.multimodal.engine.SourceGroundedCrossModalResultPublisher$Authority`
+through Java ServiceLoader. Register it under that exact binary name in
+`META-INF/services`. Without the setting or a usable authority, the default
+delegating provider remains unqualified. The deployment authority must resolve
+current operation-specific qualification, source and clock grounding, rights,
+and publication fences. Production eligibility also requires its independently
+observed capability profile. This wiring supplies no qualification or rights.
 
 Production plan fingerprints from the Java H-02 compiler now include tenant,
 project, and origin identity and use length-framed inputs. Earlier fingerprints

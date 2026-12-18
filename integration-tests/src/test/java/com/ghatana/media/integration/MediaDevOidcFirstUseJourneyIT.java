@@ -1341,7 +1341,7 @@ class MediaDevOidcFirstUseJourneyIT {
         }
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         ProcessBuilder builder = new ProcessBuilder(java, "@" + privateJvmOptionsFile, "-cp", classpath,
-                "com.ghatana.media.launcher.MediaLauncher");
+                "com.ghatana.media.integration.MediaLauncherProcessFixtures");
         Map<String, String> childEnvironment = builder.environment();
         childEnvironment.putAll(env);
         // The JVM echoes JAVA_TOOL_OPTIONS/JDK_JAVA_OPTIONS to stderr. The private

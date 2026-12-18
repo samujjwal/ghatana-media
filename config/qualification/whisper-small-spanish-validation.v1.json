@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "1.0.0",
+  "profileId": "media.stt.whisper-small-spanish-validation.v1",
+  "scope": "SPANISH_ASR_VALIDATION_DIAGNOSTIC_ONLY",
+  "source": "OpenSLR 61 es_ar_male",
+  "sourceUrl": "https://www.openslr.org/61/",
+  "license": "CC-BY-SA-4.0",
+  "attribution": "Google, Crowdsourcing Latin American Spanish for Low-Resource Text-to-Speech (Guevara-Rukoz et al., 2020)",
+  "archiveSha256": "9f0cd8441370ce6a7fe2693c306a83d699d7d05608170f8a1d42b0556bf3d9bc",
+  "indexSha256": "cd3e47467638e14c6173e8eb82058e97f512b231e116e364d9f3967c2f839826",
+  "modelSha256": "80345e749f165c908a4790f13191894c57bae4681872495cf0f4c302639c8076",
+  "cliSha256": "317a49f84b54d5bca8a55095bbc017496da557837d39c664178663f32bef1e5f",
+  "ffmpegSha256": "bdf6aabffdba7411edff8d36c389d695257fcdf823d196020176e117612862f6",
+  "developmentEvidenceSha256": "8f1706b32ee835e8177f4bf4b82a25be080c2e0d928fab2f2cc7c9b12340b1f2",
+  "selection": {
+    "partition": "SPEAKER_AND_NORMALIZED_TEXT_HASH_BIT_ONE",
+    "rankPrefix": "slr61-validation-v1",
+    "clips": 24,
+    "maxClipsPerSpeaker": 4,
+    "normalization": "NFC lowercase punctuation removed whitespace collapsed accents retained"
+  },
+  "werMax": 0.3,
+  "limits": { "clipSeconds": 60, "decoderTimeoutSeconds": 180, "totalSeconds": 1800, "threads": 2 },
+  "claims": {
+    "disjointSelectionFromDevelopment": true,
+    "verifiedSpeakerDisjointness": false,
+    "disjointFromModelTraining": false,
+    "j16Qualification": false,
+    "productionEligible": false
+  }
+}

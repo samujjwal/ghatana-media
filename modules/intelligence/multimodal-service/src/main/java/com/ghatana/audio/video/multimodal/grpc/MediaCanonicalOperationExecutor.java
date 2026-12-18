@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.Callable;
@@ -98,6 +99,13 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
     public ProcessingJobRequest prepareExistingCrossModal(
             CanonicalOperationBinding binding, AuthenticatedPrincipal authenticated,
             List<MultimodalOperationSpec.ChildOperationSpec> children) {
+        return prepareExistingCrossModal(binding, authenticated, children, Optional.empty());
+    }
+
+    public ProcessingJobRequest prepareExistingCrossModal(
+            CanonicalOperationBinding binding, AuthenticatedPrincipal authenticated,
+            List<MultimodalOperationSpec.ChildOperationSpec> children,
+            Optional<MultimodalOperationSpec.ProviderBinding> parentProvider) {
         Objects.requireNonNull(binding, "binding");
         Objects.requireNonNull(authenticated, "authenticated");
         if (!isCanonicalCrossModalOperation(binding, binding.getOperationRef())
@@ -105,8 +113,10 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
             throw new IllegalArgumentException("canonical cross-modal binding is required");
         }
         CanonicalAnalysisRequest analysis = validateCrossModalRequest(binding);
+        var sourceRef = new com.ghatana.media.runtime.MediaArtifactVersionReference(
+                binding.getSourceArtifactId(), binding.getSourceVersionId());
         MediaArtifact source = port.artifact(authenticated.tenantId(), authenticated.principalId(),
-                binding.getSourceArtifactId()).orElseThrow(() -> new IllegalArgumentException("source unavailable"));
+                sourceRef).orElseThrow(() -> new IllegalArgumentException("source unavailable"));
         verifyArtifactOwner(source, authenticated, binding.getSourceArtifactId(), "source");
         if (!source.versionId().equals(binding.getSourceVersionId()) || !source.expiresAt().isAfter(java.time.Instant.now())) {
             throw new IllegalArgumentException("source version is stale");
@@ -118,7 +128,10 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
         children = List.copyOf(children);
         Map<String, String> childVersionIds = new LinkedHashMap<>();
         for (var child : children) {
-            MediaArtifact artifact = port.artifact(authenticated.tenantId(), authenticated.principalId(), child.artifactId())
+            MediaArtifact artifact = (source.artifactId().equals(child.artifactId())
+                    && source.version().value().equals(child.artifactVersion())
+                    ? port.artifact(authenticated.tenantId(), authenticated.principalId(), sourceRef)
+                    : port.artifact(authenticated.tenantId(), authenticated.principalId(), child.artifactId()))
                     .orElseThrow(() -> new IllegalArgumentException("child source unavailable"));
             verifyArtifactOwner(artifact, authenticated, child.artifactId(), "child");
             if (!artifact.version().value().equals(child.artifactVersion())
@@ -128,10 +141,11 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
             }
             childVersionIds.put(child.childKey(), artifact.versionId());
         }
-        var spec = new MultimodalOperationSpec(MultimodalOperationSpec.SPEC_VERSION,
+        var unbound = new MultimodalOperationSpec(MultimodalOperationSpec.SPEC_VERSION,
                 binding.getCapabilityRef(), binding.getOperationRef(), binding.getOperationVersion(),
                 source.artifactId(), source.version().value(), source.sha256(), children, clock,
                 bindArtifactVersions(operationPlan(binding, true, analysis), source, childVersionIds));
+        var spec = parentProvider.map(unbound::withParentProvider).orElse(unbound);
         return new ProcessingJobRequest(binding.getRequestId(), authenticated.tenantId(), authenticated.principalId(),
                 binding.getCorrelationId().isBlank() ? binding.getRequestId() : binding.getCorrelationId(),
                 source.artifactId(), source.version().value(), JobType.MULTIMODAL, "",

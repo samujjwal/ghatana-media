@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.0.0",
+  "profileId": "media.stt.openslr-development-disjoint-v1",
+  "scope": "DEVELOPMENT_DIAGNOSTIC_ONLY",
+  "sourceDecision": "docs/development/FEATURE-COMPLETE-EXECUTION.md#first-minute-after-resume",
+  "sources": {
+    "en": { "name": "LibriSpeech test-clean", "source": "https://www.openslr.org/12/", "license": "CC-BY-4.0" },
+    "ne": { "name": "SLR54 shard 0", "source": "https://www.openslr.org/54/", "license": "CC-BY-SA-4.0", "publisherSplit": "TRAINING" }
+  },
+  "selection": {
+    "profile": "development-disjoint-v1",
+    "clipsPerLocale": 100,
+    "maxClipsPerSpeaker": 3,
+    "excludeHistoricalDiagnosticSpeakers": true,
+    "sourceTrainingOverlap": "UNKNOWN",
+    "independentQualifiedHoldout": false
+  },
+  "provisionalGates": {
+    "source": "docs/implementation/MEDIA-WAVE2-R10-OWNER-BLOCKER-RESOLUTION.json#approvedReferenceQualificationProfiles.stt.qualityGateProvisional",
+    "enUsWerMax": 0.3,
+    "neNpWerMax": 0.55,
+    "bootstrapIntervals": "REQUIRED_FOR_QUALIFICATION"
+  },
+  "claims": {
+    "commonVoiceQualification": false,
+    "consentedAppDomainQualification": false,
+    "productionEligible": false
+  }
+}

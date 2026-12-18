@@ -3,8 +3,10 @@ package com.ghatana.media.provider.aws;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaAttemptId;
+import com.ghatana.media.runtime.MediaOperationDeadline;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.localstack.LocalStackContainer;
+import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
@@ -30,6 +32,10 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.ArrayList;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -134,6 +140,44 @@ class S3PostgresqlMediaArtifactAdmissionTest {
             assertThat(inconsistent.size()).isZero();
             assertThat(stagedReadFileCount()).isEqualTo(stagedBeforeOversizedRead);
         });
+    }
+
+    @Test
+    void concurrentFencedReadsDoNotRequireASecondPoolConnection() throws Exception {
+        // The deadline guard uses PostgreSQL transaction-local statement timeouts.
+        try (var postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"))) {
+            postgres.start();
+            withStore(4, postgres, (store, admin, bucket, environment) -> {
+            byte[] bytes = new byte[] {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 1, 2, 3, 4};
+            var artifact = upload(store, bytes, "concurrent-read.png");
+            int readers = 16;
+            var start = new CyclicBarrier(readers);
+            var executor = Executors.newVirtualThreadPerTaskExecutor();
+            try {
+                var results = new ArrayList<java.util.concurrent.Future<byte[]>>();
+                for (int i = 0; i < readers; i++) {
+                    boolean bounded = i % 2 == 0;
+                    results.add(executor.submit(() -> {
+                        start.await(10, TimeUnit.SECONDS);
+                        var output = new ByteArrayOutputStream();
+                        long began = System.nanoTime();
+                        MediaOperationDeadline deadline = () -> Duration.ofMinutes(2).toNanos()
+                                - (System.nanoTime() - began);
+                        var receipt = (bounded
+                                ? store.copyContent("tenant-a", "principal-a", artifact.artifactId(),
+                                        artifact.version(), output, bytes.length, deadline)
+                                : store.copyContent("tenant-a", "principal-a", artifact.artifactId(),
+                                        artifact.version(), output, bytes.length)).orElseThrow();
+                        assertThat(receipt.sha256()).isEqualTo(artifact.sha256());
+                        return output.toByteArray();
+                    }));
+                }
+                for (var result : results) assertThat(result.get(45, TimeUnit.SECONDS)).containsExactly(bytes);
+            } finally {
+                executor.shutdownNow();
+            }
+            });
+        }
     }
 
     @Test
@@ -546,6 +590,10 @@ class S3PostgresqlMediaArtifactAdmissionTest {
     }
 
     private static void withStore(StoreTest test) throws Exception {
+        withStore(16, null, test);
+    }
+
+    private static void withStore(int poolSize, PostgreSQLContainer<?> postgres, StoreTest test) throws Exception {
         String bucket = "media-artifact-admission-" + UUID.randomUUID().toString().replace("-", "");
         try (S3Client admin = S3Client.builder()
                 .endpointOverride(LOCALSTACK.getEndpoint())
@@ -557,10 +605,19 @@ class S3PostgresqlMediaArtifactAdmissionTest {
             admin.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
             Map<String, String> environment = new LinkedHashMap<>();
             environment.put("MEDIA_RUNTIME_ENVIRONMENT", "test");
-            environment.put("MEDIA_POSTGRES_JDBC_URL", "jdbc:h2:mem:media_artifact_"
-                    + UUID.randomUUID().toString().replace("-", "")
-                    + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
-            environment.put("MEDIA_POSTGRES_DRIVER", "org.h2.Driver");
+            if (postgres == null) {
+                environment.put("MEDIA_POSTGRES_JDBC_URL", "jdbc:h2:mem:media_artifact_"
+                        + UUID.randomUUID().toString().replace("-", "")
+                        + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+                environment.put("MEDIA_POSTGRES_DRIVER", "org.h2.Driver");
+            } else {
+                environment.put("MEDIA_POSTGRES_JDBC_URL", postgres.getJdbcUrl());
+                environment.put("MEDIA_POSTGRES_DRIVER", "org.postgresql.Driver");
+                environment.put("MEDIA_POSTGRES_USER", postgres.getUsername());
+                environment.put("MEDIA_POSTGRES_PASSWORD_REFERENCE", "secret:env:TEST_POSTGRES_PASSWORD");
+                environment.put("TEST_POSTGRES_PASSWORD", postgres.getPassword());
+            }
+            environment.put("MEDIA_POSTGRES_POOL_SIZE", Integer.toString(poolSize));
             environment.put("MEDIA_S3_BUCKET", bucket);
             environment.put("MEDIA_S3_ENDPOINT", LOCALSTACK.getEndpoint().toString());
             environment.put("MEDIA_S3_REGION", LOCALSTACK.getRegion());

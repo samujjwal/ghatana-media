@@ -304,7 +304,8 @@ class MediaMultimodalParentChildRestartPostgresIT {
                 MediaSemanticRedactionRuntime.disabled(config.jobTimeout()),
                 MediaLifecyclePublisher.disabled(), providers,
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(),
-                allowAllAuthority(), transcriptStore(), Clock.systemUTC());
+                allowAllAuthority(), transcriptStore(),
+                com.ghatana.media.integration.MediaLauncherProcessFixtures.qualifications(), Clock.systemUTC());
     }
 
     private static byte[] validPng(int argb) throws Exception {

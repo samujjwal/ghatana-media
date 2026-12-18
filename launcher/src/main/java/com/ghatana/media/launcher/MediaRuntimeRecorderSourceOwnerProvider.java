@@ -303,11 +303,13 @@ final class MediaRuntimeRecorderSourceOwnerProvider implements MediaDevRecorderS
                 return false;
             }
 
-            // A timeline voice-rights reference is only a selector. Re-resolve the exact current, confirmed
-            // consent record and require that this reference is among the records that still admit this audio.
+            // Re-resolve the exact current right. Cataloged stock audio uses its processing license;
+            // other audio continues to require confirmed voice consent.
             if (currentRights == null || !currentRights.ready()) return false;
+            Scope narrationScope = MediaRecorderStockNarration.rightsScope(audio, purposeRef);
+            if (narrationScope == null) return false;
             var voiceRights = currentRights.resolve(new ResolutionRequest(reader.tenantId(), audio.artifactId(),
-                    audio.versionId(), audio.sha256(), Scope.VOICE_OR_LIKENESS_USE, purposeRef));
+                    audio.versionId(), audio.sha256(), narrationScope, purposeRef));
             if (voiceRights == null || !voiceRights.admitted()
                     || !voiceRights.attestationIds().contains(selection.voiceRightsRef())) return false;
 

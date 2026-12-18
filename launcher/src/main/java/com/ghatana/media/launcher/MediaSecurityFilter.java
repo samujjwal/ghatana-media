@@ -59,9 +59,14 @@ public final class MediaSecurityFilter implements HttpHandler {
     private final String bootstrapApiKeyTenant;
     private final String bootstrapServiceId;
     private final Clock clock;
+    private final MediaTranscodeAdmissionMetrics admissionMetrics;
 
     public MediaSecurityFilter(HttpHandler delegate, String deploymentProfile) {
         this(delegate, deploymentProfile, System.getenv(), Clock.systemUTC());
+    }
+
+    MediaSecurityFilter(HttpHandler delegate, String deploymentProfile, MediaTranscodeAdmissionMetrics admissionMetrics) {
+        this(delegate, deploymentProfile, System.getenv(), Clock.systemUTC(), admissionMetrics);
     }
 
     MediaSecurityFilter(
@@ -70,7 +75,13 @@ public final class MediaSecurityFilter implements HttpHandler {
             Map<String, String> environment,
             Clock clock) {
         this(delegate, deploymentProfile, environment, clock,
-                OidcAccessTokenVerifier.fromEnvironment(environment, clock).orElse(null));
+                OidcAccessTokenVerifier.fromEnvironment(environment, clock).orElse(null), null);
+    }
+
+    private MediaSecurityFilter(HttpHandler delegate, String deploymentProfile, Map<String, String> environment,
+            Clock clock, MediaTranscodeAdmissionMetrics admissionMetrics) {
+        this(delegate, deploymentProfile, environment, clock,
+                OidcAccessTokenVerifier.fromEnvironment(environment, clock).orElse(null), admissionMetrics);
     }
 
     /** Test seam: an explicit OIDC verifier (or null for none) instead of one built from the environment. */
@@ -80,7 +91,13 @@ public final class MediaSecurityFilter implements HttpHandler {
             Map<String, String> environment,
             Clock clock,
             OidcAccessTokenVerifier oidcVerifier) {
+        this(delegate, deploymentProfile, environment, clock, oidcVerifier, null);
+    }
+
+    MediaSecurityFilter(HttpHandler delegate, String deploymentProfile, Map<String, String> environment,
+            Clock clock, OidcAccessTokenVerifier oidcVerifier, MediaTranscodeAdmissionMetrics admissionMetrics) {
         this.oidc = oidcVerifier;
+        this.admissionMetrics = admissionMetrics;
         this.delegate = java.util.Objects.requireNonNull(delegate, "delegate");
         Map<String, String> immutable = Map.copyOf(environment);
         this.clock = java.util.Objects.requireNonNull(clock, "clock");
@@ -360,7 +377,10 @@ public final class MediaSecurityFilter implements HttpHandler {
      * request headers. An unreachable identity provider yields 503, never acceptance.
      */
     private void admitOidc(HttpExchange exchange, String token, boolean devRoutes) throws IOException {
-        OidcAccessTokenVerifier.Result result = oidc.verifyToken(token);
+        OidcAccessTokenVerifier.Result result = admissionMetrics != null
+                && "POST".equals(exchange.getRequestMethod()) && "/api/v2/jobs".equals(exchange.getRequestURI().getPath())
+                ? admissionMetrics.measure(MediaTranscodeAdmissionMetrics.Stage.OIDC_VERIFICATION, () -> oidc.verifyToken(token))
+                : oidc.verifyToken(token);
         if (result.status() == OidcAccessTokenVerifier.Status.UNAVAILABLE) {
             SecurityFilterSupport.sendError(exchange, 503, "IDENTITY_PROVIDER_UNAVAILABLE",
                     "The identity provider's signing keys are unavailable");

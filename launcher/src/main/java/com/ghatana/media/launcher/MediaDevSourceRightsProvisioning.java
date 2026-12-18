@@ -39,6 +39,7 @@ import java.util.Set;
 final class MediaDevSourceRightsProvisioning {
     static final String SINGLE_OPERATION_BUNDLE_ID = "single-operation-v1";
     static final String J18_COMPOSITION_BUNDLE_ID = "j18-composition-v1";
+    static final String MULTIMODAL_CAPTURE_BUNDLE_ID = "multimodal-capture-v1";
     private static final Set<OperationPurposePair> J18_COMPOSITION_PAIRS = Set.of(
             new OperationPurposePair("media.operation-slice.attach-source-asset",
                     "media.project.source-asset.attach"),
@@ -105,6 +106,22 @@ final class MediaDevSourceRightsProvisioning {
                     J18_COMPOSITION_BUNDLE_ID, region, providerRetention, expiresAt, correlationId);
         }
 
+        static SourceInputs multimodalCapture(String sourceArtifactId, String sourceVersionId,
+                MediaSourceAuthorizationContracts.SourceKind sourceKind,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition humanConsentDisposition,
+                String consentDecisionId, String sourceClockEvidenceRef, String provenanceRef,
+                String purpose, String region, ProviderDataRetention providerRetention,
+                Instant expiresAt, String correlationId) {
+            return new SourceInputs(sourceArtifactId, sourceVersionId, sourceKind, humanConsentDisposition,
+                    consentDecisionId, sourceClockEvidenceRef, provenanceRef, capturePairs(purpose),
+                    MULTIMODAL_CAPTURE_BUNDLE_ID, region, providerRetention, expiresAt, correlationId);
+        }
+
+        private static Set<OperationPurposePair> capturePairs(String purpose) {
+            return Set.of(new OperationPurposePair("stream:multimodal", purpose),
+                    new OperationPurposePair("stream:audio", purpose), new OperationPurposePair("stream:video", purpose));
+        }
+
         SourceInputs {
             MediaArtifactVersionReference reference = new MediaArtifactVersionReference(sourceArtifactId, sourceVersionId);
             sourceArtifactId = reference.artifactId();
@@ -142,6 +159,13 @@ final class MediaDevSourceRightsProvisioning {
             } else if (J18_COMPOSITION_BUNDLE_ID.equals(authorizationBundleId)) {
                 if (!J18_COMPOSITION_PAIRS.equals(allowedOperationPurposePairs)) {
                     throw new IllegalArgumentException("J-18 composition rights bundle must match its exact pairs");
+                }
+            } else if (MULTIMODAL_CAPTURE_BUNDLE_ID.equals(authorizationBundleId)) {
+                String purpose = allowedOperationPurposePairs.stream().findFirst()
+                        .orElseThrow(() -> new IllegalArgumentException("capture purpose required")).purpose();
+                if (!allowedOperationPurposePairs.equals(capturePairs(purpose))
+                        || !"local".equals(region) || providerRetention != ProviderDataRetention.NONE) {
+                    throw new IllegalArgumentException("multimodal capture rights must bind the exact local, nonretaining scope");
                 }
             } else {
                 throw new IllegalArgumentException("unsupported source authorization bundle");

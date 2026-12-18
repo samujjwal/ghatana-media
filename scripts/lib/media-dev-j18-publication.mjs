@@ -55,6 +55,25 @@ export async function submitJ18Once(path, expected, submit, retryDenied = false,
   }
 }
 
+/** Observe an ambiguous submission without replaying or changing its durable client state. */
+export async function reconcileJ18ReadOnly(state, canonical) {
+  const intent = state.submissionIntent;
+  const preparation = state.preparation;
+  assert.ok(intent && preparation && intent.requestId === state.requestId
+    && intent.effectDigest === preparation.effectDigest, "An exact saved submission intent is required");
+  const list = await canonical.listJobs({ limit: 1000 });
+  const matches = list.jobs.filter(job => job.requestId === intent.requestId);
+  if (matches.length !== 1) return { outcome: "UNKNOWN", reason: "No unique job in the observed bounded page" };
+  const job = await canonical.getJobByRequest(matches[0].jobId, intent.requestId);
+  assert.equal(job.requestId, intent.requestId);
+  assert.match(job.requestFingerprint, /^sha256:[0-9a-f]{64}$/u);
+  const readback = await canonical.getFinalRenderJobReadback(job.jobId, job.requestId, job.requestFingerprint);
+  // These are observation joins only. Publication still requires assertJ18Published against the saved preparation.
+  const observed = { logicalJobId: job.jobId, requestId: job.requestId, requestFingerprint: job.requestFingerprint,
+    sourceSnapshotDigest: preparation.sourceSnapshot.snapshotDigest, renderProfileRef: preparation.profile.profileRef };
+  return { outcome: "OBSERVED", readback, observed };
+}
+
 export function assertJ18Published(readback, ack, binding, preparation) {
   assert.equal(readback.outcome, "OBSERVED");
   assert.equal(readback.readObservation?.effectFinality, "PUBLISHED");

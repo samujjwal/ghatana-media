@@ -394,6 +394,11 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
 
     private static SourceRecord readRecord(Connection connection, String tenantId, String artifactId,
                                            String sourceVersion, boolean lock) throws SQLException {
+        return readRecord(connection, tenantId, artifactId, sourceVersion, lock ? " FOR UPDATE" : "");
+    }
+
+    private static SourceRecord readRecord(Connection connection, String tenantId, String artifactId,
+                                           String sourceVersion, String lockClause) throws SQLException {
         String sql = """
                 SELECT source_sha256,principal_id,source_owner_id,source_workspace_id,source_kind,human_consent_disposition,
                        consent_decision_id,allowed_operations_csv,allowed_purposes_csv,
@@ -402,7 +407,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                        registered_by,registered_at,expires_at,revocation_epoch,revoked_at,license_attestation_id
                   FROM media_source_records
                  WHERE tenant_id=? AND artifact_id=? AND source_version=?
-                """ + (lock ? " FOR UPDATE" : "");
+                """ + lockClause;
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, tenantId);
             statement.setString(2, artifactId);
@@ -660,8 +665,11 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
         try (Connection connection = state.connection()) {
             connection.setAutoCommit(false);
             try {
+                // Issuance only reads the source. A shared row lock permits concurrent decisions
+                // for the same immutable source while still fencing UPDATE/DELETE revocation
+                // through the decision commit. Commit-time effect fencing remains exclusive.
                 SourceRecord current = readRecord(connection, request.tenantId(), request.artifactId(),
-                        request.sourceVersionId(), true);
+                        request.sourceVersionId(), " FOR SHARE");
                 if (current == null) {
                     connection.rollback();
                     return decision(MediaSourceAuthorizationContracts.Status.DENIED);

@@ -221,6 +221,13 @@ public final class CaptureGrpcClient implements AutoCloseable {
     }
 
     GrpcAudioSourceCapture.AuthenticatedGrpcSource audio(String workspace, Long expectedSequence) {
+        return audio(workspace, expectedSequence, GrpcAudioSourceCapture.MAX_BATCH_FRAMES);
+    }
+
+    GrpcAudioSourceCapture.AuthenticatedGrpcSource audio(String workspace, Long expectedSequence, int batchFrames) {
+        if (batchFrames < 1 || batchFrames > GrpcAudioSourceCapture.MAX_BATCH_FRAMES) {
+            throw new IllegalArgumentException("Invalid capture audio batch frame limit");
+        }
         return new GrpcAudioSourceCapture.AuthenticatedGrpcSource() {
             private final Proofs proofs = new Proofs();
             private Scope scope(GrpcAudioSourceCapture.Request r) {
@@ -252,7 +259,7 @@ public final class CaptureGrpcClient implements AutoCloseable {
                 var start = position(scope(r), admitted.sourceCursor(), admitted.mediaSequence());
                 var frames = new ArrayList<GrpcAudioSourceCapture.SourceFrame>();
                 proofs.begin();
-                boolean eos = read(start, maxFrames, maxBytes, f -> {
+                boolean eos = read(start, Math.min(maxFrames, batchFrames), maxBytes, f -> {
                     require(!f.hasVideo());
                     proofs.frame(f);
                     var p = f.getPosition();

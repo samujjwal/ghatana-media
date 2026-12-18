@@ -30,6 +30,12 @@ public final class MediaAgentGrpcService {
         boolean test(ToolExecutionEnvelope envelope, AuthenticatedPrincipal principal, MediaJobSubmissionContext context);
     }
 
+    @FunctionalInterface
+    private interface Host {
+        Promise<ToolExecutionResult> execute(ToolExecutionEnvelope envelope, AuthenticatedPrincipal principal,
+                MediaJobSubmissionContext context, CurrentDelegation currentDelegation);
+    }
+
     /** The host resolves its current workspace and user credential from the exact verified decision.
      * No tool arguments, inbound workspace header or unverified principal can populate this context. */
     @FunctionalInterface
@@ -51,8 +57,12 @@ public final class MediaAgentGrpcService {
             VerifiedIdentityPort identities, MediaVerifiedSubmissionAuthority submissions,
             Map<String, MediaDelegatedGrpcAuthorization.AgentBinding> certificateBindings,
             MediaDelegationGrantStore grants, java.time.Clock clock, GrpcToolTransportPolicy policy) {
-        var delegated = new MediaDelegatedGrpcAuthorization(certificateBindings, submissions, authorization, grants, clock);
-        var service = install(executor, catalog, jobs, ledger, replayAuthorizer, reconciler, revalidator,
+        var delegated = new MediaDelegatedGrpcAuthorization(certificateBindings, submissions, authorization, grants, clock,
+                jobs::matchesDelegatedSourceVersion);
+        var host = new MediaCanonicalDelegatedToolHost(executor, ledger, jobs, grants, catalog, clock,
+                Objects.requireNonNull(replayAuthorizer), Objects.requireNonNull(reconciler), Objects.requireNonNull(revalidator));
+        var service = mount((envelope, principal, context, current) -> host.execute(envelope, principal, context,
+                        (request, actor) -> current.test(request, actor, context)), catalog,
                 delegated, identities, submissions, policy,
                 (envelope, principal, context) -> delegated.current(envelope, principal, context.workspaceId()));
         return ServerInterceptors.intercept(service, submissions, delegated);
@@ -110,13 +120,27 @@ public final class MediaAgentGrpcService {
         var binder = new MediaToolExecutionBinder(ledger, jobs.readback(), replayAuthorizer,
                 Objects.requireNonNull(reconciler), Objects.requireNonNull(revalidator));
         var host = new MediaAgentToolHost(executor, binder, jobs, contracts);
+        return mount((envelope, principal, context, current) -> host.execute(envelope, principal, context,
+                        (request, actor) -> current.test(request, actor, context)), contracts,
+                authorization, identities, submissions, policy, currentDelegation);
+    }
+
+    private static ServerServiceDefinition mount(Host host, Map<String, ToolContract> contracts,
+            GrpcServerAuthorization authorization, VerifiedIdentityPort identities,
+            SubmissionAuthority submissions, GrpcToolTransportPolicy policy, CurrentDelegation currentDelegation) {
+        Objects.requireNonNull(authorization);
+        Objects.requireNonNull(identities);
+        Objects.requireNonNull(submissions);
+        Objects.requireNonNull(policy);
+        contracts = Map.copyOf(contracts);
+        final var catalog = contracts;
         var service = GrpcToolServiceBridge.forAuthorizedHost(
                 (envelope, contract, decision) -> execute(host, identities, submissions, envelope, decision, currentDelegation),
-                envelope -> contracts.get(envelope.toolId()), authorization, policy, new ObjectMapper());
+                envelope -> catalog.get(envelope.toolId()), authorization, policy, new ObjectMapper());
         return ServerInterceptors.intercept(service, new GrpcToolServerInterceptor(policy, Set.of()));
     }
 
-    private static Promise<ToolExecutionResult> execute(MediaAgentToolHost host, VerifiedIdentityPort identities,
+    private static Promise<ToolExecutionResult> execute(Host host, VerifiedIdentityPort identities,
             SubmissionAuthority submissions, ToolExecutionEnvelope envelope, GrpcServerAuthorization.Allowed decision,
             CurrentDelegation currentDelegation) {
         final MediaJobSubmissionContext context;
@@ -134,7 +158,6 @@ public final class MediaAgentGrpcService {
             throw new GrpcTransportFailure(GrpcTransportFailure.Code.PERMISSION_DENIED,
                     "MEDIA_SUBMISSION_IDENTITY_DENIED", false);
         }
-        return host.execute(envelope, identity.toAuthenticatedPrincipal(), context,
-                (request, principal) -> currentDelegation.test(request, principal, context));
+        return host.execute(envelope, identity.toAuthenticatedPrincipal(), context, currentDelegation);
     }
 }

@@ -13,6 +13,8 @@ export interface VoiceSynthesisPanelProps {
   readonly locked?: boolean;
   /** Open the real mixer with this exact, verified output. Does not submit a mix. */
   readonly onOpenInMixer?: (artifact: RegisteredArtifact) => void;
+  /** Open the host's rights inspector for this exact output. Does not grant source-use rights. */
+  readonly onInspectSourceRights?: (artifact: RegisteredArtifact) => void;
   /** Optional host controls for the exact verified output. */
   readonly renderWavPlayer?: (url: string, artifact: RegisteredArtifact) => React.ReactNode;
   /** Injectable for deterministic tests; must return a fresh opaque id per call. */
@@ -25,12 +27,16 @@ type CapabilitiesState =
   | { readonly phase: "loaded"; readonly capabilities: VoiceCapabilities };
 type Attempt = { readonly requestId: string; readonly pending: Set<symbol>; unknown: boolean; known: boolean; fenced?: VoiceFailure };
 type AttemptHistory = { currentFingerprint: string | null; readonly unresolvedByFingerprint: Map<string, Attempt> };
-type ActiveAttempt = { readonly owner: DevVoiceSynthesisPort; readonly fingerprint: string; readonly requestId: string };
+type ActiveAttempt = { readonly owner: DevVoiceSynthesisPort; readonly fingerprint: string; readonly requestId: string; completed: boolean };
 type Synthesis = { readonly view: VoiceSynthesisView; readonly via: "created" | "replayed" | "reopened"; readonly requestId: string; readonly scope: "text" | "phrase" };
 type FormField = "voice" | "locale" | "text" | "rate";
 type Placement = { readonly phase: "idle" } | { readonly phase: "pending"; readonly reading: boolean }
   | { readonly phase: "placed"; readonly placement: DevVoiceTimelinePlacement } | { readonly phase: "failed"; readonly text: string };
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const STREAM_PREFLIGHT_REFUSALS = new Set([
+  "RENDER_CAPACITY_EXHAUSTED", "LOCALE_NOT_ADMITTED", "VOICE_NOT_ADMITTED", "VOICE_LOCALE_MISMATCH",
+  "VOICE_CLONING_NOT_SUPPORTED",
+]);
 
 let counter = 0;
 const defaultRequestId = (): string => {
@@ -68,7 +74,7 @@ function speechPhrases(value: string): string[] {
  * never hard-coded; a stock-voice clip is synthesized from the typed text, verified against its registered SHA-256
  * before it can be played, and may be placed on a project timeline audio track. No voice cloning exists here.
  */
-export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, renderWavPlayer, newRequestId = defaultRequestId }: VoiceSynthesisPanelProps): React.ReactElement {
+export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, onInspectSourceRights, renderWavPlayer, newRequestId = defaultRequestId }: VoiceSynthesisPanelProps): React.ReactElement {
   const idPrefix = React.useId().replace(/:/gu, "");
   const scopedId = (value: string): string => idPrefix + "-" + value;
   const [state, setState] = React.useState<CapabilitiesState>({ phase: "loading" });
@@ -292,6 +298,8 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, rend
     let fingerprint: string | null = null;
     let history: AttemptHistory | null = null;
     let attempt: Attempt | null = null;
+    let replayOnly = false;
+    let streamed = false;
     try {
       const textFingerprint = await sha256Hex(new TextEncoder().encode(inputText));
       if (!ownsInteraction(owner, generation)) return;
@@ -312,7 +320,12 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, rend
       const requestId = unresolved?.requestId
         ?? (history.currentFingerprint === fingerprint && active?.owner === owner && active.fingerprint === fingerprint
           ? active.requestId : newRequestId());
-      currentAttempt.current = { owner, fingerprint, requestId };
+      // A lost acknowledgement or a previously verified result may only be read back.
+      // A missing ledger entry must never turn a retry into another synthesis.
+      replayOnly = unresolved !== null || (active?.owner === owner && active.fingerprint === fingerprint
+        && active.requestId === requestId && active.completed);
+      const activeAttempt = { owner, fingerprint, requestId, completed: false };
+      currentAttempt.current = activeAttempt;
       history.currentFingerprint = fingerprint;
       attempt = unresolved ?? { requestId, pending: new Set(), unknown: false, known: false };
       const request = { requestId, text: inputText, voice: selectedVoice, locale: selectedLocale, speakingRate };
@@ -321,12 +334,22 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, rend
       history.unresolvedByFingerprint.set(fingerprint, attempt);
       dispatched = true;
       if (streaming && owner.streamSynthesize) setStreamSamples(0);
-      const response = streaming && owner.streamSynthesize
-        ? await owner.streamSynthesize(request, (count) => {
-          if (ownsInteraction(owner, generation)) setStreamSamples(count);
-        })
-        : await owner.synthesize(request);
+      const onProgress = (count: number) => {
+        if (ownsInteraction(owner, generation)) setStreamSamples(count);
+      };
+      streamed = Boolean(streaming && owner.streamSynthesize);
+      let response;
+      if (streamed) {
+        const send = replayOnly ? owner.replayStreamSynthesis : owner.streamSynthesize;
+        if (!send) throw new DevVoiceHostError("SYNTHESIS_REPLAY_NOT_SUPPORTED", 503, "The host cannot read back this stream.");
+        response = await send.call(owner, request, onProgress);
+      } else {
+        const send = replayOnly ? owner.replaySynthesis : owner.synthesize;
+        if (!send) throw new DevVoiceHostError("SYNTHESIS_REPLAY_NOT_SUPPORTED", 503, "The host cannot read back this request.");
+        response = await send.call(owner, request);
+      }
       const view = await verifyVoiceSynthesisResponse(response, request, capabilities);
+      activeAttempt.completed = true;
       settleAttempt(history, fingerprint, attempt, operation, "known");
       if (!ownsInteraction(owner, generation)) return;
       setShown({ view, via: view.replayed ? "replayed" : "created", requestId, scope });
@@ -340,7 +363,8 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, rend
           attempt.fenced = described ?? undefined;
         }
         settleAttempt(history, fingerprint, attempt, operation,
-          !invalidConfiguration && described?.tone === "unknown" ? "unknown" : "known");
+          replayOnly || (streamed && !invalidConfiguration && !STREAM_PREFLIGHT_REFUSALS.has(described?.code ?? ""))
+            || (!invalidConfiguration && described?.tone === "unknown") ? "unknown" : "known");
       }
       if (ownsInteraction(owner, generation)) {
         setShown(null);
@@ -560,6 +584,12 @@ export function VoiceSynthesisPanel({ voice, locked = false, onOpenInMixer, rend
       {shown.view.note && <p>{shown.view.note}</p>}
       <DevVerifiedContent key={shown.view.artifact.artifactVersionId} reader={verifiedVoiceReader}
         artifact={shown.view.artifact} kind="wav" locked={locked} {...(renderWavPlayer ? { renderWavPlayer } : {})} />
+      {onInspectSourceRights && <p>
+        <button type="button" disabled={locked} onClick={() => onInspectSourceRights(shown.view.artifact)}>
+          Inspect source rights
+        </button>
+        {" "}Opens the rights inspector for this exact version. No rights are granted by opening it.
+      </p>}
       {onOpenInMixer && <>
         <p><button type="button" disabled={locked || !verifiedVoiceReader || mixerRead.phase === "loading"}
           onClick={() => void openInMixer()} aria-describedby={scopedId("voice-mixer-status")}>Open verified clip in mixer</button></p>

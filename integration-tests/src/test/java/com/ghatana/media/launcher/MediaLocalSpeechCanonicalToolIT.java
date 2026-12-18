@@ -7,6 +7,10 @@ import com.ghatana.agent.framework.tools.ToolExecutionResult;
 import com.ghatana.agent.framework.tools.ToolExecutionStatus;
 import com.ghatana.agent.framework.tools.ToolTransport;
 import com.ghatana.audio.video.tools.MediaAgentToolHost;
+import com.ghatana.audio.video.tools.MediaCanonicalDelegatedToolHost;
+import com.ghatana.audio.video.tools.MediaDelegationGrant;
+import com.ghatana.audio.video.tools.FileMediaDelegationGrantStore;
+import com.ghatana.audio.video.tools.FileInvocationLedger;
 import com.ghatana.audio.video.tools.MediaJobSubmissionContext;
 import com.ghatana.audio.video.tools.MediaToolExecutionBinder;
 import com.ghatana.audio.video.tools.MediaToolExecutionBinder.ClaimResult;
@@ -28,6 +32,7 @@ import com.ghatana.media.provider.aws.PostgresqlMediaTranscriptStore;
 import com.ghatana.media.provider.aws.TestAwsStateInstall;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadCompletionResult;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactCompletionResult;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
@@ -155,7 +160,8 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
     }
 
     @Test
-    void agentSpeechToolsRunRealLocalModelsThroughTheCanonicalJobAndTranscriptStores() throws Exception {
+    void agentSpeechToolsRunRealLocalModelsThroughTheCanonicalJobAndTranscriptStores(
+            @org.junit.jupiter.api.io.TempDir Path toolState) throws Exception {
         LocalWhisperCppSttProvider stt = LocalWhisperCppSttProvider.fromEnvironment(speechEnvironment());
         LocalKokoroTtsProvider tts = LocalKokoroTtsProvider.fromEnvironment(speechEnvironment());
         assumeTrue(stt.ready() && tts.ready(), "local Whisper/Kokoro runtimes with verified manifests are not "
@@ -179,6 +185,7 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
         String wavSha = sha(wav);
 
         Path artifactRoot = Files.createTempDirectory("media-speech-artifacts");
+        var testStt = new TestQualifiedWhisper(stt);
         String[] successfulStt = new String[5]; // job id, source version, transcript version, source SHA, text
         try (AutoCloseable installed = TestAwsStateInstall.install(environment());
              var artifactMirror = localArtifactStoreWithPostgresRows(
@@ -195,9 +202,10 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
                              Files.createTempDirectory("media-speech-root")),
                      artifactMirror, jobStore, streamStore, consentAuthority,
                      MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)),
-                     MediaLifecyclePublisher.disabled(), List.of(stt, tts),
+                     MediaLifecyclePublisher.disabled(), List.of(testStt, tts),
                      List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(), authority,
-                     transcriptStore, Clock.systemUTC());
+                     transcriptStore, Clock.systemUTC(), null, MediaNativeLifecycleFeedService.unavailable(),
+                     null, null, null, null, testLanguageQualifications(testStt));
              var tools = newMediaToolRuntime()) {
 
             MediaArtifact source = upload(runtime, wav, wavSha, pcm16k.samples().length, "speech-upload-1");
@@ -213,7 +221,7 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
                             MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                             MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
                             "", Set.of("speech_to_text", "caption_version_write"), Set.of("transcription"),
-                            Set.of("local"), Set.of(ProviderDataRetention.NONE), "fixture-clock-evidence",
+                            Set.of("local"), Set.of(ProviderDataRetention.NONE), clockEvidence(wavSha, pcm16k.samples().length),
                             "provenance://fixture/speech", Instant.now().plusSeconds(3600), "correlation-speech"),
                     new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(TENANT, PRINCIPAL, Instant.now()));
             assertThat(record.revoked()).isFalse();
@@ -224,17 +232,41 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
                             profile.configurationDigest()), Duration.ofMinutes(5),
                     Map.of(com.ghatana.media.runtime.MediaRuntimeContracts.JobType.SPEECH_TO_TEXT, governance()))
                     .withSupportedTtsEncodings(tts.supportedEncodings());
-            var host = new MediaAgentToolHost(tools, new MediaToolExecutionBinder(new MemoryLedger(),
-                    bridge.readback(), (p, id) -> p.tenantId().equals(id.tenantId())
-                            && p.principalId().equals(id.callerAgentId())), bridge, mediaToolContracts());
+            var grants = new FileMediaDelegationGrantStore(toolState.resolve("grants"));
+            Instant issued = Instant.now().minusSeconds(1);
+            grants.issue(new MediaDelegationGrant("stt-grant", TENANT, PRINCIPAL, PRINCIPAL, "av.speech-to-text",
+                    Set.of("speech.transcribe"), Set.of(source.artifactId(), unregistered.artifactId()),
+                    Map.of(source.artifactId(), source.versionId(), unregistered.artifactId(), unregistered.versionId()),
+                    WORKSPACE, issued, issued.plusSeconds(3600), null));
+            grants.issue(new MediaDelegationGrant("tts-grant", TENANT, PRINCIPAL, PRINCIPAL, "av.text-to-speech",
+                    Set.of("speech.synthesize"), Set.of(source.artifactId()), Map.of(source.artifactId(), source.versionId()),
+                    WORKSPACE, issued, issued.plusSeconds(3600), null));
+            var key = javax.crypto.KeyGenerator.getInstance("AES").generateKey();
+            var ledger = new FileInvocationLedger(toolState.resolve("ledger"), key, Duration.ofMinutes(30), Clock.systemUTC());
+            var host = new MediaCanonicalDelegatedToolHost(tools, ledger, bridge, grants,
+                    mediaToolContracts(), Clock.systemUTC());
             var caller = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(TENANT, PRINCIPAL, Instant.now());
 
             // ---- speech-to-text tool: real whisper.cpp, canonical admission, fenced commit, transcript store ----
-            ToolExecutionResult stto = runTool(host, caller, "av.speech-to-text", Map.of(
+            var sttInput = Map.<String, Object>of(
                     "audioSource", Map.of("mediaArtifactId", source.artifactId()), "languageCode", "en-US",
-                    "sourceArtifactVersion", source.version().value()));
+                    "sourceArtifactVersion", source.version().value());
+            var sttEnvelope = ToolExecutionEnvelope.of("av.speech-to-text", "1.0.0", PRINCIPAL, null, TENANT,
+                    ToolActionClass.CALL_EXTERNAL, "1.0", sttInput);
+            ToolExecutionResult stto = runPromise(() -> host.execute(sttEnvelope, caller,
+                    new MediaJobSubmissionContext(WORKSPACE, "test-only-user-bearer")), Duration.ofMinutes(6));
             assertThat(stto.status()).as("STT tool result: %s / %s", stto.status(), stto.failure())
                     .isEqualTo(ToolExecutionStatus.SUCCESS);
+            int jobsAfterStt = jobStore.list(TENANT, 100).size();
+            var replay = runPromise(() -> host.execute(sttEnvelope, caller,
+                    new MediaJobSubmissionContext(WORKSPACE, "test-only-user-bearer")), Duration.ofMinutes(6));
+            assertThat(replay.status()).isEqualTo(ToolExecutionStatus.SUCCESS);
+            assertThat(replay.output()).isEqualTo(stto.output());
+            assertThat(jobStore.list(TENANT, 100)).hasSize(jobsAfterStt);
+            var wrongWorkspace = runPromise(() -> host.execute(sttEnvelope, caller,
+                    new MediaJobSubmissionContext("foreign-workspace", "test-only-user-bearer")), Duration.ofSeconds(20));
+            assertThat(wrongWorkspace.status()).isEqualTo(ToolExecutionStatus.DENIED);
+            assertThat(wrongWorkspace.output()).isNull();
             @SuppressWarnings("unchecked") Map<String, Object> sttOut = (Map<String, Object>) stto.output();
             assertThat(sttOut).containsEntry("status", "COMPLETED").containsEntry("jobType", "SPEECH_TO_TEXT");
             String jobId = (String) sttOut.get("jobId");
@@ -253,9 +285,12 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
             for (String word : List.of("quick", "brown", "fox", "jumps", "lazy", "dog")) {
                 assertThat(normalized).as("durable transcript: %s", text).contains(word);
             }
-            // The declared 1 tick/second clock cannot map 16 kHz sample extents exactly, so (as for the ONNX provider)
-            // the provider makes no timing claim; the production-like transcript store admits no segment projection.
-            assertThat(transcript.draft().segments()).isEmpty();
+            // The provider reports the entire decoded extent, without claiming intra-stream alignment.
+            assertThat(transcript.draft().segments()).hasSize(1);
+            var timing = transcript.draft().segments().getFirst().timing();
+            assertThat(timing.sourceTicksPerSecond()).isEqualTo(16_000);
+            assertThat(timing.sourceDurationTicks()).isEqualTo(pcm16k.samples().length);
+            assertThat(timing.end()).isEqualTo(pcm16k.samples().length);
 
             // ---- STT rights gate stays closed for a source with no registered rights ----
             ToolExecutionResult denied = runTool(host, caller, "av.speech-to-text", Map.of(
@@ -355,6 +390,14 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
                 assertThat(ogg.status()).isEqualTo(ToolExecutionStatus.FAILED);
                 assertThat(ogg.failure().code()).isEqualTo("TTS_AUDIO_ENCODING_NOT_SUPPORTED");
             }
+
+            assertThat(grants.revoke("stt-grant", Instant.now())).isTrue();
+            int jobsBeforeRevokedReplay = jobStore.list(TENANT, 100).size();
+            var withheld = runPromise(() -> host.execute(sttEnvelope, caller,
+                    new MediaJobSubmissionContext(WORKSPACE, "test-only-user-bearer")), Duration.ofSeconds(20));
+            assertThat(withheld.status()).isEqualTo(ToolExecutionStatus.DENIED);
+            assertThat(withheld.output()).isNull();
+            assertThat(jobStore.list(TENANT, 100)).hasSize(jobsBeforeRevokedReplay);
 
             // Reopen only after all tool calls: MediaRuntime owns and closes its injected stores/providers.
             // Fresh store clients prove the successful canonical job and transcript CAS lineage survived restart.
@@ -567,6 +610,16 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
                 Duration.ofMinutes(6));
     }
 
+    private ToolExecutionResult runTool(MediaCanonicalDelegatedToolHost host,
+                                        MediaSourceAuthorizationContracts.AuthenticatedPrincipal caller,
+                                        String toolId, Map<String, Object> input) {
+        ToolExecutionEnvelope envelope = ToolExecutionEnvelope.of(toolId, "1.0.0", PRINCIPAL, null, TENANT,
+                ToolActionClass.CALL_EXTERNAL, "1.0", input);
+        return runPromise(() -> host.execute(envelope, caller,
+                        new MediaJobSubmissionContext(WORKSPACE, "test-only-user-bearer")),
+                Duration.ofMinutes(6));
+    }
+
     private static DefaultToolExecutor newMediaToolRuntime() {
         ApprovalGateway approvals = new ApprovalGateway() {
             @Override
@@ -595,6 +648,66 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
         ToolPolicyEvaluator policy = (policyName, request) ->
                 Promise.of(new ToolPolicyDecision.Allowed(policyName));
         return new DefaultToolExecutor(approvals, monitor, policy);
+    }
+
+    /** Test authority for exercising admission with the real provider. Never used in runtime composition. */
+    private static final class TestQualifiedWhisper implements MediaProcessingProvider {
+        private final LocalWhisperCppSttProvider delegate;
+        private final com.ghatana.media.runtime.MediaSpeechToTextAdmission.Profile profile;
+
+        TestQualifiedWhisper(LocalWhisperCppSttProvider delegate) {
+            this.delegate = delegate;
+            var candidate = delegate.speechToTextProfile().orElseThrow();
+            profile = new com.ghatana.media.runtime.MediaSpeechToTextAdmission.Profile(
+                    candidate.providerId(), candidate.providerVersion(), candidate.profileId(), candidate.profileVersion(),
+                    candidate.configurationDigest(),
+                    com.ghatana.media.runtime.MediaSpeechToTextAdmission.ProfileQualification.QUALIFIED,
+                    Set.of("en"), false,
+                    com.ghatana.media.runtime.MediaSpeechToTextAdmission.TimingDisposition.SOURCE_CLOCK_BOUND,
+                    "test-only:whole-decoded-pcm-span");
+        }
+
+        @Override public String providerId() { return delegate.providerId(); }
+        @Override public String providerVersion() { return delegate.providerVersion(); }
+        @Override public String modelVersion(com.ghatana.media.runtime.MediaRuntimeContracts.JobType type) {
+            return delegate.modelVersion(type);
+        }
+        @Override public Set<com.ghatana.media.runtime.MediaRuntimeContracts.JobType> capabilities() {
+            return delegate.capabilities();
+        }
+        @Override public java.util.Optional<com.ghatana.media.runtime.MediaSpeechToTextAdmission.Profile> speechToTextProfile() {
+            return java.util.Optional.of(profile);
+        }
+        @Override public boolean ready() { return delegate.ready(); }
+        @Override public boolean productionEligible() { return false; }
+        @Override public int priority() { return delegate.priority(); }
+        @Override public com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary processingBoundary() {
+            return delegate.processingBoundary();
+        }
+        @Override public String processingRegion() { return delegate.processingRegion(); }
+        @Override public ProviderDataRetention providerDataRetention() { return delegate.providerDataRetention(); }
+        @Override public java.util.concurrent.CompletableFuture<Map<String, Object>> process(
+                com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext context) {
+            return delegate.process(context);
+        }
+        @Override public java.util.concurrent.CompletableFuture<com.ghatana.media.runtime.MediaRuntimeContracts.ProviderSubmission>
+        processAttempt(com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext context,
+                       com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext attempt) {
+            return delegate.processAttempt(context, attempt);
+        }
+        @Override public void close() { delegate.close(); }
+    }
+
+    /** Test-only admission for the exact installed profile; this is not independent qualification evidence. */
+    private static com.ghatana.media.runtime.MediaSttLanguageQualification.Registry testLanguageQualifications(
+            MediaProcessingProvider provider) {
+        var profile = provider.speechToTextProfile().orElseThrow();
+        var now = Instant.now();
+        return new com.ghatana.media.runtime.MediaSttLanguageQualification.Registry(List.of(
+                new com.ghatana.media.runtime.MediaSttLanguageQualification.Entry("en",
+                        com.ghatana.media.runtime.MediaSttLanguageQualification.Status.QUALIFIED,
+                        profile.profileId(), profile.profileVersion(), profile.configurationDigest(),
+                        "test-only:local-speech-canonical-tool-en", now.minusSeconds(1), now.plusSeconds(3600))));
     }
 
     private static Map<String, ToolContract> mediaToolContracts() {
@@ -654,13 +767,26 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
 
     private static MediaArtifact upload(MediaRuntime runtime, byte[] wav, String wavSha, int samples, String key)
             throws Exception {
+        var pcm = PcmWav.decode(wav);
+        assertThat(pcm.sampleRate()).isEqualTo(16_000);
+        assertThat(pcm.samples()).hasSize(samples);
         var caller = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(TENANT, PRINCIPAL, Instant.now());
         var upload = runtime.beginUpload(new UploadRequest(TENANT, PRINCIPAL, "speech.wav", "audio/wav", wav.length,
-                wavSha, "CONFIDENTIAL", Duration.ofMinutes(30), Map.of("sourceClockId", "fixture-clock",
-                "sourceClockMappingEvidenceRef", "fixture-clock-evidence", "sourceClockTicksPerSecond", 1,
+                wavSha, "CONFIDENTIAL", Duration.ofMinutes(30), Map.of("sourceClockId", clockId(wavSha, samples),
+                "sourceClockMappingEvidenceRef", clockEvidence(wavSha, samples), "sourceClockTicksPerSecond", 16_000,
                 "sourceDurationTicks", samples)), key, caller, key + "-origin", WORKSPACE);
         runtime.appendChunk(TENANT, PRINCIPAL, upload.uploadId(), 0, wav);
         return runtime.completeUpload(TENANT, PRINCIPAL, upload.uploadId());
+    }
+
+    private static String clockId(String wavSha, int samples) {
+        return "pcm-sample-clock:v1:" + MediaDevProjectRenderRuntime.sha256Hex(
+                (wavSha + "\u0000" + 16_000 + "\u0000" + samples).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static String clockEvidence(String wavSha, int samples) {
+        return "sha256:" + MediaDevProjectRenderRuntime.sha256Hex(
+                (clockId(wavSha, samples) + "\n16000\n" + samples).getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     /** Mirrors the artifact store's durable admission record for the fixture upload (as the existing STT IT does). */

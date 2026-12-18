@@ -390,7 +390,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 "profile.profileRef");
         OwnerResolved ownerResolved = resolveOwner(requestedRevision, authenticated, projectTimelineOwner,
                 text(request.canonicalRequest().get("purposeRef"), "purposeRef"), captureReader, creditAuthority,
-                narrationAuthority, true, profileSelector);
+                narrationAuthority, true, profileSelector, text(request.canonicalRequest().get("purpose"), "purpose"));
         assertCallerSourceAndProfile(request, ownerResolved.expectedExactTargetRef(),
                 ownerResolved.expectedSourceSnapshotValue(), ownerResolved.profile());
         List<Map<String, Object>> companionValues = ownerResolved.requiredCompanionArtifacts().stream()
@@ -448,6 +448,16 @@ final class MediaCanonicalRecorderRenderPlanResolver {
             String profileRef) {
         return resolveOwner(requestedRevision, authenticated, projectTimelineOwner, null, null, null, null,
                 false, text(profileRef, "profileRef"));
+    }
+
+    /** Preparation uses the same current FILE owner and processing purpose as canonical submission. */
+    static OwnerResolved resolveOwnerForProfileWithNarration(
+            MediaCanonicalJobSubmitRequest.ProjectRevisionRef requestedRevision, AuthenticatedPrincipal authenticated,
+            MediaDevProjectTimelineRuntime projects, String profileRef, String purposeRef,
+            MediaRecorderFileNarrationAuthority narrationAuthority) {
+        return resolveOwner(requestedRevision, authenticated, projects, text(purposeRef, "purposeRef"),
+                null, null, narrationAuthority, false, text(profileRef, "profileRef"),
+                com.ghatana.media.runtime.MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE);
     }
 
     /** Strict recorder provenance lane. Every VIDEO occurrence requires committed classification. */
@@ -571,7 +581,8 @@ final class MediaCanonicalRecorderRenderPlanResolver {
         return resolveOwner(requestedRevision, authenticated, projectTimelineOwner, renderPurposeRef,
                 Objects.requireNonNull(captureReader, "captureReader"),
                 Objects.requireNonNull(creditAuthority, "creditAuthority"),
-                Objects.requireNonNull(narrationAuthority, "narrationAuthority"));
+                Objects.requireNonNull(narrationAuthority, "narrationAuthority"), false, null,
+                com.ghatana.media.runtime.MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE);
     }
 
     private static OwnerResolved resolveOwner(
@@ -601,6 +612,16 @@ final class MediaCanonicalRecorderRenderPlanResolver {
             CurrentCaptureReceiptReader captureReader, CurrentRegisteredCreditAuthority creditAuthority,
             MediaRecorderFileNarrationAuthority narrationAuthority, boolean preserveLegacySources,
             String profileSelector) {
+        return resolveOwner(requestedRevision, authenticated, projectTimelineOwner, renderPurposeRef, captureReader,
+                creditAuthority, narrationAuthority, preserveLegacySources, profileSelector, null);
+    }
+
+    private static OwnerResolved resolveOwner(
+            MediaCanonicalJobSubmitRequest.ProjectRevisionRef requestedRevision, AuthenticatedPrincipal authenticated,
+            MediaDevProjectTimelineRuntime projectTimelineOwner, String renderPurposeRef,
+            CurrentCaptureReceiptReader captureReader, CurrentRegisteredCreditAuthority creditAuthority,
+            MediaRecorderFileNarrationAuthority narrationAuthority, boolean preserveLegacySources,
+            String profileSelector, String renderPurpose) {
         Objects.requireNonNull(requestedRevision, "requestedRevision");
         Objects.requireNonNull(authenticated, "authenticated");
         MediaCanonicalRenderProjectSourceResolver.ProjectSourceSubset ownerSource;
@@ -647,8 +668,8 @@ final class MediaCanonicalRecorderRenderPlanResolver {
         var creditBinding = j18Profile ? null : registeredCreditBinding(projectTimelineOwner, authenticated, revision,
                 timeline, projection.creditSlate().clipId(), creditAuthority);
         boolean hasFileNarration = timeline.graph().clips().stream().anyMatch(clip -> clip.fileNarrationSource() != null);
-        var narrationBindings = registeredNarrationBindings(authenticated, workspaceId, revision, timeline, renderPurposeRef,
-                preserveLegacySources && !hasFileNarration ? null : narrationAuthority);
+        var narrationBindings = registeredNarrationBindings(authenticated, workspaceId, revision, timeline, renderPurpose,
+                (preserveLegacySources || j18Profile) && !hasFileNarration ? null : narrationAuthority, j18Profile);
         if (!ownerSource.orderedArtifactVersionRefs().equals(projection.orderedSourceVersionRefs())) {
             throw failure("SOURCE_UNAVAILABLE",
                     "timeline owner source order does not match the complete role-resolved plan source manifest");
@@ -1100,17 +1121,20 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 "artifactId", clip.source().artifactId(), "artifactVersionId", clip.source().artifactVersionId());
     }
 
-    private static List<Map<String, Object>> registeredNarrationBindings(AuthenticatedPrincipal authenticated,
+    static List<Map<String, Object>> registeredNarrationBindings(AuthenticatedPrincipal authenticated,
             String workspaceId, Revision revision, TimelineSnapshot timeline, String purpose,
-            MediaRecorderFileNarrationAuthority authority) {
+            MediaRecorderFileNarrationAuthority authority, boolean j18Profile) {
         var audioTracks = timeline.graph().tracks().stream().filter(track -> track.kind() == TrackKind.AUDIO)
                 .map(Track::trackId).collect(java.util.stream.Collectors.toSet());
         List<Map<String, Object>> bindings = new ArrayList<>();
         for (Clip clip : timeline.graph().clips()) {
             if (!audioTracks.contains(clip.trackId())) continue;
             var narration = clip.fileNarrationSource();
+            // J-18's music is a separate source role and never a FILE narration performance.
+            if (j18Profile && "aud-mus".equals(clip.clipId()) && narration == null) continue;
             if (narration == null && authority == null) continue;
-            if (narration == null || authority == null || !authority.permits(authenticated, workspaceId,
+            if (!com.ghatana.media.runtime.MediaSourceAuthorizationContracts.RECORDING_RENDER_PURPOSE.equals(purpose)
+                    || narration == null || authority == null || !authority.permits(authenticated, workspaceId,
                     revision.projectId(),
                     revision.revisionId(), timeline.semanticVersionId(), purpose, clip)) {
                 throw failure("SOURCE_UNAVAILABLE", "exact current FILE narration performance authority is unavailable");

@@ -34,6 +34,17 @@ import org.junit.jupiter.api.Test;
 class MediaRuntimeGrpcAudioSourceCaptureTest {
 
     @Test
+    void audioPullFrameLimitIsBoundedByTheProtocolMaximum() {
+        assertThat(MediaGrpcCapture.audioBatchFrames(Map.of())).isEqualTo(128);
+        assertThat(MediaGrpcCapture.audioBatchFrames(Map.of("MEDIA_CAPTURE_GRPC_BATCH_FRAMES", "2"))).isEqualTo(2);
+        assertThat(MediaGrpcCapture.audioBatchFrames(Map.of("MEDIA_CAPTURE_GRPC_BATCH_FRAMES", "128"))).isEqualTo(128);
+        for (String invalid : List.of("0", "-1", "129", "not-a-number", "")) {
+            assertThatThrownBy(() -> MediaGrpcCapture.audioBatchFrames(
+                    Map.of("MEDIA_CAPTURE_GRPC_BATCH_FRAMES", invalid))).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
     void captureUsesCurrentCanonicalSessionTupleAndPersistsAuthorizedCheckpoint() throws Exception {
         var root = Files.createTempDirectory("media-runtime-grpc-audio-capture-");
         var provider = new LocalAudioProvider();

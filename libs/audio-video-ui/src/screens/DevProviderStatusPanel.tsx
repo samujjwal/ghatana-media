@@ -154,6 +154,10 @@ function ProviderStatusObservation({ catalog, refreshIntervalMs = 5000, live: in
         <dt>Production eligible</dt><dd>{provider.productionEligible ? "Yes" : "No"}</dd>
         <dt>Verified languages</dt><dd>{provider.verifiedLanguages.length ? provider.verifiedLanguages.join(", ") : "none listed"}</dd>
         <dt>Voice inventory</dt><dd>{provider.voices.length ? provider.voices.join(", ") : "none"}</dd>
+        {provider.stockSynthesisPolicy !== null && <><dt>DEV stock synthesis policy</dt><dd>
+          {provider.stockSynthesisPolicy === "UNAVAILABLE" ? "Unavailable"
+            : `Compatible voices: ${provider.stockSynthesisPolicyCompatibleVoices.join(", ") || "none"}. Current actor and workspace authorization is still required.`}
+        </dd></>}
         {provider.voiceCloning !== null && <><dt>Voice cloning</dt><dd>{provider.voiceCloning}</dd></>}
         <dt>Digests</dt><dd>{Object.keys(provider.digests).length ? Object.entries(provider.digests).map(([name, value]) => <span key={name} className="ps-digest"><code title={value}>{name}: {shortDigest(value)}</code> </span>) : "none"}</dd>
         <dt>Licence notice</dt><dd>{provider.licenseNotice ?? "none"}</dd>

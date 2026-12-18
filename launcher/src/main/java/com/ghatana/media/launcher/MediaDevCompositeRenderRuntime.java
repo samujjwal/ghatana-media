@@ -461,6 +461,15 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         recorderSourceOwners = owners;
     }
 
+    MediaCanonicalRecorderRenderPlanResolver.OwnerResolved prepareRecorderOwner(
+            MediaCanonicalJobSubmitRequest.ProjectRevisionRef requestedRevision, AuthenticatedPrincipal actor,
+            MediaDevProjectTimelineRuntime projects, String profileRef, String purposeRef) {
+        if (this.projects != projects) throw new IllegalStateException("exact recorder project owner is unavailable");
+        var owners = recorderSourceOwners;
+        return MediaCanonicalRecorderRenderPlanResolver.resolveOwnerForProfileWithNarration(requestedRevision, actor,
+                projects, profileRef, purposeRef, owners == null ? null : owners.narrationAuthority());
+    }
+
     MediaCanonicalRecorderRenderPlanResolver.Resolved resolveCanonicalRecorderPlan(
             MediaCanonicalJobSubmitRequest request, AuthenticatedPrincipal authenticated,
             MediaDevProjectTimelineRuntime projectTimelineOwner, Instant observedAt) {

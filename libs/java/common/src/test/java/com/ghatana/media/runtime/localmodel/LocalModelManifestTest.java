@@ -33,6 +33,34 @@ class LocalModelManifestTest {
                 .verify(dir, "fixture").status()).isEqualTo(Status.OWNER_DECISION_MISMATCH);
     }
 
+    @Test
+    void smallCandidateRequiresExactDevelopmentPinsAndCannotClaimProduction() {
+        assertThat(smallManifest(false, LocalModelManifest.DEV_SMALL_WEIGHTS_SHA256,
+                LocalModelManifest.DEV_SMALL_SPANISH_EVIDENCE_SHA256).verify(dir, "fixture").status())
+                .isEqualTo(Status.FILE_MISSING);
+        assertThat(smallManifest(true, LocalModelManifest.DEV_SMALL_WEIGHTS_SHA256,
+                LocalModelManifest.DEV_SMALL_SPANISH_EVIDENCE_SHA256).verify(dir, "fixture").status())
+                .isEqualTo(Status.OWNER_DECISION_MISMATCH);
+        assertThat(smallManifest(false, "0".repeat(64), LocalModelManifest.DEV_SMALL_SPANISH_EVIDENCE_SHA256)
+                .verify(dir, "fixture").status()).isEqualTo(Status.OWNER_DECISION_MISMATCH);
+        assertThat(smallManifest(false, LocalModelManifest.DEV_SMALL_WEIGHTS_SHA256, "0".repeat(64))
+                .verify(dir, "fixture").status()).isEqualTo(Status.OWNER_DECISION_MISMATCH);
+    }
+
+    private static LocalModelManifest smallManifest(boolean production, String weights, String evidence) {
+        var tiny = tinyManifest(production, java.util.Set.of("en"), weights);
+        return new LocalModelManifest(LocalModelManifest.SCHEMA, LocalModelManifest.DEV_SMALL_MODEL_KEY,
+                Modality.SPEECH_TO_TEXT, "synthetic fixture",
+                new LocalModelManifest.Source(LocalModelManifest.DEV_SMALL_CHECKPOINT_URL,
+                        LocalModelManifest.DEV_TINY_SOURCE_REVISION), tiny.files(), tiny.license(),
+                new LocalModelManifest.OwnerDecision(LocalModelManifest.DEV_SMALL_DECISION_DATE,
+                        LocalModelManifest.DEV_SMALL_DECISION_QUOTE, "MIT"), tiny.attribution(), tiny.admission(),
+                java.util.Set.of("en", "es"), tiny.runtime(), "", "",
+                java.util.List.of(new LocalModelManifest.LanguageAdmission("es",
+                        LocalModelManifest.DEV_SMALL_DECISION_DATE, LocalModelManifest.DEV_SMALL_DECISION_QUOTE,
+                        LocalModelManifest.DEV_SMALL_SPANISH_EVIDENCE_PATH, evidence)));
+    }
+
     private static LocalModelManifest tinyManifest(boolean production, java.util.Set<String> languages, String weights) {
         return tinyManifest(production, languages, weights, true);
     }

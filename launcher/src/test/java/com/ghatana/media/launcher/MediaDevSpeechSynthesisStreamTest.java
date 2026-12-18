@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.stt.local.PcmWav;
 import org.junit.jupiter.api.Test;
 
@@ -46,8 +47,10 @@ class MediaDevSpeechSynthesisStreamTest {
         var artifact = new MediaArtifact("tenant", "owner", "audio", "av1_audio", "out.wav", "audio/wav",
                 wav.length, digest, "object", "INTERNAL", Instant.now(), Instant.now().plusSeconds(3600), Map.of());
         var output = new MediaDevSpeechRuntime.SpeechOutput(artifact, Map.of("rightsDecision", "stock", "audio", audio), replayOnly);
-        when(speech.synthesize(context, "tenant", "owner", request, replayOnly)).thenReturn(output);
-        when(runtime.artifact("tenant", "owner", "audio")).thenReturn(Optional.of(artifact));
+        when(speech.synthesize(context, "tenant", "owner", request, replayOnly,
+                com.ghatana.media.production.rendering.BoundedProcessRunner.CancellationToken.NEVER)).thenReturn(output);
+        when(runtime.artifact("tenant", "owner", MediaArtifactVersionReference.from(artifact)))
+                .thenReturn(Optional.of(artifact));
         when(runtime.copyArtifactContent(eq("tenant"), eq("owner"), eq("audio"), eq(artifact.version()),
                 any(), anyLong())).thenAnswer(call -> {
             byte[] content = wav.clone();
@@ -57,6 +60,7 @@ class MediaDevSpeechSynthesisStreamTest {
                     artifact.version(), digest, wav.length));
         });
         return MediaDevSpeechSynthesisStream.prepare(runtime, speech, context, "tenant", "owner", request, replayOnly,
+                com.ghatana.media.production.rendering.BoundedProcessRunner.CancellationToken.NEVER,
                 () -> { if (!allowed.get()) throw new MediaDevSpeechRuntime.SpeechRefusedException(403, "REVOKED", "revoked"); },
                 result -> assertThat(result.lineage()).containsEntry("rightsDecision", "stock"));
     }
@@ -73,7 +77,8 @@ class MediaDevSpeechSynthesisStreamTest {
                 .isEqualTo((short) MediaDevSpeechSynthesisStream.CHUNK_SAMPLES);
         assertThat(events.get(2)).containsEntry("event", "final").containsEntry("artifactVersionId", "av1_audio")
                 .containsEntry("replayed", true);
-        verify(speech).synthesize(context, "tenant", "owner", request, true);
+        verify(speech).synthesize(context, "tenant", "owner", request, true,
+                com.ghatana.media.production.rendering.BoundedProcessRunner.CancellationToken.NEVER);
     }
 
     @Test void revocationStopsBeforeFurtherAudioOrFinal() throws Exception {
@@ -83,6 +88,66 @@ class MediaDevSpeechSynthesisStreamTest {
                 .isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
         assertThat(events).hasSize(1);
         assertThat(events.getFirst()).containsEntry("event", "audio");
+    }
+
+    @Test void disclosureUsesThePinnedVersionEvenWhenTheArtifactHeadChanges() throws Exception {
+        var stream = prepare(true, false);
+        var pinned = new MediaArtifactVersionReference("audio", "av1_audio");
+        var later = new MediaArtifact("tenant", "owner", "audio", "av1_later", "later.wav", "audio/wav",
+                10, "b".repeat(64), "later-object", "INTERNAL", Instant.now(), Instant.now().plusSeconds(3600), Map.of());
+        when(runtime.artifact("tenant", "owner", "audio")).thenReturn(Optional.of(later));
+        var events = new ArrayList<Map<String, Object>>();
+        assertThatThrownBy(() -> stream.deliver(event -> {
+            events.add(event);
+            when(runtime.artifact("tenant", "owner", pinned)).thenReturn(Optional.empty());
+        })).isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
+        assertThat(events).hasSize(1);
+        assertThat(events.getFirst()).containsEntry("event", "audio");
+        verify(runtime, never()).artifact("tenant", "owner", "audio");
+    }
+
+    @Test void revocationAfterLastAudioDoesNotPublishTheFinalReceipt() throws Exception {
+        var stream = prepare(false, false);
+        var events = new ArrayList<Map<String, Object>>();
+        assertThatThrownBy(() -> stream.deliver(event -> {
+            events.add(event);
+            if (Integer.valueOf(1).equals(event.get("sequence"))) allowed.set(false);
+        })).isInstanceOfSatisfying(MediaDevSpeechRuntime.SpeechRefusedException.class,
+                failure -> assertThat(failure.code()).isEqualTo("REVOKED"));
+        assertThat(events).hasSize(2).allSatisfy(event -> assertThat(event).containsEntry("event", "audio"));
+    }
+
+    @Test void readAdmissionIsReleasedBeforeAudioIsDelivered() throws Exception {
+        var admission = new MediaDevSpeechReadAdmission(1, java.time.Duration.ofMillis(100));
+        var events = new ArrayList<Map<String, Object>>();
+        prepare(true, false).withReadAdmission(admission).deliver(event -> {
+            admission.run(() -> events.add(event));
+        });
+        assertThat(events).hasSize(3);
+        assertThat(events.getLast()).containsEntry("event", "final");
+    }
+
+    @Test void registeredPcmStreamsHaveIndependentCursorsAtOneSixteenAndSixtyFourClients() throws Exception {
+        var stream = prepare(true, false);
+        var expected = new ArrayList<Map<String, Object>>();
+        stream.deliver(expected::add);
+        for (int clients : new int[] {1, 16, 64}) {
+            var start = new java.util.concurrent.CyclicBarrier(clients);
+            try (var callers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                var results = new ArrayList<java.util.concurrent.Future<java.util.List<Map<String, Object>>>>();
+                for (int i = 0; i < clients; i++) {
+                    results.add(callers.submit(() -> {
+                        start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                        var events = new ArrayList<Map<String, Object>>();
+                        stream.deliver(events::add);
+                        return events;
+                    }));
+                }
+                for (var result : results) {
+                    assertThat(result.get(15, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(expected);
+                }
+            }
+        }
     }
 
     @Test void rejectsCorruptedRegisteredAudio() {

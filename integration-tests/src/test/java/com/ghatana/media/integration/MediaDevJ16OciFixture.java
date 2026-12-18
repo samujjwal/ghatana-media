@@ -3,12 +3,18 @@ package com.ghatana.media.integration;
 import com.ghatana.media.production.rendering.ProtectedRecorderToolchain;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /** Optional isolated launcher for J16 when protected recorder tools exist in a local OCI image. */
@@ -18,10 +24,67 @@ final class MediaDevJ16OciFixture {
     private static final String PROBE = "/opt/media-recorder/ffprobe";
     private static final String ENCODER_PIN = System.getenv("MEDIA_DEV_J16_RECORDER_FFMPEG_SHA256");
     private static final String PROBE_PIN = System.getenv("MEDIA_DEV_J16_RECORDER_FFPROBE_SHA256");
+    private static boolean recorderProven;
 
     private MediaDevJ16OciFixture() { }
 
     static boolean enabled() { return IMAGE != null && !IMAGE.isBlank(); }
+
+    private static boolean bridge() { return "true".equals(System.getenv("MEDIA_DEV_J16_RECORDER_BRIDGE")); }
+
+    /** Loopback-only TCP relays for Docker Desktop hosts without host networking. */
+    public static final class BridgeLauncher {
+        public static void main(String[] args) throws Exception {
+            InetAddress gateway = InetAddress.getByName("host.docker.internal");
+            var ports = new java.util.HashSet<Integer>();
+            for (String key : List.of("MEDIA_POSTGRES_JDBC_URL", "MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL",
+                    "MEDIA_S3_ENDPOINT", "MEDIA_OIDC_ISSUER", "MEDIA_OIDC_JWKS_URI", "AUTH_GATEWAY_URL",
+                    "MEDIA_DEV_LICENSE_REGISTRAR_TOKEN_URL", "MEDIA_LOCAL_VISION_SIDECAR_URL")) {
+                String value = System.getenv(key);
+                if (value == null || value.isBlank()) continue;
+                URI uri = URI.create(value.startsWith("jdbc:") ? value.substring(5) : value);
+                if (!Set.of("localhost", "127.0.0.1").contains(uri.getHost()) || uri.getPort() < 1) {
+                    throw new IOException("J16 bridge requires a loopback endpoint for " + key);
+                }
+                ports.add(uri.getPort());
+            }
+            for (int port : ports) {
+                ServerSocket listener = new ServerSocket();
+                listener.bind(new InetSocketAddress("127.0.0.1", port));
+                Thread.ofVirtual().start(() -> {
+                    try (listener) {
+                        while (!listener.isClosed()) {
+                            Socket incoming = listener.accept();
+                            Thread.ofVirtual().start(() -> relay(incoming, gateway, port));
+                        }
+                    } catch (IOException failure) {
+                        throw new IllegalStateException("J16 loopback relay stopped", failure);
+                    }
+                });
+            }
+            com.ghatana.media.launcher.MediaLauncher.main(args);
+        }
+
+        private static void relay(Socket incoming, InetAddress gateway, int port) {
+            try (incoming; Socket outgoing = new Socket()) {
+                outgoing.connect(new InetSocketAddress(gateway, port), 5000);
+                Thread upstream = Thread.ofVirtual().start(() -> copy(incoming, outgoing));
+                copy(outgoing, incoming);
+                upstream.join();
+            } catch (IOException ignored) {
+                // A failed connection is surfaced to the actual client by the closed socket.
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        private static void copy(Socket source, Socket destination) {
+            try {
+                source.getInputStream().transferTo(destination.getOutputStream());
+                destination.shutdownOutput();
+            } catch (IOException ignored) { }
+        }
+    }
 
     private static void validate() {
         if (!enabled() || !IMAGE.matches("sha256:[a-f0-9]{64}") || ENCODER_PIN == null || PROBE_PIN == null
@@ -31,20 +94,37 @@ final class MediaDevJ16OciFixture {
     }
 
     /** Runs the production proof inside the same non-root, read-only image before any inference. */
-    static void prove() throws Exception {
+    static synchronized void prove() throws Exception {
         validate();
+        // The image ID and both pins are immutable for this test JVM.
+        if (recorderProven) return;
         String cp = System.getProperty("media.child.classpath", "");
         if (cp.isBlank()) throw new IllegalStateException("J16 child classpath is missing");
         Path tests = Path.of(MediaDevJ16OciFixture.class.getProtectionDomain().getCodeSource().getLocation().toURI());
         var command = base("none");
+        String name = "media-j16-proof-" + java.util.UUID.randomUUID();
+        command.addAll(List.of("--name", name));
         mountClasspath(command, cp, List.of(tests));
         command.addAll(List.of("--env", "J16_ENCODER_PIN=" + ENCODER_PIN, "--env", "J16_PROBE_PIN=" + PROBE_PIN,
                 "--entrypoint", "/opt/java/openjdk/bin/java", IMAGE, "-cp", tests + java.io.File.pathSeparator + cp,
                 Probe.class.getName()));
-        Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
-        if (!p.waitFor(60, TimeUnit.SECONDS)) { p.destroyForcibly(); throw new IOException("J16 OCI proof timed out"); }
-        if (p.exitValue() != 0) throw new IOException("J16 OCI protected recorder proof failed: "
-                + new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        Path log = Files.createTempFile("media-j16-proof-", ".log");
+        Process p = null;
+        try {
+            p = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+            if (!p.waitFor(180, TimeUnit.SECONDS)) throw new IOException("J16 OCI proof timed out: " + Files.readString(log));
+            if (p.exitValue() != 0) throw new IOException("J16 OCI protected recorder proof failed: " + Files.readString(log));
+            recorderProven = true;
+        } finally {
+            if (p != null && p.isAlive()) {
+                p.destroyForcibly();
+                p.waitFor(15, TimeUnit.SECONDS);
+                Process cleanup = new ProcessBuilder("docker", "rm", "--force", name)
+                        .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+                if (!cleanup.waitFor(20, TimeUnit.SECONDS)) cleanup.destroyForcibly();
+            }
+            Files.deleteIfExists(log);
+        }
     }
 
     public static final class Probe {
@@ -86,8 +166,7 @@ final class MediaDevJ16OciFixture {
             env.put("MEDIA_KOKORO_WORKER", "true");
             env.put("MEDIA_DEV_LICENSE_EVIDENCE_ROOT", repo.toString());
             env.put("MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_SECRET_FILE", unused.toString());
-            env.put("MEDIA_DEV_RENDER_FFMPEG", System.getenv("MEDIA_DEV_RENDER_FFMPEG"));
-            env.put("MEDIA_DEV_RENDER_FFPROBE", System.getenv("MEDIA_DEV_RENDER_FFPROBE"));
+            configure(env);
             String tests = Path.of(MediaDevJ16OciFixture.class.getProtectionDomain().getCodeSource()
                     .getLocation().toURI()).toString();
             String cp = tests + java.io.File.pathSeparator + System.getProperty("media.child.classpath", "");
@@ -99,9 +178,7 @@ final class MediaDevJ16OciFixture {
             }
             if (p.exitValue() != 0) throw new IOException("J16 OCI speech preflight failed: " + Files.readString(log));
         } finally {
-            Files.deleteIfExists(log);
-            Files.deleteIfExists(unused);
-            Files.deleteIfExists(services);
+            MediaDevLiveFixtures.deleteTree(services);
         }
     }
 
@@ -109,6 +186,8 @@ final class MediaDevJ16OciFixture {
         validate();
         env.put("MEDIA_DEV_RECORDER_FFMPEG", ENCODER);
         env.put("MEDIA_DEV_RECORDER_FFPROBE", PROBE);
+        env.put("MEDIA_DEV_RENDER_FFMPEG", ENCODER);
+        env.put("MEDIA_DEV_RENDER_FFPROBE", PROBE);
         env.put("MEDIA_DEV_RECORDER_FFMPEG_SHA256", ENCODER_PIN);
         env.put("MEDIA_DEV_RECORDER_FFPROBE_SHA256", PROBE_PIN);
     }
@@ -128,19 +207,59 @@ final class MediaDevJ16OciFixture {
         Path target = Files.isSymbolicLink(interpreter)
                 ? interpreter.getParent().resolve(Files.readSymbolicLink(interpreter)).normalize() : interpreter;
         Path python = target.getParent().getParent();
-        var command = base("host");
+        Path nativeLibraries = services.resolve("native-libs");
+        if (!Files.isRegularFile(nativeLibraries.resolve(".complete"))) {
+            Path venv = interpreter.getParent().getParent();
+            var stage = new ArrayList<>(List.of("python3", repo.resolve("scripts/qualification/stage-j16-oci-libraries.py").toString(),
+                    nativeLibraries.toString(), interpreter.toString(), venv.toString()));
+            String whisper = env.get("MEDIA_WHISPER_CPP_BIN");
+            if (whisper != null && Files.isRegularFile(Path.of(whisper))) stage.add(whisper);
+            Process process = new ProcessBuilder(stage).redirectErrorStream(true).start();
+            if (!process.waitFor(180, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new IOException("J16 native library staging timed out");
+            }
+            if (process.exitValue() != 0) throw new IOException("J16 native library staging failed: "
+                    + new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        }
+        boolean bridgeLauncher = bridge() && mainClass.equals("com.ghatana.media.launcher.MediaLauncher");
+        Path tests = Path.of(MediaDevJ16OciFixture.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        cp = tests + java.io.File.pathSeparator + cp;
+        var command = base(bridgeLauncher ? "bridge" : "host");
         command.addAll(List.of("--name", name, "--workdir", repo.toString()));
-        var roots = new ArrayList<>(List.of(repo, models.resolve("models"), models.resolve("runtimes/kokoro-venv"),
-                models.resolve("runtimes/whisper.cpp-src"), python, services, Path.of("/usr/lib/x86_64-linux-gnu"),
+        if (bridgeLauncher) {
+            String port = env.get("MEDIA_HTTP_PORT");
+            if (port == null || !port.matches("[0-9]{1,5}")) throw new IOException("J16 launcher port is missing");
+            command.addAll(List.of("--publish", "127.0.0.1:" + port + ":" + port));
+        }
+        var roots = new ArrayList<>(List.of(repo, models.resolve("models"),
+                models.resolve("runtimes/kokoro-venv").toRealPath(),
+                models.resolve("runtimes/whisper.cpp-src").toRealPath(), python, services,
                 Path.of(env.get("MEDIA_DEV_RENDER_FFMPEG")), Path.of(env.get("MEDIA_DEV_RENDER_FFPROBE")),
                 Path.of(env.get("MEDIA_DEV_LICENSE_REGISTRAR_CLIENT_SECRET_FILE"))));
+        if (env.containsKey("MEDIA_WHISPER_MODEL_ROOT")) {
+            roots.add(Path.of(env.get("MEDIA_WHISPER_MODEL_ROOT")).toAbsolutePath().normalize());
+        }
+        if (env.containsKey("MEDIA_LOCAL_VISION_MODELS_ROOT")) {
+            roots.add(Path.of(env.get("MEDIA_LOCAL_VISION_MODELS_ROOT")).toRealPath());
+        }
         mountClasspath(command, cp, roots);
-        mount(command, Path.of("/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"), "/lib64/ld-linux-x86-64.so.2");
-        for (String key : env.keySet()) command.addAll(List.of("--env", key));
-        command.addAll(List.of("--entrypoint", "/opt/java/openjdk/bin/java", IMAGE, "-Xmx2g", "-cp", cp, mainClass));
+        mount(command, nativeLibraries, "/usr/lib/x86_64-linux-gnu");
+        mount(command, nativeLibraries.resolve("ld-linux-x86-64.so.2"), "/lib64/ld-linux-x86-64.so.2");
+        var childEnv = new java.util.HashMap<>(env);
+        for (String key : List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")) childEnv.remove(key);
+        for (String key : childEnv.keySet()) command.addAll(List.of("--env", key));
+        command.addAll(List.of("--entrypoint", "/opt/java/openjdk/bin/java", IMAGE));
+        if (mainClass.equals("com.ghatana.media.launcher.MediaLauncher")) {
+            Path options = services.resolve("launcher-private.jvmargs");
+            if (!Files.isRegularFile(options)) throw new IOException("J16 private JVM options are unavailable");
+            command.add("@" + options);
+        }
+        command.addAll(List.of("-Xmx2g", "-cp", cp, bridgeLauncher ? BridgeLauncher.class.getName() : mainClass));
         command.addAll(List.of(args));
         var builder = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
-        builder.environment().putAll(env);
+        builder.environment().putAll(childEnv);
+        for (String key : List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")) builder.environment().remove(key);
         return builder.start();
     }
 
@@ -183,14 +302,4 @@ final class MediaDevJ16OciFixture {
         }
     }
 
-    static List<ProcessHandle> workers(String name) {
-        try {
-            Process top = new ProcessBuilder("docker", "top", name, "-eo", "pid,args").redirectErrorStream(true).start();
-            String output = new String(top.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-            if (!top.waitFor(5, TimeUnit.SECONDS) || top.exitValue() != 0) return List.of();
-            return output.lines().filter(line -> line.contains("kokoro_worker.py"))
-                    .map(line -> line.strip().split("\\s+", 2)[0]).filter(pid -> pid.matches("[0-9]+"))
-                    .map(Long::parseLong).map(ProcessHandle::of).flatMap(java.util.Optional::stream).toList();
-        } catch (Exception unavailable) { return List.of(); }
-    }
 }

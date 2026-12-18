@@ -203,8 +203,22 @@ class MediaDevVersionedReviewIT {
                     decision("d-rights", rev(api, reviewerToken, caseId1), "ACCEPT", "RIGHTS"));
             assertThat(wrongScope.statusCode()).as(wrongScope.body()).isEqualTo(403);
             assertThat(code(wrongScope)).isEqualTo("REVIEW_SCOPE_NOT_ASSIGNED");
+            // Independently decode the exact uploaded bytes before recording a quality-only test decision.
+            JsonNode qualityProbe = MediaDevCompositeSupport.probe(work.resolve("v1.mp4"));
+            JsonNode qualityVideo = null;
+            for (JsonNode stream : qualityProbe.path("streams")) {
+                if ("video".equals(stream.path("codec_type").asString())) qualityVideo = stream;
+            }
+            assertThat(qualityVideo).isNotNull();
+            assertThat(qualityVideo.path("codec_name").asString()).isEqualTo("h264");
+            assertThat(qualityVideo.path("nb_read_frames").asString()).isEqualTo("36");
+            MediaDevCompositeSupport.run(ffmpeg(), "-nostdin", "-v", "error", "-xerror", "-i", work.resolve("v1.mp4").toString(),
+                    "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-");
             api.post(reviewerToken, "/dev/v1/reviews/" + caseId1 + "/decisions",
-                    decision("d-quality", rev(api, reviewerToken, caseId1), "ACCEPT", "QUALITY"), 201);
+                    MediaDevStoryboardSupport.decodedQualityDecision("d-quality", rev(api, reviewerToken, caseId1),
+                            id1, ver1, sha256(mp4v1), 36), 201);
+            assertThat(api.get(reviewerToken, "/dev/v1/reviews/" + caseId1, 200)
+                    .path("reviewState").path("humanReviewApproval").asBoolean()).isFalse();
             HttpResponse<String> qualityOnly = api.send(uploaderToken, "POST", "/dev/v1/exports",
                     export("export-quality-" + run, id1, ver1));
             assertThat(qualityOnly.statusCode()).as(qualityOnly.body()).isEqualTo(409);

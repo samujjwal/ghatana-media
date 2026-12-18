@@ -64,6 +64,37 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * covered by {@code MediaDevRigRenderIT} and the Explorer live test.
  */
 class MediaDevRigHttpTest {
+    @Test
+    void projectAssetBindingsRequireExactPlaceholdersAndDistinctOpaqueVersions() {
+        Map<String, Object> original = MediaDevRigSpecTest.arm();
+        original.put("floor", map("y", -0.5, "halfExtent", 3, "tiles", 4, "colorA", "#778899",
+                "colorB", "#223344", "textureAssetId", "tile"));
+        original.put("assets", List.of(map("id", "tile", "artifactId", "project-binding:tile",
+                "artifactVersionId", "project-binding:tile")));
+        Map<String, Object> binding = map("artifactId", "texture", "versionId", "av1_texture");
+        Map<String, Object> body = map("assetBindings", map("tile", binding));
+        var resolved = MediaDevRigRoutes.bindProjectAssets(TENANT, original, body);
+        var parsed = MediaDevRigSpec.parse(TENANT, resolved);
+        assertThat(parsed.assets()).singleElement().satisfies(asset -> {
+            assertThat(asset.artifactId()).isEqualTo("texture");
+            assertThat(asset.artifactVersionId()).isEqualTo("av1_texture");
+        });
+        assertThat(MediaDevRigSpec.parse(TENANT, original).assets().getFirst().artifactId())
+                .isEqualTo("project-binding:tile");
+        for (Map<String, Object> invalid : List.of(Map.<String, Object>of(),
+                map("assetBindings", Map.of()), map("assetBindings", map("tile", binding, "extra", binding)),
+                map("assetBindings", map("tile", map("artifactId", "texture"))),
+                map("assetBindings", map("tile", map("artifactId", "texture", "versionId", "bad/version"))))) {
+            assertThatThrownBy(() -> MediaDevRigRoutes.bindProjectAssets(TENANT, original, invalid))
+                    .isInstanceOf(MediaDevRigRuntime.RigRefusedException.class);
+        }
+        var legacy = MediaDevRigSpecTest.arm();
+        legacy.put("floor", original.get("floor"));
+        legacy.put("assets", List.of(map("id", "tile", "artifactId", "texture", "artifactVersionId", "av1_texture")));
+        assertThat(MediaDevRigRoutes.bindProjectAssets(TENANT, legacy, Map.of())).isSameAs(legacy);
+        assertThatThrownBy(() -> MediaDevRigRoutes.bindProjectAssets(TENANT, legacy, body))
+                .isInstanceOf(MediaDevRigRuntime.RigRefusedException.class);
+    }
     private static final String OWNER = "test-principal-owner";
     private static final String OTHER = "test-principal-other";
     private static final Set<String> PERMISSIONS = Set.of("media:project:dev:create", "media:project:dev:read",
@@ -836,7 +867,7 @@ class MediaDevRigHttpTest {
             assertThat(response.statusCode()).as(response.body()).isEqualTo(404);
             assertThat(response.body()).contains("SOURCE_VERSION_NOT_FOUND");
             assertThat(rightsChecks.get()).as("workspace mismatch precedes texture-rights resolution")
-                    .isEqualTo(rightsBefore + 1); // exact rig-spec rights are checked before the texture lookup.
+                    .isEqualTo(rightsBefore + 2); // Both rig-spec purposes precede the texture lookup.
             assertThat(artifactCount(runtime)).as("no rig output is registered for a cross-workspace texture")
                     .isEqualTo(artifactsBefore);
         } finally {

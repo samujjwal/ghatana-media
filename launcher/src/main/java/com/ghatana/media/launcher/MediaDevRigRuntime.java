@@ -13,6 +13,7 @@ import com.ghatana.media.production.spatial.SpatialRigEngine.Vec3;
 import com.ghatana.media.production.spatial.SpatialRigEngine.WorldPose;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
 import com.ghatana.media.runtime.MediaJobRequestFingerprint;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
@@ -535,7 +536,7 @@ final class MediaDevRigRuntime {
     private Optional<MediaArtifact> sibling(String tenantId, String principalId, Object ref, String kind) {
         if (!(ref instanceof Map<?, ?> map) || !(map.get("artifactId") instanceof String id)
                 || !(map.get("artifactVersionId") instanceof String version)) return Optional.empty();
-        return runtime.artifact(tenantId, principalId, id)
+        return runtime.artifact(tenantId, principalId, new MediaArtifactVersionReference(id, version))
                 .filter(artifact -> artifact.artifactId().equals(id) && artifact.versionId().equals(version)
                         && SCHEMA.equals(artifact.metadata().get("rigSchema")) && kind.equals(artifact.metadata().get("kind")));
     }
@@ -1280,8 +1281,8 @@ final class MediaDevRigRuntime {
         for (OutputRef ref : outputs) {
             final MediaArtifact artifact;
             try {
-                artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
-                        .filter(found -> ref.versionId().equals(found.versionId())).orElse(null);
+                artifact = runtime.artifact(tenantId, principalId,
+                        new MediaArtifactVersionReference(ref.artifactId(), ref.versionId())).orElse(null);
             } catch (RuntimeException unavailable) {
                 throw new RigRefusedException(503, "RIG_WORKSPACE_AUTHORITY_UNAVAILABLE",
                         "the exact rig output workspace could not be confirmed", Map.of());
@@ -1308,8 +1309,8 @@ final class MediaDevRigRuntime {
         List<ResolvedAsset> resolved = new ArrayList<>();
         for (MediaDevRigSpec.AssetRef ref : parsed.assets()) {
             requireNotCancelled(cancellation);
-            MediaArtifact artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
-                    .filter(found -> found.versionId().equals(ref.artifactVersionId()))
+            MediaArtifact artifact = runtime.artifact(tenantId, principalId,
+                    new MediaArtifactVersionReference(ref.artifactId(), ref.artifactVersionId()))
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
             requireSourceWorkspace(context, artifact);
             String type = artifact.contentType().toLowerCase(Locale.ROOT);
@@ -1365,8 +1366,7 @@ final class MediaDevRigRuntime {
     private Resolution admit(String tenantId, MediaArtifact artifact, String path) {
         Resolution resolution;
         try {
-            resolution = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(),
-                    artifact.versionId(), artifact.sha256(), Scope.PROCESSING));
+            resolution = resolveRigProcessingRights(rights, tenantId, artifact);
         } catch (RuntimeException failure) {
             resolution = Resolution.unavailable(rights.resolverId());
         }
@@ -1381,6 +1381,21 @@ final class MediaDevRigRuntime {
         throw new RigRefusedException(unavailable ? 503 : 403,
                 unavailable ? "RIGHTS_AUTHORITY_UNAVAILABLE" : "RIGHTS_NOT_ADMITTED",
                 "a source artifact has no current PROCESSING rights and consent admission; no output was registered", details);
+    }
+
+    /** Both the video render and the spatial export consume every registered rig input. */
+    static Resolution resolveRigProcessingRights(RightsConsentResolver rights, String tenantId, MediaArtifact artifact) {
+        List<String> attestations = new ArrayList<>();
+        String resolverId = rights.resolverId();
+        for (String purpose : List.of(MediaSourceAuthorizationContracts.PROJECT_RENDER_PURPOSE,
+                MediaSourceAuthorizationContracts.SPATIAL_EXPORT_PURPOSE)) {
+            Resolution result = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(),
+                    artifact.versionId(), artifact.sha256(), Scope.PROCESSING, purpose));
+            if (!resolverId.equals(result.resolverId())) return Resolution.unavailable(resolverId);
+            if (!result.admitted()) return result;
+            attestations.addAll(result.attestationIds());
+        }
+        return new Resolution(Verdict.ADMITTED, Set.of(), attestations.stream().distinct().sorted().toList(), resolverId);
     }
 
     // ------------------------------------------------------------------ production
@@ -1767,6 +1782,11 @@ final class MediaDevRigRuntime {
         } catch (IOException unreadable) {
             throw new RigRefusedException(503, "RIG_TOOLS_UNAVAILABLE",
                     "an asset could not be read; nothing was registered", Map.of("path", asset.ref().path()));
+        }
+        if (content.size() != asset.artifact().sizeBytes()
+                || !MediaDevProjectRenderRuntime.sha256Hex(content.toByteArray()).equals(asset.artifact().sha256())) {
+            throw new RigRefusedException(409, "RIG_PROJECT_SOURCE_MISMATCH",
+                    "the source bytes no longer match the exact registered texture version", Map.of("path", asset.ref().path()));
         }
         requireNotCancelled(cancellation);
         try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(content.toByteArray()))) {

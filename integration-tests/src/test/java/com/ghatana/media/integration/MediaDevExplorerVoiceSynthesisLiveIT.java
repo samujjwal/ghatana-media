@@ -84,6 +84,9 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
             environment.putAll(speech);
+            // Spanish stock packs require the pinned persistent worker. Keep this test on CPU.
+            environment.put("MEDIA_KOKORO_WORKER", "true");
+            environment.put("MEDIA_KOKORO_DEVICE", "cpu");
             String token = issueDevToken(tenant, principal);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
@@ -110,7 +113,7 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
                 Thread reader = new Thread(lineTask, "media-dev-voice-browser-output");
                 reader.setDaemon(true);
                 reader.start();
-                String line = lineTask.get(300, TimeUnit.SECONDS);
+                String line = lineTask.get(420, TimeUnit.SECONDS);
                 assertThat(line).as("browser event; log=" + Files.readString(log)).isNotNull();
                 event = JSON.readTree(line);
             }
@@ -126,10 +129,12 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
             token = issueDevToken(tenant, principal);
             HttpClient readback = HttpClient.newHttpClient();
 
-            // Both exact synthesized outputs are downloadable and independently decode after restart.
+            // All three exact synthesized outputs are downloadable and independently decode after restart.
             String projectId = event.path("projectId").asString();
             JsonNode clips = event.path("clips");
-            assertThat(clips).hasSize(2);
+            assertThat(clips).hasSize(3);
+            assertThat(clips).extracting(clip -> clip.path("voice").asString())
+                    .containsExactly("am_michael", "af_heart", "ef_dora");
             for (JsonNode clip : clips) {
                 String artifactId = clip.path("artifactId").asString();
                 String version = clip.path("artifactVersionId").asString();
@@ -159,9 +164,9 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
                 assertThat(seconds).isGreaterThan(1.0);
                 assertThat(decode(wav, "wav").rms()).isGreaterThan(200.0);
             }
-            assertThat(countArtifacts(POSTGRES, tenant, principal, "audio/wav")).isEqualTo(2);
+            assertThat(countArtifacts(POSTGRES, tenant, principal, "audio/wav")).isEqualTo(3);
 
-            // The readiness-only fixture provides no source-use authority, so neither clip may be attached.
+            // Stock synthesis does not grant source-use authority for timeline attachment.
             JsonNode project = get(port, tenant, token, "/dev/v1/projects/" + projectId, 200);
             JsonNode graph = project.path("currentRevision").path("timelines").get(0).path("graph");
             assertThat(graph.path("clips")).as("unauthorized timeline attachment commits no clips").isEmpty();
@@ -187,7 +192,7 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
         for (ProcessHandle descendant : descendants) if (descendant.isAlive()) descendant.destroyForcibly();
     }
 
-    private static Path findMediaRepoRoot() {
+    static Path findMediaRepoRoot() {
         Path repoRoot = Path.of(System.getProperty("user.dir")).toAbsolutePath();
         while (!Files.isRegularFile(repoRoot.resolve("scripts/media-dev-identity-token.mjs"))) {
             repoRoot = repoRoot.getParent();
@@ -196,7 +201,7 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
         return repoRoot;
     }
 
-    private static Path findViteBinary(Path repoRoot) throws Exception {
+    static Path findViteBinary(Path repoRoot) throws Exception {
         Path local = repoRoot.resolve("apps/media-experience-explorer/node_modules/vite/bin/vite.js");
         if (Files.isRegularFile(local)) return local;
         Path pnpm = findPnpmPackageBinary(repoRoot, "vite@", "vite/bin/vite.js");
@@ -206,7 +211,7 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
         return global;
     }
 
-    private static Path findPlaywrightModule(Path repoRoot) throws Exception {
+    static Path findPlaywrightModule(Path repoRoot) throws Exception {
         for (String candidate : List.of("node_modules/playwright/index.mjs",
                 "apps/media-experience-explorer/node_modules/playwright/index.mjs")) {
             Path path = repoRoot.resolve(candidate);
@@ -229,7 +234,7 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
         }
     }
 
-    private static String packageVersion(Path executable) throws Exception {
+    static String packageVersion(Path executable) throws Exception {
         Path packageJson = executable.toRealPath().getParent().getParent().resolve("package.json");
         return JSON.readTree(Files.readString(packageJson)).path("version").asString();
     }

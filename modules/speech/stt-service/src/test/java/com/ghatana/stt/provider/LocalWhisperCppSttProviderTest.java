@@ -212,6 +212,22 @@ class LocalWhisperCppSttProviderTest {
     }
 
     @Test
+    void smallSelectionIsExplicitAndRestrictedToDevelopment() throws Exception {
+        String key = LocalModelManifest.DEV_SMALL_MODEL_KEY;
+        Path modelDir = Files.createDirectories(dir.resolve("models").resolve(key));
+        Files.writeString(modelDir.resolve("manifest.json"), "{}");
+        try (var dev = LocalWhisperCppSttProvider.fromEnvironment(Map.of("MEDIA_LOCAL_MODEL_ROOT", dir.toString(),
+                     "MEDIA_WHISPER_DEV_MODEL_KEY", key, "MEDIA_RUNTIME_ENVIRONMENT", "dev"));
+             var production = LocalWhisperCppSttProvider.fromEnvironment(Map.of("MEDIA_LOCAL_MODEL_ROOT", dir.toString(),
+                     "MEDIA_WHISPER_DEV_MODEL_KEY", key, "MEDIA_RUNTIME_ENVIRONMENT", "production", "MEDIA_PROFILE", "dev"))) {
+            assertThat(dev.install().modelDir()).isEqualTo(modelDir);
+            assertThat(dev.ready()).isFalse();
+            assertThat(dev.speechToTextProfile()).isEmpty();
+            assertThat(production.install().detail()).contains("non-development");
+        }
+    }
+
+    @Test
     void streamBindingIncludesTheVerifiedInstallAndExecutionConfiguration() throws Exception {
         Path cli = LocalSpeechTestSupport.fakeCli(dir, "{\"transcription\":[]}", 0, "");
         Path modelDir = LocalSpeechTestSupport.syntheticWhisperInstall(dir, cli, true);

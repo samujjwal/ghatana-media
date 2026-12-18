@@ -11,8 +11,10 @@ test("speech routes are allow-listed for synthesis only, with exact methods and 
   const allowed = [
     ["GET", "/dev/v1/speech/capabilities"],
     ["POST", "/dev/v1/speech/syntheses"],
+    ["POST", "/dev/v1/speech/syntheses/replay"],
     ["GET", "/dev/v1/speech/outputs/artifact-1"],
     ["GET", "/dev/v1/speech/outputs/0f8fad5b-d9cb-469f-a165-70867728950e"],
+    ["GET", "/dev/v1/speech/outputs/artifact-1?versionId=av1_test"],
   ];
   for (const [method, path] of allowed) assert.equal(isAllowedDevProjectProxyRequest(method, path), true, `${method} ${path}`);
   const rejected = [
@@ -29,6 +31,12 @@ test("speech routes are allow-listed for synthesis only, with exact methods and 
     ["GET", "/dev/v1/speech/outputs/../projects"],
     ["POST", "/dev/v1/speech/syntheses?x=1"],
     ["POST", "/dev/v1/speech/syntheses/"],
+    ["GET", "/dev/v1/speech/syntheses/replay"],
+    ["POST", "/dev/v1/speech/syntheses/replay?x=1"],
+    ["GET", "/dev/v1/speech/outputs/artifact-1?versionId=av1_test&other=x"],
+    ["GET", "/dev/v1/speech/outputs/artifact-1?versionId="],
+    ["GET", "/dev/v1/speech/outputs/artifact-1?versionId=bad%2Fid"],
+    ["POST", "/dev/v1/speech/syntheses/replay/other"],
     ["POST", "/dev/v1/speech//syntheses"],
   ];
   for (const [method, path] of rejected) assert.equal(isAllowedDevProjectProxyRequest(method, path), false, `${method} ${path}`);
@@ -104,8 +112,8 @@ test("J-04 live browser waits on the accessible byte-verification status", async
   const browser = await read("test/dev-voice-synthesis-live-browser.mjs");
   assert.match(browser, /const VERIFIED_BYTES_STATUS = \/bytes verified against the registered version\/iu;/u);
   assert.match(browser, /const DOWNLOADED_BYTES_STATUS = \/bytes verified against the registered version\.\*saved \.\+\\\.wav\/iu;/u);
-  assert.equal((browser.match(/getByText\(VERIFIED_BYTES_STATUS\)\.waitFor/gu) ?? []).length, 2,
-    "initial and reopened playback wait for the registered-version status");
+  assert.equal((browser.match(/getByText\(VERIFIED_BYTES_STATUS\)\.waitFor/gu) ?? []).length, 3,
+    "initial, Spanish and reopened playback wait for the registered-version status");
   assert.match(browser, /const downloadStatus = result\.getByText\(DOWNLOADED_BYTES_STATUS\);\s*await downloadStatus\.waitFor/u,
     "download waits until the accessible status confirms a saved WAV");
 });
@@ -117,10 +125,10 @@ test("J-04 live browser verifies denied timeline attachment has no effect", asyn
     "the helper waits for either terminal placement outcome");
   assert.match(denial, /const \{ phase, statusText \} = await waitForTimelineTerminalStatus\(page\);\s*assert\.equal\(phase, "failed", `timeline attachment should fail closed: \$\{statusText\}`\);/u,
     "the denied attach is observed as a terminal failure");
-  assert.match(denial, /assert\.equal\(body\.error\?\.code, "SOURCE_USE_AUTHORITY_UNAVAILABLE"\);/u,
-    "the host reports that current source authority is unavailable");
-  assert.match(denial, /assert\.match\(statusText, \/OUTCOME_UNKNOWN\/u,/u,
-    "the accessible status does not claim a retryable mutation outcome");
+  assert.match(denial, /assert\.equal\(body\.error\?\.code, exactSourceDenied \? "SOURCE_VERSION_NOT_FOUND" : "SOURCE_USE_AUTHORITY_UNAVAILABLE"\);/u,
+    "the host distinguishes ungranted exact sources and unavailable authority");
+  assert.match(denial, /assert\.match\(statusText, exactSourceDenied \? \/SOURCE_VERSION_NOT_FOUND\/u : \/OUTCOME_UNKNOWN\/u\);/u,
+    "the accessible status identifies the observed failure");
   assert.match(denial, /assert\.deepEqual\(timeline\.graph\.clips, \[\], "the denied source attachment commits no timeline clip"\);/u,
     "readback confirms denial left the timeline empty");
   assert.match(browser, /expectedAuthorityErrors\.length, 2, "both timeline attempts receive the expected source-authority 503"/u,

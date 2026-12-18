@@ -1,0 +1,17 @@
+{
+  "profileId": "media.stt.buzzasr-nepali-development-v1",
+  "scope": "DEVELOPMENT_DIAGNOSTIC_ONLY",
+  "pilotProfileSha256": "a61478c92d9d18a7a6a1d28cd2a272d65072f7ce4060f1ce8483e488456ad65a",
+  "pilotResultSha256": "e4d0826e15a66db8bd95cf6148f3df04bc6a2010ff37e04b84cd967357e97b04",
+  "baselineResultSha256": "2311d592501379ad0aed23c7dc9e37ee512fb11aaf4874cdac8daa1c96ddd221",
+  "sourceProfile": "development-disjoint-v1",
+  "selectionSha256": "59225ca386bab837f08cd12552e7309a5aa00b8d26a03db125f1669e86da3966",
+  "clips": 100,
+  "batchSize": 4,
+  "batchTimeoutSeconds": 360,
+  "provisionalWerMax": 0.55,
+  "selectionTuning": false,
+  "sourceTrainingOverlap": "UNKNOWN",
+  "untouchedHoldoutUsed": false,
+  "productionEligible": false
+}

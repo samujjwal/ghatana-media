@@ -461,6 +461,7 @@ export function VoiceProductionWorkflow({
                       exactSourceVersionRef.versionId, sourceRightsPort.principalId ?? null])}
                     outputs={sourceRightsPort}
                     locked={sourceRightsLocked}
+                    restrictToArtifact
                     artifact={{
                       artifactId: exactSourceVersionRef.artifactId,
                       artifactVersionId: exactSourceVersionRef.versionId,

@@ -138,7 +138,9 @@ async function loadClient(targetFailure, requests) {
 
 async function speechFetch(url, init, samples = 24000) {
   assert.equal(init.method, "GET");
-  const id = decodeURIComponent(new URL(url).pathname.split("/").at(-1));
+  const parsed = new URL(url);
+  const id = decodeURIComponent(parsed.pathname.split("/").at(-1));
+  assert.ok(parsed.searchParams.get("versionId"), "placement must name the requested immutable version");
   const body = {
     schema: "media.dev.speech-output.v1", scope: "DEV_ONLY", outputId: id,
     artifact: { artifactId: id, artifactVersionId: id === "audio" ? "v1" : "version-1",
@@ -196,10 +198,17 @@ test("timeline mutation retries replay bounded request ids after ambiguous respo
 test("voice placement replay refuses replaced sources and moved clips without overwriting", async () => {
   const requests = { createProject: [], createTimeline: [], editTimeline: [], timelines: [] };
   const createClient = await loadClient(null, requests);
-  const client = createClient({ origin: "http://127.0.0.1:4173", bearerToken: () => "token", fetch: speechFetch });
+  const outputReads = [];
+  const client = createClient({ origin: "http://127.0.0.1:4173", bearerToken: () => "token", fetch: (url, init) => {
+    outputReads.push(new URL(url));
+    return speechFetch(url, init);
+  } });
   const request = { clipId: "clip-1", artifactId: "audio", artifactVersionId: "v1",
     sha256: AUDIO_SHA, durationMillis: 1000, sampleRate: 24000 };
   await client.addToTimeline(request);
+  assert.ok(outputReads.length > 0);
+  assert.ok(outputReads.every((url) => url.pathname === "/dev/v1/speech/outputs/audio"
+    && url.searchParams.get("versionId") === "v1"), "placement reopens only the selected immutable voice version");
   const clip = requests.editTimeline[0].edits[2].clip;
   const graph = requests.timelines[0].graph;
   assert.equal((await client.addToTimeline(request)).revisionId, "revision-2");

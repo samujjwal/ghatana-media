@@ -394,6 +394,11 @@ class MediaCanonicalRecorderRenderPlanResolverTest {
             var owner = MediaCanonicalRecorderRenderPlanResolver.resolveOwnerForProfile(
                     revisionRef(fixture), fixture.authenticated(), fixture.projects(),
                     MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID);
+            var withFileOwner = MediaCanonicalRecorderRenderPlanResolver.resolveOwnerForProfileWithNarration(
+                    revisionRef(fixture), fixture.authenticated(), fixture.projects(),
+                    MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID, "purpose-render",
+                    mock(MediaRecorderFileNarrationAuthority.class));
+            assertThat(withFileOwner.plan().canonicalMaterial()).isEqualTo(owner.plan().canonicalMaterial());
 
             assertThat(owner.profile().version().profileRef())
                     .isEqualTo(MediaCanonicalRecorderRenderPlanResolver.J18_PROFILE_ID);

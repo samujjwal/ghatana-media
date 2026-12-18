@@ -79,6 +79,15 @@ public record LocalModelManifest(
             "libgomp.so.1", "c59c2608949603a69f768bd4e1867c00d8cf0801369b893bbcd36932d8e40046");
     public static final String DEV_TINY_DECISION_DATE = "2026-12-16";
     public static final String DEV_TINY_DECISION_QUOTE = "Existing Whisper Tiny multilingual";
+    // Technical candidate selection from the supplied completion plan. This grants no production eligibility.
+    public static final String DEV_SMALL_MODEL_KEY = "whisper-small-multilingual";
+    public static final String DEV_SMALL_CHECKPOINT_URL = "https://openaipublic.azureedge.net/main/whisper/models/"
+            + "9ecf779972d90ba49c06d968637d720dd632c55bbf19d441fb42bf17a411e794/small.pt";
+    public static final String DEV_SMALL_WEIGHTS_SHA256 = "80345e749f165c908a4790f13191894c57bae4681872495cf0f4c302639c8076";
+    public static final String DEV_SMALL_DECISION_DATE = "2026-12-16";
+    public static final String DEV_SMALL_DECISION_QUOTE = "Select the official multilingual Whisper Small checkpoint as the next recognition candidate if the existing Tiny model is responsible for the quality failure.";
+    public static final String DEV_SMALL_SPANISH_EVIDENCE_PATH = "config/qualification/whisper-small-spanish-development.v1.json";
+    public static final String DEV_SMALL_SPANISH_EVIDENCE_SHA256 = "8f1706b32ee835e8177f4bf4b82a25be080c2e0d928fab2f2cc7c9b12340b1f2";
     /** Date of the Spanish DEV_ONLY speech-lane admission by the Media owner delegate (quoted verbatim below). */
     public static final String SPANISH_ADMISSION_DATE = "2026-11-15";
     /**
@@ -426,7 +435,21 @@ public record LocalModelManifest(
                 && files.stream().anyMatch(f -> f.role() == FileRole.WEIGHTS && DEV_TINY_WEIGHTS_SHA256.equals(f.sha256()))
                 && files.stream().anyMatch(f -> f.role() == FileRole.LICENSE && "b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d".equals(f.sha256()))
                 && files.stream().anyMatch(f -> f.role() == FileRole.LICENSE && "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d".equals(f.sha256()));
-        if (tiny ? !tinySelection : !OWNER_DECISION_DATE.equals(ownerDecision.date())
+        boolean small = DEV_SMALL_MODEL_KEY.equals(modelKey);
+        boolean smallSelection = small && modality == Modality.SPEECH_TO_TEXT
+                && DEV_SMALL_DECISION_DATE.equals(ownerDecision.date())
+                && DEV_SMALL_DECISION_QUOTE.equals(ownerDecision.quote()) && "MIT".equals(ownerDecision.licenseStatement())
+                && DEV_TINY_SOURCE_REVISION.equals(source.revision()) && DEV_SMALL_CHECKPOINT_URL.equals(source.url())
+                && !admission.productionEligible() && "DEV_ONLY_ARTIFACT_IDENTITY_AND_LICENSE_ONLY".equals(admission.scope())
+                && verifiedLanguages.equals(Set.of("en", "es")) && runtime != null && "whisper.cpp".equals(runtime.name())
+                && "v1.9.6".equals(runtime.version()) && DEV_TINY_RUNTIME_REVISION.equals(runtime.revision())
+                && DEV_TINY_RUNTIME_SHA256.equals(runtime.executableSha256())
+                && DEV_TINY_RUNTIME_LIBRARIES.equals(runtime.librarySha256())
+                && files.stream().filter(f -> f.role() == FileRole.WEIGHTS).count() == 1
+                && files.stream().anyMatch(f -> f.role() == FileRole.WEIGHTS && DEV_SMALL_WEIGHTS_SHA256.equals(f.sha256()))
+                && files.stream().anyMatch(f -> f.role() == FileRole.LICENSE && "b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d".equals(f.sha256()))
+                && files.stream().anyMatch(f -> f.role() == FileRole.LICENSE && "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d".equals(f.sha256()));
+        if (small ? !smallSelection : tiny ? !tinySelection : !OWNER_DECISION_DATE.equals(ownerDecision.date())
                 || !OWNER_DECISION_QUOTE.equals(ownerDecision.quote())
                 || !OWNER_LICENSE_STATEMENT.equals(ownerDecision.licenseStatement())) {
             return fail(Status.OWNER_DECISION_MISMATCH, "owner decision text/date does not match the record",
@@ -439,6 +462,15 @@ public record LocalModelManifest(
             if (admission == null) {
                 return fail(Status.MANIFEST_INVALID, "language " + language
                         + " is verified without a recorded owner admission and evidence digest", manifestSha256);
+            }
+            if (small && "es".equals(language)) {
+                if (!DEV_SMALL_DECISION_DATE.equals(admission.ownerDecisionDate())
+                        || !DEV_SMALL_DECISION_QUOTE.equals(admission.ownerDecisionQuote())
+                        || !DEV_SMALL_SPANISH_EVIDENCE_PATH.equals(admission.evidencePath())
+                        || !DEV_SMALL_SPANISH_EVIDENCE_SHA256.equals(admission.evidenceSha256())) {
+                    return fail(Status.OWNER_DECISION_MISMATCH, "Small Spanish development evidence does not match", manifestSha256);
+                }
+                continue;
             }
             if (!SPANISH_ADMISSION_DATE.equals(admission.ownerDecisionDate())
                     || !SPANISH_ADMISSION_QUOTE.equals(admission.ownerDecisionQuote())) {

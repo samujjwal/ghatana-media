@@ -964,9 +964,16 @@ class MediaDevStoryboardFaultIT {
 
         static StoryboardOidcHost start(PostgreSQLContainer<?> postgres, LocalStackContainer localstack,
                 Map<String, String> extraEnvironment) throws Exception {
+            return start(postgres, localstack, extraEnvironment, (tenant, environment) -> { });
+        }
+
+        static StoryboardOidcHost start(PostgreSQLContainer<?> postgres, LocalStackContainer localstack,
+                Map<String, String> extraEnvironment,
+                java.util.function.BiConsumer<String, Map<String, String>> configureTenant) throws Exception {
             Host storage = new Host(postgres, localstack, extraEnvironment);
             MediaDevIssuerHeadlessAuthFixture auth = null;
             try {
+                configureTenant.accept(storage.tenant, storage.environment);
                 String authRun = UUID.randomUUID().toString().replace("-", "");
                 auth = new MediaDevIssuerHeadlessAuthFixture(postgres, storage.services.resolve("shared-auth"),
                         authRun, storage.tenant, "storyboard-test-owner-" + storage.run, MEMBERSHIP_SCOPES);

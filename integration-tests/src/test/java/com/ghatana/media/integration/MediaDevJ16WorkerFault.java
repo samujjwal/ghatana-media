@@ -6,12 +6,144 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.List;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /** Linux test-only hold for one identified worker and its queued loopback request. */
 final class MediaDevJ16WorkerFault {
     private MediaDevJ16WorkerFault() { }
+
+    /** Container PIDs are inspected and signaled only inside the named test container. */
+    record ContainerWorker(String container, String command, int pid, String start) {
+        static ContainerWorker find(String container, String command) throws Exception {
+            String output = execute(container, "find", "", "", "", command);
+            return parse(container, command, output);
+        }
+
+        static ContainerWorker parse(String container, String command, String output) throws IOException {
+            if (output.isEmpty()) return null;
+            List<String> rows = output.lines().toList();
+            if (rows.size() != 1) throw new IOException("J16 container has multiple workers");
+            String[] fields = rows.getFirst().split(":", -1);
+            if (fields.length != 2 || !fields[0].matches("[1-9][0-9]{0,9}")
+                    || !fields[1].matches("[0-9]{1,20}")) {
+                throw new IOException("J16 container worker identity is malformed");
+            }
+            try {
+                return new ContainerWorker(container, command, Integer.parseInt(fields[0]), fields[1]);
+            } catch (NumberFormatException invalid) {
+                throw new IOException("J16 container worker PID is out of range", invalid);
+            }
+        }
+
+        private static String execute(String container, String action, String pid, String start, String sig,
+                String command) throws Exception {
+            if (!container.matches("media-dev-j16-[0-9a-f]{16}|media-j16-fault-test-[0-9a-f-]{36}")) {
+                throw new IOException("J16 owned container identity unavailable");
+            }
+            Path classes = Path.of(ContainerProbe.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            Process p = new ProcessBuilder(List.of("docker", "exec", container, "/opt/java/openjdk/bin/java", "-cp",
+                    classes.toString(), ContainerProbe.class.getName(), action, pid, start, sig, command))
+                    .redirectError(ProcessBuilder.Redirect.INHERIT).start();
+            if (!p.waitFor(10, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                throw new IOException("J16 container worker probe timed out");
+            }
+            String output = new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).strip();
+            if (p.exitValue() != 0) throw new IOException("J16 container worker probe failed: " + output);
+            return output;
+        }
+
+        private String probe(String action, String sig) throws Exception {
+            return execute(container, action, Integer.toString(pid), start, sig, command);
+        }
+
+        void signal(String sig) throws Exception { probe("signal", sig); }
+
+        void awaitStopped() throws Exception {
+            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (System.nanoTime() < deadline) {
+                if (probe("stopped", "").equals("true")) return;
+                Thread.sleep(100);
+            }
+            throw new IOException("J16 container worker did not stop");
+        }
+
+        void awaitQueued(Future<?> request, Duration timeout) throws Exception {
+            long deadline = System.nanoTime() + timeout.toNanos();
+            while (!request.isDone() && System.nanoTime() < deadline) {
+                if (probe("queued", "").equals("true")) return;
+                Thread.sleep(100);
+            }
+            throw new IOException("J16 container worker did not receive a queued request");
+        }
+    }
+
+    /** Runs inside the container without host PID access or elevated capabilities. */
+    public static final class ContainerProbe {
+        private static String[] identity(String pid, String command) throws IOException {
+            Path base = Path.of("/proc", pid);
+            if (!Files.getAttribute(base, "unix:uid").equals(Files.getAttribute(Path.of("/proc/self"), "unix:uid"))) {
+                throw new IOException("worker uid");
+            }
+            String[] args = Files.readString(base.resolve("cmdline")).split(String.valueOf((char) 0));
+            if (!List.of(args).contains(command) || (command.startsWith("/") && !List.of(args).contains("-I"))) {
+                throw new IOException("worker command");
+            }
+            String stat = Files.readString(base.resolve("stat"));
+            String[] fields = stat.substring(stat.lastIndexOf(") ") + 2).split("\\s+");
+            if (!fields[1].equals("1")) throw new IOException("worker parent");
+            return fields;
+        }
+
+        public static void main(String[] args) throws Exception {
+            String action = args[0], pid = args[1], start = args[2], sig = args[3], command = args[4];
+            if (action.equals("find")) {
+                try (var paths = Files.list(Path.of("/proc"))) {
+                    for (Path path : paths.toList()) {
+                        String candidate = path.getFileName().toString();
+                        if (!candidate.matches("[0-9]+")) continue;
+                        try { System.out.println(candidate + ":" + identity(candidate, command)[19]); }
+                        catch (IOException | RuntimeException ignored) { }
+                    }
+                }
+                return;
+            }
+            String[] fields = identity(pid, command);
+            if (!fields[19].equals(start)) throw new IOException("worker start");
+            if (action.equals("signal")) {
+                if (!Set.of("STOP", "CONT", "KILL").contains(sig)) throw new IOException("signal");
+                Process p = new ProcessBuilder("/bin/sh", "-c", "kill \"-$1\" \"$2\"", "sh", sig, pid).start();
+                if (p.waitFor() != 0) throw new IOException("signal failed");
+                System.out.println("true");
+            } else if (action.equals("stopped")) {
+                System.out.println(fields[0].equals("T") || fields[0].equals("t"));
+            } else if (action.equals("queued")) {
+                Path base = Path.of("/proc", pid);
+                Set<String> sockets = new HashSet<>();
+                try (var fds = Files.list(base.resolve("fd"))) {
+                    for (Path fd : fds.toList()) {
+                        try {
+                            String link = Files.readSymbolicLink(fd).toString();
+                            if (link.startsWith("socket:[") && link.endsWith("]")) sockets.add(link.substring(8, link.length() - 1));
+                        } catch (IOException ignored) { }
+                    }
+                }
+                List<String[]> rows = Files.readAllLines(base.resolve("net/tcp")).stream()
+                        .map(line -> line.strip().split("\\s+")).toList();
+                Set<String> ports = new HashSet<>();
+                for (String[] row : rows) if (row.length > 9 && row[3].equals("0A") && sockets.contains(row[9])) {
+                    ports.add(row[1].substring(row[1].lastIndexOf(':') + 1));
+                }
+                if (ports.size() != 1) throw new IOException("worker listener count");
+                boolean queued = rows.stream().anyMatch(row -> row.length > 4 && row[3].equals("01")
+                        && ports.contains(row[1].substring(row[1].lastIndexOf(':') + 1))
+                        && Long.parseLong(row[4].split(":")[1], 16) > 0);
+                System.out.println(queued);
+            } else throw new IOException("action");
+        }
+    }
 
     static void signal(ProcessHandle worker, String signal) throws Exception {
         if (!Set.of("STOP", "CONT").contains(signal) || !worker.isAlive()) {
@@ -23,48 +155,6 @@ final class MediaDevJ16WorkerFault {
             command.destroyForcibly();
             throw new IOException("J16 worker signal failed");
         }
-    }
-
-    /** Container processes can be visible on the host without being signalable there. */
-    static void signal(ProcessHandle worker, String signal, String container) throws Exception {
-        if (container == null) {
-            signal(worker, signal);
-            return;
-        }
-        if (!Set.of("STOP", "CONT", "KILL").contains(signal)
-                || !MediaDevJ16OciFixture.workers(container).stream().anyMatch(p -> p.pid() == worker.pid())) {
-            throw new IOException("J16 container worker identity unavailable");
-        }
-        Path process = Path.of("/proc", Long.toString(worker.pid()));
-        String namespacePid = Files.readAllLines(process.resolve("status")).stream()
-                .filter(line -> line.startsWith("NSpid:"))
-                .map(line -> line.strip().split("\\s+"))
-                .filter(parts -> parts.length >= 3).map(parts -> parts[parts.length - 1])
-                .findFirst().orElseThrow(() -> new IOException("J16 worker namespace unavailable"));
-        String stat = Files.readString(process.resolve("stat"));
-        String start = stat.substring(stat.lastIndexOf(')') + 2).split("\\s+")[19];
-        // Check the process start tick inside the named container before sending the signal.
-        String command = """
-                pid=$1; expected=$2; signal=$3
-                IFS= read -r stat < "/proc/$pid/stat" || exit 3
-                rest=${stat##*) }
-                set -- $rest
-                [ "${20}" = "$expected" ] || exit 4
-                kill "-$signal" "$pid"
-                """;
-        Process exec = new ProcessBuilder("docker", "exec", container, "/bin/sh", "-c", command,
-                "sh", namespacePid, start, signal).redirectErrorStream(true).start();
-        if (!exec.waitFor(10, TimeUnit.SECONDS)) {
-            exec.destroyForcibly();
-            throw new IOException("J16 container worker signal timed out");
-        }
-        if (exec.exitValue() != 0) throw new IOException("J16 container worker signal failed: " + exec.exitValue());
-    }
-
-    static boolean kill(ProcessHandle worker, String container) throws Exception {
-        if (container == null) return worker.destroyForcibly();
-        signal(worker, "KILL", container);
-        return true;
     }
 
     static void awaitStopped(ProcessHandle worker) throws Exception {

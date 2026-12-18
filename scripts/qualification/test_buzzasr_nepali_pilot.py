@@ -1,0 +1,89 @@
+import importlib.util
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+import subprocess
+import tempfile
+import zipfile
+
+SPEC = importlib.util.spec_from_file_location('buzzasr_pilot', Path(__file__).with_name('evaluate-buzzasr-nepali-pilot.py'))
+PILOT = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(PILOT)
+FULL_SPEC = importlib.util.spec_from_file_location('buzzasr_development', Path(__file__).with_name('evaluate-buzzasr-nepali-development.py'))
+FULL = importlib.util.module_from_spec(FULL_SPEC)
+FULL_SPEC.loader.exec_module(FULL)
+
+
+class BuzzAsrPilotTest(unittest.TestCase):
+    def test_reserved_profile_pins_prior_results_and_rejects_tuning(self):
+        profile = json.loads(FULL.RESERVED_PROFILE.read_text())
+        self.assertEqual(FULL.validate_reserved_profile(profile)['revision'],
+                         '4741c1bb6d270f2a67d8da91ac4df19bc75b777c')
+        for key, value in [('selectionTuning', True), ('untouchedHoldoutUsed', True),
+                           ('provisionalWerMax', 0.6), ('developmentResultSha256', '0' * 64)]:
+            with self.subTest(key=key), self.assertRaises(FULL.ASR.DiagnosticError):
+                FULL.validate_reserved_profile({**profile, key: value})
+
+    def test_reserved_selection_excludes_both_prior_speaker_sets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            index = root / 'index.tsv'
+            index.write_text(''.join(f'clip{i}\tspeaker{i // 2}\treference {i}\n' for i in range(1000)))
+            archives = []
+            for name, order in [('forward', range(1000)), ('reverse', reversed(range(1000)))]:
+                archive = root / (name + '.zip')
+                with zipfile.ZipFile(archive, 'w') as output:
+                    for i in order:
+                        output.writestr(f'clip{i}.flac', b'fixture')
+                archives.append(archive)
+            selected, historical, development = FULL.reserved_selection(archives[0], index)
+            reversed_selected, _, _ = FULL.reserved_selection(archives[1], index)
+            self.assertEqual(selected, reversed_selected)
+            self.assertEqual(len(selected), 100)
+            self.assertFalse({r[1] for r in selected} & {r[1] for r in historical + development})
+            self.assertFalse({r[0] for r in selected} & {r[0] for r in historical + development})
+
+    def test_full_profile_pins_prerequisites_and_rejects_holdout(self):
+        profile = json.loads(FULL.PROFILE.read_text())
+        self.assertEqual(FULL.validate_profile(profile)['revision'], '4741c1bb6d270f2a67d8da91ac4df19bc75b777c')
+        profile['untouchedHoldoutUsed'] = True
+        with self.assertRaises(FULL.ASR.DiagnosticError):
+            FULL.validate_profile(profile)
+
+    def test_full_batch_timeout_counts_every_clip_as_failure(self):
+        with patch.object(FULL.subprocess, 'run', side_effect=subprocess.TimeoutExpired('worker', 360)):
+            output, timeouts, failures = FULL.decode_batch(Path('/model'), {}, [Path('/a')] * 4, Path('/work'), 360)
+        self.assertEqual(output, [''] * 4)
+        self.assertEqual((timeouts, failures), (4, 0))
+
+    def test_frozen_prefix_and_holdout_guards(self):
+        profile = json.loads(PILOT.PROFILE.read_text())
+        rows = [(str(i), str(i), 'synthetic reference', str(i)) for i in range(PILOT.ASR.CLIPS)]
+        profile['sourceSelectionSha256'] = PILOT.selection_digest(rows)
+        profile['pilotSelectionSha256'] = PILOT.selection_digest(rows[4:8])
+        self.assertEqual(PILOT.select_pilot(profile, rows), rows[4:8])
+        with self.assertRaises(PILOT.ASR.DiagnosticError):
+            PILOT.select_pilot(profile, list(reversed(rows)))
+        profile['untouchedHoldoutUsed'] = True
+        with self.assertRaises(PILOT.ASR.DiagnosticError):
+            PILOT.select_pilot(profile, rows)
+
+    def test_published_model_and_runtime_are_pinned(self):
+        profile = json.loads(PILOT.PROFILE.read_text())
+        self.assertEqual(profile['revision'], '4741c1bb6d270f2a67d8da91ac4df19bc75b777c')
+        self.assertEqual(profile['files']['model.safetensors'],
+                         '1b3c4dfd95b60b66cb0a35726f05c82df3600f9e4a991c56ee7aafee6979b688')
+        self.assertEqual(profile['license'], 'MIT')
+        self.assertEqual(profile['provisionalWerMax'], 0.55)
+
+    def test_scoring_uses_shared_word_and_character_metrics(self):
+        rows = [('a', 'speaker-a', 'one two', ''), ('b', 'speaker-b', 'three', '')]
+        result = PILOT.score(rows, ['one two', ''])
+        self.assertEqual(result['wordErrors'], 1)
+        self.assertEqual(result['referenceWords'], 3)
+        self.assertIn('werConfidence95', result)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -19,6 +19,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
+import com.ghatana.media.runtime.MediaUploadRequestFingerprint;
 import com.ghatana.media.runtime.MediaOperationDeadline;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 
@@ -60,6 +61,7 @@ import java.util.function.Function;
  * MP4 video, WAV audio and WebVTT captions. Unsupported sources are refused without silently dropping tracks.
  */
 public final class MediaDevProjectRenderRuntime {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(MediaDevProjectRenderRuntime.class);
     public static final String RENDER_SCHEMA = "media.dev.project-render.v1";
     public static final String ENGINE = "production.animation.AnimationRenderer/gif";
     public static final String MP4_ENGINE = "production.rendering.FfmpegMultitrackRenderer/mp4";
@@ -872,6 +874,17 @@ public final class MediaDevProjectRenderRuntime {
             });
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
+                LOG.warn("Project render failed reason=UPLOAD_FINGERPRINT_CONFLICT");
+                // Compare only through the same owner/workspace-scoped, verified receipt used for creative outputs.
+                // Diagnostic field names are fixed here; never log identities, metadata values or digests.
+                try {
+                    runtime.creativeUploadReceipt(tenantId, principalId, context.workspaceId(), idempotencyKey)
+                            .ifPresentOrElse(receipt -> LOG.warn("Project render fingerprint changedFields={}",
+                                            changedRenderUploadFields(upload, receipt.session())),
+                                    () -> LOG.warn("Project render fingerprint comparison=RECEIPT_UNAVAILABLE"));
+                } catch (RuntimeException unavailable) {
+                    LOG.warn("Project render fingerprint comparison=RECEIPT_UNAVAILABLE");
+                }
                 throw new IllegalStateException("render requestId was already used for a different render", conflict);
             }
             throw new RenderRegistrationFailedException(conflict);
@@ -888,6 +901,44 @@ public final class MediaDevProjectRenderRuntime {
                     new IllegalStateException("registered artifact digest does not match rendered bytes"));
         }
         return new RenderResult(artifact, lineage, registered.replayed());
+    }
+
+    /** Fixed diagnostic field names only. JSON numbers compare by their canonical upload representation. */
+    static List<String> changedRenderUploadFields(UploadRequest request, UploadSession original) {
+        List<String> fields = new ArrayList<>();
+        if (!request.fileName().equals(original.fileName())) fields.add("fileName");
+        if (!request.contentType().equals(original.contentType())) fields.add("contentType");
+        if (request.expectedSizeBytes() != original.expectedSizeBytes()) fields.add("outputSize");
+        if (!request.expectedSha256().equals(original.expectedSha256())) fields.add("outputSha256");
+        if (!request.classification().equals(original.classification())) fields.add("classification");
+        if (!request.retention().equals(original.retention())) fields.add("retention");
+        List<String> known = new ArrayList<>(LINEAGE_KEYS);
+        known.add("purpose");
+        for (String key : known) {
+            boolean before = original.metadata().containsKey(key);
+            boolean after = request.metadata().containsKey(key);
+            if (before != after || (before && !sameUploadMetadata(request, key,
+                    original.metadata().get(key), request.metadata().get(key)))) {
+                fields.add(key);
+            }
+        }
+        if (original.metadata().keySet().stream().anyMatch(key -> !known.contains(key))
+                || request.metadata().keySet().stream().anyMatch(key -> !known.contains(key))) {
+            fields.add("otherMetadata");
+        }
+        return List.copyOf(fields);
+    }
+
+    private static boolean sameUploadMetadata(UploadRequest request, String key, Object before, Object after) {
+        return metadataFingerprint(request, key, before).equals(metadataFingerprint(request, key, after));
+    }
+
+    private static String metadataFingerprint(UploadRequest request, String key, Object value) {
+        var metadata = new LinkedHashMap<String, Object>();
+        metadata.put(key, value);
+        return MediaUploadRequestFingerprint.compute(new UploadRequest(request.tenantId(), request.principalId(),
+                request.fileName(), request.contentType(), request.expectedSizeBytes(), request.expectedSha256(),
+                request.classification(), request.retention(), metadata, request.absoluteExpiresAt()));
     }
 
     /**
@@ -1208,6 +1259,7 @@ public final class MediaDevProjectRenderRuntime {
             sourceContentReader.read(tenantId, principalId, artifact.artifactId(), artifact.version(),
                     staged, maxBytes).orElseThrow(SourceVersionUnavailableException::new);
         } catch (IOException failure) {
+            LOG.warn("Project render failed reason=SOURCE_READ_IO");
             throw new IllegalStateException("source artifact content could not be read", failure);
         }
         return staged.toByteArray();

@@ -330,6 +330,48 @@ class FfmpegMultitrackRendererTest {
     // ----------------------------------------------------------------------------------- positive
 
     @Test
+    void repeatedMultitrackRendersProduceIdenticalBytes() throws Exception {
+        requireTools();
+        // Nonuniform RGB frames exercise the color conversion used by the MP4 replay path.
+        List<byte[]> patterns = new ArrayList<>();
+        for (int frame = 0; frame < 13; frame++) {
+            BufferedImage image = new BufferedImage(320, 180, BufferedImage.TYPE_INT_RGB);
+            for (int y = 0; y < image.getHeight(); y++) {
+                for (int x = 0; x < image.getWidth(); x++) {
+                    int rgb = (((x + frame * 7) & 255) << 16)
+                            | (((y * 2 + frame * 11) & 255) << 8) | ((x + y + frame * 3) & 255);
+                    image.setRGB(x, y, rgb);
+                }
+            }
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            assertThat(ImageIO.write(image, "png", bytes)).isTrue();
+            patterns.add(bytes.toByteArray());
+        }
+        List<byte[]> frames = new ArrayList<>();
+        List<Time> pts = new ArrayList<>();
+        for (int i = 0; i < 65; i++) {
+            frames.add(patterns.get(i % patterns.size()));
+            pts.add(t(i, 10));
+        }
+        Fixture fixture = new Fixture().video("v", t(0, 1), t(0, 1), t(65, 10), pts, frames)
+                .audio("a", t(0, 1), t(65, 10), silentWav(24_000, 1, 156_000));
+        fixture.captions.add(new Caption("c1", t(0, 1), t(7, 2), "Fundación"));
+        fixture.captions.add(new Caption("c2", t(7, 2), t(65, 10), "Música"));
+        Plan plan = fixture.plan();
+        FfmpegMultitrackRenderer renderer = renderer();
+        String first = null;
+        for (int i = 0; i < 4; i++) {
+            Path output = Files.createDirectory(tmp.resolve("repeat-" + i));
+            var result = renderer.render(plan, fixture, output, null);
+            assertThat(result.outcome()).as(result.toString()).isEqualTo(Outcome.COMPLETED);
+            String digest = sha(Files.readAllBytes(result.outputPath()));
+            if (first == null) first = digest;
+            else assertThat(digest).as("identical render bytes on attempt %s", i).isEqualTo(first);
+        }
+        assertTempEmpty();
+    }
+
+    @Test
     void rendersPlayableMp4WithVariableFrameTimesAudioAndCaptionsAndVerifiesIt() throws Exception {
         requireTools();
         Fixture f = standard(true, true);

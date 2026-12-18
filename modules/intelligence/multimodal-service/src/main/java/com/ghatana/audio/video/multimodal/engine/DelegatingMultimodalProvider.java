@@ -150,6 +150,10 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
         return resultPublisher != null && resultPublisher.productionEligible();
     }
 
+    @Override public List<com.ghatana.media.runtime.MediaModalityContracts.CapabilityProfile> capabilityProfiles() {
+        return resultPublisher == null ? List.of() : resultPublisher.capabilityProfiles();
+    }
+
     /** Only an explicitly composed publisher can resolve current cross-modal qualification. */
     public boolean admits(ProcessingJobRequest request,
             com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact source,

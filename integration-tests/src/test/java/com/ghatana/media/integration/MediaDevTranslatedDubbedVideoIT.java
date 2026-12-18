@@ -52,7 +52,7 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
  * launcher (PostgreSQL + S3), real Kokoro-82M (persistent GPU worker, English narration and Spanish dub), real Whisper
  * large-v3-turbo (English transcription of the source and Spanish recognition of the dub), real Qwen2.5-VL-7B-Instruct
  * (text-only machine translation through the loopback vision sidecar), real FFmpeg (muxing, tempo, render) and a real
- * rights authority. The source is a pinned, authored title card and stock Kokoro narration. Separate OIDC
+ * rights authority. The source is a pinned, authored animated face and stock Kokoro narration. Separate OIDC
  * ingester and registrar identities establish the scoped license; no human voice consent is asserted.
  *
  * <p>Journey: Kokoro-English-narrated MP4 with on-screen content -> rights attestation of the extracted narration audio
@@ -76,14 +76,54 @@ class MediaDevTranslatedDubbedVideoIT {
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
 
     // Independent reference for the pinned synthetic stock source, with no human voice claim.
-    private static final String NARRATION = "Big Buck Bunny is by the Blender Foundation. The music and tone are from Kenney.";
-    private static final List<String> REFERENCE_ES = List.of(
-            "Big Buck Bunny es de la Fundación Blender.", "La música y el tono son de Kenney.");
+    private static final String NARRATION = MediaDevJ16TranslationReference.NARRATION;
+    private static final List<String> REFERENCE_ES = MediaDevJ16TranslationReference.SPANISH;
     private static final double DUB_WER_MAX = 0.30;
+
+    /**
+     * Selects the separately installed, pinned Small DEV candidate when explicitly requested.
+     * The default legacy fixture remains unchanged. Selection precedes all inference.
+     */
+    static void configureWhisper(Map<String, String> environment, Path modelRoot, String smallRoot) throws Exception {
+        environment.put("MEDIA_WHISPER_CPP_THREADS", "8");
+        if (smallRoot == null || smallRoot.isBlank()) {
+            environment.put("MEDIA_WHISPER_CPP_BIN",
+                    modelRoot.resolve("runtimes/whisper.cpp-src/build-vulkan/bin/whisper-cli").toString());
+            return;
+        }
+        Path root = Path.of(smallRoot).toRealPath();
+        String key = com.ghatana.media.runtime.localmodel.LocalModelManifest.DEV_SMALL_MODEL_KEY;
+        var install = com.ghatana.media.runtime.localmodel.LocalModelInstall.inspectShared(
+                root.resolve("models").resolve(key), key,
+                com.ghatana.media.runtime.localmodel.LocalModelManifest.Modality.SPEECH_TO_TEXT);
+        assertThat(install.usable()).as("pinned Spanish Small DEV installation: %s", install.detail()).isTrue();
+        Path executable = root.resolve("runtimes/whisper-tiny-v1/whisper-cli").toRealPath();
+        assertThat(com.ghatana.media.runtime.localmodel.LocalModelManifest.sha256(executable))
+                .isEqualTo(install.manifest().runtime().executableSha256());
+        environment.put("MEDIA_WHISPER_MODEL_ROOT", root.toString());
+        environment.put("MEDIA_WHISPER_DEV_MODEL_KEY", key);
+        environment.put("MEDIA_WHISPER_CPP_BIN", executable.toString());
+    }
+
+    private static void assertSelectedWhisper(JsonNode transcription) {
+        if (System.getenv("MEDIA_DEV_J16_WHISPER_SMALL_ROOT") == null
+                || System.getenv("MEDIA_DEV_J16_WHISPER_SMALL_ROOT").isBlank()) return;
+        assertThat(transcription.path("transcript").path("lineage").path("model").path("weightsSha256").asString())
+                .as("actual J16 transcription must use the selected pinned Small candidate")
+                .isEqualTo(com.ghatana.media.runtime.localmodel.LocalModelManifest.DEV_SMALL_WEIGHTS_SHA256);
+    }
 
     @Test
     void isolatedLauncherBecomesReadyWithoutInference() throws Exception {
         try (Live live = Live.start()) {
+            live.passed = true;
+        }
+    }
+
+    @Test
+    void isolatedLauncherRestartsAndBecomesReadyWithoutInference() throws Exception {
+        try (Live live = Live.start()) {
+            live.restart();
             live.passed = true;
         }
     }
@@ -102,19 +142,21 @@ class MediaDevTranslatedDubbedVideoIT {
             String video = live.upload("licensed-video.mp4", "video/mp4", source.mp4());
             var stored = storedArtifact(POSTGRES, live.tenant, live.owner, video);
             live.fixture.register(live.port, video, stored.versionId(), MediaDevJ16SourceFixture.VIDEO_CATALOG);
-            var first = videoProject(live, video, stored.versionId(), "first");
-            var other = videoProject(live, video, stored.versionId(), "other");
+            String audio = live.upload("licensed-audio.wav", "audio/wav", source.wav());
+            var storedAudio = storedArtifact(POSTGRES, live.tenant, live.owner, audio);
+            live.fixture.register(live.port, audio, storedAudio.versionId(), MediaDevJ16SourceFixture.AUDIO_CATALOG);
+            var first = videoProject(live, video, stored.versionId(), audio, storedAudio.versionId(), "first");
+            var other = videoProject(live, video, stored.versionId(), null, null, "other");
             MediaDevJ16ProjectRenderFixture.install(POSTGRES, live.services.resolve("j16-project-policy.json"),
                     live.environment, live.tenant, live.owner, live.fixture.workspace, first.project(),
-                    first.revision(), first.timelineVersion(),
-                    List.of(new MediaDevJ16ProjectRenderFixture.Source(video, stored.versionId(), stored.sha256())));
+                    first.revision(), first.timelineVersion(), projectSources(live, List.of(video, audio)));
             live.restart();
             Map<String, Object> request = Map.of("requestId", "j16-policy-" + live.run, "revisionId", first.revision(),
-                    "timelineId", "timeline-main", "width", 64, "height", 36, "framesPerSecond", 10, "format", "mp4");
+                    "timelineId", "timeline-main", "width", 320, "height", 180, "framesPerSecond", 10, "format", "mp4");
             String path = "/dev/v1/projects/" + first.project() + "/renders";
             JsonNode rendered = live.ownerPost(path, request, 201);
             assertThat(rendered.path("lineage").path("revisionId").asString()).isEqualTo(first.revision());
-            assertThat(rendered.path("lineage").path("sources").get(0).path("artifactId").asString()).isEqualTo(video);
+            assertThat(rendered.path("lineage").path("sources").size()).isEqualTo(2);
             String renderId = rendered.path("renderId").asString();
             var output = storedArtifact(POSTGRES, live.tenant, live.owner, renderId);
             assertThat(sha256(s3Bytes(LOCALSTACK, live.bucket, output)))
@@ -170,7 +212,8 @@ class MediaDevTranslatedDubbedVideoIT {
 
     private record ProjectBinding(String project, String revision, String timelineVersion) { }
 
-    private static ProjectBinding videoProject(Live live, String video, String version, String name) throws Exception {
+    private static ProjectBinding videoProject(Live live, String video, String version, String audio,
+                                               String audioVersion, String name) throws Exception {
         JsonNode project = live.ownerPost("/dev/v1/projects", Map.of("selectedAuthorizedWorkspaceId", live.fixture.workspace,
                 "title", "J16 " + name + " " + live.run, "requestId", "j16-project-" + name + "-" + live.run), 201);
         String id = project.path("project").path("projectId").asString();
@@ -179,13 +222,20 @@ class MediaDevTranslatedDubbedVideoIT {
                 "requestId", "j16-timeline-" + name + "-" + live.run), 201).path("revision");
         String head = timeline.path("revisionId").asString();
         installAttachment(live, id, head, timeline.path("timelines").get(0).path("semanticVersionId").asString(),
-                List.of(video));
+                audio == null ? List.of(video) : List.of(video, audio));
+        List<Map<String, Object>> edits = new ArrayList<>(List.of(
+                Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
+                Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main",
+                        "trackKind", "VIDEO", "order", 0),
+                clip("clip-video", "video-main", video, version, 156, 156)));
+        if (audio != null) {
+            edits.add(Map.of("type", "addTrack", "trackId", "audio-main", "sceneId", "scene-main",
+                    "trackKind", "AUDIO", "order", 1));
+            edits.add(clip("clip-audio", "audio-main", audio, audioVersion, 156, 156));
+        }
         JsonNode edited = live.ownerPost("/dev/v1/projects/" + id + "/timelines/timeline-main/edits", Map.of(
                 "expectedHeadRevisionId", head, "requestId", "j16-edit-" + name + "-" + live.run,
-                "edits", List.of(Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
-                        Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main",
-                                "trackKind", "VIDEO", "order", 0),
-                        clip("clip-video", "video-main", video, version, 12, 12))), 201).path("revision");
+                "edits", edits), 201).path("revision");
         return new ProjectBinding(id, edited.path("revisionId").asString(),
                 edited.path("timelines").get(0).path("semanticVersionId").asString());
     }
@@ -240,6 +290,7 @@ class MediaDevTranslatedDubbedVideoIT {
             String attestationId = live.fixture.register(live.port, narrationId, narrationVersion, MediaDevJ16SourceFixture.AUDIO_CATALOG);
             live.fixture.register(live.port, videoId, videoVersion, MediaDevJ16SourceFixture.VIDEO_CATALOG);
             JsonNode stt = live.ownerPost("/dev/v1/speech/transcriptions", sttBody, 201);
+            assertSelectedWhisper(stt);
             String transcriptId = stt.path("transcript").path("artifact").path("artifactId").asString();
             String transcriptVersion = stt.path("transcript").path("artifact").path("artifactVersionId").asString();
             String englishText = normalize(stt.path("text").asString());
@@ -308,18 +359,15 @@ class MediaDevTranslatedDubbedVideoIT {
             assertThat(live.rows("translationSchema")).isEqualTo(translationRows + 1);
 
             // ---- a scripted revision as a NEW version (editable before dubbing) ----
+            List<String> sourceSegments = new ArrayList<>();
+            for (JsonNode segment : translation.path("segments")) sourceSegments.add(segment.path("sourceText").asString());
+            // The pinned stock narration names Kenney. Correct its ASR spelling only for the authored revision.
+            // The stored transcript and the independently scored Spanish reference remain unchanged.
+            List<String> referenceRevision = MediaDevJ16TranslationReference.revisionWithAuthoredSpelling(sourceSegments, machineText);
             List<Map<String, Object>> revision = new ArrayList<>();
             for (int i = 0; i < translation.path("segments").size(); i++) {
-                String text = translation.path("segments").get(i).path("text").asString();
-                // A scripted, concise revision keeps the stock narration within its source windows.
-                if (i == 0) text = translation.path("segments").size() == 1
-                        ? "Big Buck Bunny es de Blender. Música y tono de Kenney."
-                        : "Big Buck Bunny es de Blender.";
-                if (i == 1) text = "Música y tono de Kenney.";
-                if (text.equals(translation.path("segments").get(i).path("text").asString()) && i == 0) {
-                    text = text.endsWith(".") ? text.substring(0, text.length() - 1) + "!" : text + ".";
-                }
-                revision.add(Map.of("segmentId", String.format("seg-%04d", i + 1), "text", text));
+                revision.add(Map.of("segmentId", translation.path("segments").get(i).path("segmentId").asString(),
+                        "text", referenceRevision.get(i)));
             }
             JsonNode revised = live.ownerPost("/dev/v1/translations/revisions", Map.of("requestId", "rev-" + live.run,
                     "baseArtifactId", translationId, "baseArtifactVersionId", translationVersion, "segments", revision), 201);
@@ -452,6 +500,7 @@ class MediaDevTranslatedDubbedVideoIT {
             // ---- Whisper Spanish on the dub: it speaks the translation (WER) ----
             JsonNode dubStt = live.ownerPost("/dev/v1/speech/transcriptions", Map.of("requestId", "stt-es-" + live.run,
                     "artifactId", audioId, "artifactVersionId", audioVersion, "language", "es"), 201);
+            assertSelectedWhisper(dubStt);
             String recognized = dubStt.path("text").asString();
             double dubWer = wer(String.join(" ", finalText), recognized);
             double dubCer = cer(String.join(" ", finalText), recognized);
@@ -471,6 +520,12 @@ class MediaDevTranslatedDubbedVideoIT {
             String muxId = muxArtifact.path("artifactId").asString();
             byte[] muxBytes = s3Bytes(LOCALSTACK, live.bucket, storedArtifact(POSTGRES, live.tenant, live.owner, muxId));
             assertThat(sha256(muxBytes)).isEqualTo(muxArtifact.path("sha256").asString());
+            live.measureVisualActivity(source, muxBytes);
+            var timingArtifact = storedArtifact(POSTGRES, live.tenant, live.owner, timingId);
+            byte[] timingBytes = s3Bytes(LOCALSTACK, live.bucket, timingArtifact);
+            assertThat(sha256(timingBytes)).isEqualTo(timingArtifact.sha256());
+            assertThat(JSON.readTree(timingBytes)).isEqualTo(timing);
+            live.measureReanimatedCandidate(source, muxBytes, dubWav, timingBytes);
             JsonNode muxLineage = mux.path("video").path("lineage");
             assertThat(muxLineage.path("source").path("artifactId").asString()).isEqualTo(videoId);
             assertThat(muxLineage.path("parent").path("artifactVersionId").asString()).isEqualTo(timingVersion);
@@ -559,6 +614,9 @@ class MediaDevTranslatedDubbedVideoIT {
                     .doesNotContain("\"segments\"");
             assertThat(live.rows("translationSchema")).as("UNKNOWN registered nothing").isEqualTo(beforeSidecar);
             live.startSidecar();
+            if ("fp32".equals(System.getenv("MEDIA_DEV_QWEN_CPU_PROFILE"))) {
+                MediaDevJ16SidecarWarmup.qwen(live.sidecarPort, live.sidecarToken);
+            }
             JsonNode retriedTranslation = live.ownerPost("/dev/v1/translations", killedTranslation, 201);
             assertThat(live.rows("translationSchema")).as("exactly one registration on retry").isEqualTo(beforeSidecar + 1);
             assertThat(live.ownerPost("/dev/v1/translations", killedTranslation, 200).path("translationId").asString())
@@ -619,7 +677,19 @@ class MediaDevTranslatedDubbedVideoIT {
                 HttpResponse<String> revokedTranslation = live.owner("POST", "/dev/v1/translations", translateBody(
                         "tr-after-revoke-" + attempt + "-" + live.run, transcriptId, transcriptVersion, "en", "es"));
                 assertThat(revokedTranslation.statusCode()).as(revokedTranslation.body()).isEqualTo(403);
-                assertThat(revokedTranslation.body()).contains("RIGHTS_DECISION_REVOKED").contains(narrationId);
+                JsonNode refusal = JSON.readTree(revokedTranslation.body()).path("error");
+                assertThat(refusal.path("code").asString()).isEqualTo("RIGHTS_DECISION_REVOKED");
+                assertThat(refusal.path("details").path("scope").asString()).isEqualTo("PROCESSING");
+                JsonNode subject = refusal.path("details").path("subject");
+                String subjectId = subject.path("artifactId").asString();
+                String subjectVersion = subject.path("artifactVersionId").asString();
+                String role = subject.path("subject").asString();
+                // A derived license can report its revoked parent at the transcript itself. The resolver
+                // can also reach the original source when the transcript has no separate statement.
+                assertThat(("input".equals(role) && transcriptId.equals(subjectId) && transcriptVersion.equals(subjectVersion))
+                        || ("source".equals(role) && narrationId.equals(subjectId) && narrationVersion.equals(subjectVersion)))
+                        .as("refusal identifies an exact member of the verified source chain").isTrue();
+                assertThat(refusal.has("outputs")).isFalse();
                 HttpResponse<String> revokedReplay = live.owner("POST", "/dev/v1/dubs", Map.of("requestId", "dub-" + live.run,
                         "translatedArtifactId", revisedId, "translatedArtifactVersionId", revisedVersion,
                         "overflowPolicy", "ALLOW_SPILL"));
@@ -642,8 +712,12 @@ class MediaDevTranslatedDubbedVideoIT {
     private static JsonNode verifyWorkerLoss(Live live, String translatedId, String version) throws Exception {
         int beforeWorker = live.rows("dubSchema");
         Map<String, Object> workerDub = dubBody("dub-worker-" + live.run, translatedId, version, null, "ALLOW_SPILL");
-        List<ProcessHandle> workers = live.workers();
-        if (workers.isEmpty()) {
+        boolean oci = MediaDevJ16OciFixture.enabled();
+        String script = Path.of(live.environment.get("MEDIA_KOKORO_SCRIPT")).resolveSibling("kokoro_worker.py").toString();
+        MediaDevJ16WorkerFault.ContainerWorker containerWorker = oci
+                ? MediaDevJ16WorkerFault.ContainerWorker.find(live.containerName(), script) : null;
+        List<ProcessHandle> workers = oci ? List.of() : live.workers();
+        if (oci ? containerWorker == null : workers.isEmpty()) {
             // A launcher restart stops the lazy shared Kokoro worker. Warm it through the
             // authenticated speech route before holding it for the real dub dispatch.
             JsonNode warmup = live.ownerPost("/dev/v1/speech/syntheses", Map.of(
@@ -651,28 +725,36 @@ class MediaDevTranslatedDubbedVideoIT {
                     "text", "The worker is ready.", "voice", "af_heart"), 201);
             assertThat(warmup.path("artifact").path("artifactId").asString()).isNotBlank();
             assertThat(live.rows("dubSchema")).isEqualTo(beforeWorker);
-            workers = live.workers();
+            if (oci) containerWorker = MediaDevJ16WorkerFault.ContainerWorker.find(live.containerName(), script);
+            else workers = live.workers();
         }
-        assertThat(workers).as("the exact previously used Kokoro worker").hasSize(1);
-        ProcessHandle worker = workers.getFirst();
-        String container = MediaDevJ16OciFixture.enabled() ? live.containerName() : null;
+        if (oci) assertThat(containerWorker).as("the exact container Kokoro worker").isNotNull();
+        else assertThat(workers).as("the exact previously used Kokoro worker").hasSize(1);
+        ProcessHandle worker = oci ? null : workers.getFirst();
         HttpResponse<String> unknownDub;
         boolean killed = false;
-        MediaDevJ16WorkerFault.signal(worker, "STOP", container);
+        if (oci) containerWorker.signal("STOP");
+        else MediaDevJ16WorkerFault.signal(worker, "STOP");
         try {
-            MediaDevJ16WorkerFault.awaitStopped(worker);
+            if (oci) containerWorker.awaitStopped();
+            else MediaDevJ16WorkerFault.awaitStopped(worker);
             CompletableFuture<HttpResponse<String>> inFlight = CompletableFuture.supplyAsync(() -> {
                 try { return live.owner("POST", "/dev/v1/dubs", workerDub); }
                 catch (Exception failure) { throw new IllegalStateException(failure); }
-            });
-            MediaDevJ16WorkerFault.awaitQueuedRequest(worker, inFlight, Duration.ofSeconds(30));
+            }, command -> Thread.ofVirtual().start(command));
+            if (oci) containerWorker.awaitQueued(inFlight, Duration.ofSeconds(30));
+            else MediaDevJ16WorkerFault.awaitQueuedRequest(worker, inFlight, Duration.ofSeconds(30));
             assertThat(live.requestInProgress("dub-worker-" + live.run)).as("durable dub claim before worker loss")
                     .isTrue();
-            killed = MediaDevJ16WorkerFault.kill(worker, container);
+            if (oci) { containerWorker.signal("KILL"); killed = true; }
+            else killed = worker.destroyForcibly();
             assertThat(killed).as("the held worker was killed after dispatch").isTrue();
             unknownDub = inFlight.get(150, TimeUnit.SECONDS);
         } finally {
-            if (!killed && worker.isAlive()) MediaDevJ16WorkerFault.signal(worker, "CONT", container);
+            if (!killed) {
+                if (oci) containerWorker.signal("CONT");
+                else if (worker.isAlive()) MediaDevJ16WorkerFault.signal(worker, "CONT");
+            }
         }
         assertThat(unknownDub.statusCode()).as(unknownDub.body()).isEqualTo(503);
         assertThat(unknownDub.body()).contains("DUB_OUTCOME_UNKNOWN").contains("\"retrySafe\":true").doesNotContain("\"outputs\"");
@@ -863,8 +945,7 @@ class MediaDevTranslatedDubbedVideoIT {
             environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.putAll(kokoroEnvironment(data));
             environment.put("MEDIA_KOKORO_WORKER", "true");
-            environment.put("MEDIA_WHISPER_CPP_BIN", data.resolve("runtimes/whisper.cpp-src/build-vulkan/bin/whisper-cli").toString());
-            environment.put("MEDIA_WHISPER_CPP_THREADS", "8");
+            configureWhisper(environment, data, System.getenv("MEDIA_DEV_J16_WHISPER_SMALL_ROOT"));
             environment.put("MEDIA_LOCAL_VISION_MODELS_ROOT", models.toString());
             environment.put("MEDIA_LOCAL_VISION_SIDECAR_URL", "http://127.0.0.1:" + sidecarPort);
             environment.put("MEDIA_LOCAL_VISION_SIDECAR_TOKEN", sidecarToken);
@@ -879,6 +960,8 @@ class MediaDevTranslatedDubbedVideoIT {
                 environment.put("MEDIA_DEV_RECORDER_FFPROBE_SHA256", sha256(Files.readAllBytes(Path.of(ffprobe()).toRealPath())));
             }
             fixture.configure(environment);
+            fixture.writeJavaOptionsArgFile(services.resolve("launcher-private.jvmargs"));
+            environment.remove("JAVA_TOOL_OPTIONS");
         }
 
         static Live start() throws Exception {
@@ -951,7 +1034,7 @@ class MediaDevTranslatedDubbedVideoIT {
         }
 
         List<ProcessHandle> workers() {
-            if (MediaDevJ16OciFixture.enabled()) return MediaDevJ16OciFixture.workers(containerName());
+            if (MediaDevJ16OciFixture.enabled()) throw new IllegalStateException("OCI worker PIDs are container-local");
             List<ProcessHandle> workers = new ArrayList<>();
             launcher.toHandle().descendants().forEach(handle -> {
                 if (handle.info().commandLine().orElse("").contains("kokoro_worker.py")) workers.add(handle);
@@ -969,9 +1052,19 @@ class MediaDevTranslatedDubbedVideoIT {
         String containerName() { return "media-dev-j16-" + run; }
 
         Process startJ16Launcher() throws Exception {
-            return MediaDevJ16OciFixture.enabled()
-                    ? MediaDevJ16OciFixture.start(containerName(), classpath, environment, services, log)
-                    : startLauncher(classpath, environment, log);
+            if (MediaDevJ16OciFixture.enabled()) {
+                return MediaDevJ16OciFixture.start(containerName(), classpath, environment, services, log);
+            }
+            Path options = services.resolve("launcher-private.jvmargs");
+            if (!Files.isRegularFile(options)) throw new IllegalStateException("J16 private JVM options are unavailable");
+            String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+            ProcessBuilder builder = new ProcessBuilder(java, "@" + options, "-cp", classpath,
+                    "com.ghatana.media.launcher.MediaLauncher");
+            builder.environment().putAll(environment);
+            for (String key : List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")) {
+                builder.environment().remove(key);
+            }
+            return builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile())).start();
         }
 
         void stopJ16Launcher() throws Exception {
@@ -1034,6 +1127,75 @@ class MediaDevTranslatedDubbedVideoIT {
             Path video = work.resolve("source.mp4");
             Files.write(video, pinned.mp4());
             return new Source(pinned.wav(), pinned.mp4(), video);
+        }
+
+        /** Measure actual decoded mouth pixels against decoded audio on both video clocks. */
+        void measureVisualActivity(Source source, byte[] muxBytes) throws Exception {
+            Path script = locate("scripts/qualification/measure-j16-visual-activity.py");
+            assertThat(script).as("independent J16 visual activity measurement").isNotNull();
+            Path rendered = work.resolve("visual-mux.mp4");
+            Files.write(rendered, muxBytes);
+            Process process = new ProcessBuilder("python3", script.toString(), source.mp4File.toString(),
+                    rendered.toString(), "--ffmpeg", ffmpeg(), "--ffprobe", ffprobe())
+                    .redirectErrorStream(true).start();
+            if (!process.waitFor(240, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new AssertionError("J16 visual activity measurement timed out");
+            }
+            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertThat(process.exitValue()).as("visual activity measurement: %s", output).isZero();
+            JsonNode result = JSON.readTree(output);
+            assertThat(result.path("source").path("frames").asInt()).isGreaterThan(1);
+            assertThat(result.path("source").path("apertureEnergyCorrelation").asDouble())
+                    .as("authored source has measurable visual activity").isGreaterThan(0.65);
+            assertThat(result.path("rendered").path("frames").asInt())
+                    .isEqualTo(result.path("source").path("frames").asInt());
+            System.out.println("J16_SYNTHETIC_VISUAL_ACTIVITY " + result);
+        }
+
+        /**
+         * Test-only authored derivative. The ordinary mux above retains its exact-video contract.
+         * This candidate is never registered and does not claim phonetic or human synchronization.
+         */
+        void measureReanimatedCandidate(Source source, byte[] muxBytes, byte[] dubWav, byte[] timingBytes) throws Exception {
+            Path generator = locate("scripts/qualification/reanimate-j16-authored-face.py");
+            Path measurement = locate("scripts/qualification/measure-j16-reanimated-activity.py");
+            assertThat(generator).isNotNull();
+            assertThat(measurement).isNotNull();
+            Path directory = Files.createDirectory(work.resolve("reanimated"));
+            Path baseline = Files.write(directory.resolve("baseline.mp4"), muxBytes);
+            Path audio = Files.write(directory.resolve("dub.wav"), dubWav);
+            Path timing = Files.write(directory.resolve("timing.json"), timingBytes);
+            Path output = Files.createDirectory(directory.resolve("candidate"));
+            qualificationCommand(List.of("python3", generator.toString(), "--source-video", source.mp4File.toString(),
+                    "--dub-wav", audio.toString(), "--timing", timing.toString(), "--baseline", baseline.toString(),
+                    "--output-dir", output.toString(), "--ffmpeg", ffmpeg()));
+            String measured = qualificationCommand(List.of("python3", measurement.toString(), "--baseline", baseline.toString(),
+                    "--candidate", output.resolve("candidate.mp4").toString(), "--dub-wav", audio.toString(),
+                    "--provenance", output.resolve("provenance.json").toString(), "--ffmpeg", ffmpeg(),
+                    "--ffprobe", ffprobe()));
+            JsonNode result = JSON.readTree(measured);
+            System.out.println("J16_REANIMATED_CANDIDATE " + result);
+            assertThat(result.path("audioReadback").asString()).isEqualTo("EXACT_PCM");
+            assertThat(result.path("frameClock").asString()).isEqualTo("EXACT");
+            assertThat(result.path("visualSyncQualification").asString()).isEqualTo("NOT_ESTABLISHED");
+            JsonNode before = result.path("baseline"), after = result.path("candidate");
+            assertThat(after.path("apertureEnergyCorrelation").asDouble()).isGreaterThan(0.85)
+                    .isGreaterThan(before.path("apertureEnergyCorrelation").asDouble() + 0.30);
+            assertThat(after.path("activeFrameJaccard").asDouble()).isGreaterThan(0.70);
+            assertThat(after.path("nearestAudioOnsetMeanAbsoluteMs").asDouble())
+                    .isLessThan(before.path("nearestAudioOnsetMeanAbsoluteMs").asDouble());
+        }
+
+        private String qualificationCommand(List<String> command) throws Exception {
+            Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            if (!process.waitFor(240, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new AssertionError("J16 authored-face qualification timed out");
+            }
+            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertThat(process.exitValue()).as("J16 authored-face qualification: %s", output).isZero();
+            return output;
         }
 
         /** A frame of the source MP4 (the on-screen content), extracted by FFmpeg. */

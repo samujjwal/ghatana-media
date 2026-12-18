@@ -52,6 +52,7 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
     public static final String PROFILE_ID = "whisper-large-v3-turbo-cpp-local";
     public static final String MODEL_KEY = "whisper-large-v3-turbo";
     public static final String DEV_TINY_PROFILE_ID = "whisper-tiny-cpp-local";
+    public static final String DEV_SMALL_PROFILE_ID = "whisper-small-cpp-local";
     public static final String ENV_DEV_MODEL_KEY = "MEDIA_WHISPER_DEV_MODEL_KEY";
     public static final String ENV_WHISPER_MODEL_ROOT = "MEDIA_WHISPER_MODEL_ROOT";
     public static final String ENV_MODEL_ROOT = "MEDIA_LOCAL_MODEL_ROOT";
@@ -149,7 +150,8 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
         String root = environment.getOrDefault(ENV_WHISPER_MODEL_ROOT, environment.get(ENV_MODEL_ROOT));
         if (root == null || root.isBlank()) return LocalModelInstall.absent(ENV_MODEL_ROOT + " is not set");
         String key = environment.getOrDefault(ENV_DEV_MODEL_KEY, MODEL_KEY);
-        if (!MODEL_KEY.equals(key) && !(LocalModelManifest.DEV_TINY_MODEL_KEY.equals(key)
+        if (!MODEL_KEY.equals(key) && !((LocalModelManifest.DEV_TINY_MODEL_KEY.equals(key)
+                || LocalModelManifest.DEV_SMALL_MODEL_KEY.equals(key))
                 && "dev".equalsIgnoreCase(environment.getOrDefault("MEDIA_RUNTIME_ENVIRONMENT",
                         environment.getOrDefault("MEDIA_PROFILE", ""))))) {
             return LocalModelInstall.absent("unknown or non-development Whisper model selection");
@@ -165,7 +167,17 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
 
     public String modelKey() { return install.usable() ? install.manifest().modelKey() : "unavailable"; }
 
-    private boolean devTiny() { return LocalModelManifest.DEV_TINY_MODEL_KEY.equals(modelKey()); }
+    private boolean devCandidate() {
+        return LocalModelManifest.DEV_TINY_MODEL_KEY.equals(modelKey()) || LocalModelManifest.DEV_SMALL_MODEL_KEY.equals(modelKey());
+    }
+
+    private String profileId() {
+        return switch (modelKey()) {
+            case LocalModelManifest.DEV_TINY_MODEL_KEY -> DEV_TINY_PROFILE_ID;
+            case LocalModelManifest.DEV_SMALL_MODEL_KEY -> DEV_SMALL_PROFILE_ID;
+            default -> PROFILE_ID;
+        };
+    }
 
     /** Binds a DEV stream to the verified manifest, decoder settings and execution configuration. */
     public String streamConfigurationDigest() {
@@ -225,7 +237,7 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
     @Override public Optional<MediaSpeechToTextAdmission.Profile> speechToTextProfile() {
         if (!ready()) return Optional.empty();
         LocalModelManifest manifest = install.manifest();
-        return Optional.of(new MediaSpeechToTextAdmission.Profile(PROVIDER_ID, providerVersion(), devTiny() ? DEV_TINY_PROFILE_ID : PROFILE_ID,
+        return Optional.of(new MediaSpeechToTextAdmission.Profile(PROVIDER_ID, providerVersion(), profileId(),
                 manifest.source().revision(), "sha256:" + manifest.configurationDigest(DECODING),
                 // Manifest verification establishes identity and licence only. Neither a warm-up nor an
                 // installed checkpoint establishes independent language or timing qualification.
@@ -240,8 +252,8 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
 
     @Override public CompletableFuture<ProviderSubmission> processAttempt(
             ProcessingContext context, ProviderAttemptContext attempt) {
-        if (devTiny()) return CompletableFuture.failedFuture(new IllegalStateException(
-                "DEV Tiny is not qualified for canonical provider effects"));
+        if (devCandidate()) return CompletableFuture.failedFuture(new IllegalStateException(
+                "DEV candidate is not qualified for canonical provider effects"));
         try {
             return CompletableFuture.supplyAsync(() -> {
                 try { return run(context, attempt); }

@@ -1,0 +1,71 @@
+{
+  "attribution": [
+    "SLR54: Kjartansson, Sarin, Pipatsrisawat, Jansche and Ha (2018)"
+  ],
+  "developmentProfile": "media.stt.openslr-development-disjoint-v1",
+  "ffmpegSha256": "bdf6aabffdba7411edff8d36c389d695257fcdf823d196020176e117612862f6",
+  "host": {
+    "architecture": "x86_64",
+    "os": "Linux"
+  },
+  "maxChildRssKiB": 770736,
+  "modelCandidate": "small",
+  "modelExportSha256": "80345e749f165c908a4790f13191894c57bae4681872495cf0f4c302639c8076",
+  "nepaliSplit": "PUBLISHER_TRAINING_SHARD_0",
+  "provisionalGates": {
+    "bootstrapIntervals": "REQUIRED_FOR_QUALIFICATION",
+    "enUsWerMax": 0.3,
+    "neNpWerMax": 0.55,
+    "source": "docs/implementation/MEDIA-WAVE2-R10-OWNER-BLOCKER-RESOLUTION.json#approvedReferenceQualificationProfiles.stt.qualityGateProvisional"
+  },
+  "results": {
+    "ne": {
+      "audioSeconds": 363.5,
+      "cer": 0.6810055865921788,
+      "charErrors": 1219,
+      "clipCount": 100,
+      "decoderEot": "NOT_OBSERVED_BY_CLI",
+      "decoderProcessFailures": 0,
+      "decoderTimeouts": 23,
+      "invalidModelOutputs": 23,
+      "pcm": "MONO_16K_S16_NON_SILENT",
+      "processLatencyP50Seconds": 38.322,
+      "processLatencyP95Seconds": 90.326,
+      "processRealTimeFactor": 12.96,
+      "referenceCodepoints": 1790,
+      "referenceWords": 291,
+      "selectionSha256": "59225ca386bab837f08cd12552e7309a5aa00b8d26a03db125f1669e86da3966",
+      "wer": 1.3367697594501717,
+      "werConfidence95": {
+        "lower": 1.2140350877192982,
+        "method": "SPEAKER_CLUSTER_PERCENTILE_1000_SEED_20261216",
+        "upper": 1.5036496350364963
+      },
+      "wordErrors": 389
+    }
+  },
+  "samplePolicy": "100_HASH_RANKED_MAX_3_PER_SPEAKER",
+  "scope": "DIAGNOSTIC_ONLY_NOT_QUALIFIED",
+  "selectionProfile": "development-disjoint-v1",
+  "sourceTrainingOverlap": "UNKNOWN",
+  "sources": {
+    "ne": {
+      "bytes": 589002210,
+      "license": "CC-BY-SA-4.0",
+      "md5": "965785fb110788e9b36c16f6b4ced324",
+      "name": "asr_nepali_0.zip",
+      "sha256": "6c783a5a731c7a9c2cac678823a2ee7866db1acbad7f9a199bce3bf7a64e22b6",
+      "source": "https://www.openslr.org/54/"
+    },
+    "neIndex": {
+      "bytes": 10883770,
+      "license": "CC-BY-SA-4.0",
+      "md5": "da36a9c70a3e7e5d89603c416ed92199",
+      "name": "utt_spk_text.tsv",
+      "sha256": "2e4379f4799a280ef71150bce91dc629cc87e89ae344db1ec1575b00c76740fa",
+      "source": "https://www.openslr.org/54/"
+    }
+  },
+  "threads": 4,
+  "whisperCliSha256": "317a49f84b54d5bca8a55095bbc017496da557837d39c664178663f32bef1e5f"
+}

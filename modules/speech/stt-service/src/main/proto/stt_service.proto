@@ -65,6 +65,12 @@ message TranscribeRequest {
     string correlation_id = 9;
     string consent_status = 10;
     string retention_policy = 11;
+
+    // Governed DEV transcription uses an exact registered source and a stable request identity.
+    // Caller-supplied audio and consent assertions cannot authorize this operation.
+    string artifact_version_id = 12;
+    string request_id = 13;
+    string workspace_id = 14;
 }
 
 message TranscribeResponse {
@@ -77,6 +83,12 @@ message TranscribeResponse {
     string language = 7;
     TimestampTimebase word_timing_timebase = 8;
     ConfidenceCalibration confidence_calibration = 9;
+
+    // Immutable registered outputs, present only after durable publication.
+    string transcript_artifact_id = 10;
+    string transcript_version_id = 11;
+    string captions_artifact_id = 12;
+    string captions_version_id = 13;
 }
 
 message AlternativeHypothesis {
@@ -369,6 +381,12 @@ message CorrectionRequest {
     int32 expected_parent_revision = 8;
     // Lookup pin checked against current authority and the original durable decision.
     string expected_source_version_id = 9;
+    // DEV text-only correction binds an immutable machine caption and its transcript.
+    string request_id = 10;
+    string tenant_id = 11;
+    string workspace_id = 12;
+    string base_caption_artifact_id = 13;
+    string base_caption_version_id = 14;
 }
 
 message CorrectionResponse {

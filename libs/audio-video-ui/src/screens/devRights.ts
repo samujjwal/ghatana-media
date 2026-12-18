@@ -275,6 +275,7 @@ export function describeRightsFailure(error: unknown): Outcome {
     return make("unknown", code, "The outcome is unknown. Re-read the statement before trying again; a duplicate statement is harmless but is a second record.");
   }
   if (code === "SELF_CONFIRMATION_REFUSED") return make("denied", code, "Refused: the person who gave a statement cannot confirm it. A second person must confirm.");
+  if (code === "STATEMENT_SOURCE_MISMATCH") return make("denied", code, "This statement belongs to a different source version. No action is available for it here.");
   if (code === "ATTESTATION_NOT_DESIGNATED_CONFIRMER") return make("denied", code, "Refused: the uploader asked a different person to confirm this statement.");
   if (code === "ATTESTATION_NOT_PERMITTED_TO_REVOKE") return make("denied", code, "Refused: only the person who gave the statement or the person who confirmed it can revoke it.");
   if (code === "ARTIFACT_PERMISSION_REQUIRED" || status === 403) return make("denied", code, "Denied: this DEV_ONLY identity lacks the permission for this rights action (project write, plus artifact read to state rights).");

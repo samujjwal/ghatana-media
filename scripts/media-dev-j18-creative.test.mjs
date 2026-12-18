@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { creativeClips, loadCreativeSources, validateOrigin } from "./media-dev-j18-creative.mjs";
+import { J18_GENERATED_PROFILE, runJ18ClientAction } from "./lib/media-dev-j18-client.mjs";
 
 async function copyCreativeInputs(root) {
   await mkdir(join(root, "examples/media-reference-pack"), { recursive: true });
@@ -60,4 +61,32 @@ test("only uncredentialed loopback origins are accepted", () => {
   assert.equal(validateOrigin("http://127.0.0.1:8080"), "http://127.0.0.1:8080");
   for (const origin of ["https://example.com", "http://user@localhost:8080", "http://localhost:8080/path",
     "http://localhost:8080/?token=secret", "file:///tmp/x"]) assert.throws(() => validateOrigin(origin));
+});
+
+test("generated preparation explicitly selects its profile without changing the original branch", async () => {
+  const originalProfile = "media.studio.profile.dev-j18-multitrack-master-h264-aac-cfr25";
+  const tracks = [ ["video-main", "VIDEO"], ["narration-main", "AUDIO"], ["music-main", "AUDIO"],
+    ["caption-main", "CAPTION"], ["overlay-main", "OVERLAY"] ]
+    .map(([trackId, kind], order) => ({ trackId, kind, order, sceneId: "scene-main" }));
+  const snapshot = { semanticVersionId: "semantic", graph: { timelineId: "timeline", scenes: [{ sceneId: "scene-main" }], tracks, clips: [] } };
+  const revision = { tenantId: "tenant", projectId: "project", revisionId: "revision", timelines: [snapshot] };
+  const project = { tenantId: "tenant", ownerPrincipalId: "owner", workspaceId: "workspace", projectId: "project", headRevisionId: "revision" };
+  const calls = [];
+  const ports = {
+    timelineClient: {
+      getContext: async () => ({ scope: "DEV_ONLY", tenantId: "tenant", principalId: "owner", selectedAuthorizedWorkspaceId: "workspace" }),
+      getProject: async () => ({ scope: "DEV_ONLY", project, currentRevision: revision }),
+    },
+    canonicalClient: { prepareJ18FinalRenderJob: async (...args) => {
+      calls.push(args);
+      return { profile: { profileRef: args[5].creativeProfile === "generated" ? J18_GENERATED_PROFILE : originalProfile },
+        summary: { timelineRef: { timelineId: "timeline", semanticVersionId: "semantic" } } };
+    } },
+  };
+  const input = { action: "prepare", tenantId: "tenant", principalId: "owner", projectId: "project",
+    expectedHeadRevisionId: "revision", timelineId: "timeline", requestId: "request", purposeRef: "purpose" };
+  assert.equal((await runJ18ClientAction({ ...input, expectedProfile: J18_GENERATED_PROFILE }, ports)).outcome, "PREPARED");
+  assert.equal((await runJ18ClientAction(input, ports)).outcome, "PREPARED");
+  assert.equal(calls[0][5].creativeProfile, "generated");
+  assert.equal(calls[1][5].creativeProfile, undefined);
 });

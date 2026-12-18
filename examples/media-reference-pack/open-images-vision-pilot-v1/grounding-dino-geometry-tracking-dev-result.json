@@ -1,0 +1,341 @@
+{
+  "schemaVersion": "ghatana.media.dino-geometry-tracking-probe.v1",
+  "qualification": "DEV_ONLY_GEOMETRY_MEASUREMENT_NOT_PROVIDER_ADMISSION",
+  "passed": true,
+  "candidateConfigSha256": "e3221dfa04e97a77ed39fe7557d37b23b1983ef8e3668747fe7bd43f87bd1875",
+  "candidateRuntimeSha256": "17d6e450b088dae2593394a760303fcace61e5d3808b2e6e263bbe3d6dd63453",
+  "baseRuntimeSha256": "ace976f48dfcb18d572bfb39278e1c6d34c534bc4012c5855deffb20bd3f7766",
+  "pilotManifestSha256": "a12923ad74d81b4ee12624b68f351b6cd80bf561e08a97cb852f42b1a7449791",
+  "pilotLicenseSha256": "86971076f4bbd58f9c06d19090b0862f502b000c3245f52ad7ce659dc7b5a68a",
+  "probeSha256": "8d6194fbc8e828ea80d1502d397c606f4cb4b0ce7c5f69385e75f5d2fdc9c261",
+  "bridgeSha256": "bb10758aa1cd4a15dcb7ef644b9c426dc930429f93e058f3763d65a171c173b2",
+  "trackerSourcesSha256": {
+    "SourceBox.java": "7ff733f6dc23f9f9f7ea046ea64ddbaade654234f6ab0f7aa7b42c7f81a5683c",
+    "RegionOfInterest.java": "9244d3555b9d57b4c3ce7e0514a8702b608dcc70be06f45f58f4c3d3e8dc8f76",
+    "GreedyIouTracker.java": "faeab062b9abbf16dc17517c8171966211d61c6759b1ba9fe601b0660694352c"
+  },
+  "sources": [
+    {
+      "imageId": "02d3d8579d152a67",
+      "sha256": "a505f22c298a41dc21a0a69c4ec44850aba21eea9cdfa1c47f125b779cbd2a66",
+      "attribution": {
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/02d3d8579d152a67.jpg",
+        "originalPage": "https://www.flickr.com/photos/tracyhunter/21478594763",
+        "author": "Tracy Hunter",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "originalImageUrl": "https://farm8.staticflickr.com/695/21478594763_5ed4b819be_o.jpg",
+        "modifications": "Open Images CVDF validation JPEG, resized/re-encoded by dataset distributor; unmodified in this pack"
+      }
+    },
+    {
+      "imageId": "06070528d72660ea",
+      "sha256": "b2cda07b459dd7d172d27d5dc2adb800c3583246ebb0e710c2d239f1b1789488",
+      "attribution": {
+        "imageUrl": "https://open-images-dataset.s3.amazonaws.com/validation/06070528d72660ea.jpg",
+        "originalPage": "https://www.flickr.com/photos/meg-z/5708252159",
+        "author": "mazaletel",
+        "license": "CC-BY-2.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "originalImageUrl": "https://c3.staticflickr.com/4/3555/5708252159_5c27082938_o.jpg",
+        "modifications": "Open Images CVDF validation JPEG, resized/re-encoded by dataset distributor; unmodified in this pack"
+      }
+    }
+  ],
+  "video": {
+    "sourceImageId": "06070528d72660ea",
+    "sha256": "7a57463d5939f15ff28d6e4527ca07dbd34815aea7a7f62b1d2bef25ed6cbc43",
+    "timeBase": "1/1000",
+    "pts": [
+      0,
+      40,
+      160,
+      240
+    ],
+    "transformation": "CC-BY-2.0 image resized and translated on a dark canvas",
+    "frames": [
+      {
+        "frame": 0,
+        "pts": 0,
+        "predictions": [
+          {
+            "box": [
+              0.14165351390838624,
+              0.23608293533325195,
+              0.8648209571838379,
+              0.9185651779174805
+            ],
+            "score": 0.7775566577911377,
+            "label": "bicycle",
+            "phrase": "bicycle"
+          },
+          {
+            "box": [
+              0.3618232250213623,
+              0.03921657005945842,
+              0.6013952255249023,
+              0.25505962371826174
+            ],
+            "score": 0.696928858757019,
+            "label": "bicycle",
+            "phrase": "bicycle"
+          }
+        ],
+        "bestIou": 0.9838225418739962
+      },
+      {
+        "frame": 1,
+        "pts": 40,
+        "predictions": [
+          {
+            "box": [
+              0.15111050605773926,
+              0.23691970507303875,
+              0.874472713470459,
+              0.9224836349487304
+            ],
+            "score": 0.7719511389732361,
+            "label": "bicycle",
+            "phrase": "bicycle"
+          },
+          {
+            "box": [
+              0.37091541290283203,
+              0.04322969913482666,
+              0.6111104965209961,
+              0.26071327527364097
+            ],
+            "score": 0.6781898140907288,
+            "label": "bicycle",
+            "phrase": "bicycle"
+          }
+        ],
+        "bestIou": 0.9799088519066331
+      },
+      {
+        "frame": 2,
+        "pts": 160,
+        "predictions": [
+          {
+            "box": [
+              0.160724937915802,
+              0.2440441608428955,
+              0.8846036911010742,
+              0.9267666498819987
+            ],
+            "score": 0.7683008313179016,
+            "label": "bicycle",
+            "phrase": "bicycle"
+          },
+          {
+            "box": [
+              0.38040521144866946,
+              0.046650052070617676,
+              0.6198321342468261,
+              0.2637232462565104
+            ],
+            "score": 0.6646163463592529,
+            "label": "bicycle",
+            "phrase": "bicycle"
+          }
+        ],
+        "bestIou": 0.9853144063527679
+      },
+      {
+        "frame": 3,
+        "pts": 240,
+        "predictions": [
+          {
+            "box": [
+              0.1703416347503662,
+              0.24970704714457195,
+              0.8949557304382324,
+              0.9308552424112956
+            ],
+            "score": 0.7685331106185913,
+            "label": "bicycle",
+            "phrase": "bicycle"
+          },
+          {
+            "box": [
+              0.38974449634552,
+              0.05150140126546224,
+              0.630359411239624,
+              0.26888214747111
+            ],
+            "score": 0.674208402633667,
+            "label": "bicycle",
+            "phrase": "bicycle"
+          }
+        ],
+        "bestIou": 0.9892420550580515
+      }
+    ],
+    "tracks": {
+      "T0001": [
+        {
+          "frame": 0,
+          "pts": 0,
+          "box": [
+            90.65824890136719,
+            113.31980895996094,
+            462.82716369628906,
+            327.5914764404297
+          ]
+        },
+        {
+          "frame": 1,
+          "pts": 40,
+          "box": [
+            96.71072387695312,
+            113.7214584350586,
+            462.9518127441406,
+            329.07068634033203
+          ]
+        },
+        {
+          "frame": 2,
+          "pts": 160,
+          "box": [
+            102.86396026611328,
+            117.14119720458984,
+            463.2824020385742,
+            327.7067947387696
+          ]
+        },
+        {
+          "frame": 3,
+          "pts": 240,
+          "box": [
+            109.01864624023438,
+            119.85938262939453,
+            463.7530212402344,
+            326.95113372802734
+          ]
+        }
+      ],
+      "T0002": [
+        {
+          "frame": 0,
+          "pts": 0,
+          "box": [
+            231.56686401367188,
+            18.82395362854004,
+            153.3260803222656,
+            103.6046657562256
+          ]
+        },
+        {
+          "frame": 1,
+          "pts": 40,
+          "box": [
+            237.3858642578125,
+            20.750255584716797,
+            153.72485351562503,
+            104.39211654663086
+          ]
+        },
+        {
+          "frame": 2,
+          "pts": 160,
+          "box": [
+            243.45933532714844,
+            22.392024993896484,
+            153.23323059082028,
+            104.1951332092285
+          ]
+        },
+        {
+          "frame": 3,
+          "pts": 240,
+          "box": [
+            249.4364776611328,
+            24.720672607421875,
+            153.99354553222656,
+            104.34275817871092
+          ]
+        }
+      ]
+    },
+    "matchedFramesByTrack": {
+      "T0001": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "T0002": []
+    }
+  },
+  "images": [
+    {
+      "imageId": "02d3d8579d152a67",
+      "label": "chair",
+      "size": [
+        1024,
+        753
+      ],
+      "predictions": [
+        {
+          "box": [
+            0.5560706257820129,
+            0.6100950203093874,
+            0.720957338809967,
+            0.9212443033854166
+          ],
+          "score": 0.7269254922866821,
+          "label": "chair",
+          "phrase": "chair"
+        },
+        {
+          "box": [
+            0.31707125902175903,
+            0.6512428476199369,
+            0.48330122232437134,
+            0.9992270501328021
+          ],
+          "score": 0.6881592869758606,
+          "label": "chair",
+          "phrase": "chair"
+        }
+      ],
+      "bestIou": 0.9777467070290635
+    },
+    {
+      "imageId": "06070528d72660ea",
+      "label": "bicycle",
+      "size": [
+        1024,
+        768
+      ],
+      "predictions": [
+        {
+          "box": [
+            0.1417061984539032,
+            0.224223792552948,
+            0.9692075252532959,
+            0.9980986913045248
+          ],
+          "score": 0.7919830679893494,
+          "label": "bicycle",
+          "phrase": "bicycle"
+        },
+        {
+          "box": [
+            0.391815185546875,
+            0.0002437382936477661,
+            0.6673038005828857,
+            0.24583448966344199
+          ],
+          "score": 0.554751455783844,
+          "label": "bicycle",
+          "phrase": "bicycle"
+        }
+      ],
+      "bestIou": 0.9909022664922731
+    }
+  ],
+  "roi": "PRODUCTION_VALUE_OBJECT_MALFORMED_AND_BOUNDS_CHECKS_PASSED",
+  "seconds": 64.924,
+  "peakRssKiB": 2622448
+}

@@ -179,7 +179,9 @@ and stable terminal reads — **no second writer**.
   migration was added). `GET /dev/v1/reviews/{caseId}/versions` (owner or assigned reviewer) and
   `GET /dev/v1/review-lineages/{lineageId}` (owner) list every version of the lineage with its review state
   (`NOT_REVIEWED`, `IN_REVIEW`, `{DECISION}_CURRENT`, `{DECISION}_STALE`, or `NOT_ASSIGNED` for a reviewer who holds no assignment on
-  that version), `head`, `superseded`, `acceptedForHead` and the comment count. `GET /dev/v1/reviews` lists the cases the caller was
+  that version), `head`, `superseded`, `acceptedForHead` and the comment count. `acceptedForHead` requires a current
+  assigned `APPROVAL`-scope `ACCEPT` on the head; a `QUALITY`-scope decision alone does not set it. This field does not
+  establish human or production approval. `GET /dev/v1/reviews` lists the cases the caller was
   assigned to. `GET /dev/v1/reviews/{caseId}/content` serves the case's exact immutable version bytes (same verification and
   `Range` support as the artifact content route, no query) to the owner or an assigned, unexpired reviewer, so a reviewer who does not own the
   artifact can play exactly what they decide on; revoked or expired reviewers get `403`. The uploader cannot decide
@@ -787,6 +789,14 @@ body is `409 RIG_REQUEST_ID_REUSED`; a killed encoder is `503 RIG_OUTCOME_UNKNOW
 after a launcher restart) registers exactly one video, one GLB and one manifest. `GET /dev/v1/rigs/renders/{renderId}`
 reopens a render owner-scoped; the MP4 and the GLB are read through `GET /dev/v1/artifacts/{id}/content`. Outputs are labelled DEV_ONLY
 with no quality, rights-clearance, approval or production claim.
+
+Project-bound rig renders and operation bindings use `projectRevision{projectId,revisionId}`,
+`rigSpec{artifactId,versionId}`, `animationIntent` and `requestId`. An immutable rig specification may declare
+an asset slot with both source fields set to `project-binding:<slot-id>`. Supply `assetBindings` as a map from
+each slot ID to `{artifactId,versionId}`. The server requires exactly the declared slots, distinct exact
+versions, current project membership and processing rights for both render and spatial export. The original
+specification and the resolved texture versions remain bound to the render lineage. Inline version references
+continue to work without `assetBindings`.
 
 DEV_ONLY deterministic 2D animation (J-12, `media.dev.outcome-two-dimensional-animation`; `MediaDevAnimationRuntime`,
 `MediaDevAnimationSpec`, `MediaDevAnimationRoutes`; composed only when both absolute `MEDIA_DEV_RENDER_FFMPEG` and

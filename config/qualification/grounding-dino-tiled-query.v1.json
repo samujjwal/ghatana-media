@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "ghatana.media.grounding-dino-tiled-query.v1",
+  "singleQueryConfigSha256": "388159ce10c1619aa848205a41f6f2467596866950c17295259e8d723cc1c7cc",
+  "singleQueryRunnerSha256": "f638fde68dec62e04cf0b1fa1c89b7bc128e95a49e646746766ad74f121f95b7",
+  "developmentFullFrameResultSha256": "ef99e05412da0046313010aa40a27293c88169487c7d098bdb1649acf16c0688",
+  "tileGrid": [2, 2],
+  "overlapFraction": 0.2,
+  "internalEdgeMargin": 0.02,
+  "nmsIou": 0.5,
+  "developmentBoxThresholds": [0.2, 0.3, 0.4, 0.5, 0.6]
+}

@@ -52,7 +52,7 @@
 .media-studio-table-scroll th, .media-studio-table-scroll td { padding: .4rem .55rem; text-align: left; vertical-align: top; }
 .media-studio :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 @media (max-width: 600px) {
-  .media-studio-workspace-nav { gap: .25rem .35rem; }
+  .media-studio-workspace-nav { gap: .25rem; }
   .media-studio-workspace-nav a { padding: .35rem .4rem; }
   .media-studio-project-workspace-header { align-items: stretch; flex-direction: column; gap: .25rem; }
   .media-studio-project-head-refresh { width: 100%; max-width: 100%; margin-inline: 0 !important; }

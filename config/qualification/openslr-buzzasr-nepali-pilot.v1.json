@@ -1,0 +1,51 @@
+{
+  "profileId": "media.stt.buzzasr-nepali-development-pilot-v1",
+  "scope": "DEVELOPMENT_PILOT_ONLY_NOT_QUALIFIED",
+  "source": "https://huggingface.co/BuzzASR/nepali",
+  "revision": "4741c1bb6d270f2a67d8da91ac4df19bc75b777c",
+  "license": "MIT",
+  "trainingDataReported": [
+    "FLEURS",
+    "Common Voice 25.0",
+    "Goldfish text only"
+  ],
+  "sourceTrainingOverlap": "UNKNOWN",
+  "files": {
+    "README.md": "a24eb07686d6897ce96049b4a9860bc7c20c982eeddad1548381f9d92f74cac7",
+    "added_tokens.json": "5840436f80f95b6ffee84401075e63babacff0ed70ed7f240443feff87185a8e",
+    "config.json": "c8188793274e95dc4e1d4f6e66944c1ac71d98b0aae5c2e6943dcaaa957dece9",
+    "generation_config.json": "63e2aaf5f5ed9e981c4661b3b2ab7b56ac30b13a5053717e153b498361c3d627",
+    "merges.txt": "32d333d8dcd6747296d432aec39ffef480fea1ee076d9b781a8acfe0af6368bc",
+    "model.safetensors": "1b3c4dfd95b60b66cb0a35726f05c82df3600f9e4a991c56ee7aafee6979b688",
+    "normalizer.json": "bf1c507dc8724ca9cf9903640dacfb69dae2f00edee4f21ceba106a7392f26dd",
+    "preprocessor_config.json": "654cf18d3e163b948ceaf9766da56ce0b52de265d58673cf61c9376f126bd499",
+    "special_tokens_map.json": "baea4ea09372eb4fca86b4e4346139fd73cb807d5087e9de0948e971739c3e74",
+    "tokenizer_config.json": "3a9bcb48f21bb1037135335cc6e527840dac0e50c0ad37d7e01f28504acd0ff5",
+    "vocab.json": "53d26ea7735ef5fdcf51e89517fe9a86f760f07dfcd85a3db0eb756d774a3406"
+  },
+  "sourceProfile": "development-disjoint-v1",
+  "sourceSelectionSha256": "59225ca386bab837f08cd12552e7309a5aa00b8d26a03db125f1669e86da3966",
+  "pilotSelection": "FROZEN_DEVELOPMENT_ROWS_4_THROUGH_7_ZERO_BASED",
+  "pilotClips": 4,
+  "pilotSelectionSha256": "7f042710250d7c74c64c6dac58ecf57b4b5162ff7fd2f88d9783123c8461b355",
+  "baselineModelSha256": "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+  "whisperCliSha256": "eea8da280ceb90fd6f8621314894a176646472cbbee27339bd68e8f7b5036c61",
+  "ffmpegSha256": "bdf6aabffdba7411edff8d36c389d695257fcdf823d196020176e117612862f6",
+  "runtime": {
+    "torch": "2.14.0",
+    "transformers": "4.57.6",
+    "safetensors": "0.8.0",
+    "numpy": "2.3.5",
+    "threads": 8,
+    "device": "cpu",
+    "dtype": "float32",
+    "numBeams": 1,
+    "noRepeatNgramSize": 3,
+    "repetitionPenalty": 1.2,
+    "maxNewTokens": 256,
+    "timeoutSeconds": 360
+  },
+  "provisionalWerMax": 0.55,
+  "untouchedHoldoutUsed": false,
+  "productionEligible": false
+}

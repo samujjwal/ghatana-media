@@ -3636,7 +3636,8 @@ def _capture_grpc_overrides(state: pathlib.Path, env: dict[str, str]) -> list[st
                               for label in host.split(".")))
     if not valid_host:
         raise StackError("invalid capture peer host")
-    for name, default, maximum in (("PORT", "", 65535), ("TIMEOUT_MS", "5000", 30000)):
+    for name, default, maximum in (("PORT", "", 65535), ("TIMEOUT_MS", "5000", 30000),
+                                   ("BATCH_FRAMES", "128", 128)):
         value = settings.pop(name, default)
         if not re.fullmatch(r"[1-9][0-9]{0,4}", value) or int(value) > maximum:
             raise StackError("invalid capture peer " + name)
@@ -4410,14 +4411,14 @@ def _journey_selector_gradle_command(
     return command
 
 
-def _require_journey_test_task_execution(output: str) -> None:
+def _require_journey_test_task_execution(output: str, *, allow_failed: bool = False) -> None:
     # The integration test task explicitly disables caching and up-to-date
     # reuse. A skipped task can leave a perfectly valid old JUnit XML behind.
     # Require Gradle's plain-console execution line before trusting reports.
     outcomes = re.findall(
         r"^> Task :services:media:integration-tests:test(?: (UP-TO-DATE|FROM-CACHE|SKIPPED|NO-SOURCE|FAILED))?[ 	]*$",
         output, flags=re.MULTILINE)
-    if outcomes != [""]:
+    if outcomes != [""] and not (allow_failed and outcomes == ["FAILED"]):
         raise StackError("journey integration test task did not execute exactly once")
 
 
@@ -5237,8 +5238,9 @@ def _execute_journey_selection(selection: str, selectors: tuple[tuple[str, str |
         started_ns = time.time_ns()
         result = _execute_gradle(gradle, MEDIA_ROOT, env, capture=True)
         task_output = (result.stdout + result.stderr).decode(errors="replace")
-        if result.returncode == 0:
-            _require_journey_test_task_execution(task_output)
+        # A failed Gradle invocation may still contain useful fresh test results,
+        # but only when the integration task actually executed and failed.
+        _require_journey_test_task_execution(task_output, allow_failed=result.returncode != 0)
         # Runtime authorities and providers are external Gradle inputs. The
         # integration task is deliberately non-cacheable and must execute.
         reused = False

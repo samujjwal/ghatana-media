@@ -53,6 +53,10 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
                 runSourceImageUpload(args, verified);
                 return;
             }
+            if (args.length > 0 && "revoke".equals(args[0])) {
+                revokeOwnedSource(args, verified);
+                return;
+            }
             MediaDevSourceRightsProvisioningCommand.Parsed parsed =
                     MediaDevSourceRightsProvisioningCommand.parse(args);
 
@@ -119,6 +123,44 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
         } catch (Exception failure) {
             System.err.println(failure.getMessage() == null ? "SOURCE_RIGHTS_INTEGRATION_FAILED" : failure.getMessage());
             System.exit(2);
+        }
+    }
+
+    /** Revokes only an exact source owned by the verified operator in the isolated DEV store. */
+    private static void revokeOwnedSource(String[] args, OidcAccessTokenVerifier.Result verified) {
+        if (args.length != 5 || !verified.identity().idpVerified()
+                || !"true".equalsIgnoreCase(System.getenv("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION"))
+                || !args[3].matches("[0-9a-f]{64}") || !args[4].matches("[a-zA-Z0-9-]{1,100}")) {
+            throw new IllegalArgumentException("EXACT_DEV_SOURCE_OWNER_REQUIRED");
+        }
+        var candidates = ServiceLoader.load(MediaSourceRightsAdministration.class).stream()
+                .map(ServiceLoader.Provider::get).toList();
+        if (candidates.size() != 1) {
+            closeAll(candidates);
+            throw new IllegalStateException("UNIQUE_DURABLE_DEV_STORES_REQUIRED");
+        }
+        try (var rights = candidates.getFirst()) {
+            if (!rights.ready() || rights.productionEligible()
+                    || !"postgresql-media-source-rights".equals(rights.administrationId())) {
+                throw new IllegalStateException("DEV_POSTGRESQL_SOURCE_RIGHTS_REQUIRED");
+            }
+            var identity = verified.identity();
+            var before = rights.record(identity.tenantId(), args[1], args[2])
+                    .orElseThrow(() -> new IllegalArgumentException("EXACT_SOURCE_NOT_FOUND"));
+            if (!identity.principalId().equals(before.principalId())
+                    || !identity.principalId().equals(before.sourceOwnerId())
+                    || !args[3].equals(before.sourceSha256()) || before.revoked()) {
+                throw new SecurityException("EXACT_SOURCE_OWNER_REQUIRED");
+            }
+            var revoked = rights.revoke(identity.tenantId(), args[1], args[2],
+                    identity.toAuthenticatedPrincipal(), args[4]).orElseThrow();
+            var persisted = rights.record(identity.tenantId(), args[1], args[2]).orElseThrow();
+            if (!revoked.revoked() || revoked.revocationEpoch() != before.revocationEpoch() + 1
+                    || !revoked.equals(persisted)) {
+                throw new IllegalStateException("SOURCE_REVOCATION_READBACK_MISMATCH");
+            }
+            System.out.println(JSON.writeValueAsString(Map.of("status", "REVOKED", "artifactId", args[1],
+                    "artifactVersionId", args[2], "sha256", args[3], "revocationEpoch", persisted.revocationEpoch())));
         }
     }
 

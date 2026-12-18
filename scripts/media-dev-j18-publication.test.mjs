@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { assertJ18Published, saveJ18State, submitJ18Once, verifyJ18Master } from './lib/media-dev-j18-publication.mjs';
+import { assertJ18Published, reconcileJ18ReadOnly, saveJ18State, submitJ18Once, verifyJ18Master } from './lib/media-dev-j18-publication.mjs';
 
 const exec = promisify(execFile);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -73,6 +73,25 @@ test('published output joins the exact project, timeline, and ordered source ver
   assert.equal(assertJ18Published(readback, ack, binding, preparation), result);
   result.exactSourceVersionRefs = [];
   assert.throws(() => assertJ18Published(readback, ack, binding, preparation));
+});
+
+test('ambiguous submission reconciliation uses only scoped reads and preserves uncertainty', async () => {
+  const state = { requestId: 'request', submissionIntent: { requestId: 'request', effectDigest: 'effect' },
+    preparation: { effectDigest: 'effect', sourceSnapshot: { snapshotDigest: 'snapshot' }, profile: { profileRef: 'profile' } } };
+  const original = structuredClone(state);
+  const calls = [];
+  const ports = {
+    listJobs: async () => ({ jobs: [{ jobId: 'job', requestId: 'request' }] }),
+    getJobByRequest: async (id, requestId) => { calls.push([id, requestId]);
+      return { jobId: id, requestId, requestFingerprint: 'sha256:' + 'a'.repeat(64) }; },
+    getFinalRenderJobReadback: async (...args) => { calls.push(args); return { outcome: 'OBSERVED' }; },
+  };
+  const observed = await reconcileJ18ReadOnly(state, ports);
+  assert.equal(observed.observed.logicalJobId, 'job');
+  assert.equal(calls.length, 2);
+  assert.deepEqual(state, original);
+  assert.equal((await reconcileJ18ReadOnly(state, { listJobs: async () => ({ jobs: [] }) })).outcome, 'UNKNOWN');
+  await assert.rejects(reconcileJ18ReadOnly({ ...state, requestId: 'different' }, ports));
 });
 
 test('independent decode verifies a real bounded master and rejects altered captions', async t => {

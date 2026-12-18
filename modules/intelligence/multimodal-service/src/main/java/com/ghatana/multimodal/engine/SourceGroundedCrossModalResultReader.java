@@ -57,12 +57,12 @@ public final class SourceGroundedCrossModalResultReader {
             var output = new MediaArtifactVersionReference(parsed.artifactId(), parsed.versionId());
             if (!List.of(output.canonicalRef()).equals(job.result().get("outputVersionRefs"))
                     || !parsed.sourceRef().equals(Optional.of(source.canonicalRef()))) return Optional.empty();
-            var input = owner.artifact(actor.tenantId(), actor.principalId(), source.artifactId()).orElseThrow();
+            var input = owner.artifact(actor.tenantId(), actor.principalId(), source).orElseThrow();
             if (!actor.tenantId().equals(input.tenantId()) || !actor.principalId().equals(input.principalId())
                     || !source.equals(MediaArtifactVersionReference.from(input))
                     || !input.version().value().equals(job.expectedArtifactVersion())
                     || !input.expiresAt().isAfter(Instant.now())) return Optional.empty();
-            var artifact = owner.artifact(actor.tenantId(), actor.principalId(), output.artifactId()).orElseThrow();
+            var artifact = owner.artifact(actor.tenantId(), actor.principalId(), output).orElseThrow();
             var metadata = artifact.metadata();
             if (!jobId.equals(metadata.get("parentJobId")) || job.requestFingerprint().isBlank()
                     || !job.requestFingerprint().equals(metadata.get("requestFingerprint"))
@@ -71,7 +71,7 @@ public final class SourceGroundedCrossModalResultReader {
                     || !parsed.contentSchemaRef().equals(metadata.get("contentSchemaRef"))) return Optional.empty();
             return readExact(actor, pointer, dimensions, artifact)
                     .filter(value -> value.content().sourceRefs().contains(source.canonicalRef()))
-                    .filter(value -> owner.artifact(actor.tenantId(), actor.principalId(), source.artifactId())
+                    .filter(value -> owner.artifact(actor.tenantId(), actor.principalId(), source)
                             .filter(input::equals).filter(current -> current.expiresAt().isAfter(Instant.now())).isPresent())
                     .filter(value -> owner.job(actor.tenantId(), actor.principalId(), jobId).filter(job::equals).isPresent());
         } catch (RuntimeException invalidOrUnavailable) {
@@ -94,7 +94,7 @@ public final class SourceGroundedCrossModalResultReader {
             Set<String> dimensions = Set.copyOf(requestedDimensions);
             var pointer = SourceGroundedCrossModalResultValidator.parsePointer(ownerPointer);
             var exact = new MediaArtifactVersionReference(pointer.artifactId(), pointer.versionId());
-            Optional<MediaArtifact> observed = owner.artifact(actor.tenantId(), actor.principalId(), exact.artifactId())
+            Optional<MediaArtifact> observed = owner.artifact(actor.tenantId(), actor.principalId(), exact)
                     .filter(value -> actor.tenantId().equals(value.tenantId())
                             && actor.principalId().equals(value.principalId())
                             && exact.artifactId().equals(value.artifactId())
@@ -121,7 +121,7 @@ public final class SourceGroundedCrossModalResultReader {
                     || !receipt.get().sha256().equals(artifact.sha256())
                     || receipt.get().bytesCopied() != artifact.sizeBytes() || content.hasRemaining()
                     || !sha256(content.array()).equals(artifact.sha256())
-                    || !owner.artifact(actor.tenantId(), actor.principalId(), exact.artifactId())
+                    || !owner.artifact(actor.tenantId(), actor.principalId(), exact)
                         .filter(artifact::equals).filter(value -> value.expiresAt().isAfter(Instant.now())).isPresent()) {
                 return Optional.empty();
             }

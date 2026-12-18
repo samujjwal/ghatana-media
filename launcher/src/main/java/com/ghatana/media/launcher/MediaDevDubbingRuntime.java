@@ -72,6 +72,9 @@ final class MediaDevDubbingRuntime {
 
         Map<String, Object> model();
 
+        /** The current verified installation, when provided by the local Kokoro adapter. */
+        default com.ghatana.media.runtime.localmodel.LocalModelInstall install() { return null; }
+
         Map<String, Object> runtime();
 
         String engine();
@@ -93,6 +96,8 @@ final class MediaDevDubbingRuntime {
             }
 
             @Override public boolean ready() { return tts.synthesizer() != null && tts.ready(); }
+
+            @Override public com.ghatana.media.runtime.localmodel.LocalModelInstall install() { return tts.install(); }
 
             @Override public Map<String, Object> model() {
                 return MediaDevSpeechRuntime.modelRef(tts.install(), tts.install().manifest()
@@ -303,7 +308,7 @@ final class MediaDevDubbingRuntime {
                     Map.of("voice", voice, "voiceLanguage", MediaDevSpeechRuntime.voiceLanguage(voice),
                             "targetLanguage", target));
         }
-        var gate = ttsGate.authorize(tenantId, principalId, MediaDevSpeechRuntime.Operation.TEXT_TO_SPEECH, null);
+        var gate = stockVoiceDecision(context, voice, target);
         if (gate.outcome() != MediaDevSpeechRuntime.SpeechRightsGate.Outcome.ALLOWED) {
             throw new MediaDevSpeechRuntime.SpeechRefusedException(
                     gate.outcome() == MediaDevSpeechRuntime.SpeechRightsGate.Outcome.UNAVAILABLE ? 422 : 403,
@@ -313,7 +318,7 @@ final class MediaDevDubbingRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint(DUB_PURPOSE, base.artifactId(),
                 base.versionId(), base.sha256(), voice, request.overflowPolicy().name());
         return ledger.run(tenantId, principalId, LANE_DUB, request.requestId(), fingerprint,
-                outputs -> replay(context, tenantId, principalId, outputs),
+                outputs -> replay(context, tenantId, principalId, voice, rights.evidenceRef(), gate.evidenceRef(), outputs),
                 () -> produce(context, tenantId, principalId, request, base, translation, voice, rights, gate.evidenceRef(), sourceClock),
                 dub -> List.of(
                         new OutputRef("audio", dub.audio().artifact().artifactId(), dub.audio().artifact().versionId()),
@@ -331,7 +336,7 @@ final class MediaDevDubbingRuntime {
                         MediaDevDubSupport.Rights rights, String ttsEvidence, MediaDevDubSupport.SourceClock sourceClock) {
         Runnable reauthorize = () -> {
             context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
-            MediaDevSpeechRuntime.requireCurrentSynthesis(ttsGate, tenantId, principalId, ttsEvidence);
+            MediaDevSpeechRuntime.requireStockDecision(stockVoiceDecision(context, voice, translation.targetLanguage()), ttsEvidence);
             support.requireCurrentProcessing(tenantId, principalId, base, DUB_PURPOSE, rights);
         };
         List<MediaDevDubTiming.Placed> placed = new ArrayList<>();
@@ -377,7 +382,8 @@ final class MediaDevDubbingRuntime {
         byte[] wav = MediaDevDubTiming.encodeWav(track, "media.dev.dub request=" + request.requestId()
                 + " translation=" + base.sha256());
         Map<String, Object> phoneticTiming = MediaDevDubPhoneticTiming.view(placed, synthesizedSegments,
-                translation.segments(), MediaDevDubSupport.ref(base), MediaDevProjectRenderRuntime.sha256Hex(wav));
+                translation.segments(), MediaDevDubSupport.ref(base), MediaDevProjectRenderRuntime.sha256Hex(wav),
+                translation.targetLanguage());
         long trackMillis = MediaDevDubTiming.millis(track.length);
         int overflowCount = (int) placed.stream().filter(MediaDevDubTiming.Placed::overflow).count();
         int adjusted = (int) placed.stream().filter(p -> p.tempoFactor() > 1.0).count();
@@ -485,6 +491,16 @@ final class MediaDevDubbingRuntime {
         return new Dub(audio, captions, timing, timingDocument);
     }
 
+    private MediaDevSpeechRuntime.SpeechRightsGate.Decision stockVoiceDecision(
+            MediaDevProjectRenderRuntime.RegistrationContext context, String voice, String locale) {
+        if (synthesizer == null || !synthesizer.ready() || !synthesizer.voices().contains(voice)
+                || !synthesizer.verifiedLanguages().contains(locale)
+                || !MediaDevSpeechRuntime.voiceLanguage(voice).equals(locale)) {
+            return MediaDevSpeechRuntime.SpeechRightsGate.Decision.unavailable();
+        }
+        return MediaDevSpeechRuntime.stockVoiceDecision(context, ttsGate, synthesizer.install(), voice, locale, DUB_PURPOSE);
+    }
+
     /** Inserts a WebVTT NOTE block naming the request after the header (so identical captions differ per request). */
     private static byte[] withRequestNote(byte[] vtt, String requestId) {
         String text = new String(vtt, StandardCharsets.UTF_8);
@@ -497,7 +513,7 @@ final class MediaDevDubbingRuntime {
     // ---- readback ----
 
     private Dub replay(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId, String principalId,
-                       List<OutputRef> outputs) {
+                       String voice, String sourceEvidence, String voiceEvidence, List<OutputRef> outputs) {
         if (outputs.size() != 3) throw MediaDevRequestLedger.outputUnavailable(LANE_DUB);
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("timing")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_DUB));
@@ -512,6 +528,16 @@ final class MediaDevDubbingRuntime {
                         && matchesRole(outputs, "audio", found.audio().artifact())
                         && matchesRole(outputs, "captions", found.captions().artifact()))
                 .map(found -> {
+                    Map<String, Object> lineage = found.timing().lineage();
+                    boolean voiceMatches = voice.equals(lineage.get("voice"));
+                    boolean decisionMatches = (sourceEvidence + ";" + voiceEvidence).equals(lineage.get("rightsDecision"));
+                    boolean modelMatches = lineage.get("model") instanceof Map<?, ?> model
+                            && Objects.equals(model.get("manifestSha256"), synthesizer.model().get("manifestSha256"));
+                    if (!voiceMatches || !decisionMatches || !modelMatches) {
+                        throw new MediaDevSpeechRuntime.SpeechRefusedException(403, "RIGHTS_DECISION_STALE",
+                                "the saved dub does not match the current stock voice authorization"
+                                        + " (voice=" + voiceMatches + ", decision=" + decisionMatches + ", model=" + modelMatches + ")");
+                    }
                     finalizeRights(context, support.parent(context, found.timing().lineage()),
                             found.audio(), found.captions(), found.timing());
                     return found;

@@ -1,0 +1,1 @@
+A blue square moves right. A red circle moves down. A green triangle stays still.

@@ -37,6 +37,39 @@ class MediaOciBrokerClientTest {
     @TempDir Path root;
 
     @Test
+    void dinoImageRequestUsesItsBoundedLargerAuthenticatedFrame() throws Exception {
+        Path socket = root.resolve("dino.sock"), tokenFile = root.resolve("dino.token");
+        String token = "d".repeat(64), imageId = "sha256:" + "a".repeat(64);
+        byte[] image = new byte[128 * 1024];
+        Files.writeString(tokenFile, token);
+        Files.setPosixFilePermissions(tokenFile, PosixFilePermissions.fromString("rw-------"));
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+            server.bind(UnixDomainSocketAddress.of(socket));
+            Future<?> served = executor.submit(() -> {
+                try (SocketChannel connection = server.accept()) {
+                    String request = readFrame(connection, 8 * 1024 * 1024);
+                    assertThat(request.length()).isGreaterThan(64 * 1024);
+                    assertThat(request).contains("\"DINO_EXECUTE\"", imageId, sha(image));
+                    String nonce = jsonString(request, "nonce");
+                    long timestamp = jsonNumber(request, "ts");
+                    String unsigned = "{\"status\":\"OK\",\"profileId\":\"dino-dev\",\"imageId\":\"" + imageId
+                            + "\",\"sourceSha256\":\"" + sha(image) + "\",\"resultBase64\":\"e30=\"}";
+                    String proof = hmac(token, "response\n" + nonce + "\n" + timestamp + "\n" + unsigned);
+                    String signed = unsigned.substring(0, unsigned.length() - 1) + ",\"proof\":\"" + proof + "\"}";
+                    writeFrame(connection, "{\"status\":0,\"body\":" + json(signed) + "}");
+                } catch (Exception failure) { throw new RuntimeException(failure); }
+            });
+            var client = new MediaOciBrokerClient(socket, tokenFile);
+            assertThat(client.dinoDetect("dino-dev", imageId, "dog", image).isObject()).isTrue();
+            served.get(5, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+            assertThat(executor.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
     void stalledBrokerResponseTimesOutAsUnknownOutcomeWithoutRetry() throws Exception {
         Path socketPath = root.resolve("broker.sock");
         Path tokenFile = root.resolve("broker.token");
@@ -422,11 +455,15 @@ class MediaOciBrokerClientTest {
     }
 
     private static String readFrame(SocketChannel channel) throws IOException {
+        return readFrame(channel, 64 * 1024);
+    }
+
+    private static String readFrame(SocketChannel channel, int maximumBytes) throws IOException {
         ByteBuffer header = ByteBuffer.allocate(Integer.BYTES);
         readFully(channel, header);
         header.flip();
         int length = header.getInt();
-        if (length <= 0 || length > 64 * 1024) throw new IOException("request frame is out of bounds");
+        if (length <= 0 || length > maximumBytes) throw new IOException("request frame is out of bounds");
         ByteBuffer body = ByteBuffer.allocate(length);
         readFully(channel, body);
         return new String(body.array(), StandardCharsets.UTF_8);

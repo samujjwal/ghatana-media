@@ -25,6 +25,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ChildCleanupContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingAttempt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.DataClassification;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptStart;
+import com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeActivation;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptObservation;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptExecutionKind;
@@ -859,31 +860,31 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             statement.setInt(3, attemptNumber);
             try (ResultSet result = statement.executeQuery()) {
                 if (!result.next()) return Optional.empty();
-                String stateName = result.getString("state");
-                AttemptFinality finality = switch (stateName) {
-                    case "SUCCEEDED" -> AttemptFinality.SUCCEEDED;
-                    case "FAILED" -> AttemptFinality.FAILED;
-                    case "NO_EFFECT_PROVEN" -> AttemptFinality.NO_EFFECT_PROVEN;
-                    case "DISPATCH_INTENDED", "DISPATCHED", "OUTCOME_UNKNOWN" -> AttemptFinality.UNKNOWN;
-                    default -> throw new IllegalStateException("Stored Media attempt has an unknown finality state");
-                };
-                Map<String, Object> provenance = objectMap(result.getString("provenance_json"));
-                Object provenanceValue = provenance.get("provenanceDigest");
-                String provenanceDigest = provenanceValue instanceof String value ? value : "";
-                Long observedAtMillis = result.getObject("observed_at") == null
-                        ? null : result.getLong("observed_at");
-                return Optional.of(new ProcessingAttempt(tenantId, jobId, result.getString("request_id"),
-                        result.getInt("attempt_number"), result.getLong("fencing_token"),
-                        result.getString("request_fingerprint"), result.getString("provider_id"),
-                        result.getString("provider_operation_id"), result.getString("provider_receipt_id"),
-                        finality, result.getString("result_digest"), provenanceDigest,
-                        observedAtMillis == null ? null : Instant.ofEpochMilli(observedAtMillis),
-                        AttemptExecutionKind.valueOf(result.getString("execution_kind")),
-                        result.getString("output_slot_id")));
+                return Optional.of(readProcessingAttempt(tenantId, jobId, result));
             }
         } catch (SQLException failure) {
             throw databaseFailure("read exact Media processing attempt", failure);
         }
+    }
+
+    private ProcessingAttempt readProcessingAttempt(String tenantId, String jobId, ResultSet result) throws SQLException {
+        AttemptFinality finality = switch (result.getString("state")) {
+            case "SUCCEEDED" -> AttemptFinality.SUCCEEDED;
+            case "FAILED" -> AttemptFinality.FAILED;
+            case "NO_EFFECT_PROVEN" -> AttemptFinality.NO_EFFECT_PROVEN;
+            case "DISPATCH_INTENDED", "DISPATCHED", "OUTCOME_UNKNOWN" -> AttemptFinality.UNKNOWN;
+            default -> throw new IllegalStateException("Stored Media attempt has an unknown finality state");
+        };
+        Object provenanceValue = objectMap(result.getString("provenance_json")).get("provenanceDigest");
+        String provenanceDigest = provenanceValue instanceof String value ? value : "";
+        Long observedAtMillis = result.getObject("observed_at") == null ? null : result.getLong("observed_at");
+        return new ProcessingAttempt(tenantId, jobId, result.getString("request_id"),
+                result.getInt("attempt_number"), result.getLong("fencing_token"),
+                result.getString("request_fingerprint"), result.getString("provider_id"),
+                result.getString("provider_operation_id"), result.getString("provider_receipt_id"),
+                finality, result.getString("result_digest"), provenanceDigest,
+                observedAtMillis == null ? null : Instant.ofEpochMilli(observedAtMillis),
+                AttemptExecutionKind.valueOf(result.getString("execution_kind")), result.getString("output_slot_id"));
     }
 
     @Override
@@ -1328,6 +1329,13 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     public JobLease activateTranscodeReservation(
             ProcessingJob expected, MediaTranscodeSubmissionSnapshot snapshot, ReservationFacts reservation,
             DispatchAuthority authority, String ownerId, Instant expiresAt) {
+        return activateTranscodeReservationWithReadback(expected, snapshot, reservation, authority, ownerId, expiresAt).lease();
+    }
+
+    @Override
+    public TranscodeActivation activateTranscodeReservationWithReadback(
+            ProcessingJob expected, MediaTranscodeSubmissionSnapshot snapshot, ReservationFacts reservation,
+            DispatchAuthority authority, String ownerId, Instant expiresAt) {
         ensureOpen();
         if (ownerId == null || ownerId.isBlank() || expiresAt == null) {
             throw new IllegalArgumentException("Transcode worker owner and expiry are required");
@@ -1342,16 +1350,18 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 throw new IllegalStateException("Transcode reservation worker state is inconsistent");
             }
             long nextFence = Math.addExact(row.fence(), 1);
+            ProcessingJob running;
+            ProcessingAttempt activated;
             try (PreparedStatement job = connection.prepareStatement("""
                     UPDATE media_processing_jobs
                     SET status='RUNNING', version=?, started_at=COALESCE(started_at,?),
                         lease_owner=?, lease_token=?, lease_expires_at=?
-                    WHERE tenant_id=? AND job_id=?
+                    WHERE tenant_id=? AND job_id=? RETURNING *, request_fingerprint AS job_fingerprint
                     """);
                  PreparedStatement attempt = connection.prepareStatement("""
                     UPDATE media_processing_attempts
                     SET lease_owner=?, fencing_token=?, updated_at=?, observation_json=?
-                    WHERE tenant_id=? AND job_id=? AND attempt_number=?
+                    WHERE tenant_id=? AND job_id=? AND attempt_number=? RETURNING *
                     """)) {
                 job.setLong(1, Math.addExact(row.job().version(), 1L));
                 job.setLong(2, now.toEpochMilli());
@@ -1360,7 +1370,10 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 job.setLong(5, expiry.toEpochMilli());
                 job.setString(6, expected.tenantId());
                 job.setString(7, expected.jobId());
-                if (job.executeUpdate() != 1) throw new IllegalStateException("Transcode activation job changed");
+                try (ResultSet result = job.executeQuery()) {
+                    if (!result.next()) throw new IllegalStateException("Transcode activation job changed");
+                    running = read(expected.tenantId(), expected.jobId(), result);
+                }
 
                 attempt.setString(1, ownerId);
                 attempt.setLong(2, nextFence);
@@ -1370,9 +1383,13 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 attempt.setString(5, expected.tenantId());
                 attempt.setString(6, expected.jobId());
                 attempt.setInt(7, FIRST_TRANSCODE_ATTEMPT);
-                if (attempt.executeUpdate() != 1) throw new IllegalStateException("Transcode activation attempt changed");
+                try (ResultSet result = attempt.executeQuery()) {
+                    if (!result.next()) throw new IllegalStateException("Transcode activation attempt changed");
+                    activated = readProcessingAttempt(expected.tenantId(), expected.jobId(), result);
+                }
             }
-            return new JobLease(expected.tenantId(), expected.jobId(), ownerId, nextFence, expiry);
+            return new TranscodeActivation(new JobLease(expected.tenantId(), expected.jobId(), ownerId, nextFence, expiry),
+                    running, activated);
         });
     }
 

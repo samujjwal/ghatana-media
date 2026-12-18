@@ -35,6 +35,10 @@ public final class MediaToolMultimodalBridge {
         Optional<List<ChildOperationSpec>> resolve(AuthenticatedPrincipal actor,
                 MediaArtifact source, CanonicalOperationBinding binding);
 
+        /** Optional host-selected parent provider identity, persisted with the plan. */
+        default Optional<com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec.ProviderBinding>
+                parentProvider() { return Optional.empty(); }
+
         /** Revalidate the exact original plan and current rights for a recorded completed job. */
         boolean current(AuthenticatedPrincipal actor, MediaArtifact source,
                 CanonicalOperationBinding binding, ProcessingJob job);
@@ -76,13 +80,16 @@ public final class MediaToolMultimodalBridge {
                 // here has no dispatch to reconcile and must remain a pre-dispatch refusal.
                 var selected = authority.resolve(actor, source.orElseThrow(), mapped.binding());
                 if (selected == null || selected.isEmpty()) return unavailable(envelope, start);
-                request = planner.prepareExistingCrossModal(mapped.binding(), actor, selected.orElseThrow());
+                request = planner.prepareExistingCrossModal(mapped.binding(), actor, selected.orElseThrow(),
+                        authority.parentProvider());
             } catch (RuntimeException unavailableOrInvalidPlan) {
                 return unavailable(envelope, start);
             }
             final ProcessingJob submitted;
             try {
                 submitted = jobs.submit(request, actor, context);
+            } catch (MediaJobSubmissionContext.DelegationDeniedException denied) {
+                return ToolExecutionResult.denied(envelope.invocationId(), "MEDIA_DELEGATION_NOT_CURRENT", Instant.now());
             } catch (com.ghatana.media.runtime.MediaCapabilityNotAdmittedException refused) {
                 return unavailable(envelope, start);
             }
@@ -138,6 +145,24 @@ public final class MediaToolMultimodalBridge {
                             MediaArtifactVersionReference.from(source), dimensions).isPresent();
         } catch (RuntimeException unavailable) {
             return false;
+        }
+    }
+
+    /** Read-only reconstruction for an UNKNOWN fence. This never submits or resumes work. */
+    Optional<ToolExecutionResult> reconcile(ToolExecutionEnvelope envelope, AuthenticatedPrincipal actor) {
+        try {
+            if (!current(envelope, actor)) return Optional.empty();
+            var mapped = MultimodalCanonicalRequestAdapter.map(envelope, envelope.input());
+            var source = sources.resolve(actor, mapped).orElseThrow();
+            var job = jobs.findByRequestId(actor, mapped.binding().getRequestId()).orElseThrow();
+            var result = results.completed(envelope, actor, job.jobId(), fingerprintRef(job.requestFingerprint()),
+                    MediaArtifactVersionReference.from(source), Set.copyOf(mapped.binding().getAnalysisRequest().getDimensionsList()));
+            if (result.isEmpty() || !authority.current(actor, source, mapped.binding(), job)) return Optional.empty();
+            Instant now = Instant.now();
+            return Optional.of(ToolExecutionResult.succeeded(envelope.invocationId(), result.orElseThrow(),
+                    Map.of("mediaJobId", job.jobId()), envelope.invocationId(), now, Duration.ZERO));
+        } catch (RuntimeException unavailable) {
+            return Optional.empty();
         }
     }
 

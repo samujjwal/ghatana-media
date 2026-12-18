@@ -18,5 +18,5 @@ scrape_configs:
       - targets: ["media:8090"]
     metric_relabel_configs:
       - source_labels: [__name__]
-        regex: 'media_(runtime|workflow|capture|lifecycle|dev_output)_.*'
+        regex: 'media_(runtime|workflow|capture|lifecycle|dev_output|postgresql_pool)_.*'
         action: keep

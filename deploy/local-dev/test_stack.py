@@ -264,6 +264,20 @@ class LocalStackTest(unittest.TestCase):
                                                      {name: {"two"}}, reused=False)
             self.assertTrue(all(value is None for value in rejected.values()))
 
+    def test_failed_build_cannot_attribute_reports_without_executing_integration_task(self):
+        name = "com.ghatana.media.integration.SampleIT"
+        selectors = ((name, "selected"),)
+        with tempfile.TemporaryDirectory() as temp:
+            with (mock.patch.object(stack, "MEDIA_ROOT", pathlib.Path(temp)),
+                  mock.patch.object(stack, "_gradle_lock", return_value=contextlib.nullcontext()),
+                  mock.patch.object(stack, "_execute_gradle", return_value=subprocess.CompletedProcess(
+                      [], 1, b"> Task :other:compileJava FAILED\n", b"")),
+                  mock.patch.object(stack, "_journey_batch_readback") as readback):
+                with self.assertRaisesRegex(stack.StackError, "did not execute"):
+                    stack._execute_journey_selection("J-01,J-02", selectors, {}, offline=True,
+                        journey_plans={"J-01": selectors, "J-02": selectors})
+                readback.assert_not_called()
+
     def test_monitor_operator_paging_keeps_secrets_out_of_compose_environment(self):
         with tempfile.TemporaryDirectory() as temp:
             state = pathlib.Path(temp)
@@ -392,6 +406,17 @@ class LocalStackTest(unittest.TestCase):
                 stack._capture_grpc_overrides(state, {k: v for k, v in env.items() if "_AUDIO_" not in k})
             with self.assertRaises(stack.StackError):
                 stack._capture_grpc_overrides(state, {**env, "MEDIA_LOCAL_DEV_ROOT": "/other"})
+
+    def test_capture_grpc_audio_batch_frame_limit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp)
+            env = self._capture_target(state)
+            for value in ("1", "2", "128"):
+                args = stack._capture_grpc_overrides(state, {**env, "MEDIA_CAPTURE_GRPC_BATCH_FRAMES": value})
+                self.assertTrue(args)
+            for value in ("0", "129", "-1", "invalid"):
+                with self.assertRaises(stack.StackError):
+                    stack._capture_grpc_overrides(state, {**env, "MEDIA_CAPTURE_GRPC_BATCH_FRAMES": value})
 
     def test_capture_grpc_refuses_unprotected_key_symlink_and_missing_pem(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -2387,7 +2412,8 @@ class LocalStackTest(unittest.TestCase):
                 report.parent.mkdir(parents=True, exist_ok=True)
                 report.write_text(f'<testsuite><testcase classname="{test_class}" name="selected()">'
                                   '<failure message="secret token" /></testcase></testsuite>')
-                return subprocess.CompletedProcess(command, 1, b"secret token", b"")
+                return subprocess.CompletedProcess(command, 1,
+                    b"> Task :services:media:integration-tests:test FAILED\n", b"secret token")
 
             with (mock.patch.object(stack, "MEDIA_ROOT", root),
                   mock.patch.object(stack, "_journey_test_selectors", return_value=(((test_class, "selected"),), False)),
@@ -2402,11 +2428,17 @@ class LocalStackTest(unittest.TestCase):
     def test_journey_requires_actual_gradle_test_task_execution(self):
         task = "> Task :services:media:integration-tests:test"
         stack._require_journey_test_task_execution(f"> Task :other:test UP-TO-DATE\n{task}\n")
+        stack._require_journey_test_task_execution(task + " FAILED\n", allow_failed=True)
+        stack._require_journey_test_task_execution(task + "\n", allow_failed=True)
         for output in ("", task + " UP-TO-DATE\n", task + " FROM-CACHE\n",
                        task + " SKIPPED\n", task + " NO-SOURCE\n",
                        task + " FAILED\n", task + "\n" + task + "\n"):
             with self.subTest(output=output), self.assertRaisesRegex(stack.StackError, "did not execute"):
                 stack._require_journey_test_task_execution(output)
+        for output in ("", task + " UP-TO-DATE\n", task + " SKIPPED\n",
+                       task + " FAILED\n" + task + " FAILED\n"):
+            with self.subTest(output=output), self.assertRaisesRegex(stack.StackError, "did not execute"):
+                stack._require_journey_test_task_execution(output, allow_failed=True)
 
     def test_journey_gradle_runner_keeps_exact_filters_in_full_composite(self):
         selectors = (

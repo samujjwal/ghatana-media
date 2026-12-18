@@ -155,6 +155,27 @@ class MediaSecurityFilterTest {
         return new HashMap<>();
     }
 
+    @Test
+    void measuresCanonicalOidcVerificationWithoutAdmittingInvalidTokens() throws IOException {
+        var registry = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        try {
+            var metrics = new MediaTranscodeAdmissionMetrics(registry);
+            var delegate = mock(HttpHandler.class);
+            var config = Map.of(OidcConfig.REQUIRED, "true", OidcConfig.ISSUER, OidcTestSupport.ISSUER,
+                    OidcConfig.AUDIENCE, OidcTestSupport.AUDIENCE);
+            var filter = new MediaSecurityFilter(delegate, "production", config, CLOCK, TEST_OIDC_VERIFIER, metrics);
+            var exchange = mockExchange("/api/v2/jobs", Map.of("Authorization", "Bearer invalid"));
+            when(exchange.getRequestMethod()).thenReturn("POST");
+            filter.handle(exchange);
+            verify(exchange).sendResponseHeaders(eq(401), anyLong());
+            verifyNoInteractions(delegate);
+            assertThat(registry.get("media.transcode.admission.duration").tag("stage", "oidc_verification")
+                    .timer().count()).isEqualTo(1);
+        } finally {
+            registry.close();
+        }
+    }
+
     @Nested
     @DisplayName("public paths")
     class PublicPaths {

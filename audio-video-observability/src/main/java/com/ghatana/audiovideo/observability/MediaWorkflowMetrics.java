@@ -973,7 +973,8 @@ public final class MediaWorkflowMetrics {
 
     /** Fixed local provider vocabulary; never a model path, endpoint or free-form value. */
     public enum LocalProvider {
-        WHISPER("whisper"), KOKORO("kokoro"), FLORENCE("florence"), QWEN("qwen"), FFMPEG("ffmpeg");
+        WHISPER("whisper"), KOKORO("kokoro"), FLORENCE("florence"), QWEN("qwen"),
+        GROUNDING_DINO("grounding-dino"), FFMPEG("ffmpeg");
 
         private final String label;
 

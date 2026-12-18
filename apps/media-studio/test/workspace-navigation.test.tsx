@@ -33,4 +33,14 @@ describe("Media Studio workspace navigation", () => {
     expect(screen.getByRole("link", { name: "Artifact version" }).getAttribute("href"))
       .toBe("#studio-exact-artifact-version");
   });
+
+  it("offers a compact delivery link with its full destination name only when available", () => {
+    const { rerender } = render(<MediaStudioWorkspaceNavigation artifactVersionAvailable existingDeliveryAvailable={false} />);
+    expect(screen.queryByRole("link", { name: "Existing artifact delivery" })).toBeNull();
+    rerender(<MediaStudioWorkspaceNavigation artifactVersionAvailable existingDeliveryAvailable />);
+    const link = screen.getByRole("link", { name: "Existing artifact delivery" });
+    expect(link.textContent).toBe("Delivery");
+    expect(link.getAttribute("href")).toBe("#studio-existing-delivery");
+    expect(link.tabIndex).toBe(0);
+  });
 });

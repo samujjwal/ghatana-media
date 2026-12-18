@@ -166,7 +166,7 @@ class MediaRuntimeRightsConsentGateTest {
                     MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(10)),
                     MediaLifecyclePublisher.disabled(), providers,
                     List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(),
-                    composed.authority(), transcriptStore(), Clock.systemUTC());
+                    composed.authority(), transcriptStore(), MediaSttFixtureQualifications.profileA(), Clock.systemUTC());
         }
 
         ProcessingJob submit(ProcessingJobRequest request) {

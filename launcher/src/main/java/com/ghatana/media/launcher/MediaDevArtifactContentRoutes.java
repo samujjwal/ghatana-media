@@ -118,7 +118,13 @@ final class MediaDevArtifactContentRoutes {
                        MediaDevCreativeOutputRoutes.Responder out) throws IOException {
         Optional<MediaArtifact> found;
         try {
-            found = runtime.artifact(tenantId, principalId, artifactId);
+            found = runtime.artifact(tenantId, principalId,
+                    new MediaArtifactVersionReference(artifactId, expectedVersionId));
+            if (found.isEmpty() && runtime.artifact(tenantId, principalId, artifactId).isPresent()) {
+                out.error(exchange, 412, "ARTIFACT_VERSION_ID_MISMATCH",
+                        "The requested opaque artifact version is unavailable", Map.of());
+                return;
+            }
         } catch (IllegalStateException failure) {
             out.error(exchange, 409, "ARTIFACT_CONTENT_INTEGRITY_FAILED",
                     "Artifact record does not match its immutable version; no bytes were released", Map.of());

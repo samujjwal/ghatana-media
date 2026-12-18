@@ -47,6 +47,57 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MediaRuntimeJobGovernanceTest {
 
     @Test
+    void transcodeActivationRejectsChangedCurrentSourceBeforeRightsRevalidation() throws Exception {
+        var root = Files.createTempDirectory("media-transcode-current-source-");
+        var store = org.mockito.Mockito.mock(
+                com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore.class);
+        var authority = allowSourceAuthorization();
+        var provider = new LocalMediaRuntimeSupport.DiagnosticProcessor();
+        var now = Instant.now();
+        var source = new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact(
+                "tenant-a", "principal-a", "artifact-a", "version-a", "clip.wav", "audio/wav", 5,
+                "a".repeat(64), "object-a", "CONFIDENTIAL", now, now.plusSeconds(300), Map.of());
+        var reference = com.ghatana.media.runtime.MediaArtifactVersionReference.from(source);
+        var job = new ProcessingJobRequest("request-a", "tenant-a", "principal-a", "correlation-a",
+                source.artifactId(), source.version().value(), JobType.TRANSCODE, provider.providerId(), Map.of(), governance());
+        var principal = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal("tenant-a", "principal-a", now);
+        var request = new MediaSourceAuthorizationContracts.Request("tenant-a", "principal-a", source.artifactId(),
+                source.version(), source.sha256(), JobType.TRANSCODE.name(), job.governanceContext().purpose(),
+                provider.providerId(), provider.providerVersion(), provider.processingBoundary(), provider.processingRegion(),
+                provider.providerDataRetention(), source.versionId());
+        var evidence = authority.resolve(request, principal).evidence();
+        var changed = List.of(
+                new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact("tenant-a", "other-owner", "artifact-a",
+                        "version-a", "clip.wav", "audio/wav", 5, "a".repeat(64), "object-a", "CONFIDENTIAL", now,
+                        now.plusSeconds(300), Map.of()),
+                new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact("tenant-a", "principal-a", "artifact-a",
+                        "version-b", "clip.wav", "audio/wav", 5, "a".repeat(64), "object-a", "CONFIDENTIAL", now,
+                        now.plusSeconds(300), Map.of()),
+                new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact("tenant-a", "principal-a", "artifact-a",
+                        "version-a", "clip.wav", "audio/wav", 5, "b".repeat(64), "object-a", "CONFIDENTIAL", now,
+                        now.plusSeconds(300), Map.of()),
+                new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact("tenant-a", "principal-a", "artifact-a",
+                        "version-a", "clip.wav", "audio/wav", 5, "a".repeat(64), "object-a", "CONFIDENTIAL", now,
+                        now.minusSeconds(1), Map.of()));
+        try (var runtime = new MediaRuntime(new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                Duration.ofSeconds(2), 2, "", "", true, false, root), store, new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(), null, MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)),
+                MediaLifecyclePublisher.disabled(), List.of(provider),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(), authority, null,
+                java.time.Clock.systemUTC())) {
+            org.mockito.Mockito.when(store.artifact("tenant-a", reference)).thenReturn(java.util.Optional.of(source));
+            assertThat(runtime.requireCurrentSourceAuthorization(job, source, provider, evidence, principal)).isEqualTo(evidence);
+            for (var current : changed) {
+                org.mockito.Mockito.when(store.artifact("tenant-a", reference)).thenReturn(java.util.Optional.of(current));
+                assertThatThrownBy(() -> runtime.requireCurrentSourceAuthorization(job, source, provider, evidence, principal))
+                        .isInstanceOf(MediaCapabilityNotAdmittedException.class)
+                        .satisfies(failure -> assertThat(((MediaCapabilityNotAdmittedException) failure).reason())
+                                .isEqualTo(MediaCapabilityNotAdmittedException.Reason.SOURCE_VERSION_STALE));
+            }
+        }
+    }
+
+    @Test
     void transcodeBoundaryRevalidatesOnceAndRejectsRevokedExpiredOrMismatchedEvidence() throws Exception {
         var delegate = allowSourceAuthorization();
         var calls = new AtomicInteger();

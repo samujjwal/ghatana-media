@@ -1,0 +1,8 @@
+{
+  "schemaVersion": "ghatana.media.grounding-dino-single-query.v1",
+  "baseCandidateSha256": "ca042ddae92977b2c0af258459f40cf968c19d05ee654127578200fdf4bb7bb0",
+  "runtimeSha256": "ace976f48dfcb18d572bfb39278e1c6d34c534bc4012c5855deffb20bd3f7766",
+  "scoringRunnerSha256": "b0c1d2071837800cf9a26e06728682bcc0054534c224667dcf2bc73e696c079b",
+  "promptMode": "single-requested-class",
+  "developmentBoxThresholds": [0.2, 0.3, 0.4, 0.5, 0.6]
+}

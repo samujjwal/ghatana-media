@@ -786,7 +786,8 @@ class MediaSttTranscriptCommitFenceIT {
                 MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)),
                 MediaLifecyclePublisher.disabled(), providers,
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()),
-                List.of(), authority, transcriptStore, Clock.systemUTC());
+                List.of(), authority, transcriptStore,
+                com.ghatana.media.integration.MediaLauncherProcessFixtures.qualifications(), Clock.systemUTC());
     }
 
     private static MediaProcessingProvider fenceProvider(AtomicBoolean ran) {

@@ -54,7 +54,7 @@ function setup(state: PermissionState = "granted", options: { available?: boolea
     if (!options.frame) {
       const blob = new Blob([new Uint8Array([1, 2, 3])], { type: "image/jpeg" });
       callback(options.pendingArrayBuffer
-        ? { size: blob.size, arrayBuffer: () => new Promise<ArrayBuffer>(() => undefined) } as Blob
+        ? { type: blob.type, size: blob.size, arrayBuffer: () => new Promise<ArrayBuffer>(() => undefined) } as Blob
         : blob);
     }
   } };
@@ -507,6 +507,13 @@ describe("concrete browser camera host", () => {
     expect(h.counts()).toEqual({ opens: 1, stops: 1, reads: 1, draws: 1 });
   });
 
+  it("rejects the browser's PNG fallback instead of labeling it JPEG", async () => {
+    const h = setup("granted", { frame: (done) => done(new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" })) });
+    const session = await h.adapter.openSession(request);
+    await expectCode(session.nextFrame(), "DEVICE_UNAVAILABLE");
+    expect(h.counts()).toEqual({ opens: 1, stops: 1, reads: 1, draws: 1 });
+  });
+
   it("stops an opened camera stream when browser media element setup fails", async () => {
     const h = setup("granted", { domSetupFailure: true });
     await expectCode(h.adapter.openSession(request), "DEVICE_UNAVAILABLE");
@@ -702,6 +709,7 @@ describe("concrete browser camera host", () => {
 
   it("checks converted frame bytes against the host bound even when Blob.size disagrees", async () => {
     const h = setup("granted", { maxFrameBytes: 2, frame: (done) => done({
+      type: "image/jpeg",
       size: 1,
       arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
     } as Blob) });

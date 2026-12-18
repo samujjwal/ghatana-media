@@ -71,6 +71,8 @@ class MediaRecorderFileNarrationAuthorityTest {
         when(store.artifact("tenant", audioRef)).thenReturn(Optional.of(audio));
         assertThat(owner.permits(actor, "workspace", "project", "revision", "timeline-version",
                 "render-purpose", clip)).isTrue();
+        assertThat(owner.permits(actor, "workspace", "project", "revision", "timeline-version",
+                "purpose-render", clip)).isFalse();
 
         var otherAudioVersion = new MediaArtifactVersionReference(audioRef.artifactId(), "different-audio-version");
         when(store.artifact("tenant", audioRef)).thenReturn(Optional.of(

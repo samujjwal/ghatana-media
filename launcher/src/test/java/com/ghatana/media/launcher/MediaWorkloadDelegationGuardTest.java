@@ -91,6 +91,73 @@ class MediaWorkloadDelegationGuardTest {
     }
 
     @Test
+    void transcodeDelegationChecksOnePersistedBindingBeforeLiveResolve() throws Exception {
+        Instant now = Instant.now();
+        ProcessingJob job = new ProcessingJob("job-transcode-binding", "request-transcode-binding",
+                TENANT, PRINCIPAL, "source", JobType.TRANSCODE, "ffmpeg", JobStatus.ACCEPTED,
+                now, null, null, Map.of(), "", 1, "sha256:" + "a".repeat(64), "b".repeat(64),
+                MediaTranscodeSubmissionSnapshot.OPERATION_REF, MediaTranscodeSubmissionSnapshot.OPERATION_VERSION);
+        MediaJobStore store = mock(MediaJobStore.class);
+        when(store.recoverableAfter(anyInt(), any())).thenReturn(List.of());
+        when(store.durable()).thenReturn(true);
+        when(store.supportsWorkloadDelegationReferences()).thenReturn(true);
+        when(store.lifecycleWorkspaceId(TENANT, job.jobId())).thenReturn(Optional.of("workspace-a"));
+        when(store.workloadDelegationBinding(TENANT, job.jobId(), 1)).thenReturn(
+                Optional.of(new MediaJobStore.WorkloadDelegationBinding(REF, "workspace-a")));
+        AtomicReference<WorkloadDelegationGateway.CreateRequest> create = new AtomicReference<>();
+        AtomicReference<WorkloadDelegationGateway.ResolveRequest> resolve = new AtomicReference<>();
+        AtomicInteger resolveCalls = new AtomicInteger();
+        WorkloadDelegationGateway gateway = new WorkloadDelegationGateway() {
+            @Override public boolean isEnabled() { return true; }
+            @Override public Optional<Outcome> create(CreateRequest request, String bearer) {
+                create.set(request);
+                assertThat(bearer).isEqualTo("user-token");
+                return Optional.of(outcome(Decision.ALLOWED, REF, request));
+            }
+            @Override public Optional<Outcome> resolve(ResolveRequest request, String bearer) {
+                resolve.set(request);
+                resolveCalls.incrementAndGet();
+                assertThat(bearer).isEqualTo("worker-token");
+                return Optional.of(outcome(Decision.ALLOWED, REF, request));
+            }
+        };
+        var delegation = new MediaJobWorkloadDelegation(gateway, new MediaJobWorkloadDelegation.WorkerTokenSource() {
+            @Override public boolean ready() { return true; }
+            @Override public String currentToken() { return "worker-token"; }
+        }, Clock.systemUTC());
+        try (MediaRuntime runtime = runtime(Path.of(System.getProperty("java.io.tmpdir"),
+                "media-transcode-binding-" + System.nanoTime()), store, delegation, localProvider())) {
+            runtime.ensureCurrentWorkloadDelegation(job, "workspace-a", "user-token");
+            assertThat(create.get().expectedTenantId()).isEqualTo(TENANT);
+            assertThat(create.get().expectedPrincipalId()).isEqualTo(PRINCIPAL);
+            assertThat(create.get().workspaceId()).isEqualTo("workspace-a");
+            assertThat(create.get().operationRef()).isEqualTo(MediaTranscodeSubmissionSnapshot.OPERATION_REF);
+            assertThat(create.get().operationScope()).isEqualTo(MediaSharedWorkspaceMembership.CANONICAL_JOB_SUBMIT_SCOPE);
+            assertThat(resolve.get().expectedTenantId()).isEqualTo(TENANT);
+            assertThat(resolve.get().expectedPrincipalId()).isEqualTo(PRINCIPAL);
+            assertThat(resolve.get().expectedWorkspaceId()).isEqualTo("workspace-a");
+            assertThat(resolve.get().delegationRef()).isEqualTo(REF);
+            assertThat(resolve.get().operationRef()).isEqualTo(create.get().operationRef());
+            assertThat(resolve.get().operationScope()).isEqualTo(create.get().operationScope());
+            verify(store).persistWorkloadDelegationReference(TENANT, job.jobId(), 1, REF);
+            verify(store).workloadDelegationBinding(TENANT, job.jobId(), 1);
+            verify(store, never()).workloadDelegationReference(anyString(), anyString(), anyInt());
+
+            for (var badBinding : List.of(
+                    new MediaJobStore.WorkloadDelegationBinding("different-delegation-reference", "workspace-a"),
+                    new MediaJobStore.WorkloadDelegationBinding(REF, "other-workspace"))) {
+                when(store.workloadDelegationBinding(TENANT, job.jobId(), 1)).thenReturn(Optional.of(badBinding));
+                assertThatThrownBy(() -> runtime.ensureCurrentWorkloadDelegation(job, "workspace-a", "user-token"))
+                        .isInstanceOf(MediaRuntime.WorkloadDelegationUnavailableException.class);
+            }
+            when(store.workloadDelegationBinding(TENANT, job.jobId(), 1)).thenReturn(Optional.empty());
+            assertThatThrownBy(() -> runtime.ensureCurrentWorkloadDelegation(job, "workspace-a", "user-token"))
+                    .isInstanceOf(MediaRuntime.WorkloadDelegationUnavailableException.class);
+            assertThat(resolveCalls).hasValue(1);
+        }
+    }
+
+    @Test
     void missingUserBearerOrWorkspaceRefusesBeforePersistingAJob() throws Exception {
         MediaJobStore store = workloadStore();
         when(store.recoverableAfter(anyInt(), any())).thenReturn(List.of());

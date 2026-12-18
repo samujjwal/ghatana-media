@@ -20,6 +20,18 @@ class GeneratedJ06CatalogTest(unittest.TestCase):
         self.assertTrue(any(entry["id"] == "blender-tears-of-steel-j06-cross-modal-source"
                             and entry["requiresHumanConsent"] for entry in installed))
 
+    def test_recorder_sources_have_separate_exact_scopes(self):
+        installed = json.loads(catalog.OUTPUT.read_text())["entries"]
+        generated = catalog.j06_recorder_entries()
+        self.assertEqual(len(generated), 3)
+        for entry in generated:
+            self.assertEqual([item for item in installed if item["id"] == entry["id"]], [entry])
+            self.assertEqual(entry["allowedProcessingPurposes"], ["media.project.source-asset.attach", "media.recording.render"])
+            self.assertFalse(entry["requiresHumanConsent"])
+        manifest = json.loads((catalog.J06_GENERATED / "manifest.json").read_text())
+        self.assertEqual((catalog.J06_GENERATED / "sources/narration.txt").read_text(),
+                         " ".join(scene["speech"] for scene in manifest["scenes"]))
+
 
 if __name__ == "__main__":
     unittest.main()

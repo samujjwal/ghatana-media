@@ -20,7 +20,9 @@ const loginButton = byId<HTMLButtonElement>("oidc-login");
 const disconnectButton = byId<HTMLButtonElement>("disconnect");
 const status = byId<HTMLParagraphElement>("connection-status");
 const root: Root = createRoot(byId<HTMLDivElement>("voice-root"));
-const workflowRoot: Root = createRoot(byId<HTMLDivElement>("voice-workflow-root"));
+const workflowElement = byId<HTMLDivElement>("voice-workflow-root");
+workflowElement.tabIndex = -1;
+const workflowRoot: Root = createRoot(workflowElement);
 const mixerRoot: Root = createRoot(byId<HTMLDivElement>("voice-mixer-root"));
 const sourceForm = byId<HTMLFormElement>("voice-source-form");
 const sourceArtifactField = byId<HTMLInputElement>("voice-source-artifact-id");
@@ -98,6 +100,13 @@ async function connectWithSession(session: OidcSession): Promise<void> {
     const bearerToken = () => connection === attempt && oidcSession === session ? auth.accessTokenFor(session) : "";
     const masters = createDevMasterClient({ origin, bearerToken, fetch: scopedFetch });
     root.render(<VoiceSynthesisPanel voice={createDevVoiceSynthesisClient({ origin, bearerToken, fetch: scopedFetch })}
+      onInspectSourceRights={(artifact) => {
+        if (connection !== attempt || attempt.signal.aborted || oidcSession !== session) return;
+        sourceArtifactField.value = artifact.artifactId;
+        sourceVersionField.value = artifact.artifactVersionId;
+        inspectSourceRights(artifact.artifactId, artifact.artifactVersionId);
+        workflowElement.focus();
+      }}
       renderWavPlayer={(url, artifact) => <DevVerifiedVoicePlayer key={artifact.artifactVersionId} url={url} artifact={artifact} />}
       onOpenInMixer={(artifact) => {
         if (connection !== attempt || attempt.signal.aborted || oidcSession !== session) return;
@@ -120,10 +129,7 @@ sourceForm.addEventListener("input", () => {
   if (hostContext) workflowRoot.render(<p role="status">Inspect the selected artifact and version to see its rights statements.</p>);
 });
 
-sourceForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const artifactId = sourceArtifactField.value.trim();
-  const versionId = sourceVersionField.value.trim();
+function inspectSourceRights(artifactId: string, versionId: string): void {
   if (!hostContext || !rightsClient || !OPAQUE_ID.test(artifactId) || !OPAQUE_ID.test(versionId)) {
     workflowRoot.render(<p role="alert">Enter a valid artifact ID and version ID after connecting to the host.</p>);
     return;
@@ -141,6 +147,11 @@ sourceForm.addEventListener("submit", (event) => {
     consent={{ rightsAttested: false }}
     capabilities={{ capture: "ACTIVE" }}
   />);
+}
+
+sourceForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  inspectSourceRights(sourceArtifactField.value.trim(), sourceVersionField.value.trim());
 });
 
 const auth = configureDevOidcConnection({

@@ -268,7 +268,8 @@ class MediaDevProviderOutageLiveIT {
         assertThat(catalog.path("productionEligible").asBoolean(true)).isFalse();
         assertThat(raw.body()).as("no filesystem path, endpoint or token").doesNotContain("/home/").doesNotContain("/tmp/")
                 .doesNotContain(sidecarToken).doesNotContain("127.0.0.1");
-        assertThat(catalog.path("providers")).hasSize(5);
+        assertThat(catalog.path("providers")).hasSize(6);
+        assertThat(provider(catalog, "grounding-dino").path("state").asString()).isEqualTo("UNAVAILABLE");
         for (JsonNode provider : catalog.path("providers")) {
             assertThat(provider.path("productionEligible").asBoolean(true)).as(provider.path("providerId").asString()).isFalse();
             assertThat(provider.path("fallback").asString()).isEqualTo("NONE");

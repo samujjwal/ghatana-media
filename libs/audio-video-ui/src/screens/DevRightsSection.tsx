@@ -11,6 +11,8 @@ export interface DevRightsSectionProps {
   readonly locked: boolean;
   /** The exact artifact version the uploader states rights for. Null renders only the second-person confirmation lane. */
   readonly artifact: { readonly artifactId: string; readonly artifactVersionId: string } | null;
+  /** Keep statement review actions bound to the selected source version. */
+  readonly restrictToArtifact?: boolean;
   /** Distinguishes element ids when two sections share one page (for example the standalone confirmer view). */
   readonly idPrefix?: string;
 }
@@ -49,7 +51,7 @@ function matchesInspectedStatement(current: DevRightsAttestation, observed: DevR
  * person confirms before any voice or likeness use or external delivery; either of them can revoke. Who, when and
  * which exact file are shown from the host's records. Nothing here is a legal determination or human approval.
  */
-export function DevRightsSection({ outputs, locked, artifact, idPrefix = "" }: DevRightsSectionProps): React.ReactElement {
+export function DevRightsSection({ outputs, locked, artifact, restrictToArtifact = false, idPrefix = "" }: DevRightsSectionProps): React.ReactElement {
   const pfx = idPrefix ? `${idPrefix}-` : "";
   const principalId = outputs.principalId;
   const [pending, setPending] = React.useState<Pending>(null);
@@ -121,8 +123,17 @@ export function DevRightsSection({ outputs, locked, artifact, idPrefix = "" }: D
       });
       if (response.status !== 201) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Unexpected status.");
       const created = parseRightsAttestation(response.body);
-      if (created.artifactId !== artifact.artifactId || created.artifactVersionId !== artifact.artifactVersionId) {
-        throw new DevOutputsHostError("INVALID_RESPONSE", 201, "Statement is for a different version.");
+      const expectedScopes = DEV_RIGHTS_SCOPES.filter((scope) => scopes.includes(scope));
+      if (created.artifactId !== artifact.artifactId || created.artifactVersionId !== artifact.artifactVersionId
+        || created.origin !== "HUMAN_DECLARATION" || created.statementKind !== kind || created.basis !== basis.trim()
+        || (principalId !== undefined && created.attestingPrincipalId !== principalId)
+        || created.supportingDocumentArtifactRef !== (supporting.trim() || null)
+        || created.requestedConfirmerPrincipalId !== (confirmer.trim() || null)
+        || created.scopes.length !== expectedScopes.length || new Set(created.scopes).size !== expectedScopes.length
+        || !expectedScopes.every((scope) => created.scopes.includes(scope))
+        || created.status !== (needsSecond ? "PENDING_CONFIRMATION" : "NOT_REQUIRED_TO_CONFIRM")
+        || created.requiresSecondPersonConfirmation !== needsSecond || created.confirmation !== null || created.revocation !== null) {
+        throw new DevOutputsHostError("INVALID_RESPONSE", 201, "Statement does not match the submitted declaration.");
       }
       setBasis(""); setScopes([]); setSupporting(""); setConfirmer(""); setSure(false);
       setMessage(`Recorded statement ${created.attestationId} by ${created.attestingPrincipalId}. ${created.requiresSecondPersonConfirmation
@@ -135,12 +146,17 @@ export function DevRightsSection({ outputs, locked, artifact, idPrefix = "" }: D
   const openKnown = async (): Promise<void> => {
     const id = knownId.trim();
     if (busy || !OPAQUE_ID.test(id) || !supported) return;
+    setOpened(null); setActSure(false); setNote(""); setReason("");
     setPending("open"); setOutcome(null); setMessage(`Reading statement ${id}…`);
     try {
       const response = await outputs.getRightsAttestation!(id);
       if (response.status !== 200) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Unexpected status.");
       const found = parseRightsAttestation(response.body);
       if (found.attestationId !== id) throw new DevOutputsHostError("INVALID_RESPONSE", 200, "Statement identity mismatch.");
+      if (restrictToArtifact && (!artifact || found.artifactId !== artifact.artifactId
+        || found.artifactVersionId !== artifact.artifactVersionId)) {
+        throw new DevOutputsHostError("STATEMENT_SOURCE_MISMATCH", 409, "Statement belongs to a different source version.");
+      }
       setOpened(found); setKnownId("");
       setMessage(`Opened statement ${found.attestationId}: ${found.status}.`);
     } catch (error) { setOpened(null); fail(error); } finally { setPending(null); }

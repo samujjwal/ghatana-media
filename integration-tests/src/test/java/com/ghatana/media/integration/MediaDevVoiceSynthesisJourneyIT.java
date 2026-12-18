@@ -51,10 +51,15 @@ class MediaDevVoiceSynthesisJourneyIT {
     private static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
 
-    private record Host(int port, Path services, Path log, String classpath, Map<String, String> environment,
+    record Host(int port, Path services, Path log, String classpath, Map<String, String> environment,
                         String tenant, String owner, String confirmer, String bucket, String schema) { }
 
     private Host host(String tag, Map<String, String> speech) throws Exception {
+        return host(tag, speech, POSTGRES, LOCALSTACK);
+    }
+
+    static Host host(String tag, Map<String, String> speech, PostgreSQLContainer<?> postgres,
+                     LocalStackContainer localstack) throws Exception {
         String run = UUID.randomUUID().toString().replace("-", "");
         int port;
         try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
@@ -63,11 +68,11 @@ class MediaDevVoiceSynthesisJourneyIT {
         String bucket = "media-dev-voice-" + tag + "-" + run.substring(0, 12);
         String schema = "media_dev_voice_" + tag + "_" + run.substring(0, 12);
         String tenant = "tenant-dev-voice-" + run;
-        try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
+        try (var s3 = s3(localstack)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
         installDescriptors(services);
         String childClasspath = System.getProperty("media.child.classpath", "");
         assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
-        Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+        Map<String, String> environment = new HashMap<>(environment(postgres, localstack, bucket, port, schema));
         // These synthetic DEV_ONLY journeys need core execution; host authorization/lifecycle readiness is separate.
         // MediaRuntimeConfig permits this only in profile=dev and keeps fullProductReady false.
         environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
@@ -106,18 +111,23 @@ class MediaDevVoiceSynthesisJourneyIT {
     }
 
     private static void cleanup(Host host, Process launcher) throws Exception {
+        cleanup(host, launcher, POSTGRES, LOCALSTACK);
+    }
+
+    static void cleanup(Host host, Process launcher, PostgreSQLContainer<?> postgres,
+                        LocalStackContainer localstack) throws Exception {
         if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
-        deleteBucket(LOCALSTACK, host.bucket());
-        dropSchema(POSTGRES, host.schema());
+        deleteBucket(localstack, host.bucket());
+        dropSchema(postgres, host.schema());
         deleteTree(host.services());
         Files.deleteIfExists(host.log());
     }
 
-    private static String devToken(Host host, String principal) throws Exception {
+    static String devToken(Host host, String principal) throws Exception {
         return issueDevToken(host.tenant(), principal);
     }
 
-    private static void requireRealToolchain(Map<String, String> speech) {
+    static void requireRealToolchain(Map<String, String> speech) {
         assumeTrue(LocalKokoroTtsProvider.fromEnvironment(speech).ready(),
                 "the verified local Kokoro-82M install (tools/model-runtimes/install-local-manifests.sh) is required");
         assumeTrue(ffmpeg() != null && ffprobe() != null,

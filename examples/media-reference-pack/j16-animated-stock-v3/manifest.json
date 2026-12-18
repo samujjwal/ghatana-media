@@ -1,0 +1,15 @@
+{
+  "audio": "Unchanged synthetic Kokoro af_heart stock speech, lossless ALAC",
+  "generatorSha256": "48049a96090192fd3f5c165ca4e883fee47d14c1e79df80e5ae8ec6e61d89ba4",
+  "humanConsent": "NOT_APPLICABLE",
+  "schemaVersion": "ghatana.media.j16-animated-stock-source.v3",
+  "scope": "DEV_ONLY",
+  "source": {
+    "manifestSha256": "e11991b7be43ee22dc69730d68a494daa5da88f26e15fc8e35760dfaf2089071",
+    "pcmPath": "j16-generated-stock-v2/stock-speech.wav",
+    "pcmSha256": "1ce6942625a39df70e2663907111cc661a542127fa86a67abfd55a888e7d5fbe"
+  },
+  "video": "Original vector face, mouth aperture driven by each 50 ms stock PCM RMS window; H.264",
+  "videoSha256": "b6ccabfd2382b2756e9eacd35ee470751965dafdbfc365d19b65fcb649b2b774",
+  "visualScope": "Synthetic activity only, no human or phonetic lip-sync claim"
+}

@@ -3,6 +3,7 @@ package com.ghatana.media.launcher;
 import com.ghatana.audio.streaming.AudioStreamSession;
 import com.ghatana.audio.streaming.CanonicalStreamFramePort;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
@@ -25,6 +26,8 @@ import static com.ghatana.media.launcher.MediaDevSpeechRuntime.SpeechRefusedExce
 
 /** DEV_ONLY pull transcription of an exact registered WAV through the canonical audio session. */
 final class MediaDevSpeechStream {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(MediaDevSpeechStream.class);
+    private enum ReplayRefusal { FRAME_ORDER, FRAME_BYTES_OR_CLOCK, HEAD_RANGE, HISTORY, HEAD_CHANGED }
     static final int SAMPLE_RATE = 16_000;
     static final int FRAME_BYTES = SAMPLE_RATE * 2 * 5;
     private static final int PARTIAL_EVERY_FRAMES = 1;
@@ -47,7 +50,10 @@ final class MediaDevSpeechStream {
     private final CanonicalStreamFramePort port;
     private final String streamId;
     private boolean recoveredEos;
-    private boolean recoveryReadOnly;
+    private long externalNext = 1;
+    private long replayLast = -1;
+    private long replayStoreVersion = -1;
+    private boolean externalInitialized;
     private String connectionToken;
     private long externalStartedNanos;
 
@@ -94,8 +100,8 @@ final class MediaDevSpeechStream {
         if (!provider.install().manifest().verifiedLanguages().contains(request.language())) {
             throw new SpeechRefusedException(422, "LANGUAGE_UNSUPPORTED", "the local profile does not admit this language");
         }
-        MediaArtifact source = runtime.artifact(tenant, principal, request.artifactId())
-                .filter(a -> a.versionId().equals(request.artifactVersionId()))
+        MediaArtifact source = runtime.artifact(tenant, principal,
+                        new MediaArtifactVersionReference(request.artifactId(), request.artifactVersionId()))
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
         if (!java.util.Set.of("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave")
                 .contains(source.contentType().toLowerCase(java.util.Locale.ROOT))
@@ -155,9 +161,8 @@ final class MediaDevSpeechStream {
                      || session.state() == StreamState.CLOSED && session.finality() == StreamFinality.FINAL_ACKNOWLEDGED)) {
             throw bindingUnavailable();
         }
+        if (!runtime.terminalReceiptMatches(session, frames)) throw bindingUnavailable();
         recoveredEos = true;
-        recoveryReadOnly = session.state() == StreamState.CLOSED || session.leaseExpiresAt() == null
-                || !session.leaseExpiresAt().isAfter(runtime.currentTime());
     }
 
     private CanonicalStreamFramePort.Binding binding() {
@@ -175,11 +180,11 @@ final class MediaDevSpeechStream {
         try {
             context.authorize(MediaSharedWorkspaceMembership.OPEN_STREAM_SCOPE);
             context.authorize(MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE);
-            MediaArtifact current = runtime.artifact(tenant, principal, source.artifactId()).orElse(null);
+            MediaArtifact current = runtime.artifact(tenant, principal, MediaArtifactVersionReference.from(source)).orElse(null);
             if (current == null || !source.versionId().equals(current.versionId()) || !source.sha256().equals(current.sha256())
                     || !provider.install().stillCurrent()) return false;
             MediaDevSpeechRuntime.requireCurrentSpeech(gate, tenant, principal, SPEECH_TO_TEXT, current, evidence);
-            return true;
+            return runtime.devSpeechStreamDisclosureAllowed(tenant, principal, streamId, connectionToken);
         } catch (RuntimeException denied) { return false; }
     }
 
@@ -197,7 +202,9 @@ final class MediaDevSpeechStream {
         long started = System.nanoTime();
         int frames = (pcm.length + FRAME_BYTES - 1) / FRAME_BYTES;
         if (recoveredEos) {
-            finish(sink, recoveryReadOnly);
+            // EOS may have been acknowledged before the prior caller lost its response.
+            // The final transcription may already have run, so recovery may only read the ledger.
+            finish(sink, true);
             return;
         }
         var current = binding();
@@ -250,7 +257,9 @@ final class MediaDevSpeechStream {
     /** Accept one exact source frame from a live gRPC connection. Wire sequences start at one. */
     String acceptExternalFrame(long wireSequence, long timestampMs, byte[] supplied) {
         int frames = (pcm.length + FRAME_BYTES - 1) / FRAME_BYTES;
-        if (recoveredEos || wireSequence < 1 || wireSequence > frames || supplied == null) throw bindingUnavailable();
+        if (wireSequence != externalNext || wireSequence > frames || supplied == null) {
+            throw replayRefused(ReplayRefusal.FRAME_ORDER);
+        }
         if (externalStartedNanos == 0) externalStartedNanos = System.nanoTime();
         Duration remaining = budget.minusNanos(System.nanoTime() - externalStartedNanos);
         if (remaining.isNegative() || remaining.isZero()) {
@@ -260,16 +269,37 @@ final class MediaDevSpeechStream {
         int start = sequence * FRAME_BYTES;
         byte[] expected = Arrays.copyOfRange(pcm, start, Math.min(pcm.length, start + FRAME_BYTES));
         if (timestampMs != sequence * 5000L || !java.security.MessageDigest.isEqual(expected, supplied)) {
-            throw bindingUnavailable();
+            throw replayRefused(ReplayRefusal.FRAME_BYTES_OR_CLOCK);
         }
         if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
+        if (!externalInitialized) {
+            externalInitialized = true;
+            if (!recoveredEos) {
+                var binding = binding();
+                replayLast = binding.lastAcknowledgedSequence();
+                replayStoreVersion = binding.storeVersion();
+                if (replayLast >= frames) throw replayRefused(ReplayRefusal.HEAD_RANGE);
+                verifyReplayHistory(binding);
+            }
+        }
+        if (recoveredEos || sequence <= replayLast) {
+            if (!recoveredEos) refreshReplayBinding(binding());
+            externalNext++;
+            return null;
+        }
         var current = liveBinding();
-        if (current.lastAcknowledgedSequence() != sequence - 1L) throw bindingUnavailable();
+        // Lease renewal increments the store version. Accept it only after proving
+        // that the exact same acknowledged source history remains at the new version.
+        if (sequence == replayLast + 1) refreshReplayBinding(current);
+        if (current.lastAcknowledgedSequence() != sequence - 1L) {
+            throw replayRefused(ReplayRefusal.HEAD_CHANGED);
+        }
         var feedback = port.offerWithFeedback(current, new AudioStreamSession.DecodedFrame(sequence,
                 timestampMs, expected, sourceRef, (long) sequence), this::sourceCurrent);
         requireAck(feedback, sequence);
         if (feedback.backpressured()) throw new SpeechRefusedException(429, "STREAM_BACKPRESSURE",
                 "canonical stream is backpressured; reconcile the same stream");
+        externalNext++;
         if (sequence + 1 == frames) return null;
         if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
         ByteBuffer input = ByteBuffer.wrap(pcm, 0, start + expected.length).order(ByteOrder.LITTLE_ENDIAN);
@@ -292,17 +322,54 @@ final class MediaDevSpeechStream {
         }
     }
 
+    private void refreshReplayBinding(CanonicalStreamFramePort.Binding current) {
+        if (current.lastAcknowledgedSequence() != replayLast) {
+            throw replayRefused(ReplayRefusal.HEAD_CHANGED);
+        }
+        if (current.storeVersion() != replayStoreVersion) {
+            verifyReplayHistory(current);
+            replayStoreVersion = current.storeVersion();
+        }
+    }
+
+    /** Prove the entire acknowledged interval against the exact current store revision. */
+    private void verifyReplayHistory(CanonicalStreamFramePort.Binding current) {
+        if (replayLast < 0) {
+            if (current.sourceVersion() != null || current.sourceCursor() != null) {
+                throw replayRefused(ReplayRefusal.HEAD_CHANGED);
+            }
+            return;
+        }
+        var session = runtime.stream(tenant, principal, streamId)
+                .orElseThrow(() -> replayRefused(ReplayRefusal.HISTORY));
+        if (session.version() != current.storeVersion() || session.lastSequence() != replayLast
+                || !runtime.matchesCaptureHistory(session, index -> {
+                    if (index < 0 || index > replayLast) return null;
+                    int offset = Math.toIntExact(index * FRAME_BYTES);
+                    byte[] frame = Arrays.copyOfRange(pcm, offset, Math.min(pcm.length, offset + FRAME_BYTES));
+                    return new com.ghatana.media.runtime.MediaRuntimeContracts.CaptureFrameProof(
+                            CaptureGrpcProvider.fingerprint(MediaDevProjectRenderRuntime.sha256Hex(frame),
+                                    index * 5000L, null, null), null);
+                })) throw replayRefused(ReplayRefusal.HISTORY);
+    }
+
+    private static SpeechRefusedException replayRefused(ReplayRefusal reason) {
+        LOG.warn("STT stream source replay refused reason={}", reason);
+        return bindingUnavailable();
+    }
+
     /** Finality requires every authoritative source frame, canonical EOS, and registered transcript readback. */
     String finishExternal() {
         int frames = (pcm.length + FRAME_BYTES - 1) / FRAME_BYTES;
         if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
+        if (externalNext != frames + 1L) throw bindingUnavailable();
         if (!recoveredEos) {
             var current = liveBinding();
             if (current.lastAcknowledgedSequence() != frames - 1L) throw bindingUnavailable();
             requireAck(port.endOfStreamWithFeedback(current, this::sourceCurrent), frames);
         }
         Map<String, Object> finalEvent = new java.util.LinkedHashMap<>();
-        try { finish(finalEvent::putAll, recoveredEos && recoveryReadOnly); }
+        try { finish(finalEvent::putAll, recoveredEos); }
         catch (IOException impossible) { throw new IllegalStateException(impossible); }
         return (String) finalEvent.get("text");
     }

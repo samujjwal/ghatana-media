@@ -1,6 +1,5 @@
 package com.ghatana.media.launcher;
 
-import com.ghatana.launcher.ServiceLauncherSupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,6 +26,11 @@ public final class MediaLauncher {
     private MediaLauncher() { }
 
     public static void main(String[] args) {
+        run(com.ghatana.media.runtime.MediaSttLanguageQualification.Registry.empty());
+    }
+
+    /** Start with language qualifications supplied by a trusted programmatic composition owner. */
+    public static void run(com.ghatana.media.runtime.MediaSttLanguageQualification.Registry languageQualifications) {
         Map<String, String> environment = System.getenv();
         boolean qualityWorkerMode = MediaDevQualityWorkerGate.enabled(environment);
         MediaDevQualityWorkerGate.Bootstrap qualityWorkerBootstrap = qualityWorkerMode
@@ -37,7 +41,7 @@ public final class MediaLauncher {
             return;
         }
 
-        MediaRuntime runtime = MediaRuntime.compose(environment);
+        MediaRuntime runtime = MediaRuntime.compose(environment, languageQualifications);
         MediaPrivacyMaintenanceRuntime privacyMaintenance = null;
         MediaConsentAdministrationRuntime consentAdministration = null;
         MediaCaptionRuntime captions = null;
@@ -125,7 +129,10 @@ public final class MediaLauncher {
                             finalDevRights == null ? null : finalDevRights.resolver(), finalDevLedger)
                             .withDerivedRights(finalDevRights);
             MediaDevSpeechRuntime finalDevSpeech = devSpeech;
-            MediaSpeechGrpcServer speechGrpc = MediaSpeechGrpcServer.compose(environment, runtime, devSpeech,
+            MediaDevCaptionRuntime devCaptions = finalDevProjectTimeline == null ? null
+                    : MediaDevCaptionRuntime.compose(runtime, finalDevRights == null ? null : finalDevRights.resolver(),
+                            finalDevReview, finalDevLedger);
+            MediaSpeechGrpcServer speechGrpc = MediaSpeechGrpcServer.compose(environment, runtime, devSpeech, devCaptions,
                     finalDevProjectTimeline == null ? java.util.Optional.empty()
                             : finalDevProjectTimeline.workspaceSelectionStore()).orElse(null);
             runtime.observeDevSpeechGrpc(speechGrpc);
@@ -266,10 +273,7 @@ public final class MediaLauncher {
                                             : MediaDevMasterRuntime.compose(runtime, environment,
                                                     finalDevRights == null ? null : finalDevRights.resolver(),
                                                     finalDevLedger, finalDevRights))
-                                    .withDevCaptions(finalDevProjectTimeline == null ? null
-                                            : MediaDevCaptionRuntime.compose(runtime,
-                                                    finalDevRights == null ? null : finalDevRights.resolver(),
-                                                    finalDevReview, finalDevLedger),
+                                    .withDevCaptions(devCaptions,
                                             "true".equalsIgnoreCase(environment.getOrDefault(
                                                     MediaDevCaptionRuntime.REVIEW_REQUIRED_ENV, "false")))
                                     .withDevVideo(finalDevLedger == null ? null
@@ -297,17 +301,17 @@ public final class MediaLauncher {
                                             }).orElse(null))
                                     .withDevProviderCatalog(environment);
             requireStartupReadiness(runtime);
-            HttpHandler securedHandler = new MediaSecurityFilter(mediaHandler, config.profile());
+            HttpHandler securedHandler = new MediaSecurityFilter(mediaHandler, config.profile(), runtime.transcodeAdmissionMetrics);
             HttpHandler serviceHandler = qualityWorkerMode
                     ? new MediaDevQualityWorkerGate(securedHandler, qualityWorkerBootstrap.secret(),
                             qualityWorkerBootstrap.credentials())
                     : securedHandler;
             if (qualityWorkerMode) {
-                ServiceLauncherSupport.startHttpService("Media J-19 worker",
+                MediaHttpService.start("Media J-19 worker",
                         new InetSocketAddress("127.0.0.1", 0), serviceHandler,
                         address -> publishWorkerBoundPort(environment, address));
             } else {
-                ServiceLauncherSupport.startHttpService("Media", config.httpPort(), serviceHandler);
+                MediaHttpService.start("Media", new InetSocketAddress(config.httpPort()), serviceHandler, ignored -> { });
             }
         } catch (RuntimeException failure) {
             if (captureSource != null) {

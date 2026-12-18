@@ -179,7 +179,12 @@ public final class MediaDevSourceRightsProvisioningCommand {
         bundleSourceRequired.addAll(SOURCE_OPTIONS);
         boolean bundleSourceMode = values.keySet().containsAll(bundleSourceRequired)
                 && values.keySet().size() == bundleSourceRequired.size();
-        if (!reportMode && !sourceMode && !bundleSourceMode) {
+        Set<String> captureBundleRequired = new java.util.HashSet<>(bundleSourceRequired);
+        captureBundleRequired.add("--purpose");
+        boolean captureBundleMode = values.keySet().containsAll(captureBundleRequired)
+                && values.keySet().size() == captureBundleRequired.size()
+                && MediaDevSourceRightsProvisioning.MULTIMODAL_CAPTURE_BUNDLE_ID.equals(values.get("--authorization-bundle"));
+        if (!reportMode && !sourceMode && !bundleSourceMode && !captureBundleMode) {
             throw new CommandFailure("EXACT_OPTIONS_REQUIRED");
         }
         ProviderDataRetention retention;
@@ -195,7 +200,7 @@ public final class MediaDevSourceRightsProvisioningCommand {
         } catch (RuntimeException invalid) {
             throw new CommandFailure("ISO_INSTANT_EXPIRY_REQUIRED");
         }
-        if (sourceMode || bundleSourceMode) {
+        if (sourceMode || bundleSourceMode || captureBundleMode) {
             final MediaSourceAuthorizationContracts.SourceKind sourceKind;
             final MediaSourceAuthorizationContracts.HumanConsentDisposition consentDisposition;
             try {
@@ -206,7 +211,13 @@ public final class MediaDevSourceRightsProvisioningCommand {
                 throw new CommandFailure("SOURCE_KIND_AND_CONSENT_DISPOSITION_REQUIRED");
             }
             MediaDevSourceRightsProvisioning.SourceInputs sourceInputs;
-            if (bundleSourceMode) {
+            if (captureBundleMode) {
+                sourceInputs = MediaDevSourceRightsProvisioning.SourceInputs.multimodalCapture(
+                        values.get("--source-artifact-id"), values.get("--source-version-id"), sourceKind,
+                        consentDisposition, values.get("--consent-decision-id"),
+                        values.get("--source-clock-evidence-ref"), values.get("--provenance-ref"),
+                        values.get("--purpose"), values.get("--region"), retention, expiresAt, values.get("--correlation-id"));
+            } else if (bundleSourceMode) {
                 if (!MediaDevSourceRightsProvisioning.J18_COMPOSITION_BUNDLE_ID.equals(
                         values.get("--authorization-bundle"))) {
                     throw new CommandFailure("UNSUPPORTED_SOURCE_AUTHORIZATION_BUNDLE");

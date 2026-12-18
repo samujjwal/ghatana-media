@@ -4,6 +4,7 @@ import com.ghatana.media.production.rendering.BoundedProcessRunner;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
 import com.ghatana.media.runtime.MediaRightsConsentContracts;
@@ -20,6 +21,7 @@ import com.ghatana.stt.local.WebVttWriter;
 import com.ghatana.stt.provider.LocalWhisperCppSttProvider;
 import com.ghatana.tts.local.LocalKokoroSynthesizer;
 import com.ghatana.tts.local.LocalKokoroTtsProvider;
+import com.ghatana.media.runtime.localmodel.LocalModelInstall;
 import com.ghatana.tts.local.LocalTtsException;
 
 import java.io.ByteArrayOutputStream;
@@ -56,8 +58,7 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>Rights are an injectable port ({@link SpeechRightsGate}). The default STT gate asks the runtime's configured
  * source-authorization authority exactly like the canonical STT admission, so an absent authority stays
- * {@code RIGHTS_AUTHORITY_UNAVAILABLE}; the default TTS gate mirrors the canonical job lane (no source artifact
- * exists, so non-production development lanes may proceed with stock voices and production-like profiles refuse).
+ * {@code RIGHTS_AUTHORITY_UNAVAILABLE}; the default TTS policy admits only exact pinned stock packs in DEV.
  * This lane never self-approves rights or consent and makes no quality, measurement or production claim.</p>
  */
 public final class MediaDevSpeechRuntime {
@@ -73,7 +74,7 @@ public final class MediaDevSpeechRuntime {
     static final String LANE_SYNTHESIZE = "speech.synthesize";
     private static final Set<String> WAV_TYPES = Set.of("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave");
     private static final List<String> LINEAGE_KEYS = List.of("speechSchema", "scope", "kind", "requestId", "engine",
-            "source", "language", "locale", "model", "runtime", "rightsDecision", "voice", "speakingRate", "inputTextSha256",
+            "source", "sourceClockEvidence", "language", "locale", "model", "runtime", "rightsDecision", "voice", "speakingRate", "inputTextSha256",
             "inputTextChars", "audio", "cueCount", "transcriptArtifactId", "transcript", "cacheSourceAuthorization", "note");
 
     /** Which speech operation a rights decision is requested for. */
@@ -96,6 +97,12 @@ public final class MediaDevSpeechRuntime {
 
         /** {@code source} is the exact source artifact for STT and null for synthesis from request text. */
         Decision authorize(String tenantId, String principalId, Operation operation, MediaArtifact source);
+
+        /** A generic speech decision cannot authorize an exact stock pack. */
+        default Decision authorizeStock(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                        LocalModelInstall install, String voice, String locale, String purpose) {
+            return Decision.unavailable();
+        }
 
         static SpeechRightsGate unavailable() { return (tenant, principal, operation, source) -> Decision.unavailable(); }
     }
@@ -198,6 +205,13 @@ public final class MediaDevSpeechRuntime {
     private static final tools.jackson.databind.ObjectMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
 
     private final MediaRuntime runtime;
+    private final MediaDevSpeechReadAdmission synthesisStreamReads =
+            new MediaDevSpeechReadAdmission(2, Duration.ofSeconds(60));
+    // Bound queued stream preparations before shared creative admission. The default uses one
+    // worker; an explicitly configured DEV CPU pool can admit additional preparations.
+    private MediaDevSpeechSynthesisAdmission synthesisStreamPreparations =
+            new MediaDevSpeechSynthesisAdmission(64, 1);
+    private MediaDevSpeechSynthesisPool synthesisPool;
     private final MediaDevProjectRenderRuntime.OutputRegistrar registrar;
     private final LocalWhisperCppSttProvider stt;
     private final LocalKokoroTtsProvider tts;
@@ -283,7 +297,16 @@ public final class MediaDevSpeechRuntime {
 
     /** Closes only the optional cache backend owned by this DEV_ONLY runtime. */
     void close() {
+        if (synthesisPool != null) synthesisPool.close();
         if (transcriptCache != null) transcriptCache.close();
+    }
+
+    private MediaDevSpeechRuntime withSynthesisPoolFrom(Map<String, String> environment) {
+        synthesisPool = MediaDevSpeechSynthesisPool.fromEnvironment(tts, environment);
+        if (synthesisPool != null) {
+            synthesisStreamPreparations = new MediaDevSpeechSynthesisAdmission(64, synthesisPool.capacity());
+        }
+        return this;
     }
 
     /**
@@ -320,7 +343,8 @@ public final class MediaDevSpeechRuntime {
             return new MediaDevSpeechRuntime(runtime, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), stt,
                     tts, resolverGate(effective), canonicalJobLaneTtsGate(runtime), effective, spool, ledger, cache)
                     .withBudgetFrom(environment)
-                    .withStreamConsentFrom(environment);
+                    .withStreamConsentFrom(environment)
+                    .withSynthesisPoolFrom(environment);
         } catch (RuntimeException compositionFailure) {
             if (cache != null) {
                 try { cache.close(); }
@@ -395,15 +419,21 @@ public final class MediaDevSpeechRuntime {
     }
 
     /**
-     * The canonical job lane needs source-rights evidence for TEXT_TO_SPEECH only in production-like profiles and
-     * there is no source artifact for request text. Mirror that: refuse in production-like profiles, allow stock
-     * voices elsewhere with an explicit non-evidence marker.
+     * Bind the recorded local owner decision to a verified stock pack in DEV. A generic decision has no
+     * source artifact and cannot establish stock-voice permission. Production-like profiles always refuse.
      */
     static SpeechRightsGate canonicalJobLaneTtsGate(MediaRuntime runtime) {
-        return (tenantId, principalId, operation, source) -> runtime.config().productionLike()
-                ? SpeechRightsGate.Decision.unavailable()
-                : new SpeechRightsGate.Decision(SpeechRightsGate.Outcome.ALLOWED, "",
-                        "dev-lane:no-source-artifact;stock-voice;no-cloning");
+        return new SpeechRightsGate() {
+            @Override public Decision authorize(String tenantId, String principalId, Operation operation, MediaArtifact source) {
+                return Decision.unavailable();
+            }
+
+            @Override public Decision authorizeStock(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                     LocalModelInstall install, String voice, String locale, String purpose) {
+                return MediaDevStockVoicePolicy.decide(runtime.config().productionLike()
+                        || !"dev".equalsIgnoreCase(runtime.config().profile()), context, install, voice, locale, purpose);
+            }
+        };
     }
 
     // ---- provider access for the DEV_ONLY provider catalog ----
@@ -449,6 +479,16 @@ public final class MediaDevSpeechRuntime {
         };
     }
 
+    /** Languages verified by the model and represented by a voice served by this runtime. */
+    static Set<String> offeredVoiceLanguages(Set<String> verified, Set<String> voices) {
+        Set<String> offered = new java.util.TreeSet<>();
+        for (String voice : voices) {
+            String language = voiceLanguage(voice);
+            if (!language.isEmpty() && verified.contains(language)) offered.add(language);
+        }
+        return offered;
+    }
+
     // ---- capabilities ----
 
     /** Read-only readiness view. No filesystem path, weight location or tool output is exposed. */
@@ -471,7 +511,9 @@ public final class MediaDevSpeechRuntime {
             view.put("licenseSpdx", install.manifest().license().spdx());
             view.put("manifestSha256", install.manifestSha256());
             view.put("productionEligible", install.manifest().admission().productionEligible());
-            view.put("verifiedLanguages", new java.util.TreeSet<>(install.manifest().verifiedLanguages()));
+            view.put("verifiedLanguages", voices == null
+                    ? new java.util.TreeSet<>(install.manifest().verifiedLanguages())
+                    : offeredVoiceLanguages(install.manifest().verifiedLanguages(), voices));
             view.put("attribution", Map.of("noticeRequired", install.manifest().attribution().noticeRequired(),
                     "notice", install.manifest().attribution().notice()));
             if (voices != null) view.put("voiceCloning", install.manifest().voiceCloning());
@@ -572,6 +614,18 @@ public final class MediaDevSpeechRuntime {
                 () -> transcribeAdmitted(context, tenantId, principalId, request, replayOnly));
     }
 
+    /** Recheck the exact source and current rights immediately before returning a registered transcript. */
+    void requireCurrentTranscription(String tenantId, String principalId, TranscribeRequest request,
+                                     TranscriptionResult result) {
+        MediaArtifact source = runtime.artifact(tenantId, principalId,
+                        new com.ghatana.media.runtime.MediaArtifactVersionReference(
+                                request.artifactId(), request.artifactVersionId()))
+                .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+        Object evidence = result.transcript().lineage().get("rightsDecision");
+        requireCurrentSpeech(sttGate, tenantId, principalId, Operation.SPEECH_TO_TEXT, source,
+                evidence instanceof String text ? text : "");
+    }
+
     private TranscriptionResult transcribeAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
                                                    String tenantId, String principalId,
                                                    TranscribeRequest request, boolean replayOnly) {
@@ -581,8 +635,9 @@ public final class MediaDevSpeechRuntime {
             throw new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE",
                     "no verified local speech-to-text model is installed for this server");
         }
-        MediaArtifact source = runtime.artifact(tenantId, principalId, request.artifactId())
-                .filter(found -> found.versionId().equals(request.artifactVersionId()))
+        MediaArtifact source = runtime.artifact(tenantId, principalId,
+                        new com.ghatana.media.runtime.MediaArtifactVersionReference(
+                                request.artifactId(), request.artifactVersionId()))
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
         if (!WAV_TYPES.contains(source.contentType().toLowerCase(Locale.ROOT))) {
             throw new SpeechRefusedException(422, "SOURCE_FORMAT_NOT_SUPPORTED",
@@ -641,9 +696,10 @@ public final class MediaDevSpeechRuntime {
             return readExactTranscript(tenantId, principalId, transcript.artifact());
         }
         try {
-            MediaArtifact currentSource = runtime.artifact(tenantId, principalId, source.artifactId()).orElse(null);
+            MediaArtifact currentSource = runtime.artifact(tenantId, principalId,
+                    MediaArtifactVersionReference.from(source)).orElse(null);
             MediaArtifact currentTranscript = runtime.artifact(tenantId, principalId,
-                    transcript.artifact().artifactId()).orElse(null);
+                    MediaArtifactVersionReference.from(transcript.artifact())).orElse(null);
             CacheScopeParts parts = cacheScopeParts(tenantId, principalId, currentSource, currentTranscript,
                     evidence, transcript.lineage());
             if (parts == null) return readOwnerTranscriptAfterCurrentGate(tenantId, principalId, source, transcript);
@@ -652,8 +708,8 @@ public final class MediaDevSpeechRuntime {
                 return readOwnerTranscriptAfterCurrentGate(tenantId, principalId, source, transcript);
             }
             AudioVideoCache.ScopedAuthority authority = requested -> AsyncOperation.success(
-                    currentCacheAuthority(tenantId, principalId, source.artifactId(),
-                            transcript.artifact().artifactId(), evidence, transcript.lineage(), requested));
+                    currentCacheAuthority(tenantId, principalId, MediaArtifactVersionReference.from(source),
+                            MediaArtifactVersionReference.from(transcript.artifact()), evidence, transcript.lineage(), requested));
             byte[] cached = awaitCache(transcriptCache.getOrLoadImmutableTranscriptWithScopedSnapshot(
                     parts.scope(), currentSource.artifactId(), currentSource.versionId(), currentSource.sha256(),
                     currentTranscript.artifactId(), currentTranscript.versionId(), currentTranscript.sha256(), ttl,
@@ -668,12 +724,13 @@ public final class MediaDevSpeechRuntime {
     }
 
     private AudioVideoCache.ScopedAuthorityResult currentCacheAuthority(
-            String tenantId, String principalId, String sourceArtifactId, String transcriptArtifactId,
+            String tenantId, String principalId, MediaArtifactVersionReference sourceRef,
+            MediaArtifactVersionReference transcriptRef,
             MediaSourceAuthorizationContracts.Evidence evidence, Map<String, Object> lineage,
             AudioVideoCache.CacheKeyScope requested) {
         try {
-            MediaArtifact source = runtime.artifact(tenantId, principalId, sourceArtifactId).orElse(null);
-            MediaArtifact transcript = runtime.artifact(tenantId, principalId, transcriptArtifactId).orElse(null);
+            MediaArtifact source = runtime.artifact(tenantId, principalId, sourceRef).orElse(null);
+            MediaArtifact transcript = runtime.artifact(tenantId, principalId, transcriptRef).orElse(null);
             CacheScopeParts parts = cacheScopeParts(tenantId, principalId, source, transcript, evidence, lineage);
             if (parts == null || !requested.equals(parts.scope())) {
                 return AudioVideoCache.ScopedAuthorityResult.rejected(parts == null ? null : parts.scope());
@@ -781,7 +838,11 @@ public final class MediaDevSpeechRuntime {
         ByteArrayOutputStream content = new ByteArrayOutputStream((int) Math.min(transcript.sizeBytes(), MAX_SOURCE_BYTES));
         runtime.copyArtifactContent(tenantId, principalId, transcript.artifactId(), transcript.version(), content,
                 MAX_SOURCE_BYTES).orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_TRANSCRIBE));
-        return content.toByteArray();
+        byte[] bytes = content.toByteArray();
+        if (bytes.length != transcript.sizeBytes() || !transcript.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(bytes))) {
+            throw MediaDevRequestLedger.outputUnavailable(LANE_TRANSCRIBE);
+        }
+        return bytes;
     }
 
     private static byte[] awaitCache(AsyncOperation<byte[]> operation) {
@@ -887,12 +948,55 @@ public final class MediaDevSpeechRuntime {
         }
     }
 
-    private SpeechOutput reopenExact(String tenantId, String principalId, List<OutputRef> outputs, String role) {
+    SpeechOutput reopenExact(String tenantId, String principalId, List<OutputRef> outputs, String role) {
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals(role)).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_TRANSCRIBE));
-        return reopen(tenantId, principalId, ref.artifactId())
-                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
+        return runtime.artifact(tenantId, principalId, new MediaArtifactVersionReference(ref.artifactId(), ref.versionId()))
+                .filter(MediaDevSpeechRuntime::hasValidSpeechOutputLineage)
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found, ref))
+                .map(MediaDevSpeechRuntime::reopenedOutput)
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_TRANSCRIBE));
+    }
+
+    // Conservative maximum for an unqualified Whisper end estimate extending into the padded analysis window.
+    private static final long MAX_FINAL_TIMESTAMP_OVERRUN_MILLIS = 1000;
+
+    /** A Whisper end estimate can extend into its padded analysis window. Only the final end may be bounded. */
+    record TranscriptTiming(List<LocalWhisperCppRunner.Segment> segments, Map<String, Object> adjustment) { }
+
+    static TranscriptTiming boundTranscriptTiming(List<LocalWhisperCppRunner.Segment> raw, int sampleRate,
+                                                   int sampleFrames) {
+        if (sampleRate <= 0 || sampleFrames <= 0 || raw == null || raw.isEmpty()) {
+            throw invalidTranscriptTiming();
+        }
+        long sourceMillis = (sampleFrames * 1000L + sampleRate - 1) / sampleRate;
+        long previousEnd = 0;
+        List<LocalWhisperCppRunner.Segment> bounded = new ArrayList<>();
+        Map<String, Object> adjustment = Map.of();
+        for (int index = 0; index < raw.size(); index++) {
+            var segment = raw.get(index);
+            if (segment == null || segment.startMillis() < previousEnd || segment.endMillis() <= segment.startMillis()
+                    || segment.startMillis() >= sourceMillis) throw invalidTranscriptTiming();
+            long end = segment.endMillis();
+            if (end > sourceMillis) {
+                // A larger overrun or an earlier overrun cannot be attributed to the final padded window.
+                if (index != raw.size() - 1 || end - sourceMillis > MAX_FINAL_TIMESTAMP_OVERRUN_MILLIS) {
+                    throw invalidTranscriptTiming();
+                }
+                adjustment = Map.of("status", "FINAL_END_BOUNDED_TO_SOURCE_PCM", "segmentIndex", index,
+                        "rawStartMillis", segment.startMillis(), "rawEndMillis", end, "boundedEndMillis", sourceMillis,
+                        "sourceSampleRate", sampleRate, "sourceSampleFrames", sampleFrames);
+                end = sourceMillis;
+            }
+            bounded.add(new LocalWhisperCppRunner.Segment(segment.startMillis(), end, segment.text()));
+            previousEnd = segment.endMillis();
+        }
+        return new TranscriptTiming(List.copyOf(bounded), adjustment);
+    }
+
+    private static SpeechRefusedException invalidTranscriptTiming() {
+        return new SpeechRefusedException(422, "TRANSCRIPT_TIMING_INVALID",
+                "recognizer segments overlap or cannot be bounded to the exact source PCM clock");
     }
 
     private TranscriptionResult produceTranscription(MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -906,9 +1010,17 @@ public final class MediaDevSpeechRuntime {
         } catch (IOException failure) {
             throw new IllegalStateException("source artifact content could not be read", failure);
         }
+        byte[] sourceBytes = staged.toByteArray();
+        if (sourceBytes.length != source.sizeBytes()
+                || !source.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(sourceBytes))) {
+            throw new SpeechRefusedException(422, "SOURCE_INTEGRITY_MISMATCH",
+                    "source bytes do not match the registered version");
+        }
         final LocalWhisperCppRunner.Transcription result;
+        final PcmWav.Pcm sourcePcm;
         try {
-            byte[] mono16k = PcmWav.toMono16k(staged.toByteArray());
+            sourcePcm = PcmWav.decode(sourceBytes);
+            byte[] mono16k = PcmWav.encode(PcmWav.resample(sourcePcm, 16_000));
             result = runner.transcribe(mono16k, request.language(), sttBudget,
                     BoundedProcessRunner.CancellationToken.NEVER);
         } catch (LocalSpeechException failure) {
@@ -922,6 +1034,8 @@ public final class MediaDevSpeechRuntime {
             throw new SpeechRefusedException(422, "SPEECH_NO_SPEECH_DETECTED",
                     "the recognizer produced no text for this source; nothing was registered");
         }
+        TranscriptTiming timing = boundTranscriptTiming(result.segments(), sourcePcm.sampleRate(),
+                sourcePcm.samples().length);
 
         Map<String, Object> shared = new LinkedHashMap<>();
         shared.put(SCHEMA_FIELD, SCHEMA);
@@ -934,6 +1048,10 @@ public final class MediaDevSpeechRuntime {
         sourceRef.put("sha256", source.sha256());
         sourceRef.put("contentType", source.contentType());
         shared.put("source", sourceRef);
+        // This is a measurement of the verified original PCM bytes, independent of the
+        // recognizer's unqualified millisecond estimates and of the source rights decision.
+        MediaDevSourceClockEvidence.pcmReceipt(source, sourceBytes)
+                .ifPresent(receipt -> shared.put("sourceClockEvidence", receipt));
         shared.put("language", request.language());
         shared.put("model", modelRef(stt.install(), result.modelSha256()));
         shared.put("runtime", runtimeRef(stt.install()));
@@ -957,12 +1075,13 @@ public final class MediaDevSpeechRuntime {
         transcriptDocument.put("language", request.language());
         transcriptDocument.put("text", result.text());
         List<Map<String, Object>> documentCues = new ArrayList<>();
-        for (LocalWhisperCppRunner.Segment segment : result.segments()) {
+        for (LocalWhisperCppRunner.Segment segment : timing.segments()) {
             documentCues.add(Map.of("startMillis", segment.startMillis(), "endMillis", segment.endMillis(),
                     "text", segment.text()));
         }
         transcriptDocument.put("segments", documentCues);
         transcriptDocument.put("segmentTimeBase", "milliseconds from the start of the decoded audio; unqualified");
+        if (!timing.adjustment().isEmpty()) transcriptDocument.put("recognizerTimingAdjustment", timing.adjustment());
         // Non-content registration marker: the store refuses byte-identical bytes under a new request, so
         // re-transcribing the same audio under a new requestId must differ. The transcript text is never altered.
         transcriptDocument.put("registration", Map.of("requestId", request.requestId()));
@@ -975,10 +1094,11 @@ public final class MediaDevSpeechRuntime {
         SpeechOutput transcript = register(context, MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE,
                 tenantId, principalId, source.classification(), "stt-transcript",
                 request.requestId(), transcriptBytes, "application/json", "json",
-                "transcript-" + safeName(source.artifactId()), transcriptLineage, source);
+                "transcript-" + safeName(source.artifactId()), transcriptLineage, source,
+                BoundedProcessRunner.CancellationToken.NEVER);
 
         List<WebVttWriter.Cue> cues = new ArrayList<>();
-        for (LocalWhisperCppRunner.Segment segment : result.segments()) {
+        for (LocalWhisperCppRunner.Segment segment : timing.segments()) {
             cues.add(new WebVttWriter.Cue(segment.startMillis(), segment.endMillis(), segment.text()));
         }
         Map<String, Object> captionLineage = new LinkedHashMap<>(shared);
@@ -992,7 +1112,8 @@ public final class MediaDevSpeechRuntime {
         SpeechOutput captions = register(context, MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE,
                 tenantId, principalId, source.classification(), "stt-webvtt",
                 request.requestId(), withRequestNote(WebVttWriter.write(cues), request.requestId()), "text/vtt", "vtt",
-                "captions-" + safeName(source.artifactId()), captionLineage, source);
+                "captions-" + safeName(source.artifactId()), captionLineage, source,
+                BoundedProcessRunner.CancellationToken.NEVER);
         finalizeTranscriptionRights(context, source, transcript, captions);
         return new TranscriptionResult(transcript, captions, result.text(), cues.size());
     }
@@ -1026,12 +1147,24 @@ public final class MediaDevSpeechRuntime {
 
     MediaDevSpeechSynthesisStream prepareSynthesisStream(MediaDevProjectRenderRuntime.RegistrationContext context,
             String tenant, String principal, SynthesizeRequest request, boolean replayOnly) {
+        // A repeated stream request may already have a durable output. Resolve that case under
+        // read admission so it never competes for a model/render permit. Replay still checks the
+        // fingerprint, current rights, selected workspace and exact registered artifact.
+        requireContext(context, tenant, principal, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
+        boolean readback = replayOnly || synthesisStreamReads.call(() -> ledger.find(tenant, principal,
+                LANE_SYNTHESIZE, request.requestId()).map(entry -> entry.state()
+                        == com.ghatana.media.runtime.MediaRequestLedgerContracts.State.COMPLETED).orElse(false));
         var outputEvidence = new java.util.concurrent.atomic.AtomicReference<String>();
+        var cancellation = streamCancellation();
         // The registered output carries the exact rights decision used for synthesis.
-        return MediaDevSpeechSynthesisStream.prepare(runtime, this, context, tenant, principal, request, replayOnly, () -> {
+        java.util.function.Supplier<MediaDevSpeechSynthesisStream> prepare = () ->
+                MediaDevSpeechSynthesisStream.prepare(runtime, this, context, tenant, principal, request, readback,
+                        cancellation, () -> {
             context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
             String evidence = outputEvidence.get();
-            if (evidence != null) requireCurrentSynthesis(ttsGate, tenant, principal, evidence);
+            if (evidence != null) requireCurrentStockVoice(context, ttsGate, tts, request.voice(), request.locale(),
+                    "media.dev.speech.synthesize.v1", evidence);
             if (tts == null || !tts.ready()) throw new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE",
                     "the local synthesis model is no longer current");
         }, output -> {
@@ -1046,6 +1179,18 @@ public final class MediaDevSpeechRuntime {
             }
             outputEvidence.set(value);
         });
+        // Replays use read admission. Fresh preparations queue before acquiring creative capacity,
+        // then recheck live authority and reserve the durable ledger through the normal synthesize path.
+        MediaDevSpeechSynthesisStream stream = readback ? synthesisStreamReads.call(prepare)
+                : synthesisStreamPreparations.call(ttsBudget, prepare);
+        return stream.withReadAdmission(synthesisStreamReads);
+    }
+
+    /** Capture the call context before entering the provider. HTTP callers also observe interruption. */
+    static BoundedProcessRunner.CancellationToken streamCancellation() {
+        var context = io.grpc.Context.current();
+        return () -> Thread.currentThread().isInterrupted() || context.isCancelled()
+                || context.getDeadline() != null && context.getDeadline().isExpired();
     }
 
     public SpeechOutput synthesize(MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -1055,16 +1200,24 @@ public final class MediaDevSpeechRuntime {
 
     SpeechOutput synthesize(MediaDevProjectRenderRuntime.RegistrationContext context,
                             String tenantId, String principalId, SynthesizeRequest request, boolean replayOnly) {
+        return synthesize(context, tenantId, principalId, request, replayOnly, BoundedProcessRunner.CancellationToken.NEVER);
+    }
+
+    SpeechOutput synthesize(MediaDevProjectRenderRuntime.RegistrationContext context,
+                            String tenantId, String principalId, SynthesizeRequest request, boolean replayOnly,
+                            BoundedProcessRunner.CancellationToken cancellation) {
+        Objects.requireNonNull(cancellation, "cancellation");
         Objects.requireNonNull(request, "request");
         requireContext(context, tenantId, principalId, request.requestId());
         context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
+        if (replayOnly) return synthesizeAdmitted(context, tenantId, principalId, request, true, cancellation);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "speech_synthesize", tenantId,
-                () -> synthesizeAdmitted(context, tenantId, principalId, request, replayOnly));
+                () -> synthesizeAdmitted(context, tenantId, principalId, request, replayOnly, cancellation));
     }
 
     private SpeechOutput synthesizeAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
                                             String tenantId, String principalId, SynthesizeRequest request,
-                                            boolean replayOnly) {
+                                            boolean replayOnly, BoundedProcessRunner.CancellationToken cancellation) {
         context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
         LocalKokoroSynthesizer synthesizer = tts == null ? null : tts.synthesizer();
         if (synthesizer == null) {
@@ -1088,7 +1241,8 @@ public final class MediaDevSpeechRuntime {
                     Map.of("voice", request.voice(), "voiceLanguage", voiceLanguage(request.voice()),
                             "locale", request.locale()));
         }
-        SpeechRightsGate.Decision rights = ttsGate.authorize(tenantId, principalId, Operation.TEXT_TO_SPEECH, null);
+        SpeechRightsGate.Decision rights = stockVoiceDecision(context, ttsGate, tts, request.voice(), request.locale(),
+                "media.dev.speech.synthesize.v1");
         requireAllowed(rights, Operation.TEXT_TO_SPEECH);
         // Rights were re-checked above on every call. The ledger maps the requestId to its registered output, so a
         // retry after success replays that output (also after a restart or after the byte cache evicted it) and a
@@ -1105,7 +1259,7 @@ public final class MediaDevSpeechRuntime {
         return ledger.run(tenantId, principalId, LANE_SYNTHESIZE, request.requestId(), fingerprint,
                 outputs -> replaySynthesis(context, tenantId, principalId, request, rights.evidenceRef(), outputs),
                 () -> produceSynthesis(context, tenantId, principalId, request, synthesizer, rights,
-                        spoolKey, spoolFingerprint),
+                        spoolKey, spoolFingerprint, cancellation),
                 output -> List.of(new OutputRef("audio", output.artifact().artifactId(),
                         output.artifact().versionId())),
                 () -> new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
@@ -1131,7 +1285,8 @@ public final class MediaDevSpeechRuntime {
                         && request.speakingRate() == rate.doubleValue())
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_SYNTHESIZE));
         context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
-        requireCurrentSynthesis(ttsGate, tenantId, principalId, rightsEvidence);
+        requireCurrentStockVoice(context, ttsGate, tts, request.voice(), request.locale(),
+                "media.dev.speech.synthesize.v1", rightsEvidence);
         if (tts == null || !tts.ready()) {
             throw new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE", "the local synthesis model is no longer current");
         }
@@ -1152,7 +1307,8 @@ public final class MediaDevSpeechRuntime {
     private SpeechOutput produceSynthesis(MediaDevProjectRenderRuntime.RegistrationContext context,
                                           String tenantId, String principalId, SynthesizeRequest request,
                                           LocalKokoroSynthesizer synthesizer, SpeechRightsGate.Decision rights,
-                                          String key, String fingerprint) {
+                                          String key, String fingerprint, BoundedProcessRunner.CancellationToken cancellation) {
+        requireSynthesisActive(cancellation, request.requestId());
         MediaDevSpeechSpool.Entry entry = spool.find(key).orElse(null);
         if (entry != null && !entry.fingerprint().equals(fingerprint)) {
             throw new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request"));
@@ -1160,8 +1316,10 @@ public final class MediaDevSpeechRuntime {
         if (entry == null) {
             final LocalKokoroSynthesizer.Synthesis result;
             try {
-                result = synthesizer.synthesize(request.text(), request.voice(), request.speakingRate(),
-                        ttsBudget, BoundedProcessRunner.CancellationToken.NEVER);
+                // Only stream calls carry a cancellable token. Unary synthesis retains its existing provider.
+                result = synthesisPool != null && cancellation != BoundedProcessRunner.CancellationToken.NEVER
+                        ? synthesisPool.synthesize(request.text(), request.voice(), request.speakingRate(), ttsBudget, cancellation)
+                        : synthesizer.synthesize(request.text(), request.voice(), request.speakingRate(), ttsBudget, cancellation);
             } catch (LocalTtsException failure) {
                 throw speechFailure(failure, request.requestId());
             }
@@ -1190,7 +1348,9 @@ public final class MediaDevSpeechRuntime {
             lineage.put("note", "Synthesized with a stock Kokoro voice pack; no voice cloning. Synthesized-speech "
                     + "disclosure applies to downstream use; not a quality or approval claim.");
             context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE);
-            requireCurrentSynthesis(ttsGate, tenantId, principalId, rights.evidenceRef());
+            requireCurrentStockVoice(context, ttsGate, tts, request.voice(), request.locale(),
+                    "media.dev.speech.synthesize.v1", rights.evidenceRef());
+            requireSynthesisActive(cancellation, request.requestId());
             entry = spool.put(key, fingerprint, result.wav(), lineage);
         }
         if (!rights.evidenceRef().equals(entry.lineage().get("rightsDecision"))
@@ -1199,9 +1359,15 @@ public final class MediaDevSpeechRuntime {
             throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE",
                     "the cached synthesis does not match the current authorization and model");
         }
+        requireSynthesisActive(cancellation, request.requestId());
         return register(context, MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE,
                 tenantId, principalId, "INTERNAL", "tts-audio", request.requestId(), entry.wav(),
-                "audio/wav", "wav", "speech-" + request.voice(), entry.lineage(), null);
+                "audio/wav", "wav", "speech-" + request.voice(), entry.lineage(), null, cancellation);
+    }
+
+    /** A cancelled dispatch may have reached the worker, so retain the durable UNKNOWN fence. */
+    static void requireSynthesisActive(BoundedProcessRunner.CancellationToken cancellation, String requestId) {
+        if (cancellation.isCancelled()) throw unknownSpeech(requestId, 503, "SPEECH_CANCELLED", "CANCELLED");
     }
 
     /**
@@ -1225,8 +1391,8 @@ public final class MediaDevSpeechRuntime {
         if (references.isEmpty()) return;
         for (Map.Entry<String, ArtifactVersionRef> entry : references.entrySet()) {
             ArtifactVersionRef ref = entry.getValue();
-            MediaArtifact artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
-                    .filter(found -> found.versionId().equals(ref.artifactVersionId()))
+            MediaArtifact artifact = runtime.artifact(tenantId, principalId,
+                            new MediaArtifactVersionReference(ref.artifactId(), ref.artifactVersionId()))
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
             MediaRightsConsentContracts.Resolution resolution;
             try {
@@ -1257,6 +1423,42 @@ public final class MediaDevSpeechRuntime {
 
     static void requireCurrentSynthesis(SpeechRightsGate gate, String tenantId, String principalId, String evidence) {
         requireCurrentSpeech(gate, tenantId, principalId, Operation.TEXT_TO_SPEECH, null, evidence);
+    }
+
+    /** Resolve a stock pack from the current verified installation. This is a DEV scope binding,
+     * never evidence of a person's consent or production qualification. */
+    static SpeechRightsGate.Decision stockVoiceDecision(MediaDevProjectRenderRuntime.RegistrationContext context,
+            SpeechRightsGate gate, LocalKokoroTtsProvider provider, String voice, String locale, String purpose) {
+        if (provider == null || locale == null || !provider.ready() || !provider.voices().contains(voice)
+                || !provider.install().manifest().verifiedLanguages().contains(voiceLanguage(voice))
+                || !voiceLanguage(voice).equalsIgnoreCase(locale.split("[-_]", 2)[0])) {
+            return SpeechRightsGate.Decision.unavailable();
+        }
+        return stockVoiceDecision(context, gate, provider.install(), voice, locale, purpose);
+    }
+
+    static SpeechRightsGate.Decision stockVoiceDecision(MediaDevProjectRenderRuntime.RegistrationContext context,
+            SpeechRightsGate gate, LocalModelInstall install, String voice, String locale, String purpose) {
+        if (gate == null || install == null || !install.usable() || !install.stillCurrent()) {
+            return SpeechRightsGate.Decision.unavailable();
+        }
+        try {
+            SpeechRightsGate.Decision decision = gate.authorizeStock(context, install, voice, locale, purpose);
+            return decision == null ? SpeechRightsGate.Decision.unavailable() : decision;
+        }
+        catch (RuntimeException unavailable) { return SpeechRightsGate.Decision.unavailable(); }
+    }
+
+    static void requireCurrentStockVoice(MediaDevProjectRenderRuntime.RegistrationContext context, SpeechRightsGate gate,
+            LocalKokoroTtsProvider provider, String voice, String locale, String purpose, String evidence) {
+        requireStockDecision(stockVoiceDecision(context, gate, provider, voice, locale, purpose), evidence);
+    }
+
+    static void requireStockDecision(SpeechRightsGate.Decision current, String evidence) {
+        requireAllowed(current, Operation.TEXT_TO_SPEECH);
+        if (evidence == null || evidence.isBlank() || !current.evidenceRef().equals(evidence)) {
+            throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "the stock voice authorization changed");
+        }
     }
 
     static void requireCurrentSpeech(SpeechRightsGate gate, String tenantId, String principalId,
@@ -1357,7 +1559,8 @@ public final class MediaDevSpeechRuntime {
     private SpeechOutput register(MediaDevProjectRenderRuntime.RegistrationContext context, String operationScope,
                                   String tenantId, String principalId, String classification, String lane,
                                   String requestId, byte[] bytes, String contentType, String extension,
-                                  String namePrefix, Map<String, Object> lineage, MediaArtifact source) {
+                                  String namePrefix, Map<String, Object> lineage, MediaArtifact source,
+                                  BoundedProcessRunner.CancellationToken cancellation) {
         requireContext(context, tenantId, principalId, requestId);
         context.authorize(operationScope);
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
@@ -1369,24 +1572,27 @@ public final class MediaDevSpeechRuntime {
                 (tenantId + "\u0000" + principalId + "\u0000" + requestId).getBytes(StandardCharsets.UTF_8));
         MediaDevProjectRenderRuntime.Registered registered;
         try {
+            requireSynthesisActive(cancellation, requestId);
             registered = registrar.register(context, upload, idempotencyKey, bytes, () -> {
                 context.authorize(operationScope);
                 if (MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE.equals(operationScope)) {
                     // Transcript and WebVTT are separate durable effects. A revocation between them
                     // must prevent publication of the second artifact even after successful inference.
-                    MediaArtifact current = runtime.artifact(tenantId, principalId, source.artifactId())
-                            .filter(found -> found.versionId().equals(source.versionId())
-                                    && found.sha256().equals(source.sha256()))
+                    MediaArtifact current = runtime.artifact(tenantId, principalId, MediaArtifactVersionReference.from(source))
+                            .filter(found -> found.sha256().equals(source.sha256()))
                             .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
                     requireCurrentSpeech(sttGate, tenantId, principalId, Operation.SPEECH_TO_TEXT,
                             current, (String) lineage.get("rightsDecision"));
                 } else if (MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE.equals(operationScope)) {
-                    requireCurrentSynthesis(ttsGate, tenantId, principalId, (String) lineage.get("rightsDecision"));
+                    requireCurrentStockVoice(context, ttsGate, tts, (String) lineage.get("voice"),
+                            (String) lineage.get("locale"), "media.dev.speech.synthesize.v1",
+                            (String) lineage.get("rightsDecision"));
                     if (!tts.install().stillCurrent()) {
                         throw new SpeechRefusedException(503, "SPEECH_RUNTIME_UNAVAILABLE",
                                 "the synthesis model changed before registration");
                     }
                 }
+                requireSynthesisActive(cancellation, requestId);
             });
         } catch (SpeechRefusedException | MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException
                  | MediaDevProjectRenderRuntime.SourceVersionUnavailableException refusal) {
@@ -1420,13 +1626,22 @@ public final class MediaDevSpeechRuntime {
     public Optional<SpeechOutput> reopen(String tenantId, String principalId, String artifactId) {
         return runtime.artifact(tenantId, principalId, artifactId)
                 .filter(MediaDevSpeechRuntime::hasValidSpeechOutputLineage)
-                .map(artifact -> {
-                    Map<String, Object> lineage = new LinkedHashMap<>();
-                    for (String key : LINEAGE_KEYS) {
-                        if (artifact.metadata().containsKey(key)) lineage.put(key, artifact.metadata().get(key));
-                    }
-                    return new SpeechOutput(artifact, lineage, true);
-                });
+                .map(MediaDevSpeechRuntime::reopenedOutput);
+    }
+
+    /** Reopens only the named immutable version for its owner. */
+    public Optional<SpeechOutput> reopen(String tenantId, String principalId, MediaArtifactVersionReference reference) {
+        return runtime.artifact(tenantId, principalId, reference)
+                .filter(MediaDevSpeechRuntime::hasValidSpeechOutputLineage)
+                .map(MediaDevSpeechRuntime::reopenedOutput);
+    }
+
+    private static SpeechOutput reopenedOutput(MediaArtifact artifact) {
+        Map<String, Object> lineage = new LinkedHashMap<>();
+        for (String key : LINEAGE_KEYS) {
+            if (artifact.metadata().containsKey(key)) lineage.put(key, artifact.metadata().get(key));
+        }
+        return new SpeechOutput(artifact, lineage, true);
     }
 
     private static boolean hasValidSpeechOutputLineage(MediaArtifact artifact) {

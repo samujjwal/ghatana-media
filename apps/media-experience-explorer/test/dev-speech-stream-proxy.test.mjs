@@ -4,7 +4,9 @@ import { isAllowedDevProjectProxyRequest } from "../artifact-proxy-guard.mjs";
 
 test("only exact speech streaming operations are proxied", () => {
   for (const path of [
+    "/dev/v1/speech/syntheses/replay",
     "/dev/v1/speech/syntheses/stream",
+    "/dev/v1/speech/syntheses/stream/replay",
     "/dev/v1/speech/transcriptions/stream/open",
     "/dev/v1/speech/transcriptions/stream",
   ]) {

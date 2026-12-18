@@ -2134,19 +2134,8 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         require(tenantId, "tenantId");
         require(artifactId, "artifactId");
         java.util.Objects.requireNonNull(expectedVersion, "expectedVersion");
-        try (Connection connection = state.connection();
-             PreparedStatement statement = connection.prepareStatement(
-                     "SELECT principal_id,version_id,file_name,content_type,size_bytes,sha256,object_reference,classification,"
-                             + "created_at,expires_at,metadata_json FROM media_artifacts "
-                             + "WHERE tenant_id=? AND artifact_id=? AND sha256=? AND expires_at>? AND scan_status='CLEAN' "
-                             + FORMAT_ADMISSION_PREDICATE)) {
-            statement.setString(1, tenantId);
-            statement.setString(2, artifactId);
-            statement.setString(3, expectedVersion.value().substring("sha256:".length()));
-            statement.setLong(4, System.currentTimeMillis());
-            try (ResultSet result = statement.executeQuery()) {
-                return result.next() ? Optional.of(readArtifact(tenantId, artifactId, result)) : Optional.empty();
-            }
+        try (Connection connection = state.connection()) {
+            return readVersionArtifact(connection, tenantId, artifactId, expectedVersion);
         } catch (SQLException failure) {
             throw databaseFailure("read version-pinned Media artifact", failure);
         }
@@ -2160,8 +2149,21 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         require(tenantId, "tenantId");
         require(artifactId, "artifactId");
         java.util.Objects.requireNonNull(expectedVersion, "expectedVersion");
-        try (Connection connection = state.connection(deadline);
-             PreparedStatement statement = connection.prepareStatement(
+        try (Connection connection = state.connection(deadline)) {
+            deadline.requireRemainingNanos();
+            var artifact = readVersionArtifact(connection, tenantId, artifactId, expectedVersion);
+            deadline.requireRemainingNanos();
+            return artifact;
+        } catch (SQLException failure) {
+            deadline.requireRemainingNanos();
+            throw databaseFailure("read version-pinned Media artifact", failure);
+        }
+    }
+
+    /** Reads on the caller's connection so a fenced read never needs a second pool slot. */
+    private Optional<MediaArtifact> readVersionArtifact(Connection connection, String tenantId, String artifactId,
+                                                        ArtifactVersion expectedVersion) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
                      "SELECT principal_id,version_id,file_name,content_type,size_bytes,sha256,object_reference,classification,"
                              + "created_at,expires_at,metadata_json FROM media_artifacts "
                              + "WHERE tenant_id=? AND artifact_id=? AND sha256=? AND expires_at>? AND scan_status='CLEAN' "
@@ -2173,9 +2175,6 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             try (ResultSet result = statement.executeQuery()) {
                 return result.next() ? Optional.of(readArtifact(tenantId, artifactId, result)) : Optional.empty();
             }
-        } catch (SQLException failure) {
-            deadline.requireRemainingNanos();
-            throw databaseFailure("read version-pinned Media artifact", failure);
         }
     }
 
@@ -2185,15 +2184,15 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             OutputStream target, long maxBytes) throws IOException {
         ensureOpen();
         require(tenantId, "tenantId");
-        // Serialize publication of verified bytes with retention erasure. Without this fence,
+        // Fence publication of verified bytes against retention erasure. Without this fence,
         // a reader can stage an artifact, lose the race to purge (which removes its row and S3
         // object), then publish the staged bytes after purge has returned successfully.
         try (Connection fence = state.connection()) {
             fence.setAutoCommit(false);
             try {
-                MediaArtifactObjectOwnership.lockTenantMutation(fence, tenantId);
+                MediaArtifactObjectOwnership.lockTenantRead(fence, tenantId);
                 Optional<ArtifactContentReadReceipt> receipt = copyContentUnderTenantFence(
-                        tenantId, principalId, artifactId, expectedVersion, target, maxBytes);
+                        fence, tenantId, principalId, artifactId, expectedVersion, target, maxBytes);
                 fence.commit();
                 return receipt;
             } catch (IOException | RuntimeException failure) {
@@ -2219,13 +2218,13 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         deadline.requireRemainingNanos();
         ensureOpen();
         require(tenantId, "tenantId");
-        // Serialize byte publication with retention erasure while bounding the JDBC lock and every S3 read.
+        // Fence byte publication against retention erasure while bounding the JDBC lock and every S3 read.
         try (Connection fence = state.connection(deadline)) {
             fence.setAutoCommit(false);
             try {
-                MediaArtifactObjectOwnership.lockTenantMutation(fence, tenantId);
+                MediaArtifactObjectOwnership.lockTenantRead(fence, tenantId);
                 Optional<ArtifactContentReadReceipt> receipt = copyContentUnderTenantFence(
-                        tenantId, principalId, artifactId, expectedVersion, target, maxBytes, deadline);
+                        fence, tenantId, principalId, artifactId, expectedVersion, target, maxBytes, deadline);
                 deadline.requireRemainingNanos();
                 fence.commit();
                 deadline.requireRemainingNanos();
@@ -2249,8 +2248,8 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     }
 
     private Optional<ArtifactContentReadReceipt> copyContentUnderTenantFence(
-            String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
-            OutputStream target, long maxBytes) throws IOException {
+            Connection fence, String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
+            OutputStream target, long maxBytes) throws IOException, SQLException {
         require(tenantId, "tenantId");
         require(principalId, "principalId");
         require(artifactId, "artifactId");
@@ -2258,7 +2257,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         java.util.Objects.requireNonNull(target, "target");
         if (maxBytes < 1) throw new IllegalArgumentException("maxBytes must be positive");
 
-        MediaArtifact artifact = artifact(tenantId, artifactId, expectedVersion).orElse(null);
+        MediaArtifact artifact = readVersionArtifact(fence, tenantId, artifactId, expectedVersion).orElse(null);
         if (artifact == null || !artifact.principalId().equals(principalId)) return Optional.empty();
         if (artifact.sizeBytes() > maxBytes) {
             throw new IllegalArgumentException("MEDIA_ARTIFACT_READ_LIMIT: source exceeds the requested byte ceiling");
@@ -2318,8 +2317,8 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     }
 
     private Optional<ArtifactContentReadReceipt> copyContentUnderTenantFence(
-            String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
-            OutputStream target, long maxBytes, MediaOperationDeadline deadline) throws IOException {
+            Connection fence, String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
+            OutputStream target, long maxBytes, MediaOperationDeadline deadline) throws IOException, SQLException {
         deadline.requireRemainingNanos();
         require(tenantId, "tenantId");
         require(principalId, "principalId");
@@ -2328,7 +2327,9 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         java.util.Objects.requireNonNull(target, "target");
         if (maxBytes < 1) throw new IllegalArgumentException("maxBytes must be positive");
 
-        MediaArtifact artifact = artifact(tenantId, artifactId, expectedVersion, deadline).orElse(null);
+        deadline.requireRemainingNanos();
+        MediaArtifact artifact = readVersionArtifact(fence, tenantId, artifactId, expectedVersion).orElse(null);
+        deadline.requireRemainingNanos();
         if (artifact == null || !artifact.principalId().equals(principalId)) return Optional.empty();
         if (artifact.sizeBytes() > maxBytes) {
             throw new IllegalArgumentException("MEDIA_ARTIFACT_READ_LIMIT: source exceeds the requested byte ceiling");

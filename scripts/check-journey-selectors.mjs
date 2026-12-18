@@ -32,6 +32,9 @@ const scriptDir = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(scriptDir, '..');
 const DEFAULT_MANIFEST = join(REPO_ROOT, 'integration-tests/journey-selectors.v1.json');
 const DEFAULT_REMAINING = join(REPO_ROOT, 'docs/development/remaining-work.json');
+const JAVA_IDENTIFIER = /^[A-Za-z_$][\w$]*$/u;
+const JAVA_CLASS_NAME = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/u;
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
 /** Returns { errors: string[], journeys: Map<id, journey>, selectors: Map<id, string[]> }. */
 export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) {
@@ -69,6 +72,7 @@ export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) 
 
   const referenced = new Set();
   const selectors = new Map();
+  const classSources = new Map();
 
   for (const id of JOURNEY_IDS) {
     const j = byId.get(id);
@@ -95,6 +99,10 @@ export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) 
     if (new Set(list).size !== list.length) err(`${id}: duplicate class entries`);
 
     for (const fqcn of list) {
+      if (typeof fqcn !== 'string' || !JAVA_CLASS_NAME.test(fqcn)) {
+        err(`${id}: invalid Java class selector ${String(fqcn)}`);
+        continue;
+      }
       referenced.add(fqcn);
       const info = classes[fqcn];
       if (!info) {
@@ -103,20 +111,30 @@ export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) 
       }
       const simple = fqcn.slice(fqcn.lastIndexOf('.') + 1);
       const expectedFile = join(TEST_ROOT, ...fqcn.split('.').slice(0, -1), `${simple}.java`);
-      if (info.file !== expectedFile) err(`${fqcn}: file ${info.file} does not match package path ${expectedFile}`);
+      if (info.file !== expectedFile) {
+        err(`${fqcn}: file ${info.file} does not match package path ${expectedFile}`);
+        continue;
+      }
       const abs = join(repoRoot, info.file);
       if (!existsSync(abs)) {
         err(`${id}: class file missing: ${info.file}`);
         continue;
       }
-      const src = readFileSync(abs, 'utf8');
-      if (!new RegExp(`\\bclass\\s+${simple}\\b`).test(src)) err(`${fqcn}: no class declaration in ${info.file}`);
+      let src;
+      try {
+        src = readFileSync(abs, 'utf8');
+      } catch {
+        err(`${id}: class file unreadable: ${info.file}`);
+        continue;
+      }
+      classSources.set(fqcn, src);
+      if (!new RegExp(`\\bclass\\s+${escapeRegExp(simple)}(?![\\w$])`).test(src)) err(`${fqcn}: no class declaration in ${info.file}`);
       if (!/@Tag\("integration"\)/.test(src)) err(`${fqcn}: not @Tag("integration"), Gradle would skip it`);
       if (isClassDisabled(src, simple)) err(`${fqcn}: is @Disabled, Gradle would skip it`);
       if (!hasRunnableTestMethod(src, simple)) {
         err(`${fqcn}: has no active JUnit test method, Gradle would select no runnable tests`);
       }
-      if (!new RegExp(`\\b${simple}\\b`).test(evidence)) {
+      if (!new RegExp(`(?<![\\w$])${escapeRegExp(simple)}(?![\\w$])`).test(evidence)) {
         err(`${id}: ${simple} is listed but ${id} evidence in ${task?.id ?? '(none)'} does not mention it`);
       }
     }
@@ -130,6 +148,10 @@ export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) 
         err(`${id}: testMethods entries require class and method strings`);
         continue;
       }
+      if (!JAVA_CLASS_NAME.test(selector.class) || !JAVA_IDENTIFIER.test(selector.method)) {
+        err(`${id}: invalid Java method selector ${selector.class}.${selector.method}`);
+        continue;
+      }
       if (!list.includes(selector.class)) {
         err(`${id}: method selector class ${selector.class} is not in classes[]`);
         continue;
@@ -137,10 +159,9 @@ export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) 
       const methodKey = `${selector.class}.${selector.method}`;
       if (seenMethods.has(methodKey)) err(`${id}: duplicate method selector ${methodKey}`);
       seenMethods.add(methodKey);
-      const info = classes[selector.class];
-      if (!info) continue;
+      const src = classSources.get(selector.class);
+      if (src === undefined) continue;
       const simple = selector.class.slice(selector.class.lastIndexOf('.') + 1);
-      const src = readFileSync(join(repoRoot, info.file), 'utf8');
       if (!hasRunnableTestMethod(src, simple, selector.method)) {
         err(`${id}: method selector ${selector.class}.${selector.method} is not an active JUnit test`);
       }
@@ -215,7 +236,7 @@ export function validateManifest(manifest, { remaining, repoRoot = REPO_ROOT }) 
 }
 
 function isClassDisabled(source, simpleName) {
-  const declaration = new RegExp(`\\bclass\\s+${simpleName}\\b`).exec(source);
+  const declaration = new RegExp(`\\bclass\\s+${escapeRegExp(simpleName)}(?![\\w$])`).exec(source);
   if (!declaration) return false;
   const declarationLineStart = source.lastIndexOf('\n', declaration.index - 1) + 1;
   const declarationLinePrefix = source.slice(declarationLineStart, declaration.index);
@@ -243,7 +264,7 @@ function hasRunnableTestMethod(source, simpleName, expectedMethod = null) {
     /\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gu,
     (match) => match.replace(/[^\r\n]/gu, ' '),
   );
-  const classDeclaration = new RegExp(`\\bclass\\s+${simpleName}\\b`).exec(withoutCommentsOrStrings);
+  const classDeclaration = new RegExp(`\\bclass\\s+${escapeRegExp(simpleName)}(?![\\w$])`).exec(withoutCommentsOrStrings);
   if (!classDeclaration) return false;
 
   const bodyStart = withoutCommentsOrStrings.indexOf('{', classDeclaration.index + classDeclaration[0].length);

@@ -26,7 +26,7 @@ final class MultimodalArtifactResolver {
         try {
             var binding = request.binding();
             var selected = new MediaArtifactVersionReference(binding.getSourceArtifactId(), binding.getSourceVersionId());
-            var artifact = owner.artifact(actor.tenantId(), actor.principalId(), selected.artifactId())
+            var artifact = owner.artifact(actor.tenantId(), actor.principalId(), selected)
                     .filter(value -> actor.tenantId().equals(value.tenantId())
                             && actor.principalId().equals(value.principalId())
                             && selected.equals(MediaArtifactVersionReference.from(value))
@@ -36,7 +36,7 @@ final class MultimodalArtifactResolver {
             if (assertions.sourceRef() != null) {
                 var referenced = MediaArtifactVersionReference.parse(assertions.sourceRef());
                 if (!selected.equals(referenced)) return Optional.empty();
-                var resolved = owner.artifact(actor.tenantId(), actor.principalId(), referenced.artifactId());
+                var resolved = owner.artifact(actor.tenantId(), actor.principalId(), referenced);
                 if (!artifact.equals(resolved)) return Optional.empty();
             }
             if (assertions.declaredMediaType() != null

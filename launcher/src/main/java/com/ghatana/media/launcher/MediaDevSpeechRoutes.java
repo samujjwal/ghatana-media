@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.sun.net.httpserver.HttpExchange;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.json.JsonFactory;
@@ -91,6 +92,10 @@ final class MediaDevSpeechRoutes {
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
         } catch (MediaDevRequestLedger.LedgerRefusedException failure) {
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
+        } catch (MediaDevRequestLedger.OutcomeUnknownException failure) {
+            out.error(exchange, 503, "REQUEST_OUTCOME_UNKNOWN",
+                    "Speech output may be durable, but rights finalization is unresolved; reconcile the same requestId",
+                    Map.of("outcome", "UNKNOWN", "requestState", "IN_PROGRESS"));
         } catch (MediaDevSpeechRuntime.SpeechRequestReusedException failure) {
             out.error(exchange, 409, "SPEECH_REQUEST_ID_REUSED",
                     "requestId was already used with a different speech request", Map.of());
@@ -273,7 +278,29 @@ final class MediaDevSpeechRoutes {
                         "DEV_ONLY artifact read permission is required", Map.of());
                 return;
             }
-            var found = speech.reopen(tenantId, principalId, pathSegment(single.group(1)));
+            String artifactId = pathSegment(single.group(1));
+            String query = exchange.getRequestURI().getRawQuery();
+            java.util.Optional<MediaDevSpeechRuntime.SpeechOutput> found;
+            if (query == null) {
+                found = speech.reopen(tenantId, principalId, artifactId);
+            } else {
+                final MediaArtifactVersionReference reference;
+                try {
+                    if (!query.startsWith("versionId=") || query.length() > 512 || query.indexOf('&') >= 0) {
+                        throw new IllegalArgumentException("invalid version query");
+                    }
+                    String version = URLDecoder.decode(query.substring("versionId=".length()).replace("+", "%2B"),
+                            StandardCharsets.UTF_8);
+                    if (!version.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")) {
+                        throw new IllegalArgumentException("invalid version identity");
+                    }
+                    reference = new MediaArtifactVersionReference(artifactId, version);
+                } catch (IllegalArgumentException malformed) {
+                    out.error(exchange, 400, "INVALID_REQUEST", "A single exact versionId is required", Map.of());
+                    return;
+                }
+                found = speech.reopen(tenantId, principalId, reference);
+            }
             if (found.isEmpty()) {
                 out.error(exchange, 404, "SPEECH_OUTPUT_NOT_FOUND",
                         "Speech output is not available in this tenant and owner scope", Map.of());

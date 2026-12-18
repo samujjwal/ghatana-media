@@ -28,6 +28,16 @@ function wav(): Uint8Array {
 }
 
 describe("registered voice stream", () => {
+  it("uses only read-only replay endpoints when retrying a synthesis", async () => {
+    const fetcher = vi.fn(async (_url: string) => Response.json({ error: { code: "REQUEST_REPLAY_UNAVAILABLE", message: "No retained request" } }, { status: 404 }));
+    const client = createDevVoiceSynthesisClient({ origin: "http://localhost", bearerToken: () => "test", fetch: fetcher as typeof fetch });
+    const request = { requestId: "req-1", text: "Hello", voice: "af_heart", locale: "en", speakingRate: 1 };
+    await expect(client.replaySynthesis!(request)).rejects.toMatchObject({ code: "REQUEST_REPLAY_UNAVAILABLE" });
+    await expect(client.replayStreamSynthesis!(request, () => {})).rejects.toMatchObject({ code: "REQUEST_REPLAY_UNAVAILABLE" });
+    expect(fetcher.mock.calls.map((call) => call[0])).toEqual([
+      "http://localhost/dev/v1/speech/syntheses/replay", "http://localhost/dev/v1/speech/syntheses/stream/replay",
+    ]);
+  });
   it("handles split network frames and checks the complete WAV samples", async () => {
     const progress = vi.fn();
     const stream = await readVoiceStream(response([audio, final]), progress);
@@ -74,6 +84,8 @@ describe("registered voice stream", () => {
     const result = await client.streamSynthesize!(request, () => {});
     expect(result).toMatchObject({ status: 201, body: { replayed: false, artifact } });
     expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher.mock.calls.map(([url]) => url)).toContain(
+      "http://localhost/dev/v1/speech/outputs/art-1?versionId=av1_test");
     events[0] = { ...events[0]!, data: btoa("ab".repeat(24)) } as typeof events[0];
     await expect(client.streamSynthesize!(request, () => {})).rejects.toMatchObject({ code: "OUTCOME_UNKNOWN" });
   });

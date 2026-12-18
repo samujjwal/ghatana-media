@@ -68,6 +68,43 @@ class MediaDevArtifactContentHttpTest {
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
     @Test
+    void exactVersionReadsRejectAStoreResultFromAnotherTenant() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-content-tenant-");
+        var store = mock(com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore.class);
+        when(store.ready()).thenReturn(true);
+        var foreign = new MediaArtifact("other-tenant", PRINCIPAL, "artifact-a", "av1_" + "a".repeat(32),
+                "source.bin", "application/octet-stream", 1, "b".repeat(64), "object-a", "CONFIDENTIAL",
+                Instant.now(), Instant.now().plusSeconds(60), Map.of());
+        var reference = MediaArtifactVersionReference.from(foreign);
+        when(store.artifact(TENANT, reference)).thenReturn(Optional.of(foreign));
+        when(store.artifact(eq(TENANT), eq(reference), any())).thenReturn(Optional.of(foreign));
+        try (MediaRuntime runtime = runtime(root, store)) {
+            assertThat(runtime.artifact(TENANT, PRINCIPAL, reference)).isEmpty();
+            assertThat(runtime.artifact(TENANT, PRINCIPAL, reference, () -> 1_000_000_000L)).isEmpty();
+        }
+    }
+
+    @Test
+    void exactVersionReadDoesNotDependOnTheCurrentArtifactHead() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-content-exact-");
+        MediaRuntime runtime = org.mockito.Mockito.spy(runtime(root));
+        HttpServer server = server(runtime, 1024);
+        try {
+            byte[] bytes = "immutable source".getBytes(StandardCharsets.UTF_8);
+            MediaArtifact artifact = upload(runtime, "exact.bin", "application/octet-stream", bytes);
+            doReturn(Optional.empty()).when(runtime).artifact(TENANT, PRINCIPAL, artifact.artifactId());
+            var response = get(server, pinnedPath(artifact), PRINCIPAL, ALL, Map.of());
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(response.body()).isEqualTo(bytes);
+            verify(runtime).artifact(TENANT, PRINCIPAL,
+                    new MediaArtifactVersionReference(artifact.artifactId(), artifact.versionId()));
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void servesExactBytesFullAndRangedWithSafeHeaders() throws Exception {
         Path root = Files.createTempDirectory("media-dev-content-");
         MediaRuntime runtime = runtime(root);

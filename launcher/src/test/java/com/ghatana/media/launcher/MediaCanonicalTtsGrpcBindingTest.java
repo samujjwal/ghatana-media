@@ -58,6 +58,19 @@ import static org.mockito.Mockito.*;
 class MediaCanonicalTtsGrpcBindingTest {
     @TempDir Path temporary;
 
+    @Test void distinguishesUnavailableWorkspaceAuthorityFromUnknownSynthesisOutcome() {
+        var unavailable = (io.grpc.StatusRuntimeException) MediaCanonicalTtsGrpcBinding.status(
+                new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException());
+        assertThat(unavailable.getStatus().getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+        assertThat(unavailable.getStatus().getDescription()).isEqualTo("WORKSPACE_AUTHORITY_UNAVAILABLE");
+        var denied = (io.grpc.StatusRuntimeException) MediaCanonicalTtsGrpcBinding.status(
+                new MediaHttpHandler.WorkspaceProducerAuthorityDeniedException());
+        assertThat(denied.getStatus().getCode()).isEqualTo(Status.Code.PERMISSION_DENIED);
+        var unknown = (io.grpc.StatusRuntimeException) MediaCanonicalTtsGrpcBinding.status(
+                new IllegalStateException());
+        assertThat(unknown.getStatus().getDescription()).isEqualTo("TTS_OUTCOME_UNKNOWN");
+    }
+
     @Test void bindsCurrentIdentityAndReplaysWithoutRedispatch() throws Exception {
         String previousSecret = System.getProperty("AV_JWT_SECRET");
         String secret = System.getenv("AV_JWT_SECRET");
@@ -104,7 +117,8 @@ class MediaCanonicalTtsGrpcBindingTest {
             var artifact = new MediaArtifact(tenant, principal, "audio-1", "av1_audio", "out.wav",
                     "audio/wav", wav.length, digest, "object", "INTERNAL", Instant.now(),
                     Instant.now().plusSeconds(3600), Map.of());
-            when(runtime.artifact(tenant, principal, "audio-1")).thenReturn(Optional.of(artifact));
+            when(runtime.artifact(tenant, principal,
+                    com.ghatana.media.runtime.MediaArtifactVersionReference.from(artifact))).thenReturn(Optional.of(artifact));
             when(runtime.copyArtifactContent(eq(tenant), eq(principal), eq("audio-1"), eq(artifact.version()), any(), anyLong()))
                     .thenAnswer(call -> {
                         ((java.io.OutputStream) call.getArgument(4)).write(wav);
@@ -116,7 +130,8 @@ class MediaCanonicalTtsGrpcBindingTest {
                     .isInstanceOf(IllegalStateException.class).hasMessageContaining("durable request ledger");
             when(speech.hasDurableRequestLedger()).thenReturn(true);
             var dispatches = new AtomicInteger();
-            when(speech.synthesize(any(), eq(tenant), eq(principal), any(), anyBoolean())).thenAnswer(call -> {
+            when(speech.synthesize(any(), eq(tenant), eq(principal), any(), anyBoolean(),
+                    any(com.ghatana.media.production.rendering.BoundedProcessRunner.CancellationToken.class))).thenAnswer(call -> {
                 MediaDevSpeechRuntime.SynthesizeRequest request = call.getArgument(3);
                 boolean replayOnly = call.getArgument(4);
                 String fingerprint = MediaDevRequestLedger.fingerprint("test", request.toString());
@@ -140,7 +155,8 @@ class MediaCanonicalTtsGrpcBindingTest {
                         MediaDevSpeechRuntime.SynthesizeRequest request = call.getArgument(3);
                         boolean replayOnly = call.getArgument(4);
                         return MediaDevSpeechSynthesisStream.prepare(runtime, speech, context, tenant, principal,
-                                request, replayOnly, () -> context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE),
+                                request, replayOnly, com.ghatana.media.production.rendering.BoundedProcessRunner.CancellationToken.NEVER,
+                                () -> context.authorize(MediaSharedWorkspaceMembership.SYNTHESIS_SCOPE),
                                 result -> {});
                     });
             var binding = new MediaCanonicalTtsGrpcBinding(runtime, speech, selections, verifier,

@@ -5,6 +5,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 import com.ghatana.media.runtime.MediaDeploymentProfiles;
 import com.ghatana.media.runtime.MediaOperationDeadline;
+import com.ghatana.media.runtime.MediaConnectionPoolMetrics;
 import com.ghatana.media.runtime.HmacMediaLifecycleIdentifierRedactor;
 import com.ghatana.media.runtime.MediaLifecycleIdentifierRedactor;
 import com.zaxxer.hikari.HikariConfig;
@@ -50,6 +51,7 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
     private final Map<String, String> environment;
     private final ObjectMapper mapper = JsonMapper.builder().addModules(tools.jackson.databind.cfg.MapperBuilder.findModules()).build();
     private final HikariDataSource dataSource;
+    private final PostgresqlPoolMetricsTracker poolMetrics = new PostgresqlPoolMetricsTracker();
     private final Semaphore streamCommitPermits;
     private final S3Client s3;
     private final String bucket;
@@ -114,6 +116,7 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
         pool.setConnectionTimeout(integer(
                 environment, "MEDIA_POSTGRES_CONNECTION_TIMEOUT_MS", 10_000, 100, 120_000));
         pool.setPoolName("media-runtime-postgresql");
+        pool.setMetricsTrackerFactory(poolMetrics);
         // Keep the bounded cancel workers from remaining stuck on one cancel socket for the pgjdbc default 10s.
         pool.addDataSourceProperty("cancelSignalTimeout", "1");
         pool.setAutoCommit(true);
@@ -169,6 +172,16 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
             }
         }
         return acquire(System.getenv());
+    }
+
+    /** Bind only to an existing pool without acquiring a provider lifecycle reference. */
+    static MediaConnectionPoolMetrics.Binding bindExistingPoolMetrics(MediaConnectionPoolMetrics.Observer observer) {
+        synchronized (LOCK) {
+            if (shared == null || shared.closed.get() || shared.dataSource == null) {
+                return MediaConnectionPoolMetrics.Binding.NONE;
+            }
+            return shared.poolMetrics.bind(observer);
+        }
     }
 
     static MediaAwsPostgresqlRuntimeState acquire(Map<String, String> environment) {

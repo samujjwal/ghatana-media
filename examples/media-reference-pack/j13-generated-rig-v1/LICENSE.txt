@@ -1,0 +1,8 @@
+The original programmatic J-13 rig specification and geometric tile texture
+in this directory are dedicated to the public domain under CC0 1.0 Universal
+to the extent the project contributors hold rights in them.
+
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The generator uses only the Python standard library. No third-party imagery,
+human likeness, or external assets are incorporated.

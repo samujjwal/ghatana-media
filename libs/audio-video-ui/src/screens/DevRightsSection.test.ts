@@ -49,8 +49,9 @@ function port(principalId: string | undefined, over: Record<string, unknown> = {
     ...over,
   } as never;
 }
-const mount = (outputs: Mocked, artifact: { artifactId: string; artifactVersionId: string } | null = ARTIFACT, locked = false) =>
-  render(React.createElement(DevRightsSection, { outputs: outputs as unknown as DevProjectOutputsPort, locked, artifact }));
+const mount = (outputs: Mocked, artifact: { artifactId: string; artifactVersionId: string } | null = ARTIFACT, locked = false,
+  restrictToArtifact = false) =>
+  render(React.createElement(DevRightsSection, { outputs: outputs as unknown as DevProjectOutputsPort, locked, artifact, restrictToArtifact }));
 const status = (): HTMLElement => document.getElementById("rights-status")!;
 
 describe("DevRightsSection", () => {
@@ -186,6 +187,36 @@ describe("DevRightsSection", () => {
     await waitFor(() => expect(status().textContent).toMatch(/Confirmed statement att-1 as test-principal-reviewer/u));
     expect(screen.getByText(/Confirmed by/u).textContent).toMatch(/test-principal-reviewer/u);
   });
+
+  it.each([{ artifactId: "other-artifact" }, { artifactVersionId: "other-version" }])(
+    "refuses to open a statement outside the selected source version", async (differentSource) => {
+      const outputs = port(REVIEWER, { getRightsAttestation: vi.fn(() => ok(200, attestation(differentSource))) });
+      mount(outputs, ARTIFACT, false, true);
+      await waitFor(() => expect(status().textContent).toMatch(/No rights statement/u));
+      fireEvent.change(screen.getByLabelText("Statement ID to review and confirm"), { target: { value: "att-1" } });
+      fireEvent.click(screen.getByRole("button", { name: "Open statement" }));
+      await waitFor(() => expect(screen.getByRole("alert").getAttribute("data-outcome")).toBe("denied"));
+      expect(screen.queryByRole("button", { name: "Confirm statement att-1" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Revoke statement att-1" })).toBeNull();
+      expect(outputs.confirmRightsAttestation).not.toHaveBeenCalled();
+      expect(outputs.revokeRightsAttestation).not.toHaveBeenCalled();
+    });
+
+  it.each([{ statementKind: "IDENTIFIABLE_PERSON_CONSENT" }, { basis: "Different basis" },
+    { scopes: ["PROCESSING"] }, { attestingPrincipalId: REVIEWER }, { origin: "VERIFIED_LICENSE" }])(
+    "does not report a declaration with a contradictory receipt", async (differentReceipt) => {
+      const outputs = port(UPLOADER, { createRightsAttestation: vi.fn(() => ok(201, attestation(differentReceipt))) });
+      mount(outputs);
+      await waitFor(() => expect(status().textContent).toMatch(/No rights statement/u));
+      fireEvent.click(screen.getByLabelText(/PROCESSING$/u));
+      fireEvent.click(screen.getByLabelText(/EXTERNAL_DELIVERY \(needs a second person\)/u));
+      fireEvent.change(screen.getByLabelText(/Basis/u), { target: { value: "TEST basis for a synthetic fixture" } });
+      fireEvent.click(screen.getByLabelText(/I am stating this as myself/u));
+      fireEvent.click(screen.getByRole("button", { name: "Record my statement" }));
+      await waitFor(() => expect(screen.getByRole("alert").getAttribute("data-outcome")).toBe("unknown"));
+      expect(status().textContent).not.toMatch(/Recorded statement/u);
+      expect(outputs.listRightsAttestations).toHaveBeenCalledTimes(1);
+    });
 
   it.each([
     ["different version", confirmed({ artifactVersionId: "av1_other" })],

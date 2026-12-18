@@ -120,6 +120,24 @@ class SourceGroundedCrossModalResultMapperTest {
         assertThat(result).containsEntry("resultDisposition", "ABSTAINED").containsEntry("claims", List.of());
     }
 
+    @Test void rejectsUntimedPointersEvenWhenTheChildContainsAnAlignedObservation() {
+        var withText = List.of(child("speech", "audio", JobType.SPEECH_TO_TEXT, Map.of("text", "spoken",
+                "timedObservations", List.of(MultimodalOperationSpec.timedObservation("span", 0, 500, "source-clock", 1000)))),
+                children.get(1));
+        var old = grounding();
+        var entries = (List<?>) MultimodalOperationSpec.fusedResult(spec, withText).get("observations");
+        String digest = (String) ((Map<?, ?>) entries.getFirst()).get("childResultDigest");
+        var speech = old.dimensions().get("speech");
+        var dims = Map.of("speech", new Dimension("speech", speech.modality(), speech.sourceRef(), SHA,
+                "clock-map.v1", digest), "vision", old.dimensions().get("vision"));
+        var claim = new Claim("claim.v1", Map.of("speech", List.of("/text"), "vision", List.of("/timedObservations/0")),
+                old.claims().getFirst().uncertainty());
+        var grounding = new Grounding(old.specDigest(), old.profileRef(), old.analysisMethodRef(), VERSION,
+                old.sourceRef(), old.clock(), dims, ResultDisposition.REPORTED, List.of(claim), List.of());
+        assertThatThrownBy(() -> map(withText, grounding))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("source-clock evidence");
+    }
+
     private Map<String, Object> map(List<ProcessingJob> jobs, Grounding grounding) {
         return SourceGroundedCrossModalResultMapper.map(spec, artifact("source"),
                 Map.of("speech", artifact("audio"), "vision", artifact("frame")), jobs, grounding);

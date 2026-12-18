@@ -21,7 +21,8 @@ public final class MediaArtifactFormatVerifier {
             Map.entry("webm", "webm"), Map.entry("mkv", "webm"),
             Map.entry("ogg", "ogg"), Map.entry("ogv", "ogg"),
             Map.entry("mp3", "mp3"), Map.entry("wav", "wav"), Map.entry("flac", "flac"), Map.entry("pdf", "pdf"),
-            Map.entry("glb", "glb"), Map.entry("json", "json"), Map.entry("vtt", "webvtt"));
+            Map.entry("glb", "glb"), Map.entry("json", "json"), Map.entry("vtt", "webvtt"),
+            Map.entry("txt", "text"));
     private static final Map<String, String> CONTENT_TYPE_FORMATS = Map.ofEntries(
             Map.entry("image/png", "png"), Map.entry("image/jpeg", "jpeg"),
             Map.entry("image/gif", "gif"), Map.entry("image/webp", "webp"),
@@ -33,7 +34,7 @@ public final class MediaArtifactFormatVerifier {
             Map.entry("audio/mpeg", "mp3"), Map.entry("audio/wav", "wav"),
             Map.entry("audio/x-wav", "wav"), Map.entry("audio/flac", "flac"), Map.entry("application/pdf", "pdf"),
             Map.entry("model/gltf-binary", "glb"), Map.entry("application/json", "json"),
-            Map.entry("text/vtt", "webvtt"));
+            Map.entry("text/vtt", "webvtt"), Map.entry("text/plain", "text"));
 
     private MediaArtifactFormatVerifier() { }
 
@@ -43,7 +44,7 @@ public final class MediaArtifactFormatVerifier {
         String type = normalizeContentType(declaredContentType);
         return switch (type) {
             case "application/octet-stream" -> true;
-            case "text/plain" -> validUtf8Text(bytes);
+            case "text/plain" -> plainTextBytes(bytes) && validUtf8Text(bytes);
             case "audio/wav", "audio/wave", "audio/x-wav" -> ascii(bytes, 0, "RIFF") && ascii(bytes, 8, "WAVE");
             case "audio/mpeg", "audio/mp3" -> ascii(bytes, 0, "ID3") || isMpegAudioFrame(bytes);
             case "audio/ogg", "video/ogg" -> ascii(bytes, 0, "OggS");
@@ -103,6 +104,11 @@ public final class MediaArtifactFormatVerifier {
         String extensionClaim = extensionFormat(fileName);
         String contentTypeClaim = CONTENT_TYPE_FORMATS.get(normalizeContentType(contentType));
         String detected = detect(prefix);
+        // Plain text has no magic bytes. Only admit a bounded UTF-8 prefix when explicitly declared.
+        if ("text/plain".equals(normalizeContentType(contentType)) && "unknown".equals(detected)
+                && plainTextBytes(prefix) && (prefix.length < 32 ? validUtf8Text(prefix) : validUtf8Prefix(prefix))) {
+            detected = "text";
+        }
         if (extensionClaim != null && contentTypeClaim != null && !extensionClaim.equals(contentTypeClaim)) {
             return new Verification("SIGNATURE_MISMATCH", detected, "extension and content-type claims conflict");
         }
@@ -114,6 +120,16 @@ public final class MediaArtifactFormatVerifier {
             return new Verification("SIGNATURE_MISMATCH", detected, "bytes do not match claimed format");
         }
         return new Verification("SIGNATURE_MATCH", detected, "known signature matches format claim");
+    }
+
+    private static boolean plainTextBytes(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) return false;
+        for (byte value : bytes) {
+            int unsigned = value & 0xff;
+            if ((unsigned < 0x20 && unsigned != '\n' && unsigned != '\r' && unsigned != '\t')
+                    || unsigned == 0x7f) return false;
+        }
+        return true;
     }
 
     private static String extensionFormat(String fileName) {

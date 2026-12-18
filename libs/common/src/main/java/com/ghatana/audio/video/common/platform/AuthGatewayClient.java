@@ -32,6 +32,9 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Flow;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Singleton HTTP client for the platform auth-gateway service.
@@ -384,40 +387,9 @@ public final class AuthGatewayClient implements IdentityContinuationGateway, Wor
     @Override
     public Optional<WorkspaceMembershipResolutionOutcome> resolveMembership(
             WorkspaceMembershipResolveRequest membershipRequest, String bearerToken, String tenantId) {
-        if (!enabled || membershipRequest == null || !usableToken(bearerToken) || !bounded(tenantId, 255)) {
-            return Optional.empty();
-        }
-        try {
-            ObjectNode body = JSON_MAPPER.createObjectNode();
-            body.put("workspaceId", membershipRequest.workspaceId());
-            ArrayNode scopes = body.putArray("requestedScopes");
-            membershipRequest.requestedScopes().forEach(scopes::add);
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(baseUrl + "/api/v1/auth/membership/resolve"))
-                    .header("Authorization", "Bearer " + bearerToken)
-                    .header("X-Tenant-ID", tenantId)
-                    .header("Accept", "application/json")
-                    .header("Content-Type", "application/json")
-                    .header("Cache-Control", "no-store")
-                    .timeout(Duration.ofSeconds(3))
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(JSON_MAPPER.writeValueAsBytes(body)))
-                    .build();
-            HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            try (InputStream stream = response.body()) {
-                if (!isNoStore(response)) return Optional.empty();
-                if (response.statusCode() == 401 || response.statusCode() == 403) {
-                    return Optional.of(new WorkspaceMembershipResolutionOutcome(
-                            MembershipDecision.DENIED, null, List.of(), null, null));
-                }
-                if (response.statusCode() != 200) return Optional.empty();
-                return parseMembershipResolution(
-                        readBounded(stream, MAX_CONTINUATION_RESPONSE_BYTES), membershipRequest);
-            }
-        } catch (IOException | InterruptedException | RuntimeException failure) {
-            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
-            LOG.warn("Auth Gateway membership resolution unavailable ({})", failure.getClass().getSimpleName());
-            return Optional.empty();
-        }
+        // Use the bounded subscriber for the complete response body. An input-stream
+        // response can return after headers while a stalled body still occupies the caller.
+        return resolveMembership(membershipRequest, bearerToken, tenantId, Duration.ofSeconds(3));
     }
 
     @Override
@@ -443,8 +415,16 @@ public final class AuthGatewayClient implements IdentityContinuationGateway, Wor
                     .timeout(timeout)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(JSON_MAPPER.writeValueAsBytes(body)))
                     .build();
-            HttpResponse<byte[]> response = http.send(request,
+            CompletableFuture<HttpResponse<byte[]>> pending = http.sendAsync(request,
                     ignored -> new BoundedByteArraySubscriber(MAX_CONTINUATION_RESPONSE_BYTES));
+            HttpResponse<byte[]> response;
+            try {
+                response = pending.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+            } finally {
+                // A server can send headers and then stall the body. Cancel the exchange
+                // when the complete-response budget expires or the caller is interrupted.
+                if (!pending.isDone()) pending.cancel(true);
+            }
             if (!isNoStore(response)) return Optional.empty();
             if (response.statusCode() == 401 || response.statusCode() == 403) {
                 return Optional.of(new WorkspaceMembershipResolutionOutcome(
@@ -452,7 +432,7 @@ public final class AuthGatewayClient implements IdentityContinuationGateway, Wor
             }
             if (response.statusCode() != 200) return Optional.empty();
             return parseMembershipResolution(response.body(), membershipRequest);
-        } catch (IOException | InterruptedException | RuntimeException failure) {
+        } catch (InterruptedException | ExecutionException | TimeoutException | RuntimeException failure) {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
             LOG.warn("Auth Gateway deadline-bound membership resolution unavailable ({})",
                     failure.getClass().getSimpleName());

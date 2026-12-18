@@ -18,7 +18,9 @@ import java.util.Optional;
 /** One deployment-selected mTLS peer. These pins restrict routing, never establish a source grant. */
 final class MediaGrpcCapture implements AutoCloseable {
     private static final String PREFIX = "MEDIA_CAPTURE_GRPC_";
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(MediaGrpcCapture.class);
     private final CaptureGrpcClient client;
+    private final int audioBatchFrames;
     private final Source audio;
     private final Source video;
     private final Source mixed;
@@ -31,8 +33,9 @@ final class MediaGrpcCapture implements AutoCloseable {
         }
     }
 
-    private MediaGrpcCapture(CaptureGrpcClient client, Source audio, Source video, Source mixed) {
+    private MediaGrpcCapture(CaptureGrpcClient client, Source audio, Source video, Source mixed, int audioBatchFrames) {
         this.client = client;
+        this.audioBatchFrames = audioBatchFrames;
         this.audio = audio;
         this.video = video;
         this.mixed = mixed;
@@ -46,6 +49,7 @@ final class MediaGrpcCapture implements AutoCloseable {
         if (audio == null && video == null && mixed == null) throw new IllegalArgumentException("Missing capture source pins");
         String host = required(env, "HOST");
         int port = Integer.parseInt(required(env, "PORT"));
+        int audioBatchFrames = audioBatchFrames(env);
         long millis = Long.parseLong(env.getOrDefault(PREFIX + "TIMEOUT_MS", "5000"));
         if (port < 1 || port > 65535 || millis < 1 || millis > 30000 || host.contains("/") || host.contains("@")) {
             throw new IllegalArgumentException("Invalid capture endpoint or deadline");
@@ -53,10 +57,25 @@ final class MediaGrpcCapture implements AutoCloseable {
         try {
             var client = CaptureGrpcClient.connect(host, port, pem(env, "TRUST_ROOTS"), pem(env, "CLIENT_CERT"),
                     pem(env, "CLIENT_KEY"), Duration.ofMillis(millis));
-            return Optional.of(new MediaGrpcCapture(client, audio, video, mixed));
+            return Optional.of(new MediaGrpcCapture(client, audio, video, mixed, audioBatchFrames));
         } catch (IOException invalid) {
             throw new IllegalStateException("Failed to initialize capture mTLS credentials", invalid);
         }
+    }
+
+    /** A deployment may lower the amount of audio admitted per pull, never exceed the protocol bound. */
+    static int audioBatchFrames(Map<String, String> env) {
+        String value = env.getOrDefault(PREFIX + "BATCH_FRAMES", Integer.toString(GrpcAudioSourceCapture.MAX_BATCH_FRAMES));
+        final int frames;
+        try {
+            frames = Integer.parseInt(value);
+        } catch (NumberFormatException invalid) {
+            throw new IllegalArgumentException("Invalid capture audio batch frame limit", invalid);
+        }
+        if (frames < 1 || frames > GrpcAudioSourceCapture.MAX_BATCH_FRAMES) {
+            throw new IllegalArgumentException("Invalid capture audio batch frame limit");
+        }
+        return frames;
     }
 
     private static String required(Map<String, String> env, String key) {
@@ -196,7 +215,12 @@ final class MediaGrpcCapture implements AutoCloseable {
             return client.captureMixed(runtime, session, token, workspace, source.ref(), version, source.clock(), expectedSequence);
         }
         if (session.streamKind() == StreamKind.AUDIO) {
-            var result = runtime.captureAudioSource(tenant, owner, id, token, version, client.audio(workspace, expectedSequence));
+            var result = runtime.captureAudioSource(tenant, owner, id, token, version, client.audio(workspace, expectedSequence, audioBatchFrames));
+            if (result.disposition() == GrpcAudioSourceCapture.Disposition.UNKNOWN
+                    || result.disposition() == GrpcAudioSourceCapture.Disposition.OUTCOME_UNKNOWN) {
+                LOG.warn("Media audio capture {} after {} acknowledgements: {}",
+                        result.disposition(), result.acknowledgedFrames(), result.reason());
+            }
             return new BatchView(result.disposition().name(), result.acknowledgedFrames(), Long.toString(result.lastSourceCursor()));
         }
         var result = runtime.captureVideoSource(tenant, owner, id, token, version, client.video(workspace, expectedSequence));

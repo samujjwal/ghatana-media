@@ -62,7 +62,9 @@ const devProjectRoutes = [
   // DEV_ONLY source-bound transcription and registered voice streams. Only these exact POST routes are forwarded.
   { method: "GET", path: /^\/dev\/v1\/speech\/capabilities$/u },
   { method: "POST", path: /^\/dev\/v1\/speech\/syntheses$/u },
+  { method: "POST", path: /^\/dev\/v1\/speech\/syntheses\/replay$/u },
   { method: "POST", path: /^\/dev\/v1\/speech\/syntheses\/stream$/u },
+  { method: "POST", path: /^\/dev\/v1\/speech\/syntheses\/stream\/replay$/u },
   { method: "POST", path: /^\/dev\/v1\/speech\/transcriptions\/stream\/open$/u },
   { method: "POST", path: /^\/dev\/v1\/speech\/transcriptions\/stream$/u },
   { method: "GET", path: new RegExp(`^/dev/v1/speech/outputs/${OPAQUE_ID}$`, "u") },
@@ -203,11 +205,13 @@ export function isAllowedDevProjectProxyRequest(method, requestUrl) {
   return devProjectRoutes.some((route) => route.method === method && route.path.test(requestUrl));
 }
 
-/** Only exact artifact content and metadata GETs accept one bounded opaque version query. */
+/** Exact artifact content, metadata and speech output GETs accept one bounded opaque version query. */
 function isAllowedExactArtifactVersionQueryRequest(requestUrl) {
   if (typeof requestUrl !== "string" || requestUrl.includes("#") || requestUrl.includes("\\") || requestUrl.includes("//")) return false;
   const queryIndex = requestUrl.indexOf("?");
-  if (queryIndex < 0 || !new RegExp(`^/dev/v1/artifacts/${OPAQUE_ID}/(?:content|metadata)$`, "u").test(requestUrl.slice(0, queryIndex))) return false;
+  const path = requestUrl.slice(0, queryIndex);
+  if (queryIndex < 0 || !(new RegExp(`^/dev/v1/artifacts/${OPAQUE_ID}/(?:content|metadata)$`, "u").test(path)
+    || new RegExp(`^/dev/v1/speech/outputs/${OPAQUE_ID}$`, "u").test(path))) return false;
   const rawQuery = requestUrl.slice(queryIndex + 1);
   if (rawQuery.length === 0 || rawQuery.length > 512) return false;
   const pairs = rawQuery.split("&");

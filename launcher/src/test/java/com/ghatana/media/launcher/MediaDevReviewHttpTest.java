@@ -8,6 +8,8 @@ import com.ghatana.media.production.review.ReviewContracts.ReviewCaseMismatchExc
 import com.ghatana.media.production.review.ReviewContracts.ReviewCaseRef;
 import com.ghatana.media.production.review.ReviewContracts.SubjectKind;
 import com.ghatana.media.runtime.ManagedProjectTimelineStore;
+import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.Version;
+import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.VersionLedger;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Created;
@@ -57,6 +59,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * DEV_ONLY hosted versioned review through the HTTP host: open on exact project revisions and registered artifact
@@ -91,6 +95,7 @@ class MediaDevReviewHttpTest {
     private MediaRuntime runtime;
     private InMemoryManagedStore projectStore;
     private ManagedReviewStore reviewStore;
+    private MediaDevReviewRuntime reviews;
     private HttpServer server;
     private String base;
     private com.nimbusds.jose.jwk.RSAKey oidcKey;
@@ -121,7 +126,7 @@ class MediaDevReviewHttpTest {
     private void boot() throws Exception {
         runtime = runtime(root);
         MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(projectStore);
-        MediaDevReviewRuntime reviews = new MediaDevReviewRuntime(reviewStore, runtime, projects, REVIEW_CLOCK);
+        reviews = new MediaDevReviewRuntime(reviewStore, runtime, projects, REVIEW_CLOCK);
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", new MediaSecurityFilter(
                 new MediaHttpHandler(runtime, null, null, projects, reviews), "dev", devEnvironment(), CLOCK, oidcVerifier));
@@ -650,6 +655,72 @@ class MediaDevReviewHttpTest {
             } finally {
                 CLOCK_OFFSET.set(Duration.ZERO);
             }
+        }
+    }
+
+    @Test
+    void objectiveDecisionDoesNotApproveHeadAndRevisionDoesNotInheritApproval() throws Exception {
+        String lineage = "review-quality-lineage";
+        MediaArtifact first = upload(runtime, "quality-first.png", "image/png", png(0xff00ff00), "quality-first");
+        MediaArtifact second = upload(runtime, "quality-second.png", "image/png", png(0xff0000ff), "quality-second");
+        var v1 = new Version(TENANT, PRINCIPAL, lineage, 1, first.artifactId(), first.versionId(), first.sha256(),
+                first.sizeBytes(), null, "{}", CLOCK.instant());
+        var v2 = new Version(TENANT, PRINCIPAL, lineage, 2, second.artifactId(), second.versionId(), second.sha256(),
+                second.sizeBytes(), first.versionId(), "{}", CLOCK.instant());
+        var versions = new java.util.concurrent.atomic.AtomicReference<>(List.of(v1));
+        VersionLedger ledger = mock(VersionLedger.class);
+        when(ledger.versions(TENANT, PRINCIPAL, lineage)).thenAnswer(call -> versions.get());
+        when(ledger.lineagesHolding(TENANT, PRINCIPAL, first.artifactId(), first.versionId())).thenReturn(List.of(lineage));
+        when(ledger.lineagesHolding(TENANT, PRINCIPAL, second.artifactId(), second.versionId())).thenReturn(List.of(lineage));
+        try (var intake = new MediaDevIntakeRuntime(runtime, ledger, null, Path.of("/usr/bin/ffprobe"),
+                1024 * 1024, Duration.ofSeconds(5))) {
+            reviews.attachLineages(intake);
+            var opened = post("/dev/v1/reviews", JSON.writeValueAsString(Map.of("subject", Map.of(
+                    "kind", "ARTIFACT_VERSION", "artifactId", first.artifactId(), "artifactVersionId", first.versionId()))), PRINCIPAL);
+            assertThat(opened.statusCode()).as(opened.body()).isEqualTo(201);
+            String caseId = (String) read(opened.body()).get("reviewCaseId");
+            assign(caseId, OTHER, List.of("QUALITY"), EXPIRES, 0, "quality-assignment", 201);
+            assign(caseId, REVIEWER, List.of("APPROVAL"), EXPIRES, 0, "approval-assignment", 201);
+
+            // The test worker objectively decodes the exact version returned by the review route.
+            HttpResponse<byte[]> content = getBytes("/dev/v1/reviews/" + caseId + "/content", OTHER);
+            assertThat(content.statusCode()).isEqualTo(200);
+            assertThat(HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(content.body())))
+                    .isEqualTo(first.sha256());
+            BufferedImage decoded = ImageIO.read(new ByteArrayInputStream(content.body()));
+            assertThat(decoded).isNotNull();
+            assertThat(decoded.getWidth()).isPositive();
+            assertThat(decoded.getHeight()).isPositive();
+            var quality = post("/dev/v1/reviews/" + caseId + "/decisions", JSON.writeValueAsString(Map.of(
+                    "requestId", "quality-result", "expectedCaseRevision", 0, "decision", "ACCEPT", "scope", "QUALITY",
+                    "reason", "Decoded exact SHA-256 " + first.sha256() + " at " + decoded.getWidth() + "x" + decoded.getHeight(),
+                    "confirmed", true)), OTHER);
+            assertThat(quality.statusCode()).as(quality.body()).isEqualTo(201);
+            assertThat(read(quality.body())).containsEntry("establishesApproval", false);
+            assertThat(object(read(get("/dev/v1/reviews/" + caseId, OTHER).body()).get("reviewState")))
+                    .containsEntry("humanReviewApproval", false);
+            assertThat(decide(caseId, OTHER, "quality-overreach", 1, "APPROVAL").statusCode()).isEqualTo(403);
+            var qualityHead = reviews.lineage(TENANT, PRINCIPAL, lineage).orElseThrow().versions().get(0);
+            assertThat(qualityHead.state()).isEqualTo("ACCEPT_CURRENT");
+            assertThat(qualityHead.latestScope()).isEqualTo("QUALITY");
+            assertThat(qualityHead.acceptedForHead()).isFalse();
+            assertThat(reviews.deliveryAdmission(TENANT, PRINCIPAL, first.artifactId(), first.versionId()).code())
+                    .isEqualTo("REVIEW_APPROVAL_SCOPE_REQUIRED");
+
+            assertThat(decide(caseId, REVIEWER, "approval-result", 1, "APPROVAL").statusCode()).isEqualTo(201);
+            assertThat(reviews.lineage(TENANT, PRINCIPAL, lineage).orElseThrow().versions().get(0).acceptedForHead()).isTrue();
+            assertThat(reviews.deliveryAdmission(TENANT, PRINCIPAL, first.artifactId(), first.versionId()).admitted()).isTrue();
+            versions.set(List.of(v1, v2));
+            var revised = reviews.lineage(TENANT, PRINCIPAL, lineage).orElseThrow().versions();
+            assertThat(revised.get(0).state()).isEqualTo("ACCEPT_STALE");
+            assertThat(revised.get(0).acceptedForHead()).isFalse();
+            assertThat(revised.get(1).state()).isEqualTo("NOT_REVIEWED");
+            assertThat(revised.get(1).acceptedForHead()).isFalse();
+            assertThat(reviews.deliveryAdmission(TENANT, PRINCIPAL, first.artifactId(), first.versionId()).code())
+                    .isEqualTo("REVIEW_SUPERSEDED");
+            assertThat(reviews.deliveryAdmission(TENANT, PRINCIPAL, second.artifactId(), second.versionId()).code())
+                    .isEqualTo("REVIEW_REQUIRED");
+            assertThat(decide(caseId, REVIEWER, "late-approval", 2, "APPROVAL").statusCode()).isEqualTo(409);
         }
     }
 

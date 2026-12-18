@@ -165,6 +165,10 @@ public final class SourceGroundedCrossModalResultMapper {
                 sources.add(dimension.sourceRef());
                 require(!pointers.isEmpty() && pointers.size() <= 64 && Set.copyOf(pointers).size() == pointers.size(),
                         "evidence selection");
+                // A text or caption pointer alone cannot establish source-clock alignment. Allow
+                // supplementary content pointers only alongside an explicitly aligned observation.
+                require(pointers.stream().anyMatch(pointer -> pointer.startsWith("/timedObservations/")),
+                        "source-clock evidence is required for every reported dimension");
                 var refs = new ArrayList<String>();
                 for (String pointer : pointers) {
                     String ref = evidenceRef(dimension.childResultDigest(), pointer);

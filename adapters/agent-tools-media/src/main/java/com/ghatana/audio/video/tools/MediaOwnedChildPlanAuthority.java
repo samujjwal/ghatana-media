@@ -89,6 +89,12 @@ public final class MediaOwnedChildPlanAuthority implements MediaToolMultimodalBr
     }
 
     @Override
+    public Optional<MultimodalOperationSpec.ProviderBinding> parentProvider() {
+        return Optional.of(new MultimodalOperationSpec.ProviderBinding(
+                plan.parentProviderId(), plan.parentProviderVersion()));
+    }
+
+    @Override
     public Optional<List<ChildOperationSpec>> resolve(AuthenticatedPrincipal actor, MediaArtifact source,
                                                       CanonicalOperationBinding binding) {
         try {
@@ -100,7 +106,8 @@ public final class MediaOwnedChildPlanAuthority implements MediaToolMultimodalBr
                     || !actor.tenantId().equals(source.tenantId())
                     || !actor.principalId().equals(source.principalId())
                     || !source.expiresAt().isAfter(clock.instant())) return Optional.empty();
-            var live = runtime.artifact(actor.tenantId(), actor.principalId(), source.artifactId()).orElse(null);
+            var live = runtime.artifact(actor.tenantId(), actor.principalId(),
+                    com.ghatana.media.runtime.MediaArtifactVersionReference.from(source)).orElse(null);
             if (live == null || !live.versionId().equals(source.versionId()) || !live.sha256().equals(source.sha256())
                     || !live.expiresAt().isAfter(clock.instant())) return Optional.empty();
             String purpose = binding.getPurpose();
@@ -113,7 +120,7 @@ public final class MediaOwnedChildPlanAuthority implements MediaToolMultimodalBr
                     return Optional.empty();
                 }
                 children.add(new ChildOperationSpec(child.key(), child.type(), live.artifactId(), live.version().value(),
-                        live.sha256(), child.providerId(), child.parameters()));
+                        live.sha256(), child.providerId(), child.providerVersion(), child.parameters()));
             }
             return Optional.of(List.copyOf(children));
         } catch (RuntimeException unavailable) {
@@ -133,7 +140,8 @@ public final class MediaOwnedChildPlanAuthority implements MediaToolMultimodalBr
                     || !binding.getOperationRef().equals(job.canonicalTargetOperationRef())
                     || !Long.valueOf(binding.getOperationVersion()).equals(job.canonicalTargetOperationVersion())) return false;
             var children = resolve(actor, source, binding).orElseThrow();
-            var request = new MediaCanonicalOperationExecutor(runtime).prepareExistingCrossModal(binding, actor, children);
+            var request = new MediaCanonicalOperationExecutor(runtime).prepareExistingCrossModal(
+                    binding, actor, children, parentProvider());
             var snapshot = runtime.multimodalSnapshot(actor.tenantId(), actor.principalId(), job.jobId()).orElseThrow();
             return snapshot.operationSpec().equals(MultimodalOperationSpec.from(request));
         } catch (RuntimeException unavailable) {

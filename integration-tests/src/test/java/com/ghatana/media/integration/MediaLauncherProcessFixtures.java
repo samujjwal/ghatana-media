@@ -48,6 +48,22 @@ import java.util.regex.Pattern;
 
 /** Test-only ServiceLoader fixtures. Descriptors are installed on the child JVM classpath only. */
 public final class MediaLauncherProcessFixtures {
+    /** Synthetic-only qualification facts for isolated test processes. */
+    public static com.ghatana.media.runtime.MediaSttLanguageQualification.Registry qualifications() {
+        var entries = new java.util.ArrayList<com.ghatana.media.runtime.MediaSttLanguageQualification.Entry>();
+        for (String profile : List.of(PROFILE_ID, "fence-profile", "profile-a")) {
+            String digest = profile.equals(PROFILE_ID) ? PROFILE_DIGEST : "sha256:" + "a".repeat(64);
+            entries.add(new com.ghatana.media.runtime.MediaSttLanguageQualification.Entry(
+                    "en-US", com.ghatana.media.runtime.MediaSttLanguageQualification.Status.QUALIFIED,
+                    profile, "v1", digest, "test-fixture-only", Instant.EPOCH,
+                    Instant.parse("2100-01-01T00:00:00Z")));
+        }
+        return new com.ghatana.media.runtime.MediaSttLanguageQualification.Registry(entries);
+    }
+
+    public static void main(String[] args) {
+        com.ghatana.media.launcher.MediaLauncher.run(qualifications());
+    }
     public static final String TENANT = "tenant-launcher-stt-fixture";
     public static final String PRINCIPAL = "media-local-development";
     public static final String PROVIDER_ID = "launcher-synthetic-stt-fixture";

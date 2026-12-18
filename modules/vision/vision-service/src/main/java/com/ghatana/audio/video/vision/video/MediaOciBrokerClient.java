@@ -29,6 +29,8 @@ import javax.crypto.spec.SecretKeySpec;
 public final class MediaOciBrokerClient implements MediaOciBroker {
 
     private static final int MAX_REQUEST_BYTES = 64 * 1024;
+    // The authenticated DINO operation carries up to 4 MiB of base64-encoded image bytes.
+    private static final int MAX_DINO_REQUEST_BYTES = 8 * 1024 * 1024;
     private static final int MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
     private static final java.time.Duration DEFAULT_CONNECT_TIMEOUT = java.time.Duration.ofSeconds(2);
     private static final java.time.Duration DEFAULT_WRITE_TIMEOUT = java.time.Duration.ofSeconds(2);
@@ -339,9 +341,104 @@ public final class MediaOciBrokerClient implements MediaOciBroker {
         return cursor;
     }
 
-    private String exchange(String request) throws IOException {
+    /** Observes the configured DEV candidate without invoking inference. */
+    public boolean dinoReady(String profileId, String imageId, java.time.Duration timeout) {
+        if (!validDinoProfile(profileId) || !validDinoImage(imageId)) return false;
+        try {
+            var payload = tools.jackson.databind.json.JsonMapper.builder().build().createObjectNode();
+            payload.put("op", "DINO_STATUS");
+            payload.put("profileId", profileId);
+            payload.put("imageId", imageId);
+            return "READY".equals(dinoCall(payload.toString(), profileId, imageId, null, timeout)
+                    .path("status").asString());
+        } catch (IOException | RuntimeException unavailable) { return false; }
+    }
+
+    /** Runs only the broker-pinned, single-class DEV detector. No caller-controlled worker arguments are sent. */
+    public tools.jackson.databind.JsonNode dinoDetect(String profileId, String imageId, String target, byte[] image) throws IOException {
+        if (!validDinoProfile(profileId) || !validDinoImage(imageId) || !GroundingDinoWorkerConfig.CLASSES.contains(target)
+                || image == null || image.length == 0 || image.length > GroundingDinoWorkerSupervisor.MAX_IMAGE_BYTES) {
+            throw new IOException("DINO request outside the broker bounds");
+        }
+        String digest;
+        try { digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(image)); }
+        catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+        var json = tools.jackson.databind.json.JsonMapper.builder().build();
+        var payload = json.createObjectNode();
+        payload.put("op", "DINO_EXECUTE");
+        payload.put("profileId", profileId);
+        payload.put("imageId", imageId);
+        payload.put("targetClass", target);
+        payload.put("sourceSha256", digest);
+        payload.put("imageBase64", java.util.Base64.getEncoder().encodeToString(image));
+        payload.put("budgetMillis", 300_000);
+        var response = dinoCall(payload.toString(), profileId, imageId, digest, java.time.Duration.ofSeconds(315));
+        if (!"OK".equals(response.path("status").asString())) throw new IOException("DINO worker unavailable");
+        try {
+            byte[] result = java.util.Base64.getDecoder().decode(response.path("resultBase64").asString());
+            if (result.length > GroundingDinoWorkerSupervisor.MAX_RESULT_BYTES) throw new IOException("DINO result too large");
+            return json.readTree(result);
+        } catch (IllegalArgumentException malformed) { throw new IOException("Invalid DINO result", malformed); }
+    }
+
+    private static boolean validDinoProfile(String profile) {
+        return profile != null && profile.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
+    }
+
+    private static boolean validDinoImage(String image) { return image != null && image.matches("sha256:[a-f0-9]{64}"); }
+
+    private tools.jackson.databind.JsonNode dinoCall(String payload, String profile, String image, String digest,
+            java.time.Duration timeout) throws IOException {
+        String token = readToken();
+        String nonce = HexFormat.of().formatHex(randomBytes(16));
+        long timestamp = System.currentTimeMillis();
+        try {
+            String proof = hmac(token, nonce + "\n" + timestamp + "\n" + payload);
+            String request = "{\"nonce\":\"" + nonce + "\",\"ts\":" + timestamp
+                    + ",\"proof\":\"" + proof + "\",\"payload\":" + payload + "}";
+            String envelope = exchange(request, timeout, MAX_DINO_REQUEST_BYTES);
+            if (requiredNumber(envelope, "status") != 0) throw new IOException("DINO broker rejected request");
+            String body = unquote(field(envelope, "body"));
+            String responseProof = unquote(field(body, "proof"));
+            int end = body.lastIndexOf(",\"proof\":");
+            if (end < 0 || !body.endsWith("}") || !responseProof.matches("[0-9a-f]{64}")) {
+                throw new IOException("DINO broker response proof missing");
+            }
+            String unsigned = body.substring(0, end) + "}";
+            String expected = hmac(token, "response\n" + nonce + "\n" + timestamp + "\n" + unsigned);
+            if (!MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII), responseProof.getBytes(StandardCharsets.US_ASCII))) {
+                throw new IOException("DINO broker response proof mismatch");
+            }
+            var json = tools.jackson.databind.json.JsonMapper.builder(tools.jackson.core.json.JsonFactory.builder()
+                    .enable(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION).build())
+                    .enable(tools.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
+            var result = json.readTree(unsigned);
+            if (!profile.equals(result.path("profileId").asString()) || !image.equals(result.path("imageId").asString())
+                    || digest != null && !digest.equals(result.path("sourceSha256").asString())) {
+                throw new IOException("DINO broker response identity mismatch");
+            }
+            return result;
+        } catch (IOException failure) { throw failure; }
+        catch (Exception failure) { throw new IOException("DINO broker response unavailable", failure); }
+    }
+
+    private String readToken() throws IOException {
+        if (!MediaOciBrokerPolicy.ownerOnlyFile(tokenFile)) throw new IOException("Broker token file must be owner-only");
+        try (var channel = Files.newByteChannel(tokenFile, java.util.Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS));
+             var input = Channels.newInputStream(channel)) {
+            byte[] encoded = input.readNBytes(4097);
+            if (encoded.length > 4096) throw new IOException("Broker token file is too large");
+            String token = new String(encoded, StandardCharsets.UTF_8).trim();
+            if (token.length() < 32) throw new IOException("Broker token is too short");
+            return token;
+        }
+    }
+
+    private String exchange(String request) throws IOException { return exchange(request, responseTimeout, MAX_REQUEST_BYTES); }
+
+    private String exchange(String request, java.time.Duration responseBudget, int maximumRequestBytes) throws IOException {
         byte[] bytes = request.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length == 0 || bytes.length > MAX_REQUEST_BYTES) {
+        if (bytes.length == 0 || bytes.length > maximumRequestBytes) {
             throw new IOException("Broker request exceeds its framed byte limit");
         }
         try (SocketChannel channel = SocketChannel.open(java.net.StandardProtocolFamily.UNIX)) {
@@ -386,7 +483,7 @@ public final class MediaOciBrokerClient implements MediaOciBroker {
                             shutdownFailure);
                 }
                 key.interestOps(SelectionKey.OP_READ);
-                long responseDeadline = deadline(responseTimeout);
+                long responseDeadline = deadline(responseBudget);
                 try {
                     ByteBuffer header = ByteBuffer.allocate(4);
                     if (readFully(channel, selector, key, header, responseDeadline) < 4) {

@@ -34,6 +34,7 @@ class CapacityRoleLifecycleTest(unittest.TestCase):
         for name, value in (("_check_execution_target", None), ("_verify_installed_dispatch", {"media": "container"})):
             self.stack.enter_context(patch.object(profile.stack, name, return_value=value))
         self.stack.enter_context(patch.object(profile, "require_installed_hold"))
+        self.stack.enter_context(patch.object(profile, "require_host_capacity"))
         self.stack.enter_context(patch.object(profile, "require_idle"))
         self.stack.enter_context(patch.object(profile, "require_admitted_source"))
         self.stack.enter_context(patch.object(profile, "archive_recovered_journal"))

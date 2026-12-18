@@ -67,6 +67,11 @@ public final class SourceGroundedCrossModalResultPublisher {
 
         /** Deployment authority readiness for production-like runtimes. */
         default boolean productionEligible() { return false; }
+
+        /** Independently observed capability profile for this exact provider revision. */
+        default List<com.ghatana.media.runtime.MediaModalityContracts.CapabilityProfile> capabilityProfiles() {
+            return List.of();
+        }
     }
 
     /**
@@ -152,8 +157,13 @@ public final class SourceGroundedCrossModalResultPublisher {
     }
 
     public boolean productionEligible() {
-        try { return authority.productionEligible(); }
+        try { return authority.productionEligible() && !authority.capabilityProfiles().isEmpty(); }
         catch (RuntimeException unavailable) { return false; }
+    }
+
+    public List<com.ghatana.media.runtime.MediaModalityContracts.CapabilityProfile> capabilityProfiles() {
+        try { return List.copyOf(authority.capabilityProfiles()); }
+        catch (RuntimeException unavailable) { return List.of(); }
     }
 
     /** Empty means no provable terminal result. Never retry ambiguous effects under a new key. */
@@ -182,9 +192,12 @@ public final class SourceGroundedCrossModalResultPublisher {
                         || !job.tenantId().equals(request.tenantId()) || !job.principalId().equals(request.principalId())
                         || !job.artifactId().equals(expected.artifactId())
                         || !job.expectedArtifactVersion().equals(expected.artifactVersion())
+                        || !expected.providerHint().isBlank() && !expected.providerHint().equals(job.providerId())
+                        || !job.requestFingerprint().matches("sha256:[0-9a-f]{64}")
                         || !job.requestId().equals(MultimodalOperationSpec.childRequestId(
                                 request.requestId(), expected.childKey()))) return Optional.empty();
             }
+            if (!currentChildren(request.tenantId(), request.principalId(), children)) return Optional.empty();
             if (!(spec.plan().get("analysisRequest") instanceof Map<?, ?> analysis)
                     || !(analysis.get("dimensions") instanceof List<?> requested)
                     || requested.isEmpty() || requested.size() > 32
@@ -201,7 +214,7 @@ public final class SourceGroundedCrossModalResultPublisher {
             var parent = owner.job(source.tenantId(), source.principalId(), attempt.jobId())
                     .filter(job -> currentParent(job, attempt, source)).orElse(null);
             if (parent == null
-                    || owner.artifact(source.tenantId(), source.principalId(), source.artifactId())
+                    || owner.artifact(source.tenantId(), source.principalId(), MediaArtifactVersionReference.from(source))
                     .filter(source::equals).filter(a -> a.expiresAt().isAfter(Instant.now())).isEmpty()
                     || deadline.expired() || context.cancellation().cancelled()) return Optional.empty();
             var resolved = authority.resolve(context, attempt, children, byteLimit).orElseThrow();
@@ -227,13 +240,14 @@ public final class SourceGroundedCrossModalResultPublisher {
             var boundChildren = children;
             Runnable check = () -> {
                 if (deadline.expired() || context.cancellation().cancelled()
+                        || !currentChildren(request.tenantId(), request.principalId(), boundChildren)
                         || !childSources.equals(currentChildSources(spec, source))
                         || authority.resolveGrounding(context, attempt, boundChildren, actor).filter(grounding::equals).isEmpty()
                         || !authority.current(context, attempt, actor, content)
                         || owner.job(actor.tenantId(), actor.principalId(), attempt.jobId())
                         .filter(job -> currentParent(job, attempt, source))
                         .filter(job -> parent.requestFingerprint().equals(job.requestFingerprint())).isEmpty()
-                        || owner.artifact(actor.tenantId(), actor.principalId(), source.artifactId())
+                        || owner.artifact(actor.tenantId(), actor.principalId(), MediaArtifactVersionReference.from(source))
                         .filter(source::equals).filter(a -> a.expiresAt().isAfter(Instant.now())).isEmpty()
                         || deadline.expired() || context.cancellation().cancelled()) {
                     throw new IllegalStateException("cross-modal publication authority is not current");
@@ -288,6 +302,14 @@ public final class SourceGroundedCrossModalResultPublisher {
         }
     }
 
+    /** A child snapshot must still be the exact durable terminal result throughout publication. */
+    private boolean currentChildren(String tenant, String principal, List<ProcessingJob> children) {
+        for (var child : children) {
+            if (owner.job(tenant, principal, child.jobId()).filter(child::equals).isEmpty()) return false;
+        }
+        return true;
+    }
+
     /** Resolve opaque versions independently from the legacy digest-based job selectors. */
     private Map<String, MediaArtifact> currentChildSources(MultimodalOperationSpec spec, MediaArtifact source) {
         if (!(spec.plan().get("childVersionIds") instanceof Map<?, ?> versions)
@@ -296,7 +318,11 @@ public final class SourceGroundedCrossModalResultPublisher {
         }
         Map<String, MediaArtifact> resolved = new java.util.LinkedHashMap<>();
         for (var child : spec.children()) {
-            var artifact = owner.artifact(source.tenantId(), source.principalId(), child.artifactId()).orElseThrow();
+            if (!(versions.get(child.childKey()) instanceof String versionId)) {
+                throw new IllegalArgumentException("opaque multimodal child version is unavailable");
+            }
+            var reference = new MediaArtifactVersionReference(child.artifactId(), versionId);
+            var artifact = owner.artifact(source.tenantId(), source.principalId(), reference).orElseThrow();
             if (!source.tenantId().equals(artifact.tenantId()) || !source.principalId().equals(artifact.principalId())
                     || !child.artifactId().equals(artifact.artifactId())
                     || !artifact.versionId().equals(versions.get(child.childKey()))

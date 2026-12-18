@@ -75,7 +75,8 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
         JsonNode root = JSON.readTree(bytes);
         fields(root, Set.of("schemaVersion", "sources"));
         String schema = text(root, "schemaVersion");
-        boolean mixedIndex = "media.capture.source-index.v2".equals(schema);
+        boolean sessionBoundOnRead = "media.capture.source-index.v3".equals(schema);
+        boolean mixedIndex = sessionBoundOnRead || "media.capture.source-index.v2".equals(schema);
         if (!mixedIndex && !"media.capture.source-index.v1".equals(schema)) {
             throw new IllegalArgumentException("Unsupported capture index version");
         }
@@ -84,9 +85,11 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
         Map<Scope, Entry> sources = new HashMap<>();
         int count = 0;
         for (JsonNode entry : entries) {
-            fields(entry, Set.of("peerSha256", "tenant", "principal", "workspace", "session", "purpose",
+            var entryFields = new java.util.HashSet<>(Set.of("peerSha256", "tenant", "principal", "workspace", "purpose",
                     "source", "version", "clockEpoch", "kind", "sequenceStart", "firstCursor", "file", "fileSha256",
                     "frames", "sealed"));
+            if (!sessionBoundOnRead) entryFields.add("session");
+            fields(entry, entryFields);
             String peer = text(entry, "peerSha256");
             if (!peer.matches("[a-f0-9]{64}")) throw new IllegalArgumentException("Invalid capture peer pin");
             String kind = text(entry, "kind");
@@ -95,7 +98,8 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                 throw new IllegalArgumentException("Invalid capture kind");
             }
             Scope scope = Scope.newBuilder().setTenant(text(entry, "tenant")).setPrincipal(text(entry, "principal"))
-                    .setWorkspace(text(entry, "workspace")).setSession(text(entry, "session"))
+                    .setWorkspace(text(entry, "workspace"))
+                    .setSession(sessionBoundOnRead ? "" : text(entry, "session"))
                     .setPurpose(text(entry, "purpose")).setSource(text(entry, "source"))
                     .setVersion(text(entry, "version")).setClockEpoch(text(entry, "clockEpoch"))
                     .setKind(Scope.Kind.valueOf(kind)).setSequenceStart(number(entry, "sequenceStart")).build();
@@ -174,13 +178,16 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
             }
         }
         return new MediaCaptureSourceIndex(indexData.sources, (scope, fileSha256, receiptOnly) -> {
-            var clock = clocks.get(scope);
-            var videoClock = videoClocks.get(scope);
-            var mixedClock = mixedClocks.get(scope);
+            Scope indexedScope = indexData.indexedScope(scope);
+            var clock = clocks.get(indexedScope);
+            var videoClock = videoClocks.get(indexedScope);
+            var mixedClock = mixedClocks.get(indexedScope);
             if (clock == null && videoClock == null && mixedClock == null || !sourceRights.ready()) return false;
             var session = runtime.stream(scope.getTenant(), scope.getPrincipal(), scope.getSession()).orElse(null);
             if (!(session != null && MediaGrpcCapture.configuredSession(session)
                     && MediaGrpcCapture.matchesVersion(session, scope.getVersion())
+                    && scope.getKind().name().equals(session.streamKind().name())
+                    && scope.getSequenceStart() == session.sequenceStart()
                     && scope.getSource().equals(session.sourceRef())
                     && scope.getClockEpoch().equals(session.clockDomainRef())
                     && scope.getPurpose().equals(session.metadata().get("governance.purpose"))
@@ -217,7 +224,7 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
             Object clockRef = metadata.get("sourceClockEvidenceRef");
             if (!(clockRef instanceof String ref) || !ref.matches("sha256:[a-f0-9]{64}")
                     || !ref.equals(metadata.get("sourceClockMappingEvidenceRef"))) return false;
-            return !record.revoked() && !record.expiredAt(java.time.Instant.now())
+            boolean matches = !record.revoked() && !record.expiredAt(java.time.Instant.now())
                     && record.tenantId().equals(scope.getTenant()) && record.artifactId().equals(scope.getSource())
                     && record.sourceVersion().equals(scope.getVersion()) && record.sourceSha256().equals(fileSha256)
                     && record.principalId().equals(scope.getPrincipal()) && record.sourceOwnerId().equals(scope.getPrincipal())
@@ -229,11 +236,20 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
                             record.allowedOperationPurposePairs().contains(
                                     new MediaSourceRightsAdministration.OperationPurposePair("stream:" + kind, scope.getPurpose()))))
                     && record.allowedRegions().contains("local")
-                    && record.allowedProviderRetentions().contains(ProviderDataRetention.NONE)
-                    && rights.resolve(new ResolutionRequest(scope.getTenant(), artifact.artifactId(),
-                            artifact.versionId(), artifact.sha256(),
-                            com.ghatana.media.runtime.MediaRightsConsentContracts.Scope.PROCESSING,
-                            scope.getPurpose())).admitted();
+                    && record.allowedProviderRetentions().contains(ProviderDataRetention.NONE);
+            if (!matches || !rights.resolve(new ResolutionRequest(scope.getTenant(), artifact.artifactId(),
+                    artifact.versionId(), artifact.sha256(),
+                    com.ghatana.media.runtime.MediaRightsConsentContracts.Scope.PROCESSING,
+                    scope.getPurpose())).admitted()) return false;
+            // Rights resolution may block while a consent or source grant is revoked.
+            // Recheck both authorities and the exact session after that boundary.
+            if (!(receiptOnly ? runtime.terminalReceiptDisclosureAllowed(session)
+                              : runtime.captureSourceConsentAllowed(session))) return false;
+            return sourceRights.ready() && !record.expiredAt(java.time.Instant.now())
+                    && sourceRights.record(scope.getTenant(), scope.getSource(), scope.getVersion())
+                            .filter(record::equals).isPresent()
+                    && runtime.stream(scope.getTenant(), scope.getPrincipal(), scope.getSession())
+                            .filter(session::equals).isPresent();
         });
     }
 
@@ -258,6 +274,17 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
         catch (NumberFormatException | ArithmeticException invalid) { return false; }
     }
 
+    /** V3 pins the source and peer before a session exists. Only the session ID is supplied at read
+     * time, and currentDisclosure resolves that exact session through the canonical owner. Legacy
+     * indexes keep their exact session binding and never use this fallback. */
+    private Scope indexedScope(Scope requested) {
+        if (requested == null) return null;
+        if (sources.containsKey(requested)) return requested;
+        if (!requested.getSession().matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")) return null;
+        Scope sourceScope = requested.toBuilder().clearSession().build();
+        return sources.containsKey(sourceScope) ? sourceScope : null;
+    }
+
     @Override public CaptureGrpcProvider.Access resolve(X509Certificate peer, Scope requested) {
         return resolve(peer, requested, false);
     }
@@ -267,7 +294,11 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
     }
 
     private CaptureGrpcProvider.Access resolve(X509Certificate peer, Scope requested, boolean receiptOnly) {
-        Entry entry = sources.get(requested);
+        Scope indexed = indexedScope(requested);
+        Entry entry = indexed == null ? null : sources.get(indexed);
+        if (requested == null || requested.getSession().isBlank()) {
+            return new CaptureGrpcProvider.Access(Decision.Status.DENIED, null);
+        }
         if (entry == null || peer == null || !entry.peerSha256().equals(fingerprint(peer))) {
             return new CaptureGrpcProvider.Access(Decision.Status.DENIED, null);
         }
@@ -278,7 +309,11 @@ final class MediaCaptureSourceIndex implements CaptureGrpcProvider.Authority {
         } catch (RuntimeException unavailable) {
             return new CaptureGrpcProvider.Access(Decision.Status.UNKNOWN, null);
         }
-        return new CaptureGrpcProvider.Access(Decision.Status.AUTHORIZED, entry.source());
+        var source = entry.source();
+        if (!indexed.equals(requested)) {
+            source = new CaptureGrpcProvider.Source(requested, source.firstCursor(), source.file(), source.frames(), source.sealed());
+        }
+        return new CaptureGrpcProvider.Access(Decision.Status.AUTHORIZED, source);
     }
 
     private static String fingerprint(X509Certificate peer) {

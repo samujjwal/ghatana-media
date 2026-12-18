@@ -4,6 +4,8 @@ import com.ghatana.media.capture.v1.Decision;
 import com.ghatana.media.capture.v1.Scope;
 import com.ghatana.media.capture.v1.VideoTiming;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.InMemoryMediaRightsAttestationStore;
+import com.ghatana.media.runtime.MediaRightsConsentAuthority;
 import com.ghatana.media.runtime.MediaRightsConsentContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
@@ -31,10 +33,40 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
-import static org.mockito.Mockito.verify;
 
 class MediaCaptureSourceIndexTest {
     @TempDir Path directory;
+
+    @Test void v3BindsOnlyTheSessionThroughCurrentDisclosure() throws Exception {
+        byte[] peer = "test-peer".getBytes(StandardCharsets.UTF_8);
+        var certificate = mock(X509Certificate.class);
+        when(certificate.getEncoded()).thenReturn(peer);
+        byte[] wav = MediaDevAudioWav.write(new MediaDevAudioWav.Pcm(48_000, 2, new short[]{1, 2, 3, 4}));
+        Path source = Files.write(directory.resolve("v3.wav"), wav);
+        String digest = hash(wav);
+        String clock = MediaDevSourceClockEvidence.clockId(digest, 2);
+        Path index = Files.writeString(directory.resolve("v3.json"), """
+                {"schemaVersion":"media.capture.source-index.v3","sources":[{
+                  "peerSha256":"%s","tenant":"tenant","principal":"principal","workspace":"workspace",
+                  "purpose":"capture","source":"artifact","version":"version","clockEpoch":"%s",
+                  "kind":"AUDIO","sequenceStart":0,"firstCursor":0,"file":"%s","fileSha256":"%s",
+                  "sealed":true,"frames":[{"offset":44,"length":8,"sha256":"%s","transportMillis":0}]
+                }]}
+                """.formatted(hash(peer), clock, source, digest, hash(java.util.Arrays.copyOfRange(wav, 44, 52))));
+        var authorized = new AtomicBoolean(true);
+        var authority = MediaCaptureSourceIndex.load(index, hash(Files.readAllBytes(index)),
+                (scope, sha) -> authorized.get() && scope.getSession().equals("session") && digest.equals(sha));
+        var scope = Scope.newBuilder().setTenant("tenant").setPrincipal("principal").setWorkspace("workspace")
+                .setSession("session").setPurpose("capture").setSource("artifact").setVersion("version")
+                .setClockEpoch(clock).setKind(Scope.Kind.AUDIO).setSequenceStart(0).build();
+        assertThat(authority.resolve(certificate, scope).source().scope()).isEqualTo(scope);
+        assertThat(authority.resolve(certificate, scope.toBuilder().setSession("other").build()).status())
+                .isEqualTo(Decision.Status.REVOKED);
+        assertThat(authority.resolve(certificate, scope.toBuilder().setWorkspace("other").build()).status())
+                .isEqualTo(Decision.Status.DENIED);
+        authorized.set(false);
+        assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+    }
 
     @Test void exactPeerSourceAndCurrentDisclosureAreRequiredOnEveryRead() throws Exception {
         byte[] peer = "unit-test-peer".getBytes(StandardCharsets.UTF_8);
@@ -143,12 +175,19 @@ class MediaCaptureSourceIndexTest {
         var runtime = mock(MediaRuntime.class);
         var session = mock(StreamSession.class);
         var artifact = mock(MediaArtifact.class);
-        var rights = mock(MediaRightsConsentContracts.RightsConsentResolver.class);
+        // Synthetic DEV-only attestation exercises the real resolver and revocation path.
+        var rights = new MediaRightsConsentAuthority(new InMemoryMediaRightsAttestationStore(), java.time.Clock.systemUTC());
+        var testOwner = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                "tenant", "principal", java.time.Instant.now());
+        var attestation = rights.attest(testOwner, new MediaRightsConsentAuthority.AttestRequest(
+                "artifact", "version", digest, MediaRightsConsentContracts.StatementKind.MEDIA_RIGHTS,
+                Set.of(MediaRightsConsentContracts.Scope.PROCESSING), "Synthetic test fixture only", null, null, null));
         when(runtime.stream("tenant", "principal", "session")).thenReturn(Optional.of(session));
         when(session.metadata()).thenReturn(Map.of("capture.grpc.versionDigest", hash("version".getBytes(StandardCharsets.UTF_8)),
                 "governance.purpose", "capture"));
         when(session.sourceRef()).thenReturn("artifact");
         when(session.clockDomainRef()).thenReturn(clock);
+        when(session.streamKind()).thenReturn(com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind.AUDIO);
         when(runtime.streamWorkspaceId("tenant", "principal", "session")).thenReturn(Optional.of("workspace"));
         when(runtime.captureSourceConsentAllowed(session)).thenReturn(true);
         when(runtime.artifact("tenant", "principal", new MediaArtifactVersionReference("artifact", "version")))
@@ -166,12 +205,38 @@ class MediaCaptureSourceIndexTest {
         when(sourceRights.record("tenant", "artifact", "version")).thenReturn(Optional.of(record));
         var request = new MediaRightsConsentContracts.ResolutionRequest("tenant", "artifact", "version", digest,
                 MediaRightsConsentContracts.Scope.PROCESSING, "capture");
-        when(rights.resolve(request)).thenReturn(
-                new MediaRightsConsentContracts.Resolution(MediaRightsConsentContracts.Verdict.ADMITTED,
-                        Set.of(), List.of("test-attestation"), "test"));
+        assertThat(rights.resolve(request).admitted()).isTrue();
         var authority = MediaCaptureSourceIndex.load(index, hash(Files.readAllBytes(index)), runtime, rights, sourceRights);
         assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.AUTHORIZED);
-        verify(rights).resolve(request);
+
+        // A slow rights resolver can overlap a separate consent or source-holder revocation.
+        var consentRevoked = new AtomicBoolean();
+        var sourceRevoked = new AtomicBoolean();
+        var revokeConsentOnResolve = new AtomicBoolean(true);
+        var revokeSourceOnResolve = new AtomicBoolean();
+        when(runtime.captureSourceConsentAllowed(session)).thenAnswer(call -> !consentRevoked.get());
+        when(runtime.terminalReceiptDisclosureAllowed(session)).thenAnswer(call -> !consentRevoked.get());
+        when(sourceRights.record("tenant", "artifact", "version"))
+                .thenAnswer(call -> sourceRevoked.get() ? Optional.empty() : Optional.of(record));
+        var slowRights = mock(MediaRightsConsentContracts.RightsConsentResolver.class);
+        when(slowRights.resolve(request)).thenAnswer(call -> {
+            var resolution = rights.resolve(request);
+            if (revokeConsentOnResolve.get()) consentRevoked.set(true);
+            if (revokeSourceOnResolve.get()) sourceRevoked.set(true);
+            return resolution;
+        });
+        var changingAuthority = MediaCaptureSourceIndex.load(index, hash(Files.readAllBytes(index)), runtime,
+                slowRights, sourceRights);
+        assertThat(changingAuthority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+        consentRevoked.set(false);
+        assertThat(changingAuthority.resolveReceipt(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+        consentRevoked.set(false);
+        revokeConsentOnResolve.set(false);
+        revokeSourceOnResolve.set(true);
+        assertThat(changingAuthority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
+        sourceRevoked.set(false);
+        revokeSourceOnResolve.set(false);
+
         // An expired processing lease must not disclose frames. A separately authorized
         // metadata receipt can still reconcile the exact durable prefix while consent is current.
         when(runtime.captureSourceConsentAllowed(session)).thenReturn(false);
@@ -221,9 +286,8 @@ class MediaCaptureSourceIndexTest {
                         "sha256:" + "b".repeat(64), null)));
         assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
         when(sourceRights.record("tenant", "artifact", "version")).thenReturn(Optional.of(record));
-        when(rights.resolve(request)).thenReturn(
-                new MediaRightsConsentContracts.Resolution(MediaRightsConsentContracts.Verdict.REVOKED,
-                        Set.of(), List.of(), "test"));
+        rights.revoke(testOwner, attestation.attestation().attestationId(), "Synthetic test revocation");
+        assertThat(rights.resolve(request).admitted()).isFalse();
         assertThat(authority.resolve(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
         assertThat(authority.resolveReceipt(certificate, scope).status()).isEqualTo(Decision.Status.REVOKED);
         when(runtime.captureSourceConsentAllowed(session)).thenReturn(false);
@@ -300,6 +364,7 @@ class MediaCaptureSourceIndexTest {
                 "governance.purpose", "capture", "governance.consentId", "consent-1"));
         when(session.sourceRef()).thenReturn("artifact");
         when(session.clockDomainRef()).thenReturn(clock.clockId());
+        when(session.streamKind()).thenReturn(com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind.VIDEO);
         when(runtime.streamWorkspaceId("tenant", "principal", "session")).thenReturn(Optional.of("workspace"));
         when(runtime.captureSourceConsentAllowed(session)).thenReturn(true);
         when(runtime.artifact("tenant", "principal", new MediaArtifactVersionReference("artifact", "version")))

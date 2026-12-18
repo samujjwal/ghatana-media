@@ -10,6 +10,7 @@ import com.ghatana.agent.framework.tools.ToolExecutionResult;
 import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
 import com.ghatana.media.runtime.MediaDeploymentProfiles;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
@@ -176,6 +177,40 @@ public final class MediaToolJobBridge {
                 supportedTtsEncodings, Objects.requireNonNull(context, "context"), multimodal);
     }
 
+    /** Resolve the grant's opaque version against the caller's digest without using an artifact head. */
+    boolean matchesDelegatedSourceVersion(AuthenticatedPrincipal actor, String artifactId,
+            String digestVersion, String grantedVersionId) {
+        if (!(port instanceof RuntimeMediaJobSubmissionPort canonical) || actor == null
+                || artifactId == null || digestVersion == null || grantedVersionId == null) return false;
+        try {
+            var ref = new com.ghatana.media.runtime.MediaArtifactVersionReference(artifactId, grantedVersionId);
+            return canonical.runtime().artifact(actor.tenantId(), actor.principalId(), ref)
+                    .filter(source -> actor.tenantId().equals(source.tenantId())
+                            && actor.principalId().equals(source.principalId())
+                            && ref.equals(com.ghatana.media.runtime.MediaArtifactVersionReference.from(source))
+                            && digestVersion.equals(source.version().value())
+                            && source.expiresAt().isAfter(Instant.now())).isPresent();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    /** Resolve an opaque immutable version for a canonical cross-modal grant. */
+    boolean matchesDelegatedSourceReference(AuthenticatedPrincipal actor, String artifactId, String versionId) {
+        if (!(port instanceof RuntimeMediaJobSubmissionPort canonical) || actor == null
+                || artifactId == null || versionId == null) return false;
+        try {
+            var ref = new com.ghatana.media.runtime.MediaArtifactVersionReference(artifactId, versionId);
+            return canonical.runtime().artifact(actor.tenantId(), actor.principalId(), ref)
+                    .filter(source -> actor.tenantId().equals(source.tenantId())
+                            && actor.principalId().equals(source.principalId())
+                            && ref.equals(com.ghatana.media.runtime.MediaArtifactVersionReference.from(source))
+                            && source.expiresAt().isAfter(Instant.now())).isPresent();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     Promise<ToolExecutionResult> executeMultimodal(ToolExecutionEnvelope envelope,
             com.ghatana.agent.framework.tools.ToolContract contract, AuthenticatedPrincipal actor, Instant start) {
         if (multimodal == null || submissionContext == null || actor == null
@@ -239,6 +274,23 @@ public final class MediaToolJobBridge {
                             && tenantId.equals(job.tenantId())
                             && authenticated.principalId().equals(job.principalId()))
                     .map(job -> job.status().name());
+        };
+    }
+
+    /** Reconstruct only a currently authorized completed result, without submitting work. */
+    public MediaToolExecutionBinder.AmbiguousInvocationReconciler reconciler() {
+        return (envelope, contract, actor) -> {
+            if (actor == null || !actor.tenantId().equals(envelope.tenantId())) return Optional.empty();
+            if (MultimodalInferenceToolHandler.TOOL_ID.equals(envelope.toolId())) {
+                return multimodal == null ? Optional.empty() : multimodal.reconcile(envelope, actor);
+            }
+            var job = port.findByRequestId(actor, requestIdFor(envelope.invocationId())).orElse(null);
+            if (job == null || job.status() != JobStatus.COMPLETED
+                    || replayRevalidator().revalidate(envelope, contract, actor).isPresent()
+                    || port.findByRequestId(actor, requestIdFor(envelope.invocationId())).filter(job::equals).isEmpty()) {
+                return Optional.empty();
+            }
+            return Optional.of(observed(envelope, job, Instant.now()));
         };
     }
 
@@ -363,6 +415,8 @@ public final class MediaToolJobBridge {
                     : port.submit(request, authenticated, submissionContext);
         } catch (MediaCapabilityNotAdmittedException refusal) {
             return Promise.of(refusal(envelope, refusal, start));
+        } catch (MediaJobSubmissionContext.DelegationDeniedException denied) {
+            return Promise.of(ToolExecutionResult.denied(envelope.invocationId(), "MEDIA_DELEGATION_NOT_CURRENT", Instant.now()));
         } catch (RuntimeException ambiguous) {
             // Dispatch outcome is not established: stay on the error channel so the
             // binder keeps the UNKNOWN fence and reconciles via readback.

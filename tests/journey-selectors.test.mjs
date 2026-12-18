@@ -109,12 +109,13 @@ test('J-08 selects the licensed positive, browser, and fault methods', () => {
   [[true, true, true], [false, false, true], [false, false, true]]);
 });
 
-test('J-11 selects both region edit journeys without unrelated animation or J-19 jobs', () => {
+test('J-11 selects region edit journeys across Explorer, launcher and Studio', () => {
   const { errors, selectors } = check(manifest);
   assert.deepEqual(errors, []);
   assert.deepEqual(selectors.get('J-11'), [
     'com.ghatana.media.integration.MediaDevExplorerRegionEditLiveIT.explorerEditsATrackedRegionUndoesItAndShowsStaleRestartAndRevocationInRealChromium',
     'com.ghatana.media.integration.MediaDevRegionEditIT.realLauncherEditsATrackedRegionAsNewVersionsWithMeasuredPixelsCasUndoAndFaults',
+    'com.ghatana.media.integration.MediaStudioJ11TrackedRegionLiveIT.studioEditsAppliesRejectsWrongSourceAndRestoresAfterRestart',
   ]);
 });
 
@@ -182,6 +183,36 @@ test('malformed method selector entries fail validation without throwing', () =>
   const m = clone(manifest);
   m.journeys.find((x) => x.id === 'J-08').testMethods[0] = null;
   assert.ok(check(m).errors.some((e) => e.includes('testMethods entries require class and method strings')));
+});
+
+test('missing and noncanonical method-selector sources are reported without reading them', () => {
+  const changed = clone(manifest);
+  const journey = changed.journeys.find(({ id }) => id === 'J-01');
+  const missing = 'com.ghatana.media.integration.MediaDevMissingSelectorIT';
+  changed.classes[missing] = {
+    ...changed.classes[journey.classes[0]],
+    file: 'integration-tests/src/test/java/com/ghatana/media/integration/MediaDevMissingSelectorIT.java',
+  };
+  journey.classes.push(missing);
+  journey.testMethods.push({ class: missing, method: 'missing' });
+  journey.selectorCount += 1;
+  let errors = check(changed).errors;
+  assert.ok(errors.some((error) => error.includes('class file missing') && error.includes('MediaDevMissingSelectorIT')));
+
+  changed.classes[missing].file = '../../outside.java';
+  errors = check(changed).errors;
+  assert.ok(errors.some((error) => error.includes('does not match package path') && error.includes(missing)));
+});
+
+test('invalid Java selector identifiers are rejected before source lookup', () => {
+  const changed = clone(manifest);
+  const journey = changed.journeys.find(({ id }) => id === 'J-01');
+  journey.classes.push('invalid[selector');
+  journey.testMethods.push({ class: journey.classes[0], method: 'invalid[method' });
+  journey.selectorCount += 1;
+  const { errors } = check(changed);
+  assert.ok(errors.some((error) => error.includes('invalid Java class selector')));
+  assert.ok(errors.some((error) => error.includes('invalid Java method selector')));
 });
 
 test('all 30 journey ids J-01..J-30 are present', () => {

@@ -309,7 +309,7 @@ class MediaPostgresqlS3ArtifactErasureTreeTest {
             @Override public void write(byte[] bytes, int offset, int length) throws IOException {
                 stagedBytesReady.countDown();
                 try {
-                    if (!allowPublication.await(15, TimeUnit.SECONDS)) {
+                    if (!allowPublication.await(30, TimeUnit.SECONDS)) {
                         throw new IOException("timed out waiting to publish verified fixture bytes");
                     }
                 } catch (InterruptedException interrupted) {
@@ -329,6 +329,15 @@ class MediaPostgresqlS3ArtifactErasureTreeTest {
                             blockingTarget, expired.sizeBytes()));
             assertThat(stagedBytesReady.await(15, TimeUnit.SECONDS))
                     .as("reader reached publication after staging and digest verification").isTrue();
+            // A second reader may publish concurrently while the first retains its erasure fence.
+            var secondRead = executor.submit(() -> {
+                var output = new ByteArrayOutputStream();
+                var receipt = store.copyContent(tenant, principal, expired.artifactId(), expired.version(),
+                        output, expired.sizeBytes()).orElseThrow();
+                assertThat(receipt.sha256()).isEqualTo(expired.sha256());
+                return output.toByteArray();
+            });
+            assertThat(secondRead.get(15, TimeUnit.SECONDS)).hasSize((int) expired.sizeBytes());
             // Make it a purge candidate only after the read has resolved its live metadata and
             // staged its bytes, so the controlled race is specifically publication vs erasure.
             expireArtifact(tenant, expired.artifactId(), false);

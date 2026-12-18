@@ -1,0 +1,26 @@
+{
+  "profileId": "media.stt.openslr-large-v3-nepali-pilot-v1",
+  "scope": "DEVELOPMENT_PILOT_ONLY_NOT_QUALIFIED",
+  "sourceProfile": "development-disjoint-v1",
+  "sourceLocale": "ne",
+  "sourceSelectionSha256": "59225ca386bab837f08cd12552e7309a5aa00b8d26a03db125f1669e86da3966",
+  "pilotSelection": "FIRST_FOUR_OF_FROZEN_DEVELOPMENT_SELECTION",
+  "pilotClips": 4,
+  "pilotSelectionSha256": "448cfd345e08cd40fe1a9edd590e5c26cc1190a1f560f1576d5b82bf8d9819b9",
+  "models": {
+    "large-v3-turbo": "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+    "large-v3": "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2"
+  },
+  "largeV3Source": {
+    "url": "https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-large-v3.bin",
+    "license": "MIT"
+  },
+  "whisperCliSha256": "eea8da280ceb90fd6f8621314894a176646472cbbee27339bd68e8f7b5036c61",
+  "ffmpegSha256": "bdf6aabffdba7411edff8d36c389d695257fcdf823d196020176e117612862f6",
+  "threads": 8,
+  "batchSize": 4,
+  "decoderSecondsPerItem": 90,
+  "provisionalWerMax": 0.55,
+  "untouchedHoldoutUsed": false,
+  "productionEligible": false
+}

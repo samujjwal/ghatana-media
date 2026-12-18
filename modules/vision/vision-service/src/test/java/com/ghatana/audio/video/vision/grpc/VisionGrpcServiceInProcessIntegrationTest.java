@@ -67,6 +67,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -397,7 +398,7 @@ class VisionGrpcServiceInProcessIntegrationTest {
         MediaProcessingRuntimePort runtime = mock(MediaProcessingRuntimePort.class);
         AtomicInteger readbacks = new AtomicInteger();
         ArtifactVersion version = ArtifactVersion.fromSha256(sourceSha);
-        when(runtime.artifact(any(), any(), any())).thenReturn(Optional.of(new MediaArtifact(
+        when(runtime.artifact(anyString(), anyString(), anyString())).thenReturn(Optional.of(new MediaArtifact(
                 TEST_TENANT, "principal-integration-test", "artifact-video", "source.mp4", "video/mp4",
                 source.length, sourceSha, "private-ref", "restricted", Instant.now(),
                 Instant.now().plusSeconds(300), Map.of())));

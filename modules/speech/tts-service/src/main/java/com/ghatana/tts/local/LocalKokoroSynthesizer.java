@@ -101,7 +101,11 @@ public final class LocalKokoroSynthesizer {
         for (LocalModelManifest.FileEntry entry : manifest.files()) {
             if (entry.role() == LocalModelManifest.FileRole.VOICE && entry.path().startsWith("voices/")
                     && entry.path().endsWith(".pt")) {
-                voices.add(entry.path().substring("voices/".length(), entry.path().length() - 3));
+                String voice = entry.path().substring("voices/".length(), entry.path().length() - 3);
+                // The one-shot sidecar serves English. The verified worker additionally serves Spanish.
+                if (voice.matches("[a-z]{2}_[a-z]{2,16}")
+                        && (voice.charAt(0) == 'a' || voice.charAt(0) == 'b'
+                            || worker != null && voice.charAt(0) == 'e')) voices.add(voice);
             }
         }
         if (voices.isEmpty()) return null;
@@ -173,7 +177,7 @@ public final class LocalKokoroSynthesizer {
             Files.writeString(textFile, text, StandardCharsets.UTF_8);
             List<String> command = List.of(config.python().toString(), "-I", config.script().toString(),
                     "--model-dir", config.modelDir().toString(), "--voice", voice,
-                    "--speed", Double.toString(speed), "--lang", "a",
+                    "--speed", Double.toString(speed), "--lang", voice.substring(0, 1),
                     "--text-file", textFile.toString(), "--out", out.toString());
             BoundedProcessRunner.Result result = BoundedProcessRunner.run(command, work,
                     Map.of("PATH", "/usr/bin:/bin", "HOME", work.toString(), "LC_ALL", "C.UTF-8",

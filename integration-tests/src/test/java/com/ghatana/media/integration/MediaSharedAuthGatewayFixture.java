@@ -127,9 +127,21 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
             Path workDirectory, String jdbcUrl, String username, String password, int port,
             String issuer, String jwksUrl, String audience, String purpose, String workloadSubject,
             int workspaceOidcMaxLifetimeSeconds) throws Exception {
+        return start(workDirectory, jdbcUrl, username, password, port, issuer, jwksUrl, audience, purpose,
+                workloadSubject, workspaceOidcMaxLifetimeSeconds, 1_000);
+    }
+
+    /** Selects a bounded isolated-host rate limit for high-volume or rate-limit journeys. */
+    public static MediaSharedAuthGatewayFixture start(
+            Path workDirectory, String jdbcUrl, String username, String password, int port,
+            String issuer, String jwksUrl, String audience, String purpose, String workloadSubject,
+            int workspaceOidcMaxLifetimeSeconds, int requestsPerMinute) throws Exception {
         if (workspaceOidcMaxLifetimeSeconds < 1
                 || workspaceOidcMaxLifetimeSeconds > MAX_WORKSPACE_OIDC_MAX_LIFETIME_SECONDS) {
             throw new IllegalArgumentException("WORKSPACE_OIDC_MAX_LIFETIME_SECONDS_OUT_OF_RANGE");
+        }
+        if (requestsPerMinute < 1 || requestsPerMinute > 100_000) {
+            throw new IllegalArgumentException("RATE_LIMIT_REQUESTS_PER_MINUTE_OUT_OF_RANGE");
         }
         Files.createDirectories(workDirectory);
         TlsProxy proxy = null;
@@ -150,8 +162,8 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
             // These isolated integration journeys exercise many fresh, scope-specific membership checks. Keep the
             // gateway's real limiter enabled while setting a test-host budget high enough not to throttle the journey
             // itself; dedicated Auth Gateway tests cover the production default and 429 behavior.
-            environment.put("RATE_LIMIT_REQUESTS_PER_MINUTE", "1000");
-            environment.put("RATE_LIMIT_BURST_SIZE", "1000");
+            environment.put("RATE_LIMIT_REQUESTS_PER_MINUTE", Integer.toString(requestsPerMinute));
+            environment.put("RATE_LIMIT_BURST_SIZE", Integer.toString(requestsPerMinute));
             environment.put("AUTH_CORS_ALLOW_CREDENTIALS", "false");
             environment.put("AUTH_SHUTDOWN_DRAIN_MS", "1000");
             environment.put("TRACING_ENABLED", "false");
@@ -209,6 +221,12 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
     }
 
     public int membershipResolveCount() { return tlsProxy.membershipResolveCount(); }
+
+    /** HTTP status counts only, without bearer or workspace identifiers. */
+    public String membershipStatusCounts() { return tlsProxy.membershipStatusCounts(); }
+
+    /** Status counts only, without continuation identifiers or credentials. */
+    public String continuationStatusCounts() { return tlsProxy.continuationStatusCounts(); }
 
     public int membershipResolutionCount(String requestedScope, String decision, String revision) {
         return tlsProxy.membershipResolutionCount(requestedScope, decision, revision);
@@ -272,10 +290,15 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
         private final HttpClient backendClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
         private final HttpClient client;
         private final HttpsServer server;
+        // HttpServer's default executor serializes requests, distorting concurrent gateway diagnostics.
+        private final java.util.concurrent.ExecutorService proxyWorkers =
+                java.util.concurrent.Executors.newFixedThreadPool(64);
         private final AtomicInteger membershipResolves = new AtomicInteger();
+        private final Map<Integer, AtomicInteger> membershipStatuses = new ConcurrentHashMap<>();
         private final AtomicInteger workloadDelegationResolves = new AtomicInteger();
         private final AtomicInteger workloadDelegationDeniedResolves = new AtomicInteger();
         private final Map<MembershipResolutionKey, AtomicInteger> membershipResolutions = new ConcurrentHashMap<>();
+        private final Map<String, AtomicInteger> continuationStatuses = new ConcurrentHashMap<>();
 
         private TlsProxy(Path directory, int backendPort) throws Exception {
             Files.createDirectories(directory);
@@ -301,6 +324,7 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
             serverTls.init(keyManagers.getKeyManagers(), null, new SecureRandom());
             server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.setHttpsConfigurator(new HttpsConfigurator(serverTls));
+            server.setExecutor(proxyWorkers);
             server.createContext("/", this::forward);
 
             KeyStore trust = KeyStore.getInstance("PKCS12");
@@ -361,6 +385,14 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
 
         private int membershipResolveCount() { return membershipResolves.get(); }
 
+        private String membershipStatusCounts() {
+            var counts = new java.util.TreeMap<Integer, Integer>();
+            membershipStatuses.forEach((status, count) -> counts.put(status, count.get()));
+            return counts.toString();
+        }
+
+        private String continuationStatusCounts() { return new java.util.TreeMap<>(continuationStatuses).toString(); }
+
         private int membershipResolutionCount(String requestedScope, String decision, String revision) {
             AtomicInteger count = membershipResolutions.get(new MembershipResolutionKey(requestedScope, decision, revision));
             return count == null ? 0 : count.get();
@@ -413,6 +445,16 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
                         ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
                 HttpResponse<byte[]> response = backendClient.send(
                         request.build(), HttpResponse.BodyHandlers.ofByteArray());
+                if ("/api/v1/auth/membership/resolve".equals(path)) {
+                    membershipStatuses.computeIfAbsent(response.statusCode(), ignored -> new AtomicInteger())
+                            .incrementAndGet();
+                }
+                if (path.startsWith("/api/v1/auth/continuations")) {
+                    String stage = "POST".equals(exchange.getRequestMethod())
+                            ? (path.endsWith("/complete") ? "complete" : "create") : "read";
+                    continuationStatuses.computeIfAbsent(stage + ":" + response.statusCode(),
+                            ignored -> new AtomicInteger()).incrementAndGet();
+                }
                 if (workloadDelegationResolve && (response.statusCode() == 401 || response.statusCode() == 403
                         || "DENIED".equals(JSON.readTree(response.body()).path("decision").asString()))) {
                     workloadDelegationDeniedResolves.incrementAndGet();
@@ -467,6 +509,7 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
 
         @Override public void close() {
             server.stop(0);
+            proxyWorkers.shutdownNow();
             deleteTree(keyStorePath.getParent());
         }
     }

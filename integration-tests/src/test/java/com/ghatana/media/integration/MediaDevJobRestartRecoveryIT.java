@@ -29,6 +29,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.containers.localstack.LocalStackContainer;
@@ -123,6 +124,771 @@ class MediaDevJobRestartRecoveryIT {
     private record EventPlaneOutboxSnapshot(
             String eventId, Long publishedAt, Long deadLetteredAt, String deadLetterReason,
             int attempts, String eventPlaneOffset, boolean claimed) { }
+
+    @Test
+    void captureReceiptSurvivesLauncherKillAndRevokedConsentCannotAdvance() throws Exception {
+        Fixture f = null;
+        HttpServer idp = null;
+        MediaSharedAuthGatewayFixture gateway = null;
+        Process launcher = null;
+        String authSchema = null;
+        Path provisionLog = Files.createTempFile("media-j29-provision-", ".log");
+        try {
+            String run = UUID.randomUUID().toString().replace("-", "");
+            String tenant = "tenant-j29-" + run;
+            String subject = "owner-j29-" + run;
+            RSAKey key = new RSAKeyGenerator(2048).keyID("j29-" + run).generate();
+            idp = oidcJwksServer(key);
+            String issuer = "http://127.0.0.1:" + idp.getAddress().getPort() + "/issuer";
+            String jwks = "http://127.0.0.1:" + idp.getAddress().getPort() + "/jwks";
+            String principal = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, subject);
+            f = fixture(true, false, false, tenant, principal);
+            f.environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+            f.environment.put("MEDIA_OIDC_ISSUER", issuer);
+            f.environment.put("MEDIA_OIDC_AUDIENCE", "ghatana-media");
+            f.environment.put("MEDIA_OIDC_JWKS_URI", jwks);
+            f.environment.put("MEDIA_OIDC_TENANT_CLAIM", "tenant_id");
+            f.environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
+            f.environment.put("MEDIA_DEV_IDENTITY_ENABLED", "false");
+            f.environment.put("MEDIA_OIDC_REQUIRED", "true");
+            f.environment.put("MEDIA_DEV_SOURCE_RIGHTS_OPERATOR_PERMISSION", "media:source-rights:dev:provision");
+            f.environment.put("MEDIA_STREAM_RECONNECT_BUDGET", "4");
+            String workspace = MediaDevProjectTimelineRuntime.developmentWorkspaceId(tenant, principal);
+            authSchema = "auth_j20_" + run;
+            createSchema(authSchema);
+            String authJdbc = schemaJdbcUrl(authSchema);
+            MediaSharedAuthGatewayFixture.migrate(authJdbc, POSTGRES.getUsername(), POSTGRES.getPassword());
+            Instant now = Instant.now();
+            MediaSharedAuthGatewayFixture.insertMembershipRevision(authJdbc, POSTGRES.getUsername(), POSTGRES.getPassword(),
+                    tenant, principal, workspace, UUID.randomUUID().toString(), 1, "ACTIVE", now.minusSeconds(1),
+                    now.plusSeconds(3600), null, java.util.Set.of("media.operation-slice.list-projects.v1",
+                            "media.operation.stream-session.v1",
+                            "media.operation-slice.begin-upload.v1", "media.operation-slice.append-upload-chunk.v1",
+                            "media.operation-slice.complete-upload.v1"));
+            gateway = MediaSharedAuthGatewayFixture.start(f.gate.resolve("shared-auth"), authJdbc,
+                    POSTGRES.getUsername(), POSTGRES.getPassword(), freePort(), issuer, jwks,
+                    "ghatana-media", "workspace-membership");
+            f.environment.put("AUTH_GATEWAY_URL", gateway.baseUrl());
+            f.environment.put("JAVA_TOOL_OPTIONS", gateway.javaToolOptions());
+            f.environment.put("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID", workspace);
+            List<String> permissions = List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+                    "media:project:dev:write", "media:project:dev:read", "media:source-rights:dev:provision",
+                    "media:stream:create", "media:stream:write", "media:stream:read", "media:stream:close");
+            String owner = issueOidcToken(key, issuer, tenant, subject, permissions);
+            launcher = start(f, false);
+            var selected = http(f, tenant, owner, "PUT", "/api/v1/workspace-context",
+                    JSON.writeValueAsString(Map.of("workspaceId", workspace)));
+            assertThat(selected.statusCode()).as("selection %s, continuation statuses %s, membership calls %s",
+                    selected.body(), gateway.continuationStatusCounts(), gateway.membershipResolveCount()).isEqualTo(204);
+            JsonNode master = coreProvisionerResult(runCoreProvisioner(f.classpath, f.environment, owner,
+                    provisionLog, "master", List.of(f.run)), "scope");
+            JsonNode wav = master.path("wav");
+            String artifactId = wav.path("artifactId").asString();
+            String version = wav.path("artifactVersionId").asString();
+            JsonNode clock = master.path("report").path("sourceClockEvidence");
+            String clockId = clock.path("clockId").asString();
+            String clockEvidence = clock.path("evidenceRef").asString();
+            assertThat(clockId).startsWith("pcm-sample-clock:v1:");
+            assertThat(clockEvidence).matches("sha256:[a-f0-9]{64}");
+            JsonNode applied = coreProvisionerResult(runCoreProvisioner(f.classpath, f.environment, owner,
+                    provisionLog, "apply", List.of("--source-artifact-id", artifactId, "--source-version-id", version,
+                            "--source-kind", "ORIGINAL_NONHUMAN", "--human-consent-disposition", "NOT_APPLICABLE_HUMAN_CONSENT",
+                            "--consent-decision-id", "", "--source-clock-evidence-ref", clockEvidence,
+                            "--provenance-ref", "sha256:" + master.path("reportArtifact").path("sha256").asString(),
+                            "--authorization-bundle", "multimodal-capture-v1", "--purpose", "capture",
+                            "--region", "local", "--provider-retention", "NONE", "--expires-at",
+                            Instant.now().plusSeconds(7200).toString(), "--correlation-id", "j29-" + run)), "status");
+            assertThat(applied.path("status").asString()).isEqualTo("APPLIED");
+            // The isolated test issuer represents the DEV_ONLY Explorer client for this declaration.
+            String explorerOwner = issueOidcToken(key, issuer, tenant, subject, permissions, "ghatana-media-explorer");
+            var attested = http(f, tenant, explorerOwner, "POST", "/dev/v1/rights/attestations", JSON.writeValueAsString(Map.of(
+                    "artifactId", artifactId, "artifactVersionId", version, "statementKind", "MEDIA_RIGHTS",
+                    "scopes", List.of("PROCESSING"), "basis", "Isolated procedural J29 test source")));
+            assertThat(attested.statusCode()).as(attested.body()).isEqualTo(201);
+            var stored = MediaDevLiveFixtures.storedArtifact(POSTGRES, tenant, principal, artifactId);
+            byte[] bytes = MediaDevLiveFixtures.s3Bytes(LOCALSTACK, f.bucket, stored);
+            assertThat(sha256(bytes)).isEqualTo(wav.path("sha256").asString());
+            stop(launcher);
+            launcher = null;
+
+            // This nonhuman test consent is scoped to the isolated database and the exact test owner.
+            try (var db = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var insert = db.prepareStatement("""
+                         INSERT INTO media_consents (tenant_id,consent_id,principal_id,purposes_csv,allowed_regions_csv,
+                             external_processing_allowed,biometric_processing_allowed,granted_at,expires_at,revoked_at,version)
+                         VALUES (?,?,?,?,?,false,false,?,?,NULL,1)
+                         """)) {
+                insert.setString(1, tenant); insert.setString(2, "j29-test-" + run); insert.setString(3, principal);
+                insert.setString(4, "capture"); insert.setString(5, "local");
+                insert.setLong(6, Instant.now().minusSeconds(1).toEpochMilli());
+                insert.setLong(7, Instant.now().plusSeconds(3600).toEpochMilli());
+                assertThat(insert.executeUpdate()).isEqualTo(1);
+            }
+            Path capture = Files.createDirectory(f.gate.resolve("j29")).toRealPath();
+            for (String peer : List.of("server", "client")) {
+                Process cert = new ProcessBuilder("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                        "-keyout", peer + ".key", "-out", peer + ".pem", "-days", "1", "-subj", "/CN=" + peer,
+                        "-addext", "subjectAltName=IP:127.0.0.1").directory(capture.toFile())
+                        .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+                assertThat(cert.waitFor(15, TimeUnit.SECONDS)).isTrue();
+                assertThat(cert.exitValue()).isZero();
+                Files.setPosixFilePermissions(capture.resolve(peer + ".key"),
+                        java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+            }
+            String peerSha;
+            try (var in = Files.newInputStream(capture.resolve("client.pem"))) {
+                peerSha = sha256(java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in).getEncoded());
+            }
+            var pcm = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            int dataBytes = pcm.getInt(40);
+            assertThat(dataBytes % 4).isZero();
+            var frames = new ArrayList<Map<String, Object>>();
+            for (int at = 0; at < dataBytes; at += 12_000) {
+                int length = Math.min(12_000, dataBytes - at);
+                byte[] part = java.util.Arrays.copyOfRange(bytes, 44 + at, 44 + at + length);
+                frames.add(Map.of("offset", 44 + at, "length", length, "sha256", sha256(part),
+                        "transportMillis", (at / 4) * 1000L / 48_000));
+            }
+            assertThat(frames.size()).isGreaterThan(4);
+            Path wavFile = capture.resolve("source.wav");
+            Files.write(wavFile, bytes);
+            var indexed = new LinkedHashMap<String, Object>();
+            indexed.putAll(Map.of("peerSha256", peerSha, "tenant", tenant, "principal", principal, "workspace", workspace,
+                    "purpose", "capture", "source", artifactId, "version", version, "clockEpoch", clockId,
+                    "kind", "AUDIO", "sequenceStart", 0));
+            indexed.putAll(Map.of("firstCursor", 1000, "file", wavFile.toString(), "fileSha256", sha256(bytes),
+                    "frames", frames, "sealed", true));
+            Path index = capture.resolve("index.json");
+            Files.writeString(index, JSON.writeValueAsString(Map.of("schemaVersion", "media.capture.source-index.v3",
+                    "sources", List.of(indexed))));
+            int grpcPort = freePort();
+            f.environment.putAll(Map.of("MEDIA_CAPTURE_SOURCE_PORT", Integer.toString(grpcPort),
+                    "MEDIA_CAPTURE_SOURCE_INDEX_FILE", index.toString(), "MEDIA_CAPTURE_SOURCE_INDEX_SHA256", sha256(Files.readAllBytes(index)),
+                    "MEDIA_CAPTURE_SOURCE_TRUST_ROOTS", capture.resolve("client.pem").toString(),
+                    "MEDIA_CAPTURE_SOURCE_SERVER_CERT", capture.resolve("server.pem").toString(),
+                    "MEDIA_CAPTURE_SOURCE_SERVER_KEY", capture.resolve("server.key").toString()));
+            f.environment.putAll(Map.of("MEDIA_CAPTURE_GRPC_HOST", "127.0.0.1", "MEDIA_CAPTURE_GRPC_PORT", Integer.toString(grpcPort),
+                    "MEDIA_CAPTURE_GRPC_TRUST_ROOTS", capture.resolve("server.pem").toString(),
+                    "MEDIA_CAPTURE_GRPC_CLIENT_CERT", capture.resolve("client.pem").toString(),
+                    "MEDIA_CAPTURE_GRPC_CLIENT_KEY", capture.resolve("client.key").toString(),
+                    "MEDIA_CAPTURE_GRPC_AUDIO_SOURCE_REF", artifactId, "MEDIA_CAPTURE_GRPC_AUDIO_SOURCE_VERSION", version,
+                    "MEDIA_CAPTURE_GRPC_AUDIO_CLOCK_EPOCH", clockId, "MEDIA_CAPTURE_GRPC_BATCH_FRAMES", "2"));
+            launcher = start(f, false);
+            owner = issueOidcToken(key, issuer, tenant, subject, permissions);
+            selected = http(f, tenant, owner, "PUT", "/api/v1/workspace-context", JSON.writeValueAsString(Map.of("workspaceId", workspace)));
+            assertThat(selected.statusCode()).as("selection %s, continuation statuses %s, membership calls %s",
+                    selected.body(), gateway.continuationStatusCounts(), gateway.membershipResolveCount()).isEqualTo(204);
+            var governance = new LinkedHashMap<String, Object>();
+            governance.putAll(Map.of("consentId", "j29-test-" + run, "purpose", "capture", "classification", "INTERNAL",
+                    "residency", "local", "allowedRegions", List.of("local"), "externalProcessingAllowed", false,
+                    "retentionPolicy", "none", "providerRetentionAllowed", false, "biometricProcessingAllowed", false));
+            var opened = http(f, tenant, owner, "POST", "/api/v1/streams/capture", JSON.writeValueAsString(Map.of(
+                    "tenantId", tenant, "principalId", principal, "correlationId", "j29-" + run, "streamKind", "AUDIO",
+                    "providerHint", "local-stream-diagnostic", "maximumBufferedBytes", dataBytes + 1, "leaseDuration", "PT10M",
+                    "metadata", Map.of(), "governanceContext", governance, "clockDomainRef", clockId)));
+            assertThat(opened.statusCode()).as(opened.body()).isEqualTo(201);
+            JsonNode registration = JSON.readTree(opened.body());
+            String session = registration.path("session").path("sessionId").asString();
+            String streamToken = registration.path("connectionToken").asString();
+            String base = "/api/v1/streams/" + session;
+            assertCaptureHttp(f, owner, streamToken, "POST", base + "/connect", 200);
+            assertCaptureHttp(f, owner, streamToken, "POST", base + "/capture/1", 409);
+            JsonNode captured = assertCaptureHttp(f, owner, streamToken, "POST", base + "/capture/0", 200);
+            assertThat(captured.path("disposition").asString()).as("capture response %s", captured).isEqualTo("ACCEPTED");
+            assertThat(captured.path("acknowledgedFrames").asInt()).isEqualTo(2);
+            Map<String, Object> committed = j29StreamState(tenant, session);
+            assertThat(committed.get("last_sequence")).isEqualTo(1L);
+            assertThat(committed.get("source_cursor")).isEqualTo(1001L);
+            assertCaptureHttp(f, owner, streamToken, "POST", base + "/capture/0", 409);
+            assertThat(j29StreamState(tenant, session)).isEqualTo(committed);
+            j29AssertCaptureFingerprints(tenant, session, frames, 2);
+            launcher.destroyForcibly();
+            assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
+            launcher = null;
+            launcher = start(f, false);
+            owner = issueOidcToken(key, issuer, tenant, subject, permissions);
+            selected = http(f, tenant, owner, "PUT", "/api/v1/workspace-context", JSON.writeValueAsString(Map.of("workspaceId", workspace)));
+            assertThat(selected.statusCode()).as("selection %s, continuation statuses %s, membership calls %s",
+                    selected.body(), gateway.continuationStatusCounts(), gateway.membershipResolveCount()).isEqualTo(204);
+            JsonNode receipt = assertCaptureHttp(f, owner, streamToken, "GET", base + "/capture/0/receipt", 200);
+            assertThat(receipt.path("disposition").asString()).isEqualTo("ACKNOWLEDGED");
+            assertThat(receipt.path("sequence").asLong()).isZero();
+            assertThat(receipt.path("sourceCursor").asString()).isEqualTo("1000");
+            JsonNode lastReceipt = assertCaptureHttp(f, owner, streamToken, "GET", base + "/capture/1/receipt", 200);
+            assertThat(lastReceipt.path("sourceCursor").asString()).isEqualTo("1001");
+            assertThat(j29StreamState(tenant, session)).isEqualTo(committed);
+            // A later damaged receipt must invalidate even a request for the first frame.
+            String fingerprint = j29ReplaceFingerprint(tenant, session, 1, "0".repeat(64));
+            try {
+                assertCaptureHttp(f, owner, streamToken, "GET", base + "/capture/0/receipt", 409);
+            } finally {
+                j29ReplaceFingerprint(tenant, session, 1, fingerprint);
+            }
+            assertCaptureHttp(f, owner, streamToken, "GET", base + "/capture/0/receipt", 200);
+            assertCaptureHttp(f, owner, streamToken, "POST", base + "/connect", 200);
+            JsonNode resumed = assertCaptureHttp(f, owner, streamToken, "POST", base + "/capture/2", 200);
+            assertThat(resumed.path("disposition").asString()).as("resumed capture %s", resumed).isEqualTo("ACCEPTED");
+            assertThat(resumed.path("acknowledgedFrames").asInt()).isEqualTo(2);
+            committed = j29StreamState(tenant, session);
+            assertThat(committed.get("last_sequence")).isEqualTo(3L);
+            assertThat(committed.get("source_cursor")).isEqualTo(1003L);
+            j29AssertCaptureFingerprints(tenant, session, frames, 4);
+            // Exercise the sealed source through EOS on a separate session so the first
+            // session remains live for the revocation check below.
+            var eosOpened = http(f, tenant, owner, "POST", "/api/v1/streams/capture", JSON.writeValueAsString(Map.of(
+                    "tenantId", tenant, "principalId", principal, "correlationId", "j29-eos-" + run,
+                    "streamKind", "AUDIO", "providerHint", "local-stream-diagnostic", "maximumBufferedBytes", dataBytes + 1,
+                    "leaseDuration", "PT10M", "metadata", Map.of(), "governanceContext", governance, "clockDomainRef", clockId)));
+            assertThat(eosOpened.statusCode()).as(eosOpened.body()).isEqualTo(201);
+            JsonNode eosRegistration = JSON.readTree(eosOpened.body());
+            String eosSession = eosRegistration.path("session").path("sessionId").asString();
+            String eosToken = eosRegistration.path("connectionToken").asString();
+            String eosBase = "/api/v1/streams/" + eosSession;
+            assertCaptureHttp(f, owner, eosToken, "POST", eosBase + "/connect", 200);
+            int next = 0;
+            boolean ended = false;
+            while (!ended && next <= frames.size()) {
+                JsonNode batch = assertCaptureHttp(f, owner, eosToken, "POST", eosBase + "/capture/" + next, 200);
+                String disposition = batch.path("disposition").asString();
+                assertThat(disposition).as("sealed source batch %s", batch).isIn("ACCEPTED", "EOS");
+                int acknowledged = batch.path("acknowledgedFrames").asInt();
+                assertThat(acknowledged).isBetween(0, 2);
+                ended = disposition.equals("EOS");
+                assertThat(acknowledged > 0 || ended).isTrue();
+                next += acknowledged;
+            }
+            assertThat(ended).isTrue();
+            assertThat(next).isEqualTo(frames.size());
+            j29AssertCaptureFingerprints(tenant, eosSession, frames, next);
+            assertThat(j29StreamState(tenant, eosSession).get("last_sequence")).isEqualTo((long) next);
+            JsonNode finalReceipt = assertCaptureHttp(f, owner, eosToken, "GET", eosBase + "/terminal/" + next + "/receipt", 200);
+            assertThat(finalReceipt.path("frameOutcome").asString()).isEqualTo("EOS_ACKNOWLEDGED");
+            String clientOpenBody = JSON.writeValueAsString(Map.of(
+                    "tenantId", tenant, "principalId", principal, "correlationId", "unused", "streamKind", "AUDIO",
+                    "providerHint", "local-stream-diagnostic", "maximumBufferedBytes", dataBytes + 1, "leaseDuration", "PT10M",
+                    "metadata", Map.of(), "governanceContext", governance, "clockDomainRef", clockId));
+            for (int clients : new int[] {1, 16, 64}) {
+                j29ConcurrentClients(f, owner, clientOpenBody, clients);
+            }
+            try (var db = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var revoke = db.prepareStatement("UPDATE media_consents SET revoked_at=?,version=version+1 WHERE tenant_id=? AND principal_id=? AND consent_id=?")) {
+                revoke.setLong(1, Instant.now().toEpochMilli()); revoke.setString(2, tenant);
+                revoke.setString(3, principal); revoke.setString(4, "j29-test-" + run);
+                assertThat(revoke.executeUpdate()).isEqualTo(1);
+            }
+            assertCaptureHttp(f, owner, streamToken, "GET", base + "/capture/0/receipt", 403);
+            var denied = captureHttp(f, owner, streamToken, "POST", base + "/capture/4");
+            assertThat(denied.statusCode()).as(denied.body()).isIn(200, 403, 409);
+            if (denied.statusCode() == 200) assertThat(JSON.readTree(denied.body()).path("acknowledgedFrames").asInt()).isZero();
+            assertThat(j29StreamState(tenant, session)).isEqualTo(committed);
+            j29AssertCaptureFingerprints(tenant, session, frames, 4);
+        } finally {
+            if (launcher != null) stop(launcher);
+            if (gateway != null) gateway.close();
+            if (idp != null) idp.stop(0);
+            if (f != null) {
+                cleanup(f);
+                dropSchema("media_dev_job_restart_" + f.run);
+                Path services = Path.of(f.classpath.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator), 2)[0]);
+                if (services.getFileName().toString().startsWith("media-job-restart-services-")) {
+                    try (Stream<Path> files = Files.walk(services)) {
+                        files.sorted(java.util.Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
+                    }
+                }
+                Files.deleteIfExists(f.log);
+            }
+            if (authSchema != null) dropSchema(authSchema);
+            Files.deleteIfExists(provisionLog);
+        }
+    }
+
+    @Test
+    void sealedGeneratedVideoCaptureVerifiesNativePtsRightsAndRevocation() throws Exception {
+        Fixture f = null;
+        HttpServer idp = null;
+        MediaSharedAuthGatewayFixture gateway = null;
+        Process launcher = null;
+        String authSchema = null;
+        Path provisionLog = Files.createTempFile("media-j29-provision-", ".log");
+        try {
+            String run = UUID.randomUUID().toString().replace("-", "");
+            String tenant = "tenant-j29-" + run;
+            String subject = "owner-j29-" + run;
+            RSAKey key = new RSAKeyGenerator(2048).keyID("j29-" + run).generate();
+            idp = oidcJwksServer(key);
+            String issuer = "http://127.0.0.1:" + idp.getAddress().getPort() + "/issuer";
+            String jwks = "http://127.0.0.1:" + idp.getAddress().getPort() + "/jwks";
+            String principal = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, subject);
+            f = fixture(true, false, false, tenant, principal);
+            f.environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+            f.environment.put("MEDIA_OIDC_ISSUER", issuer);
+            f.environment.put("MEDIA_OIDC_AUDIENCE", "ghatana-media");
+            f.environment.put("MEDIA_OIDC_JWKS_URI", jwks);
+            f.environment.put("MEDIA_OIDC_TENANT_CLAIM", "tenant_id");
+            f.environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
+            f.environment.put("MEDIA_DEV_IDENTITY_ENABLED", "false");
+            f.environment.put("MEDIA_OIDC_REQUIRED", "true");
+            f.environment.put("MEDIA_DEV_SOURCE_RIGHTS_OPERATOR_PERMISSION", "media:source-rights:dev:provision");
+            f.environment.put("MEDIA_STREAM_RECONNECT_BUDGET", "4");
+            String workspace = MediaDevProjectTimelineRuntime.developmentWorkspaceId(tenant, principal);
+            authSchema = "auth_j20_" + run;
+            createSchema(authSchema);
+            String authJdbc = schemaJdbcUrl(authSchema);
+            MediaSharedAuthGatewayFixture.migrate(authJdbc, POSTGRES.getUsername(), POSTGRES.getPassword());
+            Instant now = Instant.now();
+            MediaSharedAuthGatewayFixture.insertMembershipRevision(authJdbc, POSTGRES.getUsername(), POSTGRES.getPassword(),
+                    tenant, principal, workspace, UUID.randomUUID().toString(), 1, "ACTIVE", now.minusSeconds(1),
+                    now.plusSeconds(3600), null, java.util.Set.of("media.operation-slice.list-projects.v1",
+                            "media.operation.stream-session.v1",
+                            "media.operation-slice.begin-upload.v1", "media.operation-slice.append-upload-chunk.v1",
+                            "media.operation-slice.complete-upload.v1"));
+            gateway = MediaSharedAuthGatewayFixture.start(f.gate.resolve("shared-auth"), authJdbc,
+                    POSTGRES.getUsername(), POSTGRES.getPassword(), freePort(), issuer, jwks,
+                    "ghatana-media", "workspace-membership");
+            f.environment.put("AUTH_GATEWAY_URL", gateway.baseUrl());
+            f.environment.put("JAVA_TOOL_OPTIONS", gateway.javaToolOptions());
+            f.environment.put("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID", workspace);
+            List<String> permissions = List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+                    "media:project:dev:write", "media:project:dev:read", "media:source-rights:dev:provision",
+                    "media:stream:create", "media:stream:write", "media:stream:read", "media:stream:close");
+            String owner = issueOidcToken(key, issuer, tenant, subject, permissions);
+            launcher = start(f, false);
+            var selected = http(f, tenant, owner, "PUT", "/api/v1/workspace-context",
+                    JSON.writeValueAsString(Map.of("workspaceId", workspace)));
+            assertThat(selected.statusCode()).as("selection %s, continuation statuses %s, membership calls %s",
+                    selected.body(), gateway.continuationStatusCounts(), gateway.membershipResolveCount()).isEqualTo(204);
+
+            Path capture = Files.createDirectory(f.gate.resolve("j29-video")).toRealPath();
+            var video = com.ghatana.media.launcher.GeneratedCaptureVideo.create(capture,
+                    Path.of(f.environment.get("MEDIA_DEV_RENDER_FFMPEG")),
+                    Path.of(f.environment.get("MEDIA_DEV_RENDER_FFPROBE")));
+            byte[] bytes = Files.readAllBytes(video.file());
+            Source source = j29UploadVideo(f, owner, bytes, video.metadata(), run);
+            String artifactId = source.artifactId(), version = source.versionId(), clockId = video.clockId();
+            assertThat(source.sha256()).isEqualTo(video.sha256());
+            String clockEvidence = video.evidenceRef();
+            assertThat(clockEvidence).matches("sha256:[a-f0-9]{64}");
+            var applied = coreProvisionerResult(runCoreProvisioner(f.classpath, f.environment, owner,
+                    provisionLog, "apply", List.of("--source-artifact-id", artifactId, "--source-version-id", version,
+                            "--source-kind", "ORIGINAL_NONHUMAN", "--human-consent-disposition", "NOT_APPLICABLE_HUMAN_CONSENT",
+                            "--consent-decision-id", "", "--source-clock-evidence-ref", clockEvidence,
+                            "--provenance-ref", "sha256:" + video.sha256(), "--authorization-bundle", "multimodal-capture-v1",
+                            "--purpose", "capture", "--region", "local", "--provider-retention", "NONE", "--expires-at",
+                            Instant.now().plusSeconds(7200).toString(), "--correlation-id", "j29-video-" + run)), "status");
+            assertThat(applied.path("status").asString()).isEqualTo("APPLIED");
+            assertThat(applied.path("sourceClockEvidenceRef").asString()).isEqualTo(clockEvidence);
+            String explorerOwner = issueOidcToken(key, issuer, tenant, subject, permissions, "ghatana-media-explorer");
+            var attested = http(f, tenant, explorerOwner, "POST", "/dev/v1/rights/attestations", JSON.writeValueAsString(Map.of(
+                    "artifactId", artifactId, "artifactVersionId", version, "statementKind", "MEDIA_RIGHTS",
+                    "scopes", List.of("PROCESSING"), "basis", "Generated nonhuman test pattern for isolated capture")));
+            assertThat(attested.statusCode()).as(attested.body()).isEqualTo(201);
+            stop(launcher);
+            launcher = null;
+            // This nonhuman test consent is scoped to the isolated database and the exact test owner.
+            try (var db = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var insert = db.prepareStatement("""
+                         INSERT INTO media_consents (tenant_id,consent_id,principal_id,purposes_csv,allowed_regions_csv,
+                             external_processing_allowed,biometric_processing_allowed,granted_at,expires_at,revoked_at,version)
+                         VALUES (?,?,?,?,?,false,false,?,?,NULL,1)
+                         """)) {
+                insert.setString(1, tenant); insert.setString(2, "j29-test-" + run); insert.setString(3, principal);
+                insert.setString(4, "capture"); insert.setString(5, "local");
+                insert.setLong(6, Instant.now().minusSeconds(1).toEpochMilli());
+                insert.setLong(7, Instant.now().plusSeconds(3600).toEpochMilli());
+                assertThat(insert.executeUpdate()).isEqualTo(1);
+            }
+
+            for (String peer : List.of("server", "client")) {
+                Process cert = new ProcessBuilder("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                        "-keyout", peer + ".key", "-out", peer + ".pem", "-days", "1", "-subj", "/CN=" + peer,
+                        "-addext", "subjectAltName=IP:127.0.0.1").directory(capture.toFile())
+                        .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+                assertThat(cert.waitFor(15, TimeUnit.SECONDS)).isTrue();
+                assertThat(cert.exitValue()).isZero();
+                Files.setPosixFilePermissions(capture.resolve(peer + ".key"),
+                        java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+            }
+            String peerSha;
+            try (var in = Files.newInputStream(capture.resolve("client.pem"))) {
+                peerSha = sha256(java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in).getEncoded());
+            }
+
+            var frames = video.frames();
+            var indexed = new LinkedHashMap<String, Object>();
+            indexed.putAll(Map.of("peerSha256", peerSha, "tenant", tenant, "principal", principal, "workspace", workspace,
+                    "purpose", "capture", "source", artifactId, "version", version, "clockEpoch", clockId,
+                    "kind", "VIDEO", "sequenceStart", 0));
+            indexed.putAll(Map.of("firstCursor", 1000, "file", video.file().toString(), "fileSha256", video.sha256(),
+                    "frames", frames, "sealed", true));
+            Path index = capture.resolve("index.json");
+            Files.writeString(index, JSON.writeValueAsString(Map.of("schemaVersion", "media.capture.source-index.v3",
+                    "sources", List.of(indexed))));
+            int grpcPort = freePort();
+            f.environment.putAll(Map.of("MEDIA_CAPTURE_SOURCE_PORT", Integer.toString(grpcPort),
+                    "MEDIA_CAPTURE_SOURCE_INDEX_FILE", index.toString(), "MEDIA_CAPTURE_SOURCE_INDEX_SHA256", sha256(Files.readAllBytes(index)),
+                    "MEDIA_CAPTURE_SOURCE_TRUST_ROOTS", capture.resolve("client.pem").toString(),
+                    "MEDIA_CAPTURE_SOURCE_SERVER_CERT", capture.resolve("server.pem").toString(),
+                    "MEDIA_CAPTURE_SOURCE_SERVER_KEY", capture.resolve("server.key").toString()));
+            f.environment.putAll(Map.of("MEDIA_CAPTURE_GRPC_HOST", "127.0.0.1", "MEDIA_CAPTURE_GRPC_PORT", Integer.toString(grpcPort),
+                    "MEDIA_CAPTURE_GRPC_TRUST_ROOTS", capture.resolve("server.pem").toString(),
+                    "MEDIA_CAPTURE_GRPC_CLIENT_CERT", capture.resolve("client.pem").toString(),
+                    "MEDIA_CAPTURE_GRPC_CLIENT_KEY", capture.resolve("client.key").toString(),
+                    "MEDIA_CAPTURE_GRPC_VIDEO_SOURCE_REF", artifactId, "MEDIA_CAPTURE_GRPC_VIDEO_SOURCE_VERSION", version,
+                    "MEDIA_CAPTURE_GRPC_VIDEO_CLOCK_EPOCH", clockId));
+            launcher = start(f, false);
+            owner = issueOidcToken(key, issuer, tenant, subject, permissions);
+            selected = http(f, tenant, owner, "PUT", "/api/v1/workspace-context", JSON.writeValueAsString(Map.of("workspaceId", workspace)));
+            assertThat(selected.statusCode()).as(selected.body()).isEqualTo(204);
+            var governance = new LinkedHashMap<String, Object>();
+            governance.putAll(Map.of("consentId", "j29-test-" + run, "purpose", "capture", "classification", "INTERNAL",
+                    "residency", "local", "allowedRegions", List.of("local"), "externalProcessingAllowed", false,
+                    "retentionPolicy", "none", "providerRetentionAllowed", false, "biometricProcessingAllowed", false));
+            var opened = http(f, tenant, owner, "POST", "/api/v1/streams/capture", JSON.writeValueAsString(Map.of(
+                    "tenantId", tenant, "principalId", principal, "correlationId", "j29-video-" + run, "streamKind", "VIDEO",
+                    "providerHint", "local-stream-diagnostic", "maximumBufferedBytes", bytes.length + 1,
+                    "leaseDuration", "PT10M", "metadata", Map.of(), "governanceContext", governance, "clockDomainRef", clockId)));
+            assertThat(opened.statusCode()).as(opened.body()).isEqualTo(201);
+            JsonNode registration = JSON.readTree(opened.body());
+            String session = registration.path("session").path("sessionId").asString();
+            String streamToken = registration.path("connectionToken").asString();
+            String base = "/api/v1/streams/" + session;
+            assertCaptureHttp(f, owner, streamToken, "POST", base + "/connect", 200);
+            assertCaptureHttp(f, owner, streamToken, "POST", base + "/capture/1", 409);
+            JsonNode captured = assertCaptureHttp(f, owner, streamToken, "POST", base + "/capture/0", 200);
+            assertThat(captured.path("disposition").asString()).as("video capture %s", captured).isEqualTo("EOS");
+            assertThat(captured.path("acknowledgedFrames").asInt()).isEqualTo(frames.size());
+            j29AssertCaptureFingerprints(tenant, session, frames, frames.size());
+            try (var db = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var read = db.prepareStatement("SELECT source_pts_status,source_pts_ticks,source_pts_timebase_numerator,"
+                         + "source_pts_timebase_denominator,source_pts_clock_id FROM media_stream_sessions WHERE tenant_id=? AND session_id=?")) {
+                read.setString(1, tenant); read.setString(2, session);
+                try (var row = read.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    var timing = (Map<?, ?>) frames.getLast().get("video");
+                    assertThat(row.getString(1)).isEqualTo("KNOWN");
+                    assertThat(row.getLong(2)).isEqualTo(((Number) timing.get("ticks")).longValue());
+                    assertThat(row.getLong(3)).isEqualTo(((Number) timing.get("numerator")).longValue());
+                    assertThat(row.getLong(4)).isEqualTo(((Number) timing.get("denominator")).longValue());
+                    assertThat(row.getString(5)).isEqualTo(clockId);
+                }
+            }
+            // Per-frame recovery requires an active reconnected session. EOS has its own
+            // metadata-only terminal receipt, which is independently reauthorized.
+            assertCaptureHttp(f, owner, streamToken, "GET", base + "/capture/0/receipt", 403);
+            JsonNode terminal = assertCaptureHttp(f, owner, streamToken, "GET", base + "/terminal/" + frames.size() + "/receipt", 200);
+            assertThat(terminal.path("frameOutcome").asString()).isEqualTo("EOS_ACKNOWLEDGED");
+            try (var db = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var revoke = db.prepareStatement("UPDATE media_consents SET revoked_at=?,version=version+1 WHERE tenant_id=? AND principal_id=? AND consent_id=?")) {
+                revoke.setLong(1, Instant.now().toEpochMilli()); revoke.setString(2, tenant);
+                revoke.setString(3, principal); revoke.setString(4, "j29-test-" + run);
+                assertThat(revoke.executeUpdate()).isEqualTo(1);
+            }
+            assertCaptureHttp(f, owner, streamToken, "GET", base + "/terminal/" + frames.size() + "/receipt", 403);
+            j29AssertCaptureFingerprints(tenant, session, frames, frames.size());
+        } finally {
+            if (launcher != null) stop(launcher);
+            if (gateway != null) gateway.close();
+            if (idp != null) idp.stop(0);
+            if (f != null) {
+                cleanup(f);
+                dropSchema("media_dev_job_restart_" + f.run);
+                Path services = Path.of(f.classpath.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator), 2)[0]);
+                if (services.getFileName().toString().startsWith("media-job-restart-services-")) {
+                    try (Stream<Path> files = Files.walk(services)) {
+                        files.sorted(java.util.Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
+                    }
+                }
+                Files.deleteIfExists(f.log);
+            }
+            if (authSchema != null) dropSchema(authSchema);
+            Files.deleteIfExists(provisionLog);
+        }
+    }
+
+
+    private static Source j29UploadVideo(Fixture f, String token, byte[] bytes, Map<String, Object> metadata, String run)
+            throws Exception {
+        String digest = sha256(bytes);
+        String body = JSON.writeValueAsString(Map.of("tenantId", f.tenant, "principalId", f.principal,
+                "fileName", "generated-capture.mp4", "contentType", "video/mp4", "expectedSizeBytes", bytes.length,
+                "expectedSha256", digest, "classification", "CONFIDENTIAL", "retention", "P30D", "metadata", metadata));
+        var begin = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + f.port + "/api/v1/artifacts/uploads"))
+                .header("X-Tenant-Id", f.tenant).header("Authorization", "Bearer " + token)
+                .header("Content-Type", "application/json").header("Idempotency-Key", "j29-video-" + run)
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        var started = HttpClient.newHttpClient().send(begin, HttpResponse.BodyHandlers.ofString());
+        assertThat(started.statusCode()).as(started.body()).isEqualTo(201);
+        String uploadId = JSON.readTree(started.body()).path("uploadId").asString();
+        var chunk = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + f.port
+                        + "/api/v1/artifacts/uploads/" + uploadId + "/chunks/0"))
+                .header("X-Tenant-Id", f.tenant).header("Authorization", "Bearer " + token)
+                .header("Content-Type", "application/octet-stream").PUT(HttpRequest.BodyPublishers.ofByteArray(bytes)).build();
+        var ack = HttpClient.newHttpClient().send(chunk, HttpResponse.BodyHandlers.ofString());
+        assertThat(ack.statusCode()).as(ack.body()).isEqualTo(200);
+        var done = http(f, f.tenant, token, "POST", "/api/v1/artifacts/uploads/" + uploadId + "/complete", "");
+        assertThat(done.statusCode()).as(done.body()).isEqualTo(201);
+        String id = JSON.readTree(done.body()).path("artifactId").asString();
+        var stored = MediaDevLiveFixtures.storedArtifact(POSTGRES, f.tenant, f.principal, id);
+        assertThat(stored.sha256()).isEqualTo(digest);
+        return new Source(id, stored.versionId(), digest, bytes);
+    }
+
+    private static void j29ConcurrentClients(Fixture f, String owner, String openBody, int clients) throws Exception {
+        var connected = new CountDownLatch(clients);
+        var start = new CountDownLatch(1);
+        try (var http = HttpClient.newHttpClient();
+             var workers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var results = new ArrayList<java.util.concurrent.Future<Void>>();
+            for (int i = 0; i < clients; i++) {
+                int client = i;
+                results.add(workers.submit(() -> {
+                    String session;
+                    String token;
+                    try {
+                        ObjectNode body = (ObjectNode) JSON.readTree(openBody);
+                        body.put("correlationId", "j29-" + f.run + "-" + clients + "-" + client);
+                        JsonNode opened = j29Request(http, f, owner, null, "/api/v1/streams/capture", JSON.writeValueAsString(body), 201);
+                        session = opened.path("session").path("sessionId").asString();
+                        token = opened.path("connectionToken").asString();
+                        j29Request(http, f, owner, token, "/api/v1/streams/" + session + "/connect", "", 200);
+                    } finally {
+                        connected.countDown();
+                    }
+                    assertThat(start.await(120, TimeUnit.SECONDS)).isTrue();
+                    String base = "/api/v1/streams/" + session;
+                    JsonNode batch = j29Request(http, f, owner, token, base + "/capture/0", "", 200);
+                    assertThat(batch.path("disposition").asString()).as("client %s/%s: %s", client, clients, batch).isEqualTo("ACCEPTED");
+                    assertThat(batch.path("acknowledgedFrames").asInt()).isEqualTo(2);
+                    JsonNode receipt = j29Request(http, f, owner, token, base + "/capture/1/receipt", null, 200);
+                    assertThat(receipt.path("disposition").asString()).isEqualTo("ACKNOWLEDGED");
+                    j29Request(http, f, owner, token, base + "/close", "", 200);
+                    return null;
+                }));
+            }
+            try {
+                assertThat(connected.await(120, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                start.countDown();
+            }
+            for (var result : results) result.get(5, TimeUnit.MINUTES);
+        }
+    }
+
+    private static JsonNode j29Request(HttpClient http, Fixture f, String owner, String token,
+            String path, String body, int expected) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + f.port + path))
+                .timeout(Duration.ofMinutes(5)).header("X-Tenant-Id", f.tenant).header("Authorization", "Bearer " + owner);
+        if (token != null) request.header("X-Stream-Token", token);
+        if (body == null) request.GET();
+        else request.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body));
+        var response = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as("%s: %s", path, response.body()).isEqualTo(expected);
+        return JSON.readTree(response.body());
+    }
+
+    private static HttpResponse<String> captureHttp(Fixture f, String owner, String streamToken, String method, String path)
+            throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + f.port + path))
+                .timeout(Duration.ofMinutes(5)).header("X-Tenant-Id", f.tenant).header("Authorization", "Bearer " + owner)
+                .header("X-Stream-Token", streamToken);
+        if (method.equals("POST")) request.POST(HttpRequest.BodyPublishers.noBody()); else request.GET();
+        return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static JsonNode assertCaptureHttp(Fixture f, String owner, String streamToken, String method, String path, int status)
+            throws Exception {
+        var response = captureHttp(f, owner, streamToken, method, path);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(status);
+        return JSON.readTree(response.body());
+    }
+
+    private static Map<String, Object> j29StreamState(String tenant, String session) throws Exception {
+        try (var db = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var query = db.prepareStatement("SELECT last_sequence,source_cursor,version,acknowledgement_revision FROM media_stream_sessions WHERE tenant_id=? AND session_id=?")) {
+            query.setString(1, tenant); query.setString(2, session);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return Map.of("last_sequence", row.getLong(1), "source_cursor", row.getLong(2),
+                        "version", row.getLong(3), "acknowledgement_revision", row.getLong(4));
+            }
+        }
+    }
+
+    private static void j29AssertCaptureFingerprints(String tenant, String session,
+            List<Map<String, Object>> frames, int expectedCount) throws Exception {
+        try (var db = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var query = db.prepareStatement("""
+                     SELECT frame_sequence,capture_fingerprint FROM media_stream_frame_outcomes
+                     WHERE tenant_id=? AND session_id=? AND outcome='ACK' ORDER BY frame_sequence
+                     """)) {
+            query.setString(1, tenant); query.setString(2, session);
+            try (var rows = query.executeQuery()) {
+                int i = 0;
+                while (rows.next()) {
+                    assertThat(i).isLessThan(expectedCount);
+                    assertThat(rows.getLong(1)).isEqualTo(i);
+                    Map<String, Object> frame = frames.get(i);
+                    String timing = "audio";
+                    if (frame.get("video") instanceof Map<?, ?> video) {
+                        timing = "video:" + video.get("keyFrame") + ":KNOWN:" + video.get("ticks") + ":"
+                                + video.get("numerator") + ":" + video.get("denominator");
+                    }
+                    String proof = "capture-v1:" + frame.get("sha256") + ":" + frame.get("transportMillis") + ":" + timing;
+                    assertThat(rows.getString(2)).isEqualTo(sha256(proof.getBytes(StandardCharsets.UTF_8)));
+                    i++;
+                }
+                assertThat(i).isEqualTo(expectedCount);
+            }
+        }
+    }
+
+    private static String j29ReplaceFingerprint(String tenant, String session, long sequence, String replacement)
+            throws Exception {
+        try (var db = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())) {
+            db.setAutoCommit(false);
+            String previous;
+            try (var read = db.prepareStatement("""
+                    SELECT capture_fingerprint FROM media_stream_frame_outcomes
+                    WHERE tenant_id=? AND session_id=? AND frame_sequence=? FOR UPDATE
+                    """)) {
+                read.setString(1, tenant); read.setString(2, session); read.setLong(3, sequence);
+                try (var row = read.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    previous = row.getString(1);
+                    assertThat(previous).matches("[a-f0-9]{64}");
+                }
+            }
+            try (var update = db.prepareStatement("""
+                    UPDATE media_stream_frame_outcomes SET capture_fingerprint=?
+                    WHERE tenant_id=? AND session_id=? AND frame_sequence=?
+                    """)) {
+                update.setString(1, replacement); update.setString(2, tenant);
+                update.setString(3, session); update.setLong(4, sequence);
+                assertThat(update.executeUpdate()).isEqualTo(1);
+            }
+            db.commit();
+            return previous;
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "MEDIA_DEV_CANONICAL_TRANSCODE_DIAGNOSTIC", matches = "true")
+    void diagnosesCanonicalTranscodeAdmissionAtOneAndSixteenClients() throws Exception {
+        Fixture f = null;
+        HttpServer idp = null;
+        MediaSharedAuthGatewayFixture gateway = null;
+        Process launcher = null;
+        String authSchema = null;
+        Path provisionLog = Files.createTempFile("media-canonical-admission-owner-", ".log");
+        try {
+            String run = UUID.randomUUID().toString().replace("-", "");
+            String tenant = "tenant-admission-" + run;
+            String subject = "owner-admission-" + run;
+            RSAKey key = new RSAKeyGenerator(2048).keyID("admission-" + run).generate();
+            idp = oidcJwksServer(key);
+            String issuer = "http://127.0.0.1:" + idp.getAddress().getPort() + "/issuer";
+            String jwks = "http://127.0.0.1:" + idp.getAddress().getPort() + "/jwks";
+            String principal = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, subject);
+            f = canonicalTranscodeFixtureWithPostgresProfileAuthority(tenant, principal);
+            String poolSize = System.getenv().getOrDefault("MEDIA_DEV_CANONICAL_TRANSCODE_DIAGNOSTIC_POOL_SIZE", "4");
+            int parsedPoolSize = Integer.parseInt(poolSize);
+            if (parsedPoolSize < 1 || parsedPoolSize > 64) throw new IllegalArgumentException("diagnostic pool size must be 1..64");
+            f.environment.put("MEDIA_POSTGRES_POOL_SIZE", Integer.toString(parsedPoolSize));
+            System.out.println("CANONICAL_ADMISSION_CONFIG postgres_pool=" + parsedPoolSize);
+            f.environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+            f.environment.put("MEDIA_OIDC_ISSUER", issuer);
+            f.environment.put("MEDIA_OIDC_AUDIENCE", "ghatana-media");
+            f.environment.put("MEDIA_OIDC_JWKS_URI", jwks);
+            f.environment.put("MEDIA_OIDC_TENANT_CLAIM", "tenant_id");
+            f.environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
+            f.environment.put("MEDIA_DEV_IDENTITY_ENABLED", "false");
+            f.environment.put("MEDIA_OIDC_REQUIRED", "true");
+            f.environment.put("MEDIA_DEV_SOURCE_RIGHTS_OPERATOR_PERMISSION", "media:source-rights:dev:provision");
+            String workspace = MediaDevProjectTimelineRuntime.developmentWorkspaceId(tenant, principal);
+            authSchema = "auth_j20_" + run;
+            createSchema(authSchema);
+            String authJdbc = schemaJdbcUrl(authSchema);
+            MediaSharedAuthGatewayFixture.migrate(authJdbc, POSTGRES.getUsername(), POSTGRES.getPassword());
+            Instant now = Instant.now();
+            MediaSharedAuthGatewayFixture.insertMembershipRevision(authJdbc, POSTGRES.getUsername(), POSTGRES.getPassword(),
+                    tenant, principal, workspace, UUID.randomUUID().toString(), 1, "ACTIVE", now.minusSeconds(1),
+                    now.plusSeconds(3600), null, java.util.Set.of("media.operation-slice.list-projects.v1",
+                            "media.operation-slice.begin-upload.v1", "media.operation-slice.append-upload-chunk.v1",
+                            "media.operation-slice.complete-upload.v1", "media.operation-slice.submit-job.v1",
+                            "media.operation.job.submit.v1"));
+            gateway = MediaSharedAuthGatewayFixture.start(f.gate.resolve("shared-auth"), authJdbc,
+                    POSTGRES.getUsername(), POSTGRES.getPassword(), freePort(), issuer, jwks,
+                    "ghatana-media", "workspace-membership");
+            f.environment.put("AUTH_GATEWAY_URL", gateway.baseUrl());
+            f.environment.put("JAVA_TOOL_OPTIONS", gateway.javaToolOptions());
+            f.environment.put("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID", workspace);
+            String owner = issueOidcToken(key, issuer, tenant, subject, List.of("media:artifact:create",
+                    "media:artifact:write", "media:artifact:read", "media:job:create", "media:job:read",
+                    "media:job:cancel", "media:job:reconcile", "media:project:dev:write",
+                    "media:source-rights:dev:provision"));
+            launcher = start(f, false);
+            HttpResponse<String> selection = http(f, tenant, owner, "PUT", "/api/v1/workspace-context",
+                    JSON.writeValueAsString(Map.of("workspaceId", workspace)));
+            assertThat(selection.statusCode()).as(selection.body()).isEqualTo(204);
+            JsonNode master = coreProvisionerResult(runCoreProvisioner(f.classpath, f.environment, owner,
+                    provisionLog, "master", List.of(f.run)), "scope");
+            JsonNode wav = master.path("wav");
+            JsonNode report = master.path("reportArtifact");
+            List<String> scope = List.of("--report-artifact-id", report.path("artifactId").asString(),
+                    "--report-version-id", report.path("artifactVersionId").asString(), "--operation", "transcode",
+                    "--purpose", "delivery", "--region", "local", "--provider-retention", "TRANSIENT",
+                    "--expires-at", Instant.now().plusSeconds(7200).toString(), "--correlation-id", "admission-owner-" + f.run);
+            JsonNode applied = coreProvisionerResult(runCoreProvisioner(f.classpath, f.environment, owner,
+                    provisionLog, "apply", scope), "status");
+            assertThat(applied.path("status").asString()).isEqualTo("APPLIED");
+            assertThat(applied.path("source").asString()).isEqualTo(new MediaArtifactVersionReference(
+                    wav.path("artifactId").asString(), wav.path("artifactVersionId").asString()).canonicalRef());
+            var stored = MediaDevLiveFixtures.storedArtifact(POSTGRES, tenant, principal, wav.path("artifactId").asString());
+            assertThat(stored.versionId()).isEqualTo(wav.path("artifactVersionId").asString());
+            byte[] bytes = MediaDevLiveFixtures.s3Bytes(LOCALSTACK, f.bucket, stored);
+            assertThat(sha256(bytes)).isEqualTo(wav.path("sha256").asString());
+            Source source = new Source(wav.path("artifactId").asString(), stored.versionId(), stored.sha256(), bytes);
+            stop(launcher);
+            launcher = null;
+            seedTestTranscodeProfileApproval(f);
+            installExactTranscodePolicy(f, source, "ALLOW");
+            addAdmissionLifecyclePolicy(f, workspace);
+            launcher = start(f, true);
+            selection = http(f, tenant, owner, "PUT", "/api/v1/workspace-context",
+                    JSON.writeValueAsString(Map.of("workspaceId", workspace)));
+            assertThat(selection.statusCode()).as(selection.body()).isEqualTo(204);
+            hold(f, "before-effect", source);
+            long artifactBaseline = artifactRows(f);
+            var admitted = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+            for (int clients : new int[]{1, 16}) {
+                diagnoseAdmissionTier(f, owner, source, clients, clients == 1 ? 8 : 2, admitted);
+            }
+            assertThat(admitted).hasSize(40).doesNotHaveDuplicates();
+            // The provider has eight workers. Drain only jobs individually observed at the held
+            // pre-effect boundary so subsequent queued provider calls can reach that same gate.
+            cancelObservedAdmissionJobs(f, owner, source, admitted);
+            assertThat(artifactRows(f)).as("held admissions do not register outputs").isEqualTo(artifactBaseline);
+        } finally {
+            // Keep the gate held until the launcher is stopped, including on a failed or timed-out submission.
+            if (launcher != null) stop(launcher);
+            if (f != null) clearGate(f);
+            if (gateway != null) gateway.close();
+            if (idp != null) idp.stop(0);
+            if (f != null) {
+                cleanup(f);
+                dropSchema("media_dev_job_restart_" + f.run);
+                Path services = Path.of(f.classpath.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator), 2)[0]);
+                if (services.getFileName().toString().startsWith("media-job-restart-services-")) {
+                    try (Stream<Path> files = Files.walk(services)) {
+                        files.sorted(java.util.Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
+                    }
+                }
+                Files.deleteIfExists(f.log);
+            }
+            if (authSchema != null) dropSchema(authSchema);
+            Files.deleteIfExists(provisionLog);
+        }
+    }
 
     @Test
     void identicalFfmpegBytesFromDistinctJobsKeepSeparateImmutableDeliveryPackages() throws Exception {
@@ -221,6 +987,7 @@ class MediaDevJobRestartRecoveryIT {
             f.environment.put("MEDIA_OIDC_JWKS_URI", jwksUri);
             f.environment.put("MEDIA_OIDC_TENANT_CLAIM", "tenant_id");
             f.environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
+            f.environment.put("MEDIA_DEV_IDENTITY_ENABLED", "false");
             f.environment.put("MEDIA_OIDC_REQUIRED", "true");
             f.environment.put("MEDIA_DEV_SOURCE_RIGHTS_OPERATOR_PERMISSION", "media:source-rights:dev:provision");
 
@@ -323,13 +1090,18 @@ class MediaDevJobRestartRecoveryIT {
             launcher = start(f, true);
 
             String requestId = "canonical-pxd291-" + f.run;
-            String canonicalRequestBody = JSON.writeValueAsString(canonicalTranscodeRequest(source, requestId));
+            Map<String, Object> rejectedRequest = new HashMap<>(canonicalTranscodeRequest(source, requestId, true));
+            // An exact source must still be rejected when the requested configuration differs from the owner record.
+            rejectedRequest.put("profile", Map.of("profileRef", "codec@v1", "profileVersion", "v1",
+                    "profileVersionRef", "codec@v1", "configurationDigest", "sha256:" + "b".repeat(64)));
+            String canonicalRequestBody = JSON.writeValueAsString(rejectedRequest);
             long attemptBaseline = processingAttemptCount(f);
             long providerEntryBaseline = directoryEntryCount(f.spool);
             HttpResponse<String> candidate = http(f, f.tenant, owner, "POST", "/api/v2/jobs",
                     canonicalRequestBody);
-            assertThat(candidate.statusCode()).as(candidate.body()).isEqualTo(400);
-            assertThat(candidate.body()).doesNotContain("INTERNAL_ERROR");
+            assertThat(candidate.statusCode()).as(candidate.body()).isEqualTo(422);
+            assertThat(JSON.readTree(candidate.body()).path("error").path("code").asString())
+                    .isEqualTo("PROFILE_NOT_ADMITTED");
             assertThat(jobCountByRequest(f, requestId)).isZero();
             assertThat(processingAttemptCount(f)).isEqualTo(attemptBaseline);
             assertThat(artifactRows(f)).isEqualTo(sourceArtifactBaseline);
@@ -371,6 +1143,7 @@ class MediaDevJobRestartRecoveryIT {
             f.environment.put("MEDIA_OIDC_TENANT_CLAIM", "tenant_id");
             f.environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
             f.environment.put("MEDIA_OIDC_CLOCK_SKEW_SECONDS", "0");
+            f.environment.put("MEDIA_DEV_IDENTITY_ENABLED", "false");
             f.environment.put("MEDIA_OIDC_REQUIRED", "true");
 
             sharedSchema = "auth_j20_" + run;
@@ -552,6 +1325,176 @@ class MediaDevJobRestartRecoveryIT {
 
     private record ProfiledDelivery(long elapsedMillis, String requestBody, String jobId,
                                     MediaArtifactVersionReference version, String sha256) { }
+
+    private record AdmissionObservation(double clientMs, double handlerMs, double workspaceMs, double gatewayMs) { }
+
+    @SuppressWarnings("unchecked")
+    private static void addAdmissionLifecyclePolicy(Fixture f, String workspace) throws Exception {
+        Path snapshot = Path.of(f.environment.get("MEDIA_POLICY_SNAPSHOT_PATH"));
+        Map<String, Object> policy = JSON.readValue(Files.readAllBytes(snapshot), Map.class);
+        List<Map<String, Object>> rules = new ArrayList<>((List<Map<String, Object>>) policy.get("rules"));
+        rules.addAll(exactLifecyclePolicyRules(f, workspace, null));
+        policy.put("rules", rules);
+        byte[] bytes = JSON.writeValueAsBytes(policy);
+        Files.write(snapshot, bytes);
+        f.environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(bytes));
+    }
+
+    private static void diagnoseAdmissionTier(Fixture f, String owner, Source source, int clients, int rounds,
+            java.util.concurrent.ConcurrentLinkedQueue<String> admitted) throws Exception {
+        Map<String, Double> before = admissionMetrics(f, owner);
+        var ready = new CountDownLatch(clients);
+        var begin = new CountDownLatch(1);
+        var workers = java.util.concurrent.Executors.newFixedThreadPool(clients);
+        List<AdmissionObservation> observations = new ArrayList<>();
+        long started = System.nanoTime();
+        try (HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
+            List<java.util.concurrent.Future<List<AdmissionObservation>>> futures = new ArrayList<>();
+            try {
+                for (int index = 0; index < clients; index++) {
+                    int worker = index;
+                    futures.add(workers.submit(() -> {
+                        ready.countDown();
+                        if (!begin.await(10, TimeUnit.SECONDS)) throw new AssertionError("admission start timed out");
+                        List<AdmissionObservation> results = new ArrayList<>();
+                        for (int round = 0; round < rounds; round++) {
+                            String requestId = "admission-" + f.run + "-" + clients + "-" + worker + "-" + round;
+                            String body = JSON.writeValueAsString(canonicalTranscodeRequest(source, requestId, true));
+                            long start = System.nanoTime();
+                            HttpResponse<String> response = http(f, client, f.tenant, owner, "POST", "/api/v2/jobs", body);
+                            double elapsed = (System.nanoTime() - start) / 1_000_000.0;
+                            assertThat(response.statusCode()).as("canonical admission %s: %s", requestId, response.body())
+                                    .isEqualTo(202);
+                            JsonNode result = JSON.readTree(response.body());
+                            assertThat(result.path("outcome").asString()).isEqualTo("REQUEST_ACKNOWLEDGED");
+                            String jobId = result.path("durableAdmissionReceipt").path("jobId").asString();
+                            assertThat(jobId).isNotBlank();
+                            admitted.add(jobId);
+                            String timing = response.headers().firstValue("Server-Timing").orElseThrow();
+                            results.add(new AdmissionObservation(elapsed, serverTimingMs(timing, "media-handler"),
+                                    serverTimingMs(timing, "workspace-authority"), serverTimingMs(timing, "gateway-dispatch")));
+                        }
+                        return results;
+                    }));
+                }
+                assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+                started = System.nanoTime();
+                begin.countDown();
+                for (var future : futures) observations.addAll(future.get(90, TimeUnit.SECONDS));
+            } finally {
+                begin.countDown();
+                workers.shutdownNow();
+                assertThat(workers.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+            }
+        }
+        double wallMs = (System.nanoTime() - started) / 1_000_000.0;
+        // Admission returns after durable acceptance; activation runs independently. Observe its
+        // real completion before collecting this tier's stage and pool deltas.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        Map<String, Double> after;
+        while (true) {
+            after = admissionMetrics(f, owner);
+            double persisted = metricDelta(before, after,
+                    "media_transcode_admission_duration_seconds_count{stage=\"effect_persist\"}");
+            if (persisted >= clients * rounds) break;
+            assertThat(System.nanoTime()).as("durable transcode activations for tier").isLessThan(deadline);
+            Thread.sleep(50);
+        }
+        for (String stage : List.of("total", "gateway_queue", "oidc_verification", "source_workspace", "workspace_authority", "auth_gateway", "profile", "source", "rights",
+                "consent", "durable_read", "durable_write", "dispatch", "activation_queue", "activation", "effect_authority", "effect_persist")) {
+            String prefix = "media_transcode_admission_duration_seconds_";
+            String labels = "{stage=\"" + stage + "\"}";
+            double count = metricDelta(before, after, prefix + "count" + labels);
+            double seconds = metricDelta(before, after, prefix + "sum" + labels);
+            assertThat(count).as("%s observations", stage).isGreaterThanOrEqualTo(clients * rounds);
+            System.out.printf(java.util.Locale.ROOT, "CANONICAL_ADMISSION_STAGE clients=%d stage=%s count=%.0f total_ms=%.3f%n",
+                    clients, stage, count, seconds * 1000);
+        }
+        for (String poolMetric : List.of("media_postgresql_pool_checkout_duration_seconds_count",
+                "media_postgresql_pool_checkout_duration_seconds_sum", "media_postgresql_pool_usage_duration_seconds_count",
+                "media_postgresql_pool_usage_duration_seconds_sum", "media_postgresql_pool_checkout_timeouts_total")) {
+            String value = before.containsKey(poolMetric) && after.containsKey(poolMetric)
+                    ? Double.toString(metricDelta(before, after, poolMetric)) : "NOT_MEASURED";
+            System.out.printf("CANONICAL_ADMISSION_PROCESS_POOL clients=%d metric=%s delta=%s%n", clients, poolMetric, value);
+        }
+        System.out.printf(java.util.Locale.ROOT,
+                "CANONICAL_ADMISSION clients=%d rounds=" + rounds + " completed=%d wall_ms=%.3f client_p50_ms=%.3f client_p95_ms=%.3f "
+                        + "handler_p95_ms=%.3f workspace_p95_ms=%.3f gateway_dispatch_p95_ms=%.3f%n", clients, observations.size(), wallMs,
+                admissionPercentile(observations.stream().map(AdmissionObservation::clientMs).toList(), 50),
+                admissionPercentile(observations.stream().map(AdmissionObservation::clientMs).toList(), 95),
+                admissionPercentile(observations.stream().map(AdmissionObservation::handlerMs).toList(), 95),
+                admissionPercentile(observations.stream().map(AdmissionObservation::workspaceMs).toList(), 95),
+                admissionPercentile(observations.stream().map(AdmissionObservation::gatewayMs).toList(), 95));
+    }
+
+    private static void cancelObservedAdmissionJobs(Fixture f, String owner, Source source,
+            java.util.Collection<String> admitted) throws Exception {
+        var pending = new java.util.HashSet<>(admitted);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
+        while (!pending.isEmpty()) {
+            for (String jobId : List.copyOf(pending)) {
+                Path reached = f.gate.resolve("reached-" + tag("before-effect", source) + "-"
+                        + sha256(jobId.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                if (!Files.exists(reached) || !jobId.equals(Files.readString(reached))) continue;
+                JsonNode job = get(f, owner, jobId);
+                assertThat(job.path("status").asString()).isEqualTo("RUNNING");
+                HttpResponse<String> cancelled = postCanonicalCancellation(f, owner, jobId,
+                        "cancel-admission-" + jobId, job.path("version").asLong());
+                assertThat(cancelled.statusCode()).as(cancelled.body()).isIn(200, 202);
+                pending.remove(jobId);
+            }
+            if (!pending.isEmpty()) {
+                assertThat(System.nanoTime()).as("jobs did not reach held pre-effect boundary: %s", pending.size())
+                        .isLessThan(deadline);
+                Thread.sleep(50);
+            }
+        }
+    }
+
+    private static double serverTimingMs(String header, String name) {
+        for (String entry : header.split(",")) {
+            String[] fields = entry.trim().split(";dur=", 2);
+            if (fields.length == 2 && fields[0].equals(name)) {
+                double value = Double.parseDouble(fields[1]);
+                if (Double.isFinite(value) && value >= 0) return value;
+            }
+        }
+        throw new AssertionError("Missing or invalid Server-Timing entry: " + name);
+    }
+
+    private static double admissionPercentile(List<Double> values, int percentile) {
+        List<Double> sorted = values.stream().sorted().toList();
+        return sorted.get(Math.max(0, (int) Math.ceil(percentile * sorted.size() / 100.0) - 1));
+    }
+
+    private static Map<String, Double> admissionMetrics(Fixture f, String owner) throws Exception {
+        String scrape = metrics(f, owner);
+        assertThat(scrape.length()).as("bounded metrics scrape").isLessThan(8 * 1024 * 1024);
+        Map<String, Double> result = new HashMap<>();
+        for (String line : scrape.split("\n")) {
+            if (!line.startsWith("media_transcode_admission_duration_seconds_count{")
+                    && !line.startsWith("media_transcode_admission_duration_seconds_sum{")
+                    && !line.startsWith("media_postgresql_pool_checkout_duration_seconds_count ")
+                    && !line.startsWith("media_postgresql_pool_checkout_duration_seconds_sum ")
+                    && !line.startsWith("media_postgresql_pool_usage_duration_seconds_count ")
+                    && !line.startsWith("media_postgresql_pool_usage_duration_seconds_sum ")
+                    && !line.startsWith("media_postgresql_pool_checkout_timeouts_total ")) continue;
+            String[] fields = line.trim().split("\\s+");
+            assertThat(fields.length).isGreaterThanOrEqualTo(2);
+            double value = Double.parseDouble(fields[1]);
+            assertThat(Double.isFinite(value) && value >= 0).isTrue();
+            assertThat(result.put(fields[0], value)).as("unique metric %s", fields[0]).isNull();
+        }
+        return result;
+    }
+
+    private static double metricDelta(Map<String, Double> before, Map<String, Double> after, String metric) {
+        assertThat(before).as("initial metric %s", metric).containsKey(metric);
+        assertThat(after).as("final metric %s", metric).containsKey(metric);
+        double delta = after.get(metric) - before.get(metric);
+        assertThat(delta).as("non-reset metric %s", metric).isGreaterThanOrEqualTo(0);
+        return delta;
+    }
 
     private static void assertProfileReplay(Fixture f, HttpClient client, String owner, ProfiledDelivery delivery)
             throws Exception {
@@ -947,6 +1890,7 @@ class MediaDevJobRestartRecoveryIT {
             f.environment.put("MEDIA_OIDC_JWKS_URI", jwksUri);
             f.environment.put("MEDIA_OIDC_TENANT_CLAIM", "tenant_id");
             f.environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
+            f.environment.put("MEDIA_DEV_IDENTITY_ENABLED", "false");
             f.environment.put("MEDIA_OIDC_REQUIRED", "true");
 
             String workspace = MediaDevProjectTimelineRuntime.developmentWorkspaceId(tenant, principal);
@@ -1857,7 +2801,7 @@ class MediaDevJobRestartRecoveryIT {
             }
         }
         String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        ProcessBuilder builder = new ProcessBuilder(javaBin, "-cp", f.classpath, "com.ghatana.media.launcher.MediaLauncher");
+        ProcessBuilder builder = new ProcessBuilder(javaBin, "-cp", f.classpath, "com.ghatana.media.integration.MediaLauncherProcessFixtures");
         builder.environment().keySet().removeIf(key -> {
             String normalized = key.toUpperCase(java.util.Locale.ROOT);
             return normalized.contains("EVENT_PLANE") || normalized.contains("KAFKA")
@@ -1916,15 +2860,21 @@ class MediaDevJobRestartRecoveryIT {
 
     private static String issueOidcToken(
             RSAKey key, String issuer, String tenant, String subject, List<String> permissions) throws Exception {
+        return issueOidcToken(key, issuer, tenant, subject, permissions, null);
+    }
+
+    private static String issueOidcToken(RSAKey key, String issuer, String tenant, String subject,
+                                         List<String> permissions, String authorizedParty) throws Exception {
         Instant now = Instant.now();
-        JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(issuer).audience("ghatana-media").subject(subject)
+        JWTClaimsSet.Builder claims = new JWTClaimsSet.Builder().issuer(issuer).audience("ghatana-media").subject(subject)
                 .issueTime(java.util.Date.from(now)).expirationTime(java.util.Date.from(now.plusSeconds(300)))
                 .notBeforeTime(java.util.Date.from(now.minusSeconds(1)))
                 .claim("typ", "Bearer").claim("tenant_id", tenant).claim("tenantId", tenant)
                 .claim("media_tenant", List.of(tenant)).claim("purpose", "workspace-membership")
-                .claim("jti", UUID.randomUUID().toString()).claim("permissions", permissions).build();
+                .claim("jti", UUID.randomUUID().toString()).claim("permissions", permissions);
+        if (authorizedParty != null) claims.claim("azp", authorizedParty);
         SignedJWT signed = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256)
-                .type(JOSEObjectType.JWT).keyID(key.getKeyID()).build(), claims);
+                .type(JOSEObjectType.JWT).keyID(key.getKeyID()).build(), claims.build());
         signed.sign(new RSASSASigner(key));
         return signed.serialize();
     }
@@ -2212,7 +3162,7 @@ class MediaDevJobRestartRecoveryIT {
     }
 
     private static void dropSchema(String schema) {
-        if (schema == null || !schema.matches("auth_j20_[a-f0-9]{32}")) return;
+        if (schema == null || !schema.matches("(?:auth_j20_|media_dev_job_restart_)[a-f0-9]{32}")) return;
         try (Connection connection = DriverManager.getConnection(
                      POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
              var statement = connection.createStatement()) {
@@ -3468,7 +4418,16 @@ class MediaDevJobRestartRecoveryIT {
     }
 
     private static Map<String, Object> canonicalTranscodeRequest(Source source, String requestId) {
+        return canonicalTranscodeRequest(source, requestId, false);
+    }
+
+    private static Map<String, Object> canonicalTranscodeRequest(Source source, String requestId, boolean bindSourceRef) {
         String sourceRef = new MediaArtifactVersionReference(source.artifactId(), source.versionId()).canonicalRef();
+        Map<String, Object> sourcePayload = bindSourceRef
+                ? Map.of("kind", "accepted-media-artifact", "artifactId", source.artifactId(),
+                        "versionId", source.versionId(), "sourceRef", sourceRef)
+                : Map.of("kind", "accepted-media-artifact", "artifactId", source.artifactId(),
+                        "versionId", source.versionId());
         return Map.ofEntries(
                 Map.entry("operationRef", "media.operation.job.submit.v1"), Map.entry("operationVersion", 1),
                 Map.entry("capabilityRef", "media.deliver.transcode"),
@@ -3476,8 +4435,7 @@ class MediaDevJobRestartRecoveryIT {
                 Map.entry("targetOperationVersion", 1), Map.entry("requestId", requestId),
                 Map.entry("typedInputs", List.of(
                         Map.of("artifactType", "accepted-media-artifact-or-composition",
-                                "payload", Map.of("kind", "accepted-media-artifact",
-                                        "artifactId", source.artifactId(), "versionId", source.versionId())),
+                                "payload", sourcePayload),
                         Map.of("artifactType", "requested-delivery-profile-and-destination",
                                 "payload", Map.of("profileId", "media.dev.transcode.flac-8khz-mono",
                                         "profileVersion", "1")))),

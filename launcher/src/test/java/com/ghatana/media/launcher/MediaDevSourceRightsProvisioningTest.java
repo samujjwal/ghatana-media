@@ -115,6 +115,25 @@ class MediaDevSourceRightsProvisioningTest {
     }
 
     @Test
+    void sourceCommandBindsOnlyExactLocalMultimodalCapturePairs() {
+        String[] args = {"plan", "--authorization-bundle", "multimodal-capture-v1",
+                "--purpose", "media.stream.capture", "--region", "local", "--provider-retention", "NONE",
+                "--expires-at", "2099-01-01T01:00:00Z", "--correlation-id", "capture-1",
+                "--source-artifact-id", "owner-artifact", "--source-version-id", "av1_sourceversion1",
+                "--source-kind", "ORIGINAL_NONHUMAN", "--human-consent-disposition",
+                "NOT_APPLICABLE_HUMAN_CONSENT", "--consent-decision-id", "",
+                "--source-clock-evidence-ref", "owner-clock-1", "--provenance-ref", "owner-provenance-1"};
+        var inputs = MediaDevSourceRightsProvisioningCommand.parse(args).sourceInputs();
+        assertThat(inputs.allowedOperationPurposePairs()).containsExactlyInAnyOrder(
+                new MediaSourceRightsAdministration.OperationPurposePair("stream:audio", "media.stream.capture"),
+                new MediaSourceRightsAdministration.OperationPurposePair("stream:video", "media.stream.capture"),
+                new MediaSourceRightsAdministration.OperationPurposePair("stream:multimodal", "media.stream.capture"));
+        args[6] = "external";
+        assertThatThrownBy(() -> MediaDevSourceRightsProvisioningCommand.parse(args))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void sourceModePlansAndRegistersAnExactOwnerImageVersionWithExplicitConsentAndWorkspace() {
         Fixture fixture = new Fixture();
         byte[] imageBytes = new byte[] {(byte) 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3};
