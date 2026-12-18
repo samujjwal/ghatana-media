@@ -116,7 +116,9 @@ final class MediaDevOnlyRoutePermissions {
         if ("POST".equals(method) && path.matches("^/dev/v1/storyboards(/[^/]+/(versions|renders)|/[^/]+/versions/[0-9]+/review)?$")) return PROJECT_WRITE;
         if ("POST".equals(method) && "/dev/v1/dubs".equals(path)) return PROJECT_WRITE;
         if ("POST".equals(method) && "/dev/v1/dubs/mux".equals(path)) return PROJECT_WRITE;
+        if ("POST".equals(method) && "/dev/v1/dubs/animate".equals(path)) return PROJECT_WRITE;
         if ("GET".equals(method) && path.matches("^/dev/v1/dubs/mux/[^/]+$")) return PROJECT_READ;
+        if ("GET".equals(method) && path.matches("^/dev/v1/dubs/animate/[^/]+$")) return PROJECT_READ;
         if ("GET".equals(method) && path.matches("^/dev/v1/dubs/[^/]+$")) return PROJECT_READ;
         if ("GET".equals(method) && "/dev/v1/grounded-answers/status".equals(path)) return PROJECT_READ;
         if ("POST".equals(method) && "/dev/v1/grounded-answers".equals(path)) return PROJECT_WRITE;

@@ -12,6 +12,7 @@ import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Authenticated
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.tts.local.KokoroPhonemeTiming;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -42,7 +43,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.times;
 
 /**
  * DEV_ONLY translation and dubbing over the real HTTP host, filter, request ledger and artifact store with a programmable
@@ -74,6 +78,7 @@ class MediaDevTranslationDubbingHttpTest {
     private final AtomicInteger translateCalls = new AtomicInteger();
     private String revokeOnSynthesis;
     private boolean changeWeightsOnLongSegment;
+    private boolean providePredictedTiming;
     private volatile String revokeOnTranslation;
     private volatile String revokeBeforeCommit;
     private final Set<String> purposes = ConcurrentHashMap.newKeySet();
@@ -120,8 +125,14 @@ class MediaDevTranslationDubbingHttpTest {
             synthCalls.incrementAndGet();
             if (revokeOnSynthesis != null) verdicts.put(revokeOnSynthesis, Verdict.REVOKED);
             if (text.contains("BOOM") && unknownSynthCalls.getAndIncrement() == 0) throw MediaDevDubbingRuntime.unknown();
-            return new MediaDevDubbingRuntime.Synthesized(MediaDevDubTimingTest.tone(text.length() * 100L, (short) 3000),
-                    (changeWeightsOnLongSegment && text.length() > 5 ? "1" : "0").repeat(64));
+            short[] samples = MediaDevDubTimingTest.tone(text.length() * 100L, (short) 3000);
+            var timing = providePredictedTiming ? new KokoroPhonemeTiming(
+                    MediaDevProjectRenderRuntime.sha256Hex(text.getBytes(StandardCharsets.UTF_8)),
+                    MediaDevProjectRenderRuntime.sha256Hex(MediaDevDubTiming.encodeWav(samples)),
+                    List.of(new KokoroPhonemeTiming.Span("a", 0, 1200),
+                            new KokoroPhonemeTiming.Span("m", 1200, 2400))) : null;
+            return new MediaDevDubbingRuntime.Synthesized(samples,
+                    (changeWeightsOnLongSegment && text.length() > 5 ? "1" : "0").repeat(64), timing);
         }
     };
 
@@ -555,6 +566,71 @@ class MediaDevTranslationDubbingHttpTest {
     }
 
     @Test
+    void animatedDubBindsExactInputsAndRechecksRightsOnReplay() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-animated-dub-");
+        MediaRuntime runtime = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
+        MediaDevDubVideoMuxer muxer = mock(MediaDevDubVideoMuxer.class);
+        // Only the protected media transformation is stubbed here. Its actual FFmpeg readbacks are covered separately.
+        doAnswer(call -> {
+            Files.write(call.getArgument(4, Path.class), new byte[] { 1, 4, 9 });
+            return Map.of("audioReadback", "MATCHED");
+        }).when(muxer).mux(any(), any(), any(), any(), any(), anyString(), any());
+        doAnswer(call -> {
+            Files.write(call.getArgument(4, Path.class), new byte[] { 2, 5, 8 });
+            return Map.of("visualSyncQualification", "NOT_ESTABLISHED");
+        }).when(muxer).animate(any(), any(), any(), any(), any(), any(), anyString());
+        HttpServer server = server(runtime, MediaDevRequestLedger.inMemory(), muxer);
+        try {
+            providePredictedTiming = true;
+            Path packRoot = Path.of("").toAbsolutePath();
+            Path packPath = Path.of("examples/media-reference-pack/j16-animated-stock-v4");
+            while (packRoot != null && !Files.isDirectory(packRoot.resolve(packPath))) packRoot = packRoot.getParent();
+            assertThat(packRoot).isNotNull();
+            Path pack = packRoot.resolve(packPath);
+            Fixture fixture = fixture(runtime, List.of(new Cue(0, 6500, "Hello there everyone")), "animated",
+                    Files.readAllBytes(pack.resolve("stock-speech.wav")));
+            MediaArtifact video = upload(runtime, "animated-source.mp4", "video/mp4",
+                    Files.readAllBytes(pack.resolve("source.mp4")), Map.of());
+            verdicts.put(fixture.transcript.artifactId(), Verdict.ADMITTED);
+            verdicts.put(fixture.source.artifactId(), Verdict.ADMITTED);
+            String host = base(server);
+            var translation = translate(host, "tr-animated", fixture.transcript, "en", "es");
+            assertThat(translation.statusCode()).as(translation.body()).isEqualTo(201);
+            Map<String, Object> translated = object(object(read(translation.body()).get("translation")).get("artifact"));
+            var dub = dub(host, "dub-animated", (String) translated.get("artifactId"),
+                    (String) translated.get("artifactVersionId"), null, null);
+            assertThat(dub.statusCode()).as(dub.body()).isEqualTo(201);
+            Map<String, Object> timing = object(object(object(read(dub.body()).get("outputs")).get("timing")).get("artifact"));
+            Map<String, Object> request = Map.of("requestId", "animate-exact", "videoArtifactId", video.artifactId(),
+                    "videoArtifactVersionId", video.versionId(), "timingArtifactId", timing.get("artifactId"),
+                    "timingArtifactVersionId", timing.get("artifactVersionId"));
+            String body = JSON.writeValueAsString(request);
+            int before = registrations.get();
+            assertCode(send(host, "POST", "/dev/v1/dubs/animate", body, OWNER, PERMISSIONS), 422,
+                    "RIGHTS_AUTHORITY_UNAVAILABLE");
+            assertThat(registrations.get()).isEqualTo(before);
+            verdicts.put(video.artifactId(), Verdict.ADMITTED);
+            var created = send(host, "POST", "/dev/v1/dubs/animate", body, OWNER, PERMISSIONS);
+            assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+            assertThat(created.body()).contains("NOT_ESTABLISHED", "UNREVIEWED", video.versionId(),
+                    (String) timing.get("artifactVersionId"));
+            assertThat(purposes).contains(MediaDevDubVideoRuntime.ANIMATE_PURPOSE);
+            var replay = send(host, "POST", "/dev/v1/dubs/animate", body, OWNER, PERMISSIONS);
+            assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
+            assertThat(registrations.get()).isEqualTo(before + 1);
+            verdicts.put(fixture.source.artifactId(), Verdict.REVOKED);
+            assertCode(send(host, "POST", "/dev/v1/dubs/animate", body, OWNER, PERMISSIONS), 403, "RIGHTS_DECISION_REVOKED");
+            assertThat(registrations.get()).isEqualTo(before + 1);
+            verify(muxer, times(1)).mux(any(), any(), any(), any(), any(), anyString(), any());
+            verify(muxer, times(1)).animate(any(), any(), any(), any(), any(), any(), anyString());
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void dubVideoRequiresCurrentRightsAndPinnedToolsBeforeRegistration() throws Exception {
         Path root = Files.createTempDirectory("media-dev-dub-video-");
         MediaRuntime runtime = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
@@ -738,6 +814,10 @@ class MediaDevTranslationDubbingHttpTest {
     }
 
     private HttpServer server(MediaRuntime runtime, MediaDevRequestLedger ledger) throws Exception {
+        return server(runtime, ledger, new MediaDevDubVideoMuxer(null, null, null, null));
+    }
+
+    private HttpServer server(MediaRuntime runtime, MediaDevRequestLedger ledger, MediaDevDubVideoMuxer muxer) throws Exception {
         MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
         HttpServer server = MediaDevProjectRenderHttpTest.server(runtime, projects, null);
         server.removeContext("/");
@@ -780,8 +860,7 @@ class MediaDevTranslationDubbingHttpTest {
                 StockVoiceInstallFixture.gate(), ledger);
         MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, projects)
                 .withDevDub(new MediaDevDubRoutes(translations, dubbing, runtime).withVideoRuntime(
-                        new MediaDevDubVideoRuntime(runtime, support, dubbing, ledger,
-                                new MediaDevDubVideoMuxer(null, null, null, null))));
+                        new MediaDevDubVideoRuntime(runtime, support, dubbing, ledger, muxer)));
         server.createContext("/", new MediaSecurityFilter(handler, "dev", Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true",
                 "MEDIA_DEV_JWT_HMAC_SECRET", "test-only-dev-project-secret-at-least-32-bytes"),
                 java.time.Clock.fixed(java.time.Instant.parse("2026-11-13T20:00:00Z"), java.time.ZoneOffset.UTC)));
@@ -795,8 +874,12 @@ class MediaDevTranslationDubbingHttpTest {
     /** A source audio artifact and the STT transcript artifact the speech lane would have written for it. */
     private Fixture fixture(MediaRuntime runtime, List<Cue> cues, String name) throws Exception {
         long duration = Math.max(1, cues.stream().mapToLong(Cue::end).max().orElse(1));
+        return fixture(runtime, cues, name, MediaDevDubTiming.encodeWav(MediaDevDubTimingTest.tone(duration, (short) 100), name));
+    }
+
+    private Fixture fixture(MediaRuntime runtime, List<Cue> cues, String name, byte[] sourceBytes) throws Exception {
         MediaArtifact source = upload(runtime, "source-" + name + ".wav", "audio/wav",
-                MediaDevDubTiming.encodeWav(MediaDevDubTimingTest.tone(duration, (short) 100), name), Map.of());
+                sourceBytes, Map.of());
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("speechSchema", MediaDevSpeechRuntime.SCHEMA);
         metadata.put("scope", "DEV_ONLY");
