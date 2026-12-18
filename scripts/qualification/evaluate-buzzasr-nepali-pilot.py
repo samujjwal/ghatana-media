@@ -39,13 +39,41 @@ def select_pilot(profile, rows):
     return selected
 
 
+class DecoderEosTracker:
+    """Observe EOS before Whisper's generation wrapper removes it from returned tokens."""
+
+    def __init__(self, eos_token_id, max_new_tokens):
+        ASR.require(type(eos_token_id) is int and eos_token_id >= 0, 'invalid decoder EOS token')
+        ASR.require(type(max_new_tokens) is int and max_new_tokens > 0, 'invalid decoder token budget')
+        self.eos_token_id = eos_token_id
+        self.max_new_tokens = max_new_tokens
+        self.ended = False
+        self.last_length = self.steps = 0
+
+    def observe(self, token_id, sequence_length):
+        # Generation may retry. Only the final decoding attempt may establish EOS.
+        self.steps = 1 if sequence_length <= self.last_length else self.steps + 1
+        self.last_length = sequence_length
+        self.ended = token_id == self.eos_token_id
+
+    def __call__(self, input_ids, scores, **kwargs):
+        import torch
+        ASR.require(input_ids.shape[0] == 1 and input_ids.shape[-1] > 0, 'invalid decoder shape')
+        self.observe(int(input_ids[0, -1]), input_ids.shape[-1])
+        return torch.zeros(1, dtype=torch.bool, device=input_ids.device)
+
+    def require_ended(self):
+        # A forced EOS at the token limit does not establish natural completion.
+        ASR.require(self.ended and self.steps < self.max_new_tokens, 'decoder did not emit EOS before limit')
+
+
 def worker(model, wavs, runtime):
     # Explicit classes and local files prevent loading repository code or contacting a service.
     for package in ('torch', 'transformers', 'safetensors', 'numpy'):
         ASR.require(importlib.metadata.version(package) == runtime[package], 'runtime version mismatch')
     import numpy as np
     import torch
-    from transformers import WhisperForConditionalGeneration, WhisperProcessor
+    from transformers import StoppingCriteriaList, WhisperForConditionalGeneration, WhisperProcessor
     torch.set_num_threads(runtime['threads'])
     torch.set_num_interop_threads(1)
     torch.manual_seed(0)
@@ -61,12 +89,12 @@ def worker(model, wavs, runtime):
                             'unexpected PCM format')
                 samples = np.frombuffer(pcm.readframes(pcm.getnframes()), dtype='<i2').astype(np.float32) / 32768.0
             features = processor(samples, sampling_rate=16000, return_tensors='pt').input_features
+            eos = DecoderEosTracker(engine.generation_config.eos_token_id, runtime['maxNewTokens'])
             ids = engine.generate(features, do_sample=False, num_beams=runtime['numBeams'],
                                   no_repeat_ngram_size=runtime['noRepeatNgramSize'],
                                   repetition_penalty=runtime['repetitionPenalty'],
-                                  max_new_tokens=runtime['maxNewTokens'])
-            ASR.require(ids.shape[-1] < runtime['maxNewTokens'] + 1 or
-                        int(ids[0, -1]) == engine.config.eos_token_id, 'decoder output limit reached')
+                                  max_new_tokens=runtime['maxNewTokens'], stopping_criteria=StoppingCriteriaList([eos]))
+            eos.require_ended()
             predictions.append(processor.batch_decode(ids, skip_special_tokens=True)[0])
     return predictions
 
@@ -110,7 +138,8 @@ def run_pilot(args):
     selected = select_pilot(profile, ASR.nepali(archive, index, profile['sourceProfile']))
     runtime = profile['runtime']
     ASR.require(runtime['threads'] == 8 and runtime['device'] == 'cpu' and runtime['dtype'] == 'float32'
-                and runtime['maxNewTokens'] == 256 and runtime['timeoutSeconds'] == 360, 'invalid runtime profile')
+                and runtime['numBeams'] == 1 and runtime['maxNewTokens'] == 256
+                and runtime['timeoutSeconds'] == 360, 'invalid runtime profile')
     with tempfile.TemporaryDirectory(prefix='media-buzzasr-local-') as directory:
         root = Path(directory)
         baseline_work, candidate_work = root / 'baseline', root / 'candidate'
@@ -147,6 +176,7 @@ def run_pilot(args):
         elapsed = time.monotonic() - started
         candidate = {**score(selected, predictions), 'audioSeconds': round(sum(durations), 3),
                      'decoderTimeouts': timed_out, 'decoderProcessFailures': failed,
+                     'decoderEot': 'OBSERVED' if timed_out + failed == 0 else 'NOT_OBSERVED',
                      'processElapsedSeconds': round(elapsed, 3), 'selectionSha256': selection_digest(selected)}
     print(json.dumps({'scope': profile['scope'], 'profileId': profile['profileId'], 'profileSha256': ASR.digest(PROFILE),
                       'sourceRevision': profile['revision'], 'modelSha256': profile['files']['model.safetensors'],

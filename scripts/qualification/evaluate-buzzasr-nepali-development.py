@@ -145,7 +145,8 @@ def run(args):
     ASR.require(PILOT.selection_digest(selected) == profile['selectionSha256'], 'selection mismatch')
     runtime = pilot['runtime']
     ASR.require(runtime['threads'] == 8 and runtime['device'] == 'cpu' and runtime['dtype'] == 'float32'
-                and runtime['maxNewTokens'] == 256 and runtime['timeoutSeconds'] == profile['batchTimeoutSeconds'],
+                and runtime['numBeams'] == 1 and runtime['maxNewTokens'] == 256
+                and runtime['timeoutSeconds'] == profile['batchTimeoutSeconds'],
                 'invalid runtime profile')
     settings = argparse.Namespace(ffmpeg=args.ffmpeg)
     predictions, elapsed, durations = [], [], []
@@ -176,6 +177,7 @@ def run(args):
     ordered = sorted(elapsed)
     result.update({'audioSeconds': round(sum(durations), 3), 'decoderTimeouts': timeouts,
                    'decoderProcessFailures': failures, 'invalidModelOutputs': timeouts + failures,
+                   'decoderEot': 'OBSERVED_FOR_SUCCESSFUL_BATCHES' if timeouts + failures < len(selected) else 'NOT_OBSERVED',
                    'decoderBatchSize': profile['batchSize'], 'processLatencyBasis': 'BATCH_ELAPSED_DIVIDED_BY_ITEMS',
                    'processLatencyP50Seconds': round(statistics.median(ordered), 3),
                    'processLatencyP95Seconds': round(ordered[94], 3),

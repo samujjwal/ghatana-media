@@ -16,6 +16,24 @@ FULL_SPEC.loader.exec_module(FULL)
 
 
 class BuzzAsrPilotTest(unittest.TestCase):
+    def test_decoder_requires_observed_eos_in_final_attempt(self):
+        tracker = PILOT.DecoderEosTracker(42, 3)
+        with self.assertRaisesRegex(PILOT.ASR.DiagnosticError, 'did not emit EOS'):
+            tracker.require_ended()
+        tracker.observe(42, 5)
+        tracker.require_ended()
+        # A retry supersedes the prior attempt's EOS, even if it stops early.
+        tracker.observe(17, 5)
+        with self.assertRaisesRegex(PILOT.ASR.DiagnosticError, 'did not emit EOS'):
+            tracker.require_ended()
+        tracker.observe(18, 6)
+        tracker.observe(42, 7)
+        with self.assertRaisesRegex(PILOT.ASR.DiagnosticError, 'before limit'):
+            tracker.require_ended()
+        for invalid in (None, -1, True):
+            with self.subTest(invalid=invalid), self.assertRaises(PILOT.ASR.DiagnosticError):
+                PILOT.DecoderEosTracker(invalid, 3)
+
     def test_reserved_profile_pins_prior_results_and_rejects_tuning(self):
         profile = json.loads(FULL.RESERVED_PROFILE.read_text())
         self.assertEqual(FULL.validate_reserved_profile(profile)['revision'],
