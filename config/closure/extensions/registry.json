@@ -1,0 +1,63 @@
+{
+  "schemaVersion": "closure-extension-registry",
+  "registryId": "ghatana.tools.closure-extensions",
+  "version": "1",
+  "extensions": [
+    {
+      "id": "ghatana.closure-obligation-deferrals",
+      "version": "1",
+      "schemaRef": "config/closure/extensions/obligation-deferrals.v1.schema.json",
+      "schemaFingerprint": "sha256:acce51b93a26ef0ffbd63e74c86403a17a3483858fa8b212f1a7216b80dfaf37",
+      "semanticRole": "obligation-deferrals",
+      "fingerprintSemantics": "MATERIAL",
+      "capabilities": [
+        "FINGERPRINT_MATERIAL"
+      ]
+    },
+    {
+      "id": "ghatana.closure-unit-run-bindings",
+      "version": "1",
+      "schemaRef": "config/closure/schemas/closure-unit-run-bindings.v1.schema.json",
+      "schemaFingerprint": "sha256:f3976fcc1b8ae16e83076cf34026910b2f1fcb7af8d33794e5ae7322a07f325a",
+      "semanticRole": "closure-unit-run-binding",
+      "fingerprintSemantics": "MATERIAL",
+      "capabilities": [
+        "FINGERPRINT_MATERIAL"
+      ]
+    },
+    {
+      "id": "ghatana.lifecycle",
+      "version": "1",
+      "schemaRef": "config/closure/extensions/lifecycle-surface.v1.schema.json",
+      "schemaFingerprint": "sha256:e6a7c7167b37962c36bf1994e683c33dc6695a715cbec7a277003a66d031c5d1",
+      "semanticRole": "lifecycle-surface-projection",
+      "fingerprintSemantics": "MATERIAL",
+      "capabilities": [
+        "FINGERPRINT_MATERIAL"
+      ]
+    },
+    {
+      "id": "ghatana.requirement-proof",
+      "version": "1",
+      "schemaRef": "config/closure/extensions/requirement-proof.v1.schema.json",
+      "schemaFingerprint": "sha256:7983fdd23d2f923991237f1b87876ca72f9f068eadfd08b723dc75239e3a5178",
+      "semanticRole": "obligation-requirement-mapping",
+      "fingerprintSemantics": "MATERIAL",
+      "capabilities": [
+        "FINGERPRINT_MATERIAL"
+      ]
+    },
+    {
+      "id": "ghatana.lifecycle-implementation-facet-binding",
+      "version": "1",
+      "schemaRef": "config/closure/extensions/implementation-facet-binding.v1.schema.json",
+      "schemaFingerprint": "sha256:74c528d1cb1453447a035b96e098ed6a50709d0ef7c0b2d8b8b8df3c9554a1c4",
+      "semanticRole": "implementation-facet-binding",
+      "fingerprintSemantics": "MATERIAL",
+      "capabilities": [
+        "FINGERPRINT_MATERIAL"
+      ]
+    }
+  ],
+  "registryFingerprint": "sha256:0c64f28cffca094e002a05a721270218b1c0adc73939ff9a8751d2fe353d223d"
+}

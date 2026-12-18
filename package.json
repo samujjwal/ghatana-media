@@ -2,6 +2,9 @@
   "private": true,
   "packageManager": "pnpm@10.33.0",
   "scripts": {
+    "generate:closure-build": "node scripts/generate-media-closure-build.mjs",
+    "check:closure-build": "node scripts/generate-media-closure-build.mjs --check",
+    "test:closure-build": "node --test tests/media-closure-build-generator.test.mjs",
     "generate:product-definition-manifest": "node scripts/generate-media-product-manifest.mjs",
     "generate:surface-roster": "node scripts/reconcile-media-surface-roster.mjs",
     "check:surface-roster": "node scripts/reconcile-media-surface-roster.mjs --check",

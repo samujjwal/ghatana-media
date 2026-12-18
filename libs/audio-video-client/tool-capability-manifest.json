@@ -1,0 +1,77 @@
+{
+  "toolId": "media-audio-video-client",
+  "toolVersion": "0.1.0-SNAPSHOT",
+  "manifestVersion": "1.1.0",
+  "publisher": "ghatana",
+  "visibility": "internal",
+  "artifactIdentity": {
+    "scheme": "npm",
+    "coordinate": "@audio-video/client",
+    "version": "0.1.0-SNAPSHOT",
+    "artifactType": "npm-package"
+  },
+  "integrity": {
+    "sha256": "e40a798e08b901b3d6021e99df724d4eb5eff186868e3311e08c32f0b53bc494"
+  },
+  "capabilities": [
+    "media-canonical-operations"
+  ],
+  "operations": [],
+  "supportedPlatforms": [
+    "cross-platform"
+  ],
+  "qualityDimensions": [
+    "contract-correctness",
+    "compatibility"
+  ],
+  "executionModes": [
+    "programmatic"
+  ],
+  "permissions": [],
+  "networkPolicy": {
+    "mode": "NONE",
+    "allowlistedDestinations": []
+  },
+  "workspacePolicy": {
+    "scopedWorkspace": "none",
+    "allowRepositoryMutation": false,
+    "allowedMutationPaths": []
+  },
+  "resourcePolicy": {
+    "maxCpuPercent": 100,
+    "maxMemoryMiB": 512,
+    "maxProcesses": 1,
+    "maxFileDescriptors": 256,
+    "maxDiskMiB": 256,
+    "maxOutputBytes": 1048576
+  },
+  "timeoutPolicy": {
+    "defaultTimeoutMs": 60000,
+    "maxTimeoutMs": 60000
+  },
+  "cancellationPolicy": {
+    "supported": true,
+    "processTreeCleanup": true,
+    "cleanupTimeoutMs": 5000
+  },
+  "idempotencyClass": "SAFE_READ",
+  "retryPolicy": {
+    "maxRetries": 0,
+    "backoffMs": 0,
+    "backoffMultiplier": 1,
+    "retryableReasonCodes": []
+  },
+  "ambiguityPolicy": {
+    "mode": "FAIL_CLOSED",
+    "resolutionStrategy": "Unknown or incompatible identities are rejected."
+  },
+  "healthContract": {},
+  "compatibility": {
+    "mode": "MINIMUM_ONLY",
+    "platforms": [],
+    "runtimeRequirements": [],
+    "toolProtocolCompatibility": [],
+    "incompatibleWith": [],
+    "reason": null
+  }
+}

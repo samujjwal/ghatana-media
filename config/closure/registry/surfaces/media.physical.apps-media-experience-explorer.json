@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "closure-surface",
+  "id": "media.physical.apps-media-experience-explorer",
+  "kind": "PHYSICAL",
+  "title": "media.physical.apps-media-experience-explorer",
+  "owner": {
+    "accountabilityRefs": [
+      {
+        "kind": "team",
+        "value": "media-product-engineering"
+      }
+    ],
+    "implementationUnitIds": [
+      "media.physical.apps-media-experience-explorer"
+    ]
+  },
+  "type": "media-engineering",
+  "traits": [
+    "source-backed",
+    "physical-implementation"
+  ],
+  "phaseProgramRef": "media.build.engineering.v1",
+  "phasePolicyRef": "media.build.source-policy",
+  "phaseBindingRef": "media.physical.apps-media-experience-explorer.build",
+  "intent": {
+    "requirementIds": [],
+    "journeyIds": [
+      "J-14"
+    ]
+  },
+  "composition": {
+    "childSurfaceIds": []
+  },
+  "closureDependencies": [],
+  "externalContractDependencyIds": [],
+  "obligationIds": [],
+  "extensions": {}
+}

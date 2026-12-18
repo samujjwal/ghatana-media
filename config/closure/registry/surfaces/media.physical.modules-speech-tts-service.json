@@ -1,0 +1,56 @@
+{
+  "schemaVersion": "closure-surface",
+  "id": "media.physical.modules-speech-tts-service",
+  "kind": "PHYSICAL",
+  "title": "media.physical.modules-speech-tts-service",
+  "owner": {
+    "accountabilityRefs": [
+      {
+        "kind": "team",
+        "value": "media-runtime"
+      }
+    ],
+    "implementationUnitIds": [
+      "media.physical.modules-speech-tts-service"
+    ]
+  },
+  "type": "media-engineering",
+  "traits": [
+    "source-backed",
+    "physical-implementation"
+  ],
+  "phaseProgramRef": "media.build.engineering.v1",
+  "phasePolicyRef": "media.physical.modules-speech-tts-service.build-policy",
+  "phaseBindingRef": "media.physical.modules-speech-tts-service.build",
+  "intent": {
+    "requirementIds": [
+      "MEDIA-REQ-CAP-SPEECH-SYNTHESIS"
+    ],
+    "journeyIds": [
+      "J-04",
+      "J-16",
+      "J-17"
+    ]
+  },
+  "composition": {
+    "childSurfaceIds": []
+  },
+  "closureDependencies": [],
+  "externalContractDependencyIds": [],
+  "obligationIds": [
+    "media.physical.modules-speech-tts-service.development-complete.source",
+    "media.physical.modules-speech-tts-service.development-verified.case"
+  ],
+  "extensions": {
+    "ghatana.lifecycle": {
+      "physicalSurfacePath": "modules/speech/tts-service",
+      "physicalSurfaceId": "media.physical.modules-speech-tts-service",
+      "requirementIds": [
+        "MEDIA-REQ-CAP-SPEECH-SYNTHESIS"
+      ],
+      "sourcePaths": [
+        "modules/speech/tts-service/build.gradle.kts"
+      ]
+    }
+  }
+}

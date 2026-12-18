@@ -1,0 +1,77 @@
+[
+  {
+    "schemaVersion": "case-execution-binding",
+    "id": "media.physical.modules-speech-tts-service.tts-control-validation.binding",
+    "semanticCaseId": "media.physical.modules-speech-tts-service.tts-control-validation.case",
+    "testOwner": {
+      "stableTestId": "com.ghatana.tts.service.PersistentTtsServiceControlValidationTest",
+      "selector": "./gradlew --offline --no-daemon --no-parallel --max-workers=1 -Pghatana.media.dependencyProfile=DEV_ARTIFACT_ONLY -Pghatana.media.devMavenRepository=\"$MEDIA_DEV_MAVEN_REPOSITORY\" :services:media:modules:speech:tts-service:test --tests 'com.ghatana.tts.service.PersistentTtsServiceControlValidationTest'",
+      "framework": "Gradle JUnit",
+      "file": "modules/speech/tts-service/src/test/java/com/ghatana/tts/service/PersistentTtsServiceControlValidationTest.java"
+    },
+    "executionGroupId": "media-java-tts-isolated",
+    "assertionBindings": {
+      "media.physical.modules-speech-tts-service.tts-control-validation.case.assertion": "com.ghatana.tts.service.PersistentTtsServiceControlValidationTest"
+    }
+  },
+  {
+    "schemaVersion": "case-execution-binding",
+    "id": "media.physical.libs-audio-video-client.sdk-canonical-operations.binding",
+    "semanticCaseId": "media.physical.libs-audio-video-client.sdk-canonical-operations.case",
+    "testOwner": {
+      "stableTestId": "libs/audio-video-client/src/operations.test.ts",
+      "selector": "pnpm --filter @audio-video/client exec vitest run src/operations.test.ts",
+      "framework": "Vitest",
+      "file": "libs/audio-video-client/src/operations.test.ts"
+    },
+    "executionGroupId": "media-typescript-sdk-isolated",
+    "assertionBindings": {
+      "media.physical.libs-audio-video-client.sdk-canonical-operations.case.assertion": "libs/audio-video-client/src/operations.test.ts"
+    }
+  },
+  {
+    "schemaVersion": "case-execution-binding",
+    "id": "media.physical.libs-audio-video-types.types-domain-parity.binding",
+    "semanticCaseId": "media.physical.libs-audio-video-types.types-domain-parity.case",
+    "testOwner": {
+      "stableTestId": "libs/audio-video-types/src/domain-parity.test.ts",
+      "selector": "pnpm --filter @audio-video/types exec vitest run src/domain-parity.test.ts && pnpm --filter @audio-video/types test:projection-parity",
+      "framework": "Vitest",
+      "file": "libs/audio-video-types/src/domain-parity.test.ts"
+    },
+    "executionGroupId": "media-typescript-types-isolated",
+    "assertionBindings": {
+      "media.physical.libs-audio-video-types.types-domain-parity.case.assertion": "libs/audio-video-types/src/domain-parity.test.ts"
+    }
+  },
+  {
+    "schemaVersion": "case-execution-binding",
+    "id": "media.physical.libs-audio-video-ui.voice-synthesis-panel.binding",
+    "semanticCaseId": "media.physical.libs-audio-video-ui.voice-synthesis-panel.case",
+    "testOwner": {
+      "stableTestId": "libs/audio-video-ui/src/screens/VoiceSynthesisPanel.test.ts",
+      "selector": "pnpm --filter @audio-video/ui exec vitest run src/screens/VoiceSynthesisPanel.test.ts",
+      "framework": "Vitest",
+      "file": "libs/audio-video-ui/src/screens/VoiceSynthesisPanel.test.ts"
+    },
+    "executionGroupId": "media-typescript-ui-isolated",
+    "assertionBindings": {
+      "media.physical.libs-audio-video-ui.voice-synthesis-panel.case.assertion": "libs/audio-video-ui/src/screens/VoiceSynthesisPanel.test.ts"
+    }
+  },
+  {
+    "schemaVersion": "case-execution-binding",
+    "id": "media.composition.client-and-machine-interfaces.typed-contract-composition.binding",
+    "semanticCaseId": "media.composition.client-and-machine-interfaces.typed-contract-composition.case",
+    "testOwner": {
+      "stableTestId": "tests/media-typed-contract-bindings.test.mjs",
+      "selector": "pnpm test:typed-contract-bindings",
+      "framework": "node:test",
+      "file": "tests/media-typed-contract-bindings.test.mjs"
+    },
+    "executionGroupId": "media-contract-composition-isolated",
+    "assertionBindings": {
+      "media.composition.client-and-machine-interfaces.typed-contract-composition.case.assertion": "tests/media-typed-contract-bindings.test.mjs"
+    }
+  }
+]

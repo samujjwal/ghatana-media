@@ -1,0 +1,73 @@
+{
+  "schemaVersion": "closure-surface",
+  "id": "media.physical.runtime-contracts",
+  "kind": "PHYSICAL",
+  "title": "media.physical.runtime-contracts",
+  "owner": {
+    "accountabilityRefs": [
+      {
+        "kind": "team",
+        "value": "media-runtime"
+      }
+    ],
+    "implementationUnitIds": [
+      "media.physical.runtime-contracts"
+    ]
+  },
+  "type": "media-engineering",
+  "traits": [
+    "source-backed",
+    "physical-implementation"
+  ],
+  "phaseProgramRef": "media.build.engineering.v1",
+  "phasePolicyRef": "media.build.source-policy",
+  "phaseBindingRef": "media.physical.runtime-contracts.build",
+  "intent": {
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-PROJECT",
+      "MEDIA-REQ-CAP-PROVENANCE",
+      "MEDIA-REQ-CAP-RIGHTS",
+      "MEDIA-REQ-CAP-STREAM"
+    ],
+    "journeyIds": [
+      "J-02",
+      "J-03",
+      "J-04",
+      "J-05",
+      "J-06",
+      "J-20",
+      "J-22",
+      "J-24",
+      "J-25",
+      "J-26",
+      "J-27"
+    ]
+  },
+  "composition": {
+    "childSurfaceIds": []
+  },
+  "closureDependencies": [],
+  "externalContractDependencyIds": [],
+  "obligationIds": [
+    "media.physical.runtime-contracts.development-complete.source"
+  ],
+  "extensions": {
+    "ghatana.lifecycle": {
+      "physicalSurfacePath": "runtime-contracts",
+      "physicalSurfaceId": "media.physical.runtime-contracts",
+      "requirementIds": [
+        "MEDIA-REQ-CAP-ARTIFACT",
+        "MEDIA-REQ-CAP-JOB",
+        "MEDIA-REQ-CAP-PROJECT",
+        "MEDIA-REQ-CAP-PROVENANCE",
+        "MEDIA-REQ-CAP-RIGHTS",
+        "MEDIA-REQ-CAP-STREAM"
+      ],
+      "sourcePaths": [
+        "runtime-contracts/build.gradle.kts"
+      ]
+    }
+  }
+}

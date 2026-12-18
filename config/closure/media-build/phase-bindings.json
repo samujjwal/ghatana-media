@@ -1,0 +1,734 @@
+[
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.physical.adapters-data-cloud-media.build",
+    "closureSurfaceId": "media.physical.adapters-data-cloud-media",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.physical.adapters-data-cloud-media.development-complete.source"
+        ]
+      },
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.physical.apps-media-experience-explorer.build",
+    "closureSurfaceId": "media.physical.apps-media-experience-explorer",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.physical.launcher.build",
+    "closureSurfaceId": "media.physical.launcher",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.physical.launcher.development-complete.source"
+        ]
+      },
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.physical.libs-audio-video-client.build",
+    "closureSurfaceId": "media.physical.libs-audio-video-client",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.physical.libs-audio-video-client.development-complete.source"
+        ]
+      },
+      "development-verified": {
+        "obligationIds": [
+          "media.physical.libs-audio-video-client.development-verified.case"
+        ]
+      },
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.physical.libs-audio-video-types.build",
+    "closureSurfaceId": "media.physical.libs-audio-video-types",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.physical.libs-audio-video-types.development-complete.source"
+        ]
+      },
+      "development-verified": {
+        "obligationIds": [
+          "media.physical.libs-audio-video-types.development-verified.case"
+        ]
+      },
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.physical.libs-audio-video-ui.build",
+    "closureSurfaceId": "media.physical.libs-audio-video-ui",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.physical.libs-audio-video-ui.development-complete.source"
+        ]
+      },
+      "development-verified": {
+        "obligationIds": [
+          "media.physical.libs-audio-video-ui.development-verified.case"
+        ]
+      },
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react.build",
+    "closureSurfaceId": "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react.development-complete.source"
+        ]
+      },
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.physical.modules-intelligence-multimodal-service.build",
+    "closureSurfaceId": "media.physical.modules-intelligence-multimodal-service",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.physical.modules-intelligence-multimodal-service.development-complete.source"
+        ]
+      },
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.physical.modules-speech-stt-service.build",
+    "closureSurfaceId": "media.physical.modules-speech-stt-service",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.physical.modules-speech-stt-service.development-complete.source"
+        ]
+      },
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.physical.modules-speech-tts-service.build",
+    "closureSurfaceId": "media.physical.modules-speech-tts-service",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.physical.modules-speech-tts-service.development-complete.source"
+        ]
+      },
+      "development-verified": {
+        "obligationIds": [
+          "media.physical.modules-speech-tts-service.development-verified.case"
+        ]
+      },
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.physical.modules-vision-vision-service.build",
+    "closureSurfaceId": "media.physical.modules-vision-vision-service",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.physical.modules-vision-vision-service.development-complete.source"
+        ]
+      },
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.physical.providers-aws-postgresql.build",
+    "closureSurfaceId": "media.physical.providers-aws-postgresql",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.physical.providers-aws-postgresql.development-complete.source"
+        ]
+      },
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.physical.runtime-contracts.build",
+    "closureSurfaceId": "media.physical.runtime-contracts",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.physical.runtime-contracts.development-complete.source"
+        ]
+      },
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.composition.repository-root.build",
+    "closureSurfaceId": "media.composition.repository-root",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.composition.ingestion-and-versioned-artifacts.build",
+    "closureSurfaceId": "media.composition.ingestion-and-versioned-artifacts",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.composition.ingestion-and-versioned-artifacts.development-complete.source"
+        ]
+      },
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.composition.governed-job-execution.build",
+    "closureSurfaceId": "media.composition.governed-job-execution",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.composition.governed-job-execution.development-complete.source"
+        ]
+      },
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.composition.speech-and-caption-workflows.build",
+    "closureSurfaceId": "media.composition.speech-and-caption-workflows",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.composition.speech-and-caption-workflows.development-complete.source"
+        ]
+      },
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.composition.vision-and-multimodal-analysis.build",
+    "closureSurfaceId": "media.composition.vision-and-multimodal-analysis",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.composition.vision-and-multimodal-analysis.development-complete.source"
+        ]
+      },
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.composition.creation-composition-and-delivery.build",
+    "closureSurfaceId": "media.composition.creation-composition-and-delivery",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.composition.creation-composition-and-delivery.development-complete.source"
+        ]
+      },
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.composition.client-and-machine-interfaces.build",
+    "closureSurfaceId": "media.composition.client-and-machine-interfaces",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {
+        "obligationIds": [
+          "media.composition.client-and-machine-interfaces.development-complete.source"
+        ]
+      },
+      "development-verified": {
+        "obligationIds": [
+          "media.composition.client-and-machine-interfaces.development-verified.case"
+        ]
+      },
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.web.build",
+    "closureSurfaceId": "media.surface.web",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.embedded.build",
+    "closureSurfaceId": "media.surface.embedded",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.public-http.build",
+    "closureSurfaceId": "media.surface.public-http",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.service-grpc.build",
+    "closureSurfaceId": "media.surface.service-grpc",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.grpc.stt.build",
+    "closureSurfaceId": "media.surface.grpc.stt",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.grpc.tts.build",
+    "closureSurfaceId": "media.surface.grpc.tts",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.grpc.vision.build",
+    "closureSurfaceId": "media.surface.grpc.vision",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.grpc.multimodal.build",
+    "closureSurfaceId": "media.surface.grpc.multimodal",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.sdk.build",
+    "closureSurfaceId": "media.surface.sdk",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.cli.build",
+    "closureSurfaceId": "media.surface.cli",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.agent-tools.build",
+    "closureSurfaceId": "media.surface.agent-tools",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.events.build",
+    "closureSurfaceId": "media.surface.events",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.integrations.build",
+    "closureSurfaceId": "media.surface.integrations",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.types-library.build",
+    "closureSurfaceId": "media.surface.types-library",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.ui-library.build",
+    "closureSurfaceId": "media.surface.ui-library",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.explorer.build",
+    "closureSurfaceId": "media.surface.explorer",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.recorder-orchestrator.build",
+    "closureSurfaceId": "media.surface.recorder-orchestrator",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.capture-adapters.build",
+    "closureSurfaceId": "media.surface.capture-adapters",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.production-studio.build",
+    "closureSurfaceId": "media.surface.production-studio",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-binding",
+    "bindingId": "media.surface.interactive-demo-player.build",
+    "closureSurfaceId": "media.surface.interactive-demo-player",
+    "programId": "media.build.engineering.v1",
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  }
+]

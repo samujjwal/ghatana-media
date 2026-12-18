@@ -1,0 +1,2685 @@
+[
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.physical.adapters-data-cloud-media",
+    "kind": "PHYSICAL",
+    "title": "media.physical.adapters-data-cloud-media",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media-runtime"
+        }
+      ],
+      "implementationUnitIds": [
+        "media.physical.adapters-data-cloud-media"
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "physical-implementation"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.physical.adapters-data-cloud-media.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+        "MEDIA-REQ-CAP-VISION",
+        "MEDIA-REQ-CAP-MULTIMODAL"
+      ],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.physical.adapters-data-cloud-media.development-complete.source"
+    ],
+    "extensions": {
+      "ghatana.lifecycle": {
+        "physicalSurfacePath": "adapters/data-cloud-media",
+        "physicalSurfaceId": "media.physical.adapters-data-cloud-media",
+        "requirementIds": [
+          "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+          "MEDIA-REQ-CAP-VISION",
+          "MEDIA-REQ-CAP-MULTIMODAL"
+        ],
+        "sourcePaths": [
+          "adapters/data-cloud-media/build.gradle.kts"
+        ]
+      }
+    }
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.physical.apps-media-experience-explorer",
+    "kind": "PHYSICAL",
+    "title": "media.physical.apps-media-experience-explorer",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media-product-engineering"
+        }
+      ],
+      "implementationUnitIds": [
+        "media.physical.apps-media-experience-explorer"
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "physical-implementation"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.physical.apps-media-experience-explorer.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": [
+        "J-14"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.physical.launcher",
+    "kind": "PHYSICAL",
+    "title": "media.physical.launcher",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media-runtime"
+        }
+      ],
+      "implementationUnitIds": [
+        "media.physical.launcher"
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "physical-implementation"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.physical.launcher.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-ARTIFACT",
+        "MEDIA-REQ-CAP-HEALTH",
+        "MEDIA-REQ-CAP-JOB",
+        "MEDIA-REQ-CAP-PROJECT",
+        "MEDIA-REQ-CAP-STREAM"
+      ],
+      "journeyIds": [
+        "J-01",
+        "J-02",
+        "J-20",
+        "J-21",
+        "J-22",
+        "J-26",
+        "J-27",
+        "J-30"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.physical.launcher.development-complete.source"
+    ],
+    "extensions": {
+      "ghatana.lifecycle": {
+        "physicalSurfacePath": "launcher",
+        "physicalSurfaceId": "media.physical.launcher",
+        "requirementIds": [
+          "MEDIA-REQ-CAP-ARTIFACT",
+          "MEDIA-REQ-CAP-HEALTH",
+          "MEDIA-REQ-CAP-JOB",
+          "MEDIA-REQ-CAP-PROJECT",
+          "MEDIA-REQ-CAP-STREAM"
+        ],
+        "sourcePaths": [
+          "launcher/build.gradle.kts"
+        ]
+      }
+    }
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.physical.libs-audio-video-client",
+    "kind": "PHYSICAL",
+    "title": "media.physical.libs-audio-video-client",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media-client-owner"
+        }
+      ],
+      "implementationUnitIds": [
+        "media.physical.libs-audio-video-client"
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "physical-implementation"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.physical.libs-audio-video-client.build-policy",
+    "phaseBindingRef": "media.physical.libs-audio-video-client.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-ARTIFACT",
+        "MEDIA-REQ-CAP-JOB",
+        "MEDIA-REQ-CAP-MULTIMODAL",
+        "MEDIA-REQ-CAP-PROJECT",
+        "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+        "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+        "MEDIA-REQ-CAP-STREAM",
+        "MEDIA-REQ-CAP-VISION"
+      ],
+      "journeyIds": [
+        "J-02",
+        "J-03",
+        "J-04",
+        "J-05",
+        "J-06",
+        "J-20",
+        "J-23",
+        "J-24",
+        "J-25"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.physical.libs-audio-video-client.development-complete.source",
+      "media.physical.libs-audio-video-client.development-verified.case"
+    ],
+    "extensions": {
+      "ghatana.lifecycle": {
+        "physicalSurfacePath": "libs/audio-video-client",
+        "physicalSurfaceId": "media.physical.libs-audio-video-client",
+        "requirementIds": [
+          "MEDIA-REQ-CAP-ARTIFACT",
+          "MEDIA-REQ-CAP-JOB",
+          "MEDIA-REQ-CAP-MULTIMODAL",
+          "MEDIA-REQ-CAP-PROJECT",
+          "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+          "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+          "MEDIA-REQ-CAP-STREAM",
+          "MEDIA-REQ-CAP-VISION"
+        ],
+        "sourcePaths": [
+          "libs/audio-video-client/package.json"
+        ]
+      }
+    }
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.physical.libs-audio-video-types",
+    "kind": "PHYSICAL",
+    "title": "media.physical.libs-audio-video-types",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media-types-owner"
+        }
+      ],
+      "implementationUnitIds": [
+        "media.physical.libs-audio-video-types"
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "physical-implementation"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.physical.libs-audio-video-types.build-policy",
+    "phaseBindingRef": "media.physical.libs-audio-video-types.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-ARTIFACT",
+        "MEDIA-REQ-CAP-JOB",
+        "MEDIA-REQ-CAP-MULTIMODAL",
+        "MEDIA-REQ-CAP-PROJECT",
+        "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+        "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+        "MEDIA-REQ-CAP-STREAM",
+        "MEDIA-REQ-CAP-VISION"
+      ],
+      "journeyIds": [
+        "J-02",
+        "J-03",
+        "J-04",
+        "J-05",
+        "J-06",
+        "J-24",
+        "J-25"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.physical.libs-audio-video-types.development-complete.source",
+      "media.physical.libs-audio-video-types.development-verified.case"
+    ],
+    "extensions": {
+      "ghatana.lifecycle": {
+        "physicalSurfacePath": "libs/audio-video-types",
+        "physicalSurfaceId": "media.physical.libs-audio-video-types",
+        "requirementIds": [
+          "MEDIA-REQ-CAP-ARTIFACT",
+          "MEDIA-REQ-CAP-JOB",
+          "MEDIA-REQ-CAP-MULTIMODAL",
+          "MEDIA-REQ-CAP-PROJECT",
+          "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+          "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+          "MEDIA-REQ-CAP-STREAM",
+          "MEDIA-REQ-CAP-VISION"
+        ],
+        "sourcePaths": [
+          "libs/audio-video-types/package.json"
+        ]
+      }
+    }
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.physical.libs-audio-video-ui",
+    "kind": "PHYSICAL",
+    "title": "media.physical.libs-audio-video-ui",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media-ui-owner"
+        }
+      ],
+      "implementationUnitIds": [
+        "media.physical.libs-audio-video-ui"
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "physical-implementation"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.physical.libs-audio-video-ui.build-policy",
+    "phaseBindingRef": "media.physical.libs-audio-video-ui.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-ARTIFACT",
+        "MEDIA-REQ-CAP-COMPOSE",
+        "MEDIA-REQ-CAP-DELIVER",
+        "MEDIA-REQ-CAP-EDIT",
+        "MEDIA-REQ-CAP-GENERATE-AUDIO",
+        "MEDIA-REQ-CAP-GENERATE-IMAGE",
+        "MEDIA-REQ-CAP-GENERATE-VIDEO",
+        "MEDIA-REQ-CAP-JOB",
+        "MEDIA-REQ-CAP-MULTIMODAL",
+        "MEDIA-REQ-CAP-PROJECT",
+        "MEDIA-REQ-CAP-PROVENANCE",
+        "MEDIA-REQ-CAP-QUALITY",
+        "MEDIA-REQ-CAP-RIGHTS",
+        "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+        "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+        "MEDIA-REQ-CAP-VISION"
+      ],
+      "journeyIds": [
+        "J-01",
+        "J-02",
+        "J-03",
+        "J-04",
+        "J-05",
+        "J-06",
+        "J-07",
+        "J-08",
+        "J-09",
+        "J-10",
+        "J-11",
+        "J-12",
+        "J-13",
+        "J-14",
+        "J-15",
+        "J-16",
+        "J-17",
+        "J-18",
+        "J-19",
+        "J-20",
+        "J-21",
+        "J-22",
+        "J-26",
+        "J-27",
+        "J-28",
+        "J-29",
+        "J-30"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.physical.libs-audio-video-ui.development-complete.source",
+      "media.physical.libs-audio-video-ui.development-verified.case"
+    ],
+    "extensions": {
+      "ghatana.lifecycle": {
+        "physicalSurfacePath": "libs/audio-video-ui",
+        "physicalSurfaceId": "media.physical.libs-audio-video-ui",
+        "requirementIds": [
+          "MEDIA-REQ-CAP-ARTIFACT",
+          "MEDIA-REQ-CAP-COMPOSE",
+          "MEDIA-REQ-CAP-DELIVER",
+          "MEDIA-REQ-CAP-EDIT",
+          "MEDIA-REQ-CAP-GENERATE-AUDIO",
+          "MEDIA-REQ-CAP-GENERATE-IMAGE",
+          "MEDIA-REQ-CAP-GENERATE-VIDEO",
+          "MEDIA-REQ-CAP-JOB",
+          "MEDIA-REQ-CAP-MULTIMODAL",
+          "MEDIA-REQ-CAP-PROJECT",
+          "MEDIA-REQ-CAP-PROVENANCE",
+          "MEDIA-REQ-CAP-QUALITY",
+          "MEDIA-REQ-CAP-RIGHTS",
+          "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+          "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+          "MEDIA-REQ-CAP-VISION"
+        ],
+        "sourcePaths": [
+          "libs/audio-video-ui/package.json"
+        ]
+      }
+    }
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react",
+    "kind": "PHYSICAL",
+    "title": "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media-ui-owner"
+        }
+      ],
+      "implementationUnitIds": [
+        "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react"
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "physical-implementation"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-SPEECH-SYNTHESIS"
+      ],
+      "journeyIds": [
+        "J-04",
+        "J-16"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react.development-complete.source"
+    ],
+    "extensions": {
+      "ghatana.lifecycle": {
+        "physicalSurfacePath": "modules/intelligence/ai-voice/libs/ai-voice-ui-react",
+        "physicalSurfaceId": "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react",
+        "requirementIds": [
+          "MEDIA-REQ-CAP-SPEECH-SYNTHESIS"
+        ],
+        "sourcePaths": [
+          "modules/intelligence/ai-voice/libs/ai-voice-ui-react/package.json"
+        ]
+      }
+    }
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.physical.modules-intelligence-multimodal-service",
+    "kind": "PHYSICAL",
+    "title": "media.physical.modules-intelligence-multimodal-service",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media-runtime"
+        }
+      ],
+      "implementationUnitIds": [
+        "media.physical.modules-intelligence-multimodal-service"
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "physical-implementation"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.physical.modules-intelligence-multimodal-service.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-MULTIMODAL",
+        "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+        "MEDIA-REQ-CAP-VISION"
+      ],
+      "journeyIds": [
+        "J-06"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.physical.modules-intelligence-multimodal-service.development-complete.source"
+    ],
+    "extensions": {
+      "ghatana.lifecycle": {
+        "physicalSurfacePath": "modules/intelligence/multimodal-service",
+        "physicalSurfaceId": "media.physical.modules-intelligence-multimodal-service",
+        "requirementIds": [
+          "MEDIA-REQ-CAP-MULTIMODAL",
+          "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+          "MEDIA-REQ-CAP-VISION"
+        ],
+        "sourcePaths": [
+          "modules/intelligence/multimodal-service/build.gradle.kts"
+        ]
+      }
+    }
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.physical.modules-speech-stt-service",
+    "kind": "PHYSICAL",
+    "title": "media.physical.modules-speech-stt-service",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media-runtime"
+        }
+      ],
+      "implementationUnitIds": [
+        "media.physical.modules-speech-stt-service"
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "physical-implementation"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.physical.modules-speech-stt-service.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION"
+      ],
+      "journeyIds": [
+        "J-03",
+        "J-07",
+        "J-16"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.physical.modules-speech-stt-service.development-complete.source"
+    ],
+    "extensions": {
+      "ghatana.lifecycle": {
+        "physicalSurfacePath": "modules/speech/stt-service",
+        "physicalSurfaceId": "media.physical.modules-speech-stt-service",
+        "requirementIds": [
+          "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION"
+        ],
+        "sourcePaths": [
+          "modules/speech/stt-service/build.gradle.kts"
+        ]
+      }
+    }
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.physical.modules-speech-tts-service",
+    "kind": "PHYSICAL",
+    "title": "media.physical.modules-speech-tts-service",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media-runtime"
+        }
+      ],
+      "implementationUnitIds": [
+        "media.physical.modules-speech-tts-service"
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "physical-implementation"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.physical.modules-speech-tts-service.build-policy",
+    "phaseBindingRef": "media.physical.modules-speech-tts-service.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-SPEECH-SYNTHESIS"
+      ],
+      "journeyIds": [
+        "J-04",
+        "J-16",
+        "J-17"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.physical.modules-speech-tts-service.development-complete.source",
+      "media.physical.modules-speech-tts-service.development-verified.case"
+    ],
+    "extensions": {
+      "ghatana.lifecycle": {
+        "physicalSurfacePath": "modules/speech/tts-service",
+        "physicalSurfaceId": "media.physical.modules-speech-tts-service",
+        "requirementIds": [
+          "MEDIA-REQ-CAP-SPEECH-SYNTHESIS"
+        ],
+        "sourcePaths": [
+          "modules/speech/tts-service/build.gradle.kts"
+        ]
+      }
+    }
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.physical.modules-vision-vision-service",
+    "kind": "PHYSICAL",
+    "title": "media.physical.modules-vision-vision-service",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media-runtime"
+        }
+      ],
+      "implementationUnitIds": [
+        "media.physical.modules-vision-vision-service"
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "physical-implementation"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.physical.modules-vision-vision-service.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-VISION",
+        "MEDIA-REQ-CAP-VISION-SCENE-TEXT"
+      ],
+      "journeyIds": [
+        "J-05",
+        "J-06",
+        "J-28"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.physical.modules-vision-vision-service.development-complete.source"
+    ],
+    "extensions": {
+      "ghatana.lifecycle": {
+        "physicalSurfacePath": "modules/vision/vision-service",
+        "physicalSurfaceId": "media.physical.modules-vision-vision-service",
+        "requirementIds": [
+          "MEDIA-REQ-CAP-VISION",
+          "MEDIA-REQ-CAP-VISION-SCENE-TEXT"
+        ],
+        "sourcePaths": [
+          "modules/vision/vision-service/build.gradle.kts"
+        ]
+      }
+    }
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.physical.providers-aws-postgresql",
+    "kind": "PHYSICAL",
+    "title": "media.physical.providers-aws-postgresql",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media-runtime"
+        }
+      ],
+      "implementationUnitIds": [
+        "media.physical.providers-aws-postgresql"
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "physical-implementation"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.physical.providers-aws-postgresql.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-ARTIFACT",
+        "MEDIA-REQ-CAP-JOB",
+        "MEDIA-REQ-CAP-PROJECT",
+        "MEDIA-REQ-CAP-STREAM"
+      ],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.physical.providers-aws-postgresql.development-complete.source"
+    ],
+    "extensions": {
+      "ghatana.lifecycle": {
+        "physicalSurfacePath": "providers/aws-postgresql",
+        "physicalSurfaceId": "media.physical.providers-aws-postgresql",
+        "requirementIds": [
+          "MEDIA-REQ-CAP-ARTIFACT",
+          "MEDIA-REQ-CAP-JOB",
+          "MEDIA-REQ-CAP-PROJECT",
+          "MEDIA-REQ-CAP-STREAM"
+        ],
+        "sourcePaths": [
+          "providers/aws-postgresql/build.gradle.kts"
+        ]
+      }
+    }
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.physical.runtime-contracts",
+    "kind": "PHYSICAL",
+    "title": "media.physical.runtime-contracts",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media-runtime"
+        }
+      ],
+      "implementationUnitIds": [
+        "media.physical.runtime-contracts"
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "physical-implementation"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.physical.runtime-contracts.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-ARTIFACT",
+        "MEDIA-REQ-CAP-JOB",
+        "MEDIA-REQ-CAP-PROJECT",
+        "MEDIA-REQ-CAP-PROVENANCE",
+        "MEDIA-REQ-CAP-RIGHTS",
+        "MEDIA-REQ-CAP-STREAM"
+      ],
+      "journeyIds": [
+        "J-02",
+        "J-03",
+        "J-04",
+        "J-05",
+        "J-06",
+        "J-20",
+        "J-22",
+        "J-24",
+        "J-25",
+        "J-26",
+        "J-27"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.physical.runtime-contracts.development-complete.source"
+    ],
+    "extensions": {
+      "ghatana.lifecycle": {
+        "physicalSurfacePath": "runtime-contracts",
+        "physicalSurfaceId": "media.physical.runtime-contracts",
+        "requirementIds": [
+          "MEDIA-REQ-CAP-ARTIFACT",
+          "MEDIA-REQ-CAP-JOB",
+          "MEDIA-REQ-CAP-PROJECT",
+          "MEDIA-REQ-CAP-PROVENANCE",
+          "MEDIA-REQ-CAP-RIGHTS",
+          "MEDIA-REQ-CAP-STREAM"
+        ],
+        "sourcePaths": [
+          "runtime-contracts/build.gradle.kts"
+        ]
+      }
+    }
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.composition.repository-root",
+    "kind": "REPOSITORY",
+    "title": "repository-root",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.composition.repository-root.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": [
+        "J-01",
+        "J-02",
+        "J-03",
+        "J-04",
+        "J-05",
+        "J-06",
+        "J-07",
+        "J-08",
+        "J-09",
+        "J-10",
+        "J-11",
+        "J-12",
+        "J-13",
+        "J-14",
+        "J-15",
+        "J-16",
+        "J-17",
+        "J-18",
+        "J-19",
+        "J-20",
+        "J-21",
+        "J-22",
+        "J-23",
+        "J-24",
+        "J-25",
+        "J-26",
+        "J-27",
+        "J-28",
+        "J-29",
+        "J-30"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": [
+        "media.composition.client-and-machine-interfaces",
+        "media.composition.creation-composition-and-delivery",
+        "media.composition.governed-job-execution",
+        "media.composition.ingestion-and-versioned-artifacts",
+        "media.composition.speech-and-caption-workflows",
+        "media.composition.vision-and-multimodal-analysis",
+        "media.physical.adapters-data-cloud-media",
+        "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react"
+      ]
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.composition.client-and-machine-interfaces",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.repository-root consumes the independently owned source responsibility of media.composition.client-and-machine-interfaces; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.composition.creation-composition-and-delivery",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.repository-root consumes the independently owned source responsibility of media.composition.creation-composition-and-delivery; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.composition.governed-job-execution",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.repository-root consumes the independently owned source responsibility of media.composition.governed-job-execution; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.composition.ingestion-and-versioned-artifacts",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.repository-root consumes the independently owned source responsibility of media.composition.ingestion-and-versioned-artifacts; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.composition.speech-and-caption-workflows",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.repository-root consumes the independently owned source responsibility of media.composition.speech-and-caption-workflows; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.composition.vision-and-multimodal-analysis",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.repository-root consumes the independently owned source responsibility of media.composition.vision-and-multimodal-analysis; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.adapters-data-cloud-media",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.repository-root consumes the independently owned source responsibility of media.physical.adapters-data-cloud-media; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.repository-root consumes the independently owned source responsibility of media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.composition.ingestion-and-versioned-artifacts",
+    "kind": "COMPOSITION",
+    "title": "ingestion-and-versioned-artifacts",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.composition.ingestion-and-versioned-artifacts.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-ARTIFACT",
+        "MEDIA-REQ-CAP-JOB",
+        "MEDIA-REQ-CAP-PROVENANCE",
+        "MEDIA-REQ-CAP-RIGHTS"
+      ],
+      "journeyIds": [
+        "J-02",
+        "J-21",
+        "J-22",
+        "J-26"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": [
+        "media.physical.runtime-contracts",
+        "media.physical.launcher",
+        "media.physical.providers-aws-postgresql"
+      ]
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.runtime-contracts",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.ingestion-and-versioned-artifacts consumes the independently owned source responsibility of media.physical.runtime-contracts; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.launcher",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.ingestion-and-versioned-artifacts consumes the independently owned source responsibility of media.physical.launcher; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.providers-aws-postgresql",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.ingestion-and-versioned-artifacts consumes the independently owned source responsibility of media.physical.providers-aws-postgresql; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.composition.ingestion-and-versioned-artifacts.development-complete.source"
+    ],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.composition.governed-job-execution",
+    "kind": "COMPOSITION",
+    "title": "governed-job-execution",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.composition.governed-job-execution.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-HEALTH",
+        "MEDIA-REQ-CAP-JOB"
+      ],
+      "journeyIds": [
+        "J-20",
+        "J-27",
+        "J-29",
+        "J-30"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": [
+        "media.physical.runtime-contracts",
+        "media.physical.launcher"
+      ]
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.runtime-contracts",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.governed-job-execution consumes the independently owned source responsibility of media.physical.runtime-contracts; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.launcher",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.governed-job-execution consumes the independently owned source responsibility of media.physical.launcher; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.composition.governed-job-execution.development-complete.source"
+    ],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.composition.speech-and-caption-workflows",
+    "kind": "COMPOSITION",
+    "title": "speech-and-caption-workflows",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.composition.speech-and-caption-workflows.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-AUDIO-ANALYSIS",
+        "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+        "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION"
+      ],
+      "journeyIds": [
+        "J-03",
+        "J-04",
+        "J-07",
+        "J-16",
+        "J-17"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": [
+        "media.physical.modules-speech-stt-service",
+        "media.physical.modules-speech-tts-service"
+      ]
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-speech-stt-service",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.speech-and-caption-workflows consumes the independently owned source responsibility of media.physical.modules-speech-stt-service; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-speech-tts-service",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.speech-and-caption-workflows consumes the independently owned source responsibility of media.physical.modules-speech-tts-service; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.composition.speech-and-caption-workflows.development-complete.source"
+    ],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.composition.vision-and-multimodal-analysis",
+    "kind": "COMPOSITION",
+    "title": "vision-and-multimodal-analysis",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.composition.vision-and-multimodal-analysis.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-MULTIMODAL",
+        "MEDIA-REQ-CAP-VISION",
+        "MEDIA-REQ-CAP-VISION-SCENE-TEXT"
+      ],
+      "journeyIds": [
+        "J-05",
+        "J-06",
+        "J-28"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": [
+        "media.physical.modules-vision-vision-service",
+        "media.physical.modules-intelligence-multimodal-service",
+        "media.physical.runtime-contracts"
+      ]
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-vision-vision-service",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.vision-and-multimodal-analysis consumes the independently owned source responsibility of media.physical.modules-vision-vision-service; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-intelligence-multimodal-service",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.vision-and-multimodal-analysis consumes the independently owned source responsibility of media.physical.modules-intelligence-multimodal-service; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.runtime-contracts",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.vision-and-multimodal-analysis consumes the independently owned source responsibility of media.physical.runtime-contracts; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.composition.vision-and-multimodal-analysis.development-complete.source"
+    ],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.composition.creation-composition-and-delivery",
+    "kind": "COMPOSITION",
+    "title": "creation-composition-and-delivery",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.composition.creation-composition-and-delivery.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-COMPOSE",
+        "MEDIA-REQ-CAP-DELIVER",
+        "MEDIA-REQ-CAP-EDIT",
+        "MEDIA-REQ-CAP-GENERATE-AUDIO",
+        "MEDIA-REQ-CAP-GENERATE-IMAGE",
+        "MEDIA-REQ-CAP-GENERATE-VIDEO",
+        "MEDIA-REQ-CAP-QUALITY"
+      ],
+      "journeyIds": [
+        "J-09",
+        "J-10",
+        "J-11",
+        "J-12",
+        "J-13",
+        "J-14",
+        "J-15",
+        "J-18",
+        "J-19",
+        "J-21",
+        "J-22"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": [
+        "media.physical.launcher",
+        "media.physical.runtime-contracts",
+        "media.physical.libs-audio-video-types",
+        "media.physical.libs-audio-video-client",
+        "media.physical.libs-audio-video-ui"
+      ]
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.launcher",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.creation-composition-and-delivery consumes the independently owned source responsibility of media.physical.launcher; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.runtime-contracts",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.creation-composition-and-delivery consumes the independently owned source responsibility of media.physical.runtime-contracts; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.libs-audio-video-types",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.creation-composition-and-delivery consumes the independently owned source responsibility of media.physical.libs-audio-video-types; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.libs-audio-video-client",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.creation-composition-and-delivery consumes the independently owned source responsibility of media.physical.libs-audio-video-client; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.libs-audio-video-ui",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.creation-composition-and-delivery consumes the independently owned source responsibility of media.physical.libs-audio-video-ui; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.composition.creation-composition-and-delivery.development-complete.source"
+    ],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.composition.client-and-machine-interfaces",
+    "kind": "COMPOSITION",
+    "title": "client-and-machine-interfaces",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.composition.client-and-machine-interfaces.build-policy",
+    "phaseBindingRef": "media.composition.client-and-machine-interfaces.build",
+    "intent": {
+      "requirementIds": [
+        "MEDIA-REQ-CAP-ARTIFACT",
+        "MEDIA-REQ-CAP-JOB",
+        "MEDIA-REQ-CAP-MULTIMODAL",
+        "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+        "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+        "MEDIA-REQ-CAP-VISION"
+      ],
+      "journeyIds": [
+        "J-03",
+        "J-04",
+        "J-05",
+        "J-06",
+        "J-20",
+        "J-23",
+        "J-24",
+        "J-25"
+      ]
+    },
+    "composition": {
+      "childSurfaceIds": [
+        "media.physical.runtime-contracts",
+        "media.physical.libs-audio-video-types",
+        "media.physical.libs-audio-video-client",
+        "media.physical.libs-audio-video-ui",
+        "media.physical.modules-speech-stt-service",
+        "media.physical.modules-speech-tts-service",
+        "media.physical.modules-vision-vision-service",
+        "media.physical.modules-intelligence-multimodal-service",
+        "media.physical.apps-media-experience-explorer"
+      ]
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.runtime-contracts",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.client-and-machine-interfaces consumes the independently owned source responsibility of media.physical.runtime-contracts; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.libs-audio-video-types",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.client-and-machine-interfaces consumes the independently owned source responsibility of media.physical.libs-audio-video-types; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.libs-audio-video-client",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.client-and-machine-interfaces consumes the independently owned source responsibility of media.physical.libs-audio-video-client; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.libs-audio-video-ui",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.client-and-machine-interfaces consumes the independently owned source responsibility of media.physical.libs-audio-video-ui; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-speech-stt-service",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.client-and-machine-interfaces consumes the independently owned source responsibility of media.physical.modules-speech-stt-service; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-speech-tts-service",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.client-and-machine-interfaces consumes the independently owned source responsibility of media.physical.modules-speech-tts-service; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-vision-vision-service",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.client-and-machine-interfaces consumes the independently owned source responsibility of media.physical.modules-vision-vision-service; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-intelligence-multimodal-service",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.client-and-machine-interfaces consumes the independently owned source responsibility of media.physical.modules-intelligence-multimodal-service; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.apps-media-experience-explorer",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.composition.client-and-machine-interfaces consumes the independently owned source responsibility of media.physical.apps-media-experience-explorer; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [
+      "media.composition.client-and-machine-interfaces.development-complete.source",
+      "media.composition.client-and-machine-interfaces.development-verified.case"
+    ],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.web",
+    "kind": "LOGICAL",
+    "title": "media.surface.web",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.web.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.libs-audio-video-ui",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.web consumes the independently owned source responsibility of media.physical.libs-audio-video-ui; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.embedded",
+    "kind": "LOGICAL",
+    "title": "media.surface.embedded",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.embedded.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.libs-audio-video-ui",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.embedded consumes the independently owned source responsibility of media.physical.libs-audio-video-ui; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.public-http",
+    "kind": "LOGICAL",
+    "title": "media.surface.public-http",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.public-http.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.launcher",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.public-http consumes the independently owned source responsibility of media.physical.launcher; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.runtime-contracts",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.public-http consumes the independently owned source responsibility of media.physical.runtime-contracts; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.service-grpc",
+    "kind": "LOGICAL",
+    "title": "media.surface.service-grpc",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.service-grpc.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.runtime-contracts",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.service-grpc consumes the independently owned source responsibility of media.physical.runtime-contracts; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-speech-stt-service",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.service-grpc consumes the independently owned source responsibility of media.physical.modules-speech-stt-service; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-speech-tts-service",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.service-grpc consumes the independently owned source responsibility of media.physical.modules-speech-tts-service; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-vision-vision-service",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.service-grpc consumes the independently owned source responsibility of media.physical.modules-vision-vision-service; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-intelligence-multimodal-service",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.service-grpc consumes the independently owned source responsibility of media.physical.modules-intelligence-multimodal-service; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.grpc.stt",
+    "kind": "LOGICAL",
+    "title": "media.surface.grpc.stt",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.grpc.stt.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-speech-stt-service",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.grpc.stt consumes the independently owned source responsibility of media.physical.modules-speech-stt-service; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.grpc.tts",
+    "kind": "LOGICAL",
+    "title": "media.surface.grpc.tts",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.grpc.tts.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-speech-tts-service",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.grpc.tts consumes the independently owned source responsibility of media.physical.modules-speech-tts-service; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.grpc.vision",
+    "kind": "LOGICAL",
+    "title": "media.surface.grpc.vision",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.grpc.vision.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-vision-vision-service",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.grpc.vision consumes the independently owned source responsibility of media.physical.modules-vision-vision-service; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.grpc.multimodal",
+    "kind": "LOGICAL",
+    "title": "media.surface.grpc.multimodal",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.grpc.multimodal.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-intelligence-multimodal-service",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.grpc.multimodal consumes the independently owned source responsibility of media.physical.modules-intelligence-multimodal-service; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.sdk",
+    "kind": "LOGICAL",
+    "title": "media.surface.sdk",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.sdk.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.libs-audio-video-client",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.sdk consumes the independently owned source responsibility of media.physical.libs-audio-video-client; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.libs-audio-video-types",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.sdk consumes the independently owned source responsibility of media.physical.libs-audio-video-types; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.cli",
+    "kind": "LOGICAL",
+    "title": "media.surface.cli",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.cli.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.libs-audio-video-client",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.cli consumes the independently owned source responsibility of media.physical.libs-audio-video-client; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.agent-tools",
+    "kind": "LOGICAL",
+    "title": "media.surface.agent-tools",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.agent-tools.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.runtime-contracts",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.agent-tools consumes the independently owned source responsibility of media.physical.runtime-contracts; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.events",
+    "kind": "LOGICAL",
+    "title": "media.surface.events",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.events.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.runtime-contracts",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.events consumes the independently owned source responsibility of media.physical.runtime-contracts; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.integrations",
+    "kind": "LOGICAL",
+    "title": "media.surface.integrations",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.integrations.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.adapters-data-cloud-media",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.integrations consumes the independently owned source responsibility of media.physical.adapters-data-cloud-media; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.providers-aws-postgresql",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.integrations consumes the independently owned source responsibility of media.physical.providers-aws-postgresql; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.types-library",
+    "kind": "LOGICAL",
+    "title": "media.surface.types-library",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.types-library.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.libs-audio-video-types",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.types-library consumes the independently owned source responsibility of media.physical.libs-audio-video-types; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.ui-library",
+    "kind": "LOGICAL",
+    "title": "media.surface.ui-library",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.ui-library.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.libs-audio-video-ui",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.ui-library consumes the independently owned source responsibility of media.physical.libs-audio-video-ui; containment or client use never copies child proof."
+      },
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.ui-library consumes the independently owned source responsibility of media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.explorer",
+    "kind": "LOGICAL",
+    "title": "media.surface.explorer",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.explorer.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.apps-media-experience-explorer",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.explorer consumes the independently owned source responsibility of media.physical.apps-media-experience-explorer; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.recorder-orchestrator",
+    "kind": "LOGICAL",
+    "title": "media.surface.recorder-orchestrator",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.recorder-orchestrator.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.libs-audio-video-client",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.recorder-orchestrator consumes the independently owned source responsibility of media.physical.libs-audio-video-client; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.capture-adapters",
+    "kind": "LOGICAL",
+    "title": "media.surface.capture-adapters",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.capture-adapters.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.runtime-contracts",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.capture-adapters consumes the independently owned source responsibility of media.physical.runtime-contracts; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.production-studio",
+    "kind": "LOGICAL",
+    "title": "media.surface.production-studio",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.production-studio.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.libs-audio-video-ui",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.production-studio consumes the independently owned source responsibility of media.physical.libs-audio-video-ui; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  },
+  {
+    "schemaVersion": "closure-surface",
+    "id": "media.surface.interactive-demo-player",
+    "kind": "LOGICAL",
+    "title": "media.surface.interactive-demo-player",
+    "owner": {
+      "accountabilityRefs": [
+        {
+          "kind": "team",
+          "value": "ghatana-media"
+        }
+      ]
+    },
+    "type": "media-engineering",
+    "traits": [
+      "source-backed",
+      "semantic-consumer"
+    ],
+    "phaseProgramRef": "media.build.engineering.v1",
+    "phasePolicyRef": "media.build.source-policy",
+    "phaseBindingRef": "media.surface.interactive-demo-player.build",
+    "intent": {
+      "requirementIds": [],
+      "journeyIds": []
+    },
+    "composition": {
+      "childSurfaceIds": []
+    },
+    "closureDependencies": [
+      {
+        "schemaVersion": "closure-phase-dependency",
+        "closureSurfaceId": "media.physical.libs-audio-video-ui",
+        "phaseId": "development-complete",
+        "consumingPhaseIds": [
+          "development-complete"
+        ],
+        "programId": "media.build.engineering.v1",
+        "condition": "REQUIRED",
+        "minimumState": "CLOSED",
+        "effect": "SEMANTIC_MATERIAL",
+        "reason": "media.surface.interactive-demo-player consumes the independently owned source responsibility of media.physical.libs-audio-video-ui; containment or client use never copies child proof."
+      }
+    ],
+    "externalContractDependencyIds": [],
+    "obligationIds": [],
+    "extensions": {}
+  }
+]

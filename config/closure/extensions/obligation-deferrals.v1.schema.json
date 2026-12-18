@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ghatana.io/schemas/closure/obligation-deferrals-source.v1.schema.json",
+  "title": "Closure Obligation Deferral Sources v1",
+  "description": "Registered source references for owner-authored obligation deferrals. Deferral records are validated against the canonical Evidence Contracts schema when loaded.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "sources"],
+  "properties": {
+    "schemaVersion": { "const": "ghatana.closure-obligation-deferrals-source.v1" },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schemaVersion", "kind", "ref"],
+        "properties": {
+          "schemaVersion": { "const": "closure-source-ref" },
+          "kind": { "enum": ["file", "glob"] },
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?![A-Za-z][A-Za-z0-9+.-]*:)(?!.*/?\\.\\.(?:/|$))(?!/)(?![A-Za-z]:/)(?!.*[?#]).+$"
+          },
+          "optional": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

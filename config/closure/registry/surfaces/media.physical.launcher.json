@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "closure-surface",
+  "id": "media.physical.launcher",
+  "kind": "PHYSICAL",
+  "title": "media.physical.launcher",
+  "owner": {
+    "accountabilityRefs": [
+      {
+        "kind": "team",
+        "value": "media-runtime"
+      }
+    ],
+    "implementationUnitIds": [
+      "media.physical.launcher"
+    ]
+  },
+  "type": "media-engineering",
+  "traits": [
+    "source-backed",
+    "physical-implementation"
+  ],
+  "phaseProgramRef": "media.build.engineering.v1",
+  "phasePolicyRef": "media.build.source-policy",
+  "phaseBindingRef": "media.physical.launcher.build",
+  "intent": {
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-HEALTH",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-PROJECT",
+      "MEDIA-REQ-CAP-STREAM"
+    ],
+    "journeyIds": [
+      "J-01",
+      "J-02",
+      "J-20",
+      "J-21",
+      "J-22",
+      "J-26",
+      "J-27",
+      "J-30"
+    ]
+  },
+  "composition": {
+    "childSurfaceIds": []
+  },
+  "closureDependencies": [],
+  "externalContractDependencyIds": [],
+  "obligationIds": [
+    "media.physical.launcher.development-complete.source"
+  ],
+  "extensions": {
+    "ghatana.lifecycle": {
+      "physicalSurfacePath": "launcher",
+      "physicalSurfaceId": "media.physical.launcher",
+      "requirementIds": [
+        "MEDIA-REQ-CAP-ARTIFACT",
+        "MEDIA-REQ-CAP-HEALTH",
+        "MEDIA-REQ-CAP-JOB",
+        "MEDIA-REQ-CAP-PROJECT",
+        "MEDIA-REQ-CAP-STREAM"
+      ],
+      "sourcePaths": [
+        "launcher/build.gradle.kts"
+      ]
+    }
+  }
+}

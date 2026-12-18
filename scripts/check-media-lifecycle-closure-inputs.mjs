@@ -40,7 +40,13 @@ if (process.env.MEDIA_EXPECTED_EVIDENCE_CONTRACTS_ROOT) {
 const admission = admitClosureConsumer(root, 'config/closure/consumer.json', { contractRoot: lifecycleRoot, toolsRoot: lifecycleRoot });
 assert.equal(admission.passed, true, `Lifecycle public consumer admission failed: ${JSON.stringify(admission.errors)}`);
 assert.equal(admission.admissionStatus, 'CANONICAL');
-assert.equal(admission.resolvedFiles, 5, 'consumer, surface, phase program, phase binding, and obligations must resolve');
+const declaredSourceFiles = Object.values(consumer.sources).flat()
+  .filter((ref) => ref?.kind === 'file').length;
+const declaredRegistryFiles = [consumer.providerRegistry, consumer.extensionRegistry]
+  .filter((ref) => ref?.kind === 'file').length;
+const expectedResolvedFiles = declaredSourceFiles + declaredRegistryFiles;
+assert.equal(admission.resolvedFiles, expectedResolvedFiles,
+  'every declared consumer source and registry file must resolve exactly once per declaration');
 assert.deepEqual(admission.errors, []);
 
 console.log(`Evidence Contracts consumer admission passed (${admission.resolvedFiles} source files, zero errors) for PDP-0 through PDP-3; Media inputs=${input.inputStatus}, obligations=${input.obligationCount}, consumer provider bindings=${consumer.providerBindings.length}, recorded blockers=${pending.blockers.length}; Lifecycle provider admission, receipts, currentness, and closure remain external.`);

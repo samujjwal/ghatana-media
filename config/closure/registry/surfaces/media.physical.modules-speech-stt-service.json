@@ -1,0 +1,55 @@
+{
+  "schemaVersion": "closure-surface",
+  "id": "media.physical.modules-speech-stt-service",
+  "kind": "PHYSICAL",
+  "title": "media.physical.modules-speech-stt-service",
+  "owner": {
+    "accountabilityRefs": [
+      {
+        "kind": "team",
+        "value": "media-runtime"
+      }
+    ],
+    "implementationUnitIds": [
+      "media.physical.modules-speech-stt-service"
+    ]
+  },
+  "type": "media-engineering",
+  "traits": [
+    "source-backed",
+    "physical-implementation"
+  ],
+  "phaseProgramRef": "media.build.engineering.v1",
+  "phasePolicyRef": "media.build.source-policy",
+  "phaseBindingRef": "media.physical.modules-speech-stt-service.build",
+  "intent": {
+    "requirementIds": [
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION"
+    ],
+    "journeyIds": [
+      "J-03",
+      "J-07",
+      "J-16"
+    ]
+  },
+  "composition": {
+    "childSurfaceIds": []
+  },
+  "closureDependencies": [],
+  "externalContractDependencyIds": [],
+  "obligationIds": [
+    "media.physical.modules-speech-stt-service.development-complete.source"
+  ],
+  "extensions": {
+    "ghatana.lifecycle": {
+      "physicalSurfacePath": "modules/speech/stt-service",
+      "physicalSurfaceId": "media.physical.modules-speech-stt-service",
+      "requirementIds": [
+        "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION"
+      ],
+      "sourcePaths": [
+        "modules/speech/stt-service/build.gradle.kts"
+      ]
+    }
+  }
+}

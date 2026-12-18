@@ -18,6 +18,75 @@ On AMD64 the read-only output volume keeper starts with 64 file descriptors so r
 
 > This guide describes test practices and does not report current PDP status or product meaning. Consult the [PDP source index](../.product-experience/README.md) for phase-owned definitions and live source-pinned status. No Media application has been released.
 
+## Closure Build consumer and native execution boundary
+
+`scripts/generate-media-closure-build.mjs` projects the existing physical topology, Build surfaces, semantic cases and test manifest from canonical Media sources. After changing those inputs, run:
+
+```bash
+pnpm generate:closure-build
+pnpm check:closure-build
+GHATANA_TOOLS_ROOT="$PWD/../ghatana-tools" pnpm test:closure-build
+```
+
+The generated projection has 13 physical surfaces, seven compositions, 20 active logical surfaces, 40 Build surfaces, 23 direct obligations and five semantic cases. It reconciles all 56 register surfaces and 30 journeys without copying child denominators or making a parent a prerequisite of its child. These are source-structure observations, not composition receipts or Lifecycle acceptance.
+
+### Direct SDK observation and frozen-workspace recovery
+
+The selected `@audio-video/client` operation suite was executed directly with the lockfile-pinned Vitest 4.1.11 and Zod 4.6.5: **143 tests passed and 12 were explicitly skipped**. The skips are not passes. Earlier resolution of Vitest 5.0.1 was not the pinned test route and is not a product failure.
+
+The filtered frozen install had a sibling-workspace importer mismatch and the package-local dependency links were absent. Do not disable frozen mode or rewrite the shared lockfile merely to link a test dependency. When those exact locked versions already exist in a verified private cache, the scoped recovery is a temporary package-local symlink, removed immediately after the selector. From the Media root in the isolated Plan C layout:
+
+```bash
+runtime="$PLAN_ROOT/tmp/media-selected-test-runtime/node_modules"
+node -e "const assert=require('node:assert/strict');assert.equal(require('$runtime/vitest/package.json').version,'4.1.11');assert.equal(require('$runtime/zod/package.json').version,'4.6.5')"
+test ! -e libs/audio-video-client/node_modules/vitest
+test ! -e libs/audio-video-types/node_modules/zod
+ln -s "$runtime/vitest" libs/audio-video-client/node_modules/vitest
+ln -s "$runtime/zod" libs/audio-video-types/node_modules/zod
+cleanup() {
+  rm -f libs/audio-video-client/node_modules/vitest libs/audio-video-types/node_modules/zod
+}
+trap cleanup EXIT
+node "$runtime/vitest/vitest.mjs" run \
+  --root libs/audio-video-client src/operations.test.ts
+```
+
+If either exact package is absent, classify the selector `RUNTIME_UNAVAILABLE`; do not install another version or persist the override. The direct result verifies the SDK source only and does not admit evidence into Lifecycle.
+
+At Lifecycle `ad29929c4ef868b747304b0ada7621cbe984a12e`, the corresponding native manifest-row route is:
+
+```bash
+node ../ghatana-lifecycle/tools/gtool/bin/gtool.mjs test \
+  --surface media.physical.libs-audio-video-client \
+  --manifest-row MEDIA-SDK-CANONICAL-OPERATIONS-001 \
+  --explain --json
+```
+
+It currently returns `TEST_BINDING_UNAVAILABLE`: Vitest-file execution is restricted to fixed Evidence Contracts files and command-binding configuration inside Lifecycle. CLI and SDK return the same diagnostic before execution. Do not move Media files into Lifecycle-owned paths or disguise Vitest as Node; the platform gap belongs to the Lifecycle owner.
+
+Installed-artifact admission is separately blocked by `CONTRACT_SET_MANIFEST_MEMBER_INVALID`, `CONTRACT_SET_DISTRIBUTION_AUTHORITY_REQUIRED` (AP-02), and `TRACKED_SOURCE_SNAPSHOT_AUTHORITY_REQUIRED` (AP-03). Native currentness also returned `SURFACE_MATERIAL_AUTHORITY_MISSING`, with zero native executions and zero Lifecycle writes. These authority boundaries are not test failures and must not be bypassed with local source status.
+
+### Java artifact prerequisite and product/Explorer scope
+
+`DEV_ARTIFACT_ONLY` is structurally `READY`, but its exact pinned Maven artifacts were absent from the isolated `artifacts/` repository. Java TTS execution therefore remains unavailable until the declared bytes and SHA-256 pins are materialized under `ghatana.media.devMavenRepository`. Do not fall back to `DEV_SOURCE_COMPOSITE` for an artifact-only observation or claim a Java modality result from TypeScript tests. Missing provider credentials, licensed inputs and runtime images similarly block only their real provider/deployment effects.
+
+Explorer scenarios and source projections are not production host behavior. Production browser, recorder, consent, rights, provider and deployment journeys require their own admitted runtime and real acceptance inputs; fixture or negative-only checks cannot close a positive production journey.
+
+### Unchanged baseline observations
+
+The following pre-existing drift remains explicit rather than being normalized by this adoption:
+
+- `test:projection-parity` reports `PDP-3 HTTP identities must be unique`, with 35 actual identities versus 38 expected.
+- Typed composition checks pass 39 of 41 tests; two parity tests fail because the live finding census is 42 rather than 38.
+- `check:lifecycle-source-inputs` stops on 14 anonymous records under `ownerDefinedOperationContracts.records`; the isolated source-generator tests still pass 9 of 9 and Lifecycle input-preflight tests pass 9 of 9.
+- `check:physical-topology` and its deterministic source-backed test report 11 active build manifests without a topology candidate/disposition; the other 14 physical-topology tests pass.
+- `check:journey-selectors` passes all 30 journeys, 30 runnable journeys and 79 selectors. Its test suite passes 32 of 33 tests: the remaining stale J-11 expectation omits the real added `MediaStudioJ11TrackedRegionLiveIT.studioEditsAppliesRejectsWrongSourceAndRestoresAfterRestart` selector.
+- Build work-package generation remains blocked by the 23 unresolved PDP-2 paths. Its regression suite passes four tests and explicitly skips one for owner reconciliation; this is not a successful generation observation.
+- Existing findings retain anonymous requirement-operation identities, stale roster/bridge joins, and the execution census discrepancy of 3,188 versus 3,186.
+- The two already-recorded register inconsistencies and every canonical task state remain unchanged. `docs/development/remaining-work.json` still contains 103 tasks: 72 `VERIFIED`, 30 `OPEN`, and one `OPTIONAL_DEFERRED_NO_CORE_BLOCKER`.
+
+Direct source checks, native Gtool diagnostics, admitted evidence, owner acceptance, protected closure, production qualification and release remain separate outcomes.
+
 ## Candidate decision/source currentness
 
 Before a model, engine, editor, recorder, generator, animation or simulation candidate is selected/changed, inspect the [consolidated Media decision record](implementation/MEDIA-CANDIDATE-DECISIONS-CONSOLIDATED-2026-10-28.md) and preserve the original PDP-0 choice, the research-only alternative, the exact R9 reference asset and any supersession reason as separate statuses. The source index covers all 22 Media capability families and records source SHA/lineage without admitting binaries, rights or workloads.

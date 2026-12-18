@@ -1,0 +1,57 @@
+{
+  "schemaVersion": "closure-surface",
+  "id": "media.physical.providers-aws-postgresql",
+  "kind": "PHYSICAL",
+  "title": "media.physical.providers-aws-postgresql",
+  "owner": {
+    "accountabilityRefs": [
+      {
+        "kind": "team",
+        "value": "media-runtime"
+      }
+    ],
+    "implementationUnitIds": [
+      "media.physical.providers-aws-postgresql"
+    ]
+  },
+  "type": "media-engineering",
+  "traits": [
+    "source-backed",
+    "physical-implementation"
+  ],
+  "phaseProgramRef": "media.build.engineering.v1",
+  "phasePolicyRef": "media.build.source-policy",
+  "phaseBindingRef": "media.physical.providers-aws-postgresql.build",
+  "intent": {
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-PROJECT",
+      "MEDIA-REQ-CAP-STREAM"
+    ],
+    "journeyIds": []
+  },
+  "composition": {
+    "childSurfaceIds": []
+  },
+  "closureDependencies": [],
+  "externalContractDependencyIds": [],
+  "obligationIds": [
+    "media.physical.providers-aws-postgresql.development-complete.source"
+  ],
+  "extensions": {
+    "ghatana.lifecycle": {
+      "physicalSurfacePath": "providers/aws-postgresql",
+      "physicalSurfaceId": "media.physical.providers-aws-postgresql",
+      "requirementIds": [
+        "MEDIA-REQ-CAP-ARTIFACT",
+        "MEDIA-REQ-CAP-JOB",
+        "MEDIA-REQ-CAP-PROJECT",
+        "MEDIA-REQ-CAP-STREAM"
+      ],
+      "sourcePaths": [
+        "providers/aws-postgresql/build.gradle.kts"
+      ]
+    }
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "schemaVersion": "closure-surface",
+  "id": "media.physical.libs-audio-video-types",
+  "kind": "PHYSICAL",
+  "title": "media.physical.libs-audio-video-types",
+  "owner": {
+    "accountabilityRefs": [
+      {
+        "kind": "team",
+        "value": "media-types-owner"
+      }
+    ],
+    "implementationUnitIds": [
+      "media.physical.libs-audio-video-types"
+    ]
+  },
+  "type": "media-engineering",
+  "traits": [
+    "source-backed",
+    "physical-implementation"
+  ],
+  "phaseProgramRef": "media.build.engineering.v1",
+  "phasePolicyRef": "media.physical.libs-audio-video-types.build-policy",
+  "phaseBindingRef": "media.physical.libs-audio-video-types.build",
+  "intent": {
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-MULTIMODAL",
+      "MEDIA-REQ-CAP-PROJECT",
+      "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+      "MEDIA-REQ-CAP-STREAM",
+      "MEDIA-REQ-CAP-VISION"
+    ],
+    "journeyIds": [
+      "J-02",
+      "J-03",
+      "J-04",
+      "J-05",
+      "J-06",
+      "J-24",
+      "J-25"
+    ]
+  },
+  "composition": {
+    "childSurfaceIds": []
+  },
+  "closureDependencies": [],
+  "externalContractDependencyIds": [],
+  "obligationIds": [
+    "media.physical.libs-audio-video-types.development-complete.source",
+    "media.physical.libs-audio-video-types.development-verified.case"
+  ],
+  "extensions": {
+    "ghatana.lifecycle": {
+      "physicalSurfacePath": "libs/audio-video-types",
+      "physicalSurfaceId": "media.physical.libs-audio-video-types",
+      "requirementIds": [
+        "MEDIA-REQ-CAP-ARTIFACT",
+        "MEDIA-REQ-CAP-JOB",
+        "MEDIA-REQ-CAP-MULTIMODAL",
+        "MEDIA-REQ-CAP-PROJECT",
+        "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+        "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+        "MEDIA-REQ-CAP-STREAM",
+        "MEDIA-REQ-CAP-VISION"
+      ],
+      "sourcePaths": [
+        "libs/audio-video-types/package.json"
+      ]
+    }
+  }
+}
