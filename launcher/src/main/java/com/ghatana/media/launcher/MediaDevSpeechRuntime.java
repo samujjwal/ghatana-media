@@ -4,6 +4,7 @@ import com.ghatana.media.production.rendering.BoundedProcessRunner;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts;
+import com.ghatana.media.runtime.MediaOperationDeadline;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
@@ -607,11 +608,26 @@ public final class MediaDevSpeechRuntime {
 
     TranscriptionResult transcribe(MediaDevProjectRenderRuntime.RegistrationContext context,
                                    String tenantId, String principalId, TranscribeRequest request, boolean replayOnly) {
+        return transcribe(context, tenantId, principalId, request, replayOnly, null);
+    }
+
+    /** A streaming caller supplies its remaining end-to-end budget for final inference. */
+    TranscriptionResult transcribe(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                   String tenantId, String principalId, TranscribeRequest request,
+                                   boolean replayOnly, Duration remainingBudget) {
+        long started = System.nanoTime();
+        MediaOperationDeadline deadline = remainingBudget == null ? null
+                : () -> remainingBudget.toNanos() - (System.nanoTime() - started);
         Objects.requireNonNull(request, "request");
         requireContext(context, tenantId, principalId, request.requestId());
         context.authorize(MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE);
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "speech_transcribe", tenantId,
-                () -> transcribeAdmitted(context, tenantId, principalId, request, replayOnly));
+        try {
+            if (deadline != null) deadline.requireRemainingNanos();
+            return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "speech_transcribe", tenantId,
+                    () -> transcribeAdmitted(context, tenantId, principalId, request, replayOnly, deadline));
+        } catch (MediaOperationDeadline.DeadlineExceededException expired) {
+            throw new SpeechRefusedException(503, "SPEECH_TIMEOUT", "the stream exceeded its processing budget");
+        }
     }
 
     /** Recheck the exact source and current rights immediately before returning a registered transcript. */
@@ -628,7 +644,8 @@ public final class MediaDevSpeechRuntime {
 
     private TranscriptionResult transcribeAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
                                                    String tenantId, String principalId,
-                                                   TranscribeRequest request, boolean replayOnly) {
+                                                   TranscribeRequest request, boolean replayOnly,
+                                                   MediaOperationDeadline deadline) {
         context.authorize(MediaSharedWorkspaceMembership.TRANSCRIPTION_SUBMISSION_SCOPE);
         LocalWhisperCppRunner runner = stt == null ? null : stt.runner();
         if (runner == null) {
@@ -662,13 +679,14 @@ public final class MediaDevSpeechRuntime {
                 () -> new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
         return ledger.run(tenantId, principalId, LANE_TRANSCRIBE, request.requestId(), fingerprint,
                 outputs -> replayTranscription(context, tenantId, principalId, outputs, source),
-                () -> produceTranscription(context, tenantId, principalId, request, runner, source, rights),
+                () -> produceTranscription(context, tenantId, principalId, request, runner, source, rights,
+                        deadline),
                 result -> List.of(
                         new OutputRef("transcript", result.transcript().artifact().artifactId(),
                                 result.transcript().artifact().versionId()),
                         new OutputRef("captions", result.captions().artifact().artifactId(),
                                 result.captions().artifact().versionId())),
-                () -> new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
+                () -> new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request")), deadline);
     }
 
     private TranscriptionResult replayTranscription(MediaDevProjectRenderRuntime.RegistrationContext context,
@@ -1002,7 +1020,7 @@ public final class MediaDevSpeechRuntime {
     private TranscriptionResult produceTranscription(MediaDevProjectRenderRuntime.RegistrationContext context,
                                                      String tenantId, String principalId, TranscribeRequest request,
                                                      LocalWhisperCppRunner runner, MediaArtifact source,
-                                                     SpeechRightsGate.Decision rights) {
+                                                     SpeechRightsGate.Decision rights, MediaOperationDeadline deadline) {
         ByteArrayOutputStream staged = new ByteArrayOutputStream((int) source.sizeBytes());
         try {
             runtime.copyArtifactContent(tenantId, principalId, MediaArtifactVersionReference.from(source), staged,
@@ -1021,7 +1039,18 @@ public final class MediaDevSpeechRuntime {
         try {
             sourcePcm = PcmWav.decode(sourceBytes);
             byte[] mono16k = PcmWav.encode(PcmWav.resample(sourcePcm, 16_000));
-            result = runner.transcribe(mono16k, request.language(), sttBudget,
+            Duration timeout = sttBudget;
+            if (deadline != null) {
+                long remainingNanos = deadline.remainingNanos();
+                if (remainingNanos <= 0) {
+                    // No recognizer has been dispatched, so the ledger may release the reserved request.
+                    throw new SpeechRefusedException(503, "SPEECH_TIMEOUT", "the stream exceeded its processing budget",
+                            Map.of(), true);
+                }
+                Duration remaining = Duration.ofNanos(remainingNanos);
+                if (remaining.compareTo(timeout) < 0) timeout = remaining;
+            }
+            result = runner.transcribe(mono16k, request.language(), timeout,
                     BoundedProcessRunner.CancellationToken.NEVER);
         } catch (LocalSpeechException failure) {
             throw speechFailure(failure, request.requestId());

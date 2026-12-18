@@ -25,6 +25,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -52,6 +54,7 @@ class MediaDevSpeechStreamTest {
     private static final class TestStreamPort implements CanonicalStreamFramePort {
         int last = -1;
         int offers;
+        int endings;
         boolean closed;
         int versionOffset;
         boolean renewSoon;
@@ -75,6 +78,7 @@ class MediaDevSpeechStreamTest {
         }
         @Override public OfferFeedback endOfStreamWithFeedback(Binding binding, BooleanSupplier current) {
             assertThat(current.getAsBoolean()).isTrue();
+            endings++;
             return new OfferFeedback(Result.acknowledged(last + 1), 0, false, true);
         }
     }
@@ -107,18 +111,20 @@ class MediaDevSpeechStreamTest {
         when(runner.transcribe(any(), eq("en"), any(), any())).thenReturn(
                 new LocalWhisperCppRunner.Transcription("partial text", List.of(), "en", "a".repeat(64), 1));
         var output = new MediaDevSpeechRuntime.SpeechOutput(artifact, Map.of(), false);
-        when(speech.transcribe(context, TENANT, PRINCIPAL, request, false)).thenReturn(
+        when(speech.transcribe(eq(context), eq(TENANT), eq(PRINCIPAL), eq(request), eq(false), any(Duration.class))).thenReturn(
                 new MediaDevSpeechRuntime.TranscriptionResult(output, output, "final text", 1));
         return artifact;
     }
 
-    private MediaDevSpeechStream prepare() {
+    private MediaDevSpeechStream prepare() { return prepare(System::nanoTime); }
+
+    private MediaDevSpeechStream prepare(LongSupplier nanoTime) {
         MediaDevSpeechRuntime.SpeechRightsGate gate = (tenant, principal, operation, source) ->
                 new MediaDevSpeechRuntime.SpeechRightsGate.Decision(allowed.get()
                         ? MediaDevSpeechRuntime.SpeechRightsGate.Outcome.ALLOWED
                         : MediaDevSpeechRuntime.SpeechRightsGate.Outcome.DENIED, "RIGHTS_REVOKED", "evidence-1");
         return MediaDevSpeechStream.prepare(runtime, speech, provider, gate, Duration.ofSeconds(30),
-                context, TENANT, PRINCIPAL, request, STREAM, "token");
+                context, TENANT, PRINCIPAL, request, STREAM, "token", nanoTime);
     }
 
     @Test void streamsOnlyCanonicalAcknowledgedFramesAndRegistersFinalSeparately() throws Exception {
@@ -129,7 +135,7 @@ class MediaDevSpeechStreamTest {
         assertThat(events.stream().filter(e -> "ack".equals(e.get("event"))).count()).isEqualTo(2);
         assertThat(events).anySatisfy(e -> assertThat(e).containsEntry("event", "partial").containsEntry("text", "partial text"));
         assertThat(events.getLast()).containsEntry("event", "final").containsEntry("text", "final text");
-        verify(speech).transcribe(context, TENANT, PRINCIPAL, request, false);
+        verify(speech).transcribe(eq(context), eq(TENANT), eq(PRINCIPAL), eq(request), eq(false), any(Duration.class));
     }
 
     @Test void grpcFramesMustMatchExactSourceClockAndCompleteBeforeFinality() throws Exception {
@@ -151,8 +157,83 @@ class MediaDevSpeechStreamTest {
         assertThat(stream.acceptExternalFrame(2, 5000, last)).isNull();
         assertThat(stream.finishExternal()).isEqualTo("final text");
         assertThat(port.offers).isEqualTo(2);
-        verify(speech).transcribe(context, TENANT, PRINCIPAL, request, false);
+        verify(speech).transcribe(eq(context), eq(TENANT), eq(PRINCIPAL), eq(request), eq(false), any(Duration.class));
         stream.disposeExternal();
+    }
+
+    @Test void grpcFinalUsesRemainingBudgetAndRejectsExpiredEos() throws Exception {
+        setup();
+        var clock = new AtomicLong();
+        var stream = prepare(clock::get);
+        try {
+            stream.acceptExternalFrame(1, 0, new byte[MediaDevSpeechStream.FRAME_BYTES]);
+            stream.acceptExternalFrame(2, 5000, new byte[16_000 * 2]);
+            clock.set(Duration.ofSeconds(30).toNanos());
+            assertThatThrownBy(stream::finishExternal)
+                    .isInstanceOfSatisfying(MediaDevSpeechRuntime.SpeechRefusedException.class,
+                            failure -> assertThat(failure.code()).isEqualTo("SPEECH_TIMEOUT"));
+            assertThat(port.endings).isZero();
+            verify(speech, never()).transcribe(any(), anyString(), anyString(), any(), anyBoolean(), any(Duration.class));
+        } finally {
+            stream.disposeExternal();
+        }
+    }
+
+    @Test void grpcFinalPassesOnlyUnspentBudgetToTranscription() throws Exception {
+        setup();
+        var clock = new AtomicLong();
+        var stream = prepare(clock::get);
+        try {
+            stream.acceptExternalFrame(1, 0, new byte[MediaDevSpeechStream.FRAME_BYTES]);
+            stream.acceptExternalFrame(2, 5000, new byte[16_000 * 2]);
+            clock.set(Duration.ofSeconds(11).toNanos());
+            assertThat(stream.finishExternal()).isEqualTo("final text");
+            verify(speech).transcribe(context, TENANT, PRINCIPAL, request, false, Duration.ofSeconds(19));
+        } finally {
+            stream.disposeExternal();
+        }
+    }
+
+    @Test void pullStreamRejectsExpiredEosAfterLastFrame() throws Exception {
+        setup();
+        var clock = new AtomicLong();
+        var events = new ArrayList<Map<String, Object>>();
+        assertThatThrownBy(() -> prepare(clock::get).execute(event -> {
+            events.add(event);
+            if ("ack".equals(event.get("event")) && Integer.valueOf(1).equals(event.get("sequence"))) {
+                clock.set(Duration.ofSeconds(30).toNanos());
+            }
+        })).isInstanceOfSatisfying(MediaDevSpeechRuntime.SpeechRefusedException.class,
+                failure -> assertThat(failure.code()).isEqualTo("SPEECH_TIMEOUT"));
+        assertThat(port.offers).isEqualTo(2);
+        assertThat(port.endings).isZero();
+        assertThat(events).noneMatch(event -> "final".equals(event.get("event")));
+        verify(speech, never()).transcribe(any(), anyString(), anyString(), any(), anyBoolean(), any(Duration.class));
+    }
+
+    @Test void finalRecognizerReceivesTheStreamingDeadline(@TempDir Path scratch) throws Exception {
+        setup();
+        when(context.tenantId()).thenReturn(TENANT);
+        when(context.principalId()).thenReturn(PRINCIPAL);
+        when(context.requestId()).thenReturn(request.requestId());
+        var gate = (MediaDevSpeechRuntime.SpeechRightsGate) (tenant, principal, operation, artifact) ->
+                new MediaDevSpeechRuntime.SpeechRightsGate.Decision(
+                        MediaDevSpeechRuntime.SpeechRightsGate.Outcome.ALLOWED, "", "evidence-1");
+        var realSpeech = new MediaDevSpeechRuntime(runtime, mock(MediaDevProjectRenderRuntime.OutputRegistrar.class),
+                provider, null, gate, MediaDevSpeechRuntime.SpeechRightsGate.unavailable(),
+                RightsConsentResolver.unavailable(), new MediaDevSpeechSpool(scratch), MediaDevRequestLedger.inMemory());
+        assertThatThrownBy(() -> realSpeech.transcribe(context, TENANT, PRINCIPAL, request, false, Duration.ZERO))
+                .isInstanceOfSatisfying(MediaDevSpeechRuntime.SpeechRefusedException.class,
+                        failure -> assertThat(failure.code()).isEqualTo("SPEECH_TIMEOUT"));
+        verify(runner, never()).transcribe(any(), anyString(), any(), any());
+        when(runner.transcribe(any(), eq("en"), any(), any())).thenThrow(new com.ghatana.stt.local.LocalSpeechException(
+                com.ghatana.stt.local.LocalSpeechException.Code.PROCESS_FAILED, "test"));
+        assertThatThrownBy(() -> realSpeech.transcribe(context, TENANT, PRINCIPAL, request, false, Duration.ofSeconds(30)))
+                .isInstanceOfSatisfying(MediaDevSpeechRuntime.SpeechRefusedException.class,
+                        failure -> assertThat(failure.code()).isEqualTo("SPEECH_OUTCOME_UNKNOWN"));
+        var timeout = org.mockito.ArgumentCaptor.forClass(Duration.class);
+        verify(runner).transcribe(any(), eq("en"), timeout.capture(), any());
+        assertThat(timeout.getValue()).isGreaterThan(Duration.ZERO).isLessThan(Duration.ofSeconds(30));
     }
 
     @Test void grpcFramesStopOnRevokedRights() throws Exception {
@@ -259,7 +340,7 @@ class MediaDevSpeechStreamTest {
         assertThatThrownBy(this::prepare).isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
         when(runtime.terminalReceiptMatches(session, 2)).thenReturn(true);
         var output = new MediaDevSpeechRuntime.SpeechOutput(artifact, Map.of(), true);
-        when(speech.transcribe(context, TENANT, PRINCIPAL, request, true)).thenReturn(
+        when(speech.transcribe(eq(context), eq(TENANT), eq(PRINCIPAL), eq(request), eq(true), any(Duration.class))).thenReturn(
                 new MediaDevSpeechRuntime.TranscriptionResult(output, output, "final text", 1));
         var stream = prepare();
         assertThat(stream.acceptExternalFrame(1, 0, new byte[MediaDevSpeechStream.FRAME_BYTES])).isNull();
@@ -267,7 +348,7 @@ class MediaDevSpeechStreamTest {
         assertThat(stream.acceptExternalFrame(2, 5000, new byte[16_000 * 2])).isNull();
         assertThat(stream.finishExternal()).isEqualTo("final text");
         assertThat(port.offers).isZero();
-        verify(speech).transcribe(context, TENANT, PRINCIPAL, request, true);
+        verify(speech).transcribe(eq(context), eq(TENANT), eq(PRINCIPAL), eq(request), eq(true), any(Duration.class));
         stream.disposeExternal();
     }
 
@@ -299,7 +380,7 @@ class MediaDevSpeechStreamTest {
         assertThatThrownBy(() -> stream.execute(event -> allowed.set(false)))
                 .isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
         assertThat(port.offers).isEqualTo(1);
-        verify(speech, never()).transcribe(any(), anyString(), anyString(), any(), anyBoolean());
+        verify(speech, never()).transcribe(any(), anyString(), anyString(), any(), anyBoolean(), any(Duration.class));
     }
 
     @Test void finalTranscriptionRejectsChangedSourceBytesBeforeInference(@TempDir Path scratch) throws Exception {
@@ -356,27 +437,27 @@ class MediaDevSpeechStreamTest {
         when(runtime.currentTime()).thenReturn(Instant.now());
         var replayOutput = new MediaDevSpeechRuntime.SpeechOutput(setupArtifact(), Map.of(), true);
         var replayResult = new MediaDevSpeechRuntime.TranscriptionResult(replayOutput, replayOutput, "final text", 1);
-        when(speech.transcribe(context, TENANT, PRINCIPAL, request, true)).thenReturn(replayResult);
+        when(speech.transcribe(eq(context), eq(TENANT), eq(PRINCIPAL), eq(request), eq(true), any(Duration.class))).thenReturn(replayResult);
         var events = new ArrayList<Map<String, Object>>();
         prepare().execute(events::add);
         assertThat(port.offers).isZero();
         assertThat(events).hasSize(1);
         assertThat(events.getFirst()).containsEntry("event", "final");
-        verify(speech, never()).transcribe(context, TENANT, PRINCIPAL, request, false);
+        verify(speech, never()).transcribe(eq(context), eq(TENANT), eq(PRINCIPAL), eq(request), eq(false), any(Duration.class));
         when(session.state()).thenReturn(StreamState.CLOSED);
         when(session.finality()).thenReturn(StreamFinality.FINAL_ACKNOWLEDGED);
         prepare().execute(event -> { });
-        verify(speech, times(2)).transcribe(context, TENANT, PRINCIPAL, request, true);
+        verify(speech, times(2)).transcribe(eq(context), eq(TENANT), eq(PRINCIPAL), eq(request), eq(true), any(Duration.class));
         assertThat(port.offers).isZero();
         when(session.state()).thenReturn(StreamState.DRAINING);
         when(session.finality()).thenReturn(StreamFinality.NONE);
-        when(speech.transcribe(context, TENANT, PRINCIPAL, request, true))
+        when(speech.transcribe(eq(context), eq(TENANT), eq(PRINCIPAL), eq(request), eq(true), any(Duration.class)))
                 .thenThrow(new MediaDevRequestLedger.LedgerRefusedException(503, "REQUEST_REPLAY_UNAVAILABLE", "missing", Map.of()));
         var failedEvents = new ArrayList<Map<String, Object>>();
         assertThatThrownBy(() -> prepare().execute(failedEvents::add))
                 .isInstanceOf(MediaDevRequestLedger.LedgerRefusedException.class);
         assertThat(failedEvents).isEmpty();
-        verify(speech, never()).transcribe(context, TENANT, PRINCIPAL, request, false);
+        verify(speech, never()).transcribe(eq(context), eq(TENANT), eq(PRINCIPAL), eq(request), eq(false), any(Duration.class));
         when(session.finality()).thenReturn(StreamFinality.UNKNOWN);
         assertThatThrownBy(this::prepare).isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
     }

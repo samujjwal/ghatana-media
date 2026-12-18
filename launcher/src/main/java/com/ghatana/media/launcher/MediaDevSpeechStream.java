@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Map;
+import java.util.function.LongSupplier;
 
 import static com.ghatana.media.launcher.MediaDevSpeechRuntime.Operation.SPEECH_TO_TEXT;
 import static com.ghatana.media.launcher.MediaDevSpeechRuntime.SpeechRefusedException;
@@ -39,6 +40,7 @@ final class MediaDevSpeechStream {
     private final LocalWhisperCppSttProvider provider;
     private final MediaDevSpeechRuntime.SpeechRightsGate gate;
     private final Duration budget;
+    private final LongSupplier nanoTime;
     private final MediaDevProjectRenderRuntime.RegistrationContext context;
     private final String tenant;
     private final String principal;
@@ -56,13 +58,15 @@ final class MediaDevSpeechStream {
     private boolean externalInitialized;
     private String connectionToken;
     private long externalStartedNanos;
+    private boolean externalStarted;
 
     private MediaDevSpeechStream(MediaRuntime runtime, MediaDevSpeechRuntime speech,
             LocalWhisperCppSttProvider provider, MediaDevSpeechRuntime.SpeechRightsGate gate, Duration budget,
             MediaDevProjectRenderRuntime.RegistrationContext context, String tenant, String principal,
             MediaDevSpeechRuntime.TranscribeRequest request, MediaArtifact source, String evidence,
-            String sourceRef, byte[] pcm, CanonicalStreamFramePort port, String streamId) {
+            String sourceRef, byte[] pcm, CanonicalStreamFramePort port, String streamId, LongSupplier nanoTime) {
         this.runtime = runtime; this.speech = speech; this.provider = provider; this.gate = gate; this.budget = budget;
+        this.nanoTime = nanoTime;
         this.context = context; this.tenant = tenant; this.principal = principal; this.request = request;
         this.source = source; this.evidence = evidence; this.sourceRef = sourceRef; this.pcm = pcm;
         this.port = port; this.streamId = streamId;
@@ -72,6 +76,14 @@ final class MediaDevSpeechStream {
             LocalWhisperCppSttProvider provider, MediaDevSpeechRuntime.SpeechRightsGate gate, Duration budget,
             MediaDevProjectRenderRuntime.RegistrationContext context, String tenant, String principal,
             MediaDevSpeechRuntime.TranscribeRequest request, String streamId, String token) {
+        return prepare(runtime, speech, provider, gate, budget, context, tenant, principal, request, streamId, token,
+                System::nanoTime);
+    }
+
+    static MediaDevSpeechStream prepare(MediaRuntime runtime, MediaDevSpeechRuntime speech,
+            LocalWhisperCppSttProvider provider, MediaDevSpeechRuntime.SpeechRightsGate gate, Duration budget,
+            MediaDevProjectRenderRuntime.RegistrationContext context, String tenant, String principal,
+            MediaDevSpeechRuntime.TranscribeRequest request, String streamId, String token, LongSupplier nanoTime) {
         if (streamId == null || !streamId.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
                 || token == null || token.isBlank() || token.length() > 512) {
             throw new IllegalArgumentException("a bounded canonical stream ID and connection token are required");
@@ -84,7 +96,7 @@ final class MediaDevSpeechStream {
         String ref = sourceRef(source.artifactId(), source.versionId());
         var port = runtime.devSpeechAudioStreamFramePort(tenant, principal, streamId, token, context.workspaceId(), request.language());
         var stream = new MediaDevSpeechStream(runtime, speech, provider, gate, budget, context, tenant, principal,
-                request, source, verified.evidence(), ref, pcm, port, streamId);
+                request, source, verified.evidence(), ref, pcm, port, streamId, nanoTime);
         stream.connectionToken = token;
         if (port.currentBinding(tenant, streamId, principal).isPresent()) stream.binding();
         else stream.recoverEos(token);
@@ -199,21 +211,19 @@ final class MediaDevSpeechStream {
     }
 
     void execute(EventSink sink) throws IOException {
-        long started = System.nanoTime();
+        long started = nanoTime.getAsLong();
         int frames = (pcm.length + FRAME_BYTES - 1) / FRAME_BYTES;
         if (recoveredEos) {
             // EOS may have been acknowledged before the prior caller lost its response.
             // The final transcription may already have run, so recovery may only read the ledger.
-            finish(sink, true);
+            finish(sink, true, started);
             return;
         }
         var current = binding();
         long next = current.lastAcknowledgedSequence() + 1;
         if (next < 0 || next > frames) throw bindingUnavailable();
         for (int sequence = (int) next; sequence < frames; sequence++) {
-            Duration remaining = budget.minusNanos(System.nanoTime() - started);
-            if (remaining.isNegative() || remaining.isZero()) throw new SpeechRefusedException(503,
-                    "SPEECH_TIMEOUT", "the stream exceeded its processing budget");
+            Duration remaining = remainingBudget(started);
             if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
             current = liveBinding();
             if (current.lastAcknowledgedSequence() != sequence - 1L) throw bindingUnavailable();
@@ -241,6 +251,7 @@ final class MediaDevSpeechStream {
                                             request.language(), remaining, () -> Thread.currentThread().isInterrupted());
                                 } catch (LocalSpeechException failure) { throw unavailable(); }
                             });
+                    remainingBudget(started);
                     if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
                     sink.emit(Map.of("event", "partial", "sequence", sequence, "text", result.text(), "scope", "DEV_ONLY"));
                 } catch (MediaDevRenderAdmission.CapacityExhaustedException capacity) {
@@ -249,9 +260,11 @@ final class MediaDevSpeechStream {
             }
         }
         if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
+        remainingBudget(started);
         current = liveBinding();
+        remainingBudget(started);
         requireAck(port.endOfStreamWithFeedback(current, this::sourceCurrent), frames);
-        finish(sink, false);
+        finish(sink, false, started);
     }
 
     /** Accept one exact source frame from a live gRPC connection. Wire sequences start at one. */
@@ -260,11 +273,11 @@ final class MediaDevSpeechStream {
         if (wireSequence != externalNext || wireSequence > frames || supplied == null) {
             throw replayRefused(ReplayRefusal.FRAME_ORDER);
         }
-        if (externalStartedNanos == 0) externalStartedNanos = System.nanoTime();
-        Duration remaining = budget.minusNanos(System.nanoTime() - externalStartedNanos);
-        if (remaining.isNegative() || remaining.isZero()) {
-            throw new SpeechRefusedException(503, "SPEECH_TIMEOUT", "the stream exceeded its processing budget");
+        if (!externalStarted) {
+            externalStartedNanos = nanoTime.getAsLong();
+            externalStarted = true;
         }
+        Duration remaining = remainingBudget(externalStartedNanos);
         int sequence = Math.toIntExact(wireSequence - 1);
         int start = sequence * FRAME_BYTES;
         byte[] expected = Arrays.copyOfRange(pcm, start, Math.min(pcm.length, start + FRAME_BYTES));
@@ -315,6 +328,7 @@ final class MediaDevSpeechStream {
                                     request.language(), remaining, () -> Thread.currentThread().isInterrupted());
                         } catch (LocalSpeechException failure) { throw unavailable(); }
                     });
+            remainingBudget(externalStartedNanos);
             if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
             return result.text();
         } catch (MediaDevRenderAdmission.CapacityExhaustedException capacity) {
@@ -363,13 +377,15 @@ final class MediaDevSpeechStream {
         int frames = (pcm.length + FRAME_BYTES - 1) / FRAME_BYTES;
         if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
         if (externalNext != frames + 1L) throw bindingUnavailable();
+        remainingBudget(externalStartedNanos);
         if (!recoveredEos) {
             var current = liveBinding();
             if (current.lastAcknowledgedSequence() != frames - 1L) throw bindingUnavailable();
+            remainingBudget(externalStartedNanos);
             requireAck(port.endOfStreamWithFeedback(current, this::sourceCurrent), frames);
         }
         Map<String, Object> finalEvent = new java.util.LinkedHashMap<>();
-        try { finish(finalEvent::putAll, recoveredEos); }
+        try { finish(finalEvent::putAll, recoveredEos, externalStartedNanos); }
         catch (IOException impossible) { throw new IllegalStateException(impossible); }
         return (String) finalEvent.get("text");
     }
@@ -384,10 +400,19 @@ final class MediaDevSpeechStream {
         connectionToken = null;
     }
 
-    private void finish(EventSink sink, boolean replayOnly) throws IOException {
+    private Duration remainingBudget(long started) {
+        Duration remaining = budget.minusNanos(nanoTime.getAsLong() - started);
+        if (remaining.isNegative() || remaining.isZero()) {
+            throw new SpeechRefusedException(503, "SPEECH_TIMEOUT", "the stream exceeded its processing budget");
+        }
+        return remaining;
+    }
+
+    private void finish(EventSink sink, boolean replayOnly, long started) throws IOException {
         if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
         // Stream ACK is not transcript finality. The existing speech ledger registers and reads back the final output.
-        var result = speech.transcribe(context, tenant, principal, request, replayOnly);
+        var result = speech.transcribe(context, tenant, principal, request, replayOnly, remainingBudget(started));
+        remainingBudget(started);
         if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
         sink.emit(Map.of("event", "final", "scope", "DEV_ONLY", "text", result.text(),
                 "transcriptArtifactId", result.transcript().artifact().artifactId(),
