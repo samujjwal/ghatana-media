@@ -11,6 +11,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MediaSourceRightsAdministrationTest {
     @Test
+    void trackingLicenseDoesNotGrantOtherVisionPurposes() {
+        var pairs = MediaSourceRightsAdministration.licensedSourceUsePairs(Set.of(
+                MediaSourceAuthorizationContracts.VISION_TRACKING_PURPOSE));
+        assertThat(pairs).containsExactly(new MediaSourceRightsAdministration.OperationPurposePair(
+                MediaRuntimeContracts.JobType.VISION.name(), MediaSourceAuthorizationContracts.VISION_TRACKING_PURPOSE));
+        assertThat(MediaSourceRightsAdministration.licensedRetentions(pairs)).containsExactly(ProviderDataRetention.NONE);
+        assertThat(MediaSourceRightsAdministration.licensedSourceUsePairs(Set.of("vision.roi", "vision.ask"))).isEmpty();
+    }
+
+    @Test
     void animatedDubLicenseMapsOnlyTheExactDevUse() {
         var pairs = MediaSourceRightsAdministration.licensedSourceUsePairs(Set.of(
                 MediaSourceAuthorizationContracts.DUB_VIDEO_ANIMATE_PURPOSE, "media.dev.dub.mux.v1"));

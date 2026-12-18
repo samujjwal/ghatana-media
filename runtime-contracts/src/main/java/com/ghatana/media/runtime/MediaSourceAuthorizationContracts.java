@@ -87,6 +87,8 @@ public final class MediaSourceAuthorizationContracts {
     public static final String GROUNDED_ANSWER_PURPOSE = "grounded-answer";
     public static final String TRANSCRIPTION_PURPOSE = "transcription";
     public static final String VISION_ANALYSIS_PURPOSE = "vision.analyze";
+    /** DEV tracking uses a separate purpose and never inherits general vision access. */
+    public static final String VISION_TRACKING_PURPOSE = "vision.track";
     /** Exact DEV source use for the separately authorized animated dub derivative. */
     public static final String DUB_VIDEO_ANIMATE_OPERATION = "media.operation.dub-video-animate";
     public static final String DUB_VIDEO_ANIMATE_PURPOSE = "media.dev.dub.animate.v1";
