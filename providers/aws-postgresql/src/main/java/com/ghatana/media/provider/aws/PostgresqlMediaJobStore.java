@@ -793,20 +793,36 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
 
     @Override
     public Optional<ProcessingJob> find(String tenantId, String jobId) {
+        return readJobAndLease(tenantId, jobId, null).job();
+    }
+
+    @Override
+    public FinalizationRead readForFinalization(JobLease lease) {
+        return readJobAndLease(lease.tenantId(), lease.jobId(), lease);
+    }
+
+    private FinalizationRead readJobAndLease(String tenantId, String jobId, JobLease lease) {
         ensureOpen();
         try (Connection connection = state.connection();
              PreparedStatement statement = connection.prepareStatement(
                      "SELECT request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,started_at,completed_at,"
                              + "result_json,failure_code,version,expected_artifact_version,COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint,"
                              + "canonical_target_operation_ref,canonical_target_operation_version,render_submission_snapshot "
+                             + (lease == null ? "" : ",lease_owner,lease_token,lease_expires_at ")
                              + "FROM media_processing_jobs "
                              + "WHERE tenant_id=? AND job_id=?")) {
             statement.setString(1, tenantId);
             statement.setString(2, jobId);
             try (ResultSet result = statement.executeQuery()) {
-                if (!result.next()) return Optional.empty();
-                return Optional.of(withholdUnverifiedJ18Projection(
-                        read(tenantId, jobId, result), result.getString("render_submission_snapshot")));
+                if (!result.next()) return new FinalizationRead(Optional.empty(), false);
+                ProcessingJob job = withholdUnverifiedJ18Projection(
+                        read(tenantId, jobId, result), result.getString("render_submission_snapshot"));
+                boolean valid = lease != null && !terminal(job.status())
+                        && lease.ownerId().equals(result.getString("lease_owner"))
+                        && lease.fencingToken() == result.getLong("lease_token")
+                        && lease.expiresAt().isAfter(Instant.now())
+                        && result.getLong("lease_expires_at") > System.currentTimeMillis();
+                return new FinalizationRead(Optional.of(job), valid);
             }
         } catch (SQLException failure) {
             throw databaseFailure("find Media job", failure);
@@ -3376,8 +3392,13 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     recordCompletedAttemptOutputs(
                             connection, attempt, expected.principalId(), completedOutputs, now, persistable);
                 }
+                // A proven terminal result ends the worker lease in this same fenced commit.
+                // Keep its token for provenance. A subsequent release is idempotent, and
+                // a rollback (including outbox failure) preserves the original lease.
                 String jobSql = "UPDATE media_processing_jobs SET provider_id=?,status=?,started_at=?,completed_at=?,"
-                        + "result_json=?,failure_code=?,version=? WHERE tenant_id=? AND job_id=? AND version=? "
+                        + "result_json=?,failure_code=?,version=?"
+                        + (terminal.status() == JobStatus.OUTCOME_UNKNOWN ? "" : ",lease_owner=NULL,lease_expires_at=NULL")
+                        + " WHERE tenant_id=? AND job_id=? AND version=? "
                         + "AND COALESCE(expected_artifact_version,'')=? AND lease_owner=? AND lease_token=? AND lease_expires_at>?"
                         + (databaseDeadline == null ? "" : " AND ? > clock_timestamp()")
                         + (exactMappedMultimodalOutputBinding || exactVisionOperationBinding
@@ -6638,6 +6659,15 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         }
                     }
                 }
+                // The job lock serializes writers. On PostgreSQL the common first binding
+                // needs no preliminary reference lookup. Only an exact attempt conflict
+                // permits the replay read below. Other unique violations still abort.
+                boolean postgres = state.postgresqlConfigured();
+                if (postgres && insertDelegationReference(connection, tenantId, jobId, attemptNumber,
+                        delegationRef, true)) {
+                    connection.commit();
+                    return;
+                }
                 try (PreparedStatement existing = connection.prepareStatement(
                         "SELECT delegation_ref FROM media_job_workload_delegation_refs "
                                 + "WHERE tenant_id=? AND job_id=? AND attempt_number=? FOR UPDATE")) {
@@ -6655,15 +6685,9 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         }
                     }
                 }
-                try (PreparedStatement insert = connection.prepareStatement(
-                        "INSERT INTO media_job_workload_delegation_refs "
-                                + "(tenant_id,job_id,attempt_number,delegation_ref,created_at) VALUES (?,?,?,?,?)")) {
-                    insert.setString(1, tenantId);
-                    insert.setString(2, jobId);
-                    insert.setInt(3, attemptNumber);
-                    insert.setString(4, delegationRef);
-                    insert.setLong(5, System.currentTimeMillis());
-                    insert.executeUpdate();
+                if (postgres || !insertDelegationReference(connection, tenantId, jobId, attemptNumber,
+                        delegationRef, false)) {
+                    throw new IllegalStateException("Media workload delegation binding could not be verified");
                 }
                 connection.commit();
             } catch (RuntimeException | SQLException failure) {
@@ -6673,6 +6697,22 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             }
         } catch (SQLException failure) {
             throw databaseFailure("open Media workload delegation transaction", failure);
+        }
+    }
+
+    private static boolean insertDelegationReference(Connection connection, String tenantId,
+            String jobId, int attemptNumber, String delegationRef, boolean acceptExistingAttempt)
+            throws SQLException {
+        String sql = "INSERT INTO media_job_workload_delegation_refs "
+                + "(tenant_id,job_id,attempt_number,delegation_ref,created_at) VALUES (?,?,?,?,?)"
+                + (acceptExistingAttempt ? " ON CONFLICT (tenant_id,job_id,attempt_number) DO NOTHING" : "");
+        try (PreparedStatement insert = connection.prepareStatement(sql)) {
+            insert.setString(1, tenantId);
+            insert.setString(2, jobId);
+            insert.setInt(3, attemptNumber);
+            insert.setString(4, delegationRef);
+            insert.setLong(5, System.currentTimeMillis());
+            return insert.executeUpdate() == 1;
         }
     }
 

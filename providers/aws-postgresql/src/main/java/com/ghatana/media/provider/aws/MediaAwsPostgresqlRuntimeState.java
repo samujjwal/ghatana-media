@@ -47,6 +47,12 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
             FROM media_upload_sessions u, media_artifacts a, media_processing_jobs j, media_stream_sessions s
             WHERE 1=0
             """;
+    private static final String SOURCE_AUTHORIZATION_PROBE = SCHEMA_PROBE + """
+            UNION ALL
+            SELECT r.tenant_id, d.tenant_id, c.tenant_id, NULL
+            FROM media_source_records r, media_source_rights_decisions d, media_consents c
+            WHERE 1=0
+            """;
     private static final int MAX_PARALLEL_COMMIT_CANCEL_REQUESTS = 4;
     private static final Object LOCK = new Object();
     private static MediaAwsPostgresqlRuntimeState shared;
@@ -604,8 +610,17 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
     }
 
     boolean ready() {
+        return readyWithSchema(SCHEMA_PROBE);
+    }
+
+    /** Check all core and source permissions on one checkout, then probe the bucket as usual. */
+    boolean sourceAuthorizationReady() {
+        return readyWithSchema(SOURCE_AUTHORIZATION_PROBE);
+    }
+
+    private boolean readyWithSchema(String query) {
         if (!configured()) return false;
-        try { verifyReady(); return true; }
+        try { verifySchemaAndBucket(query); return true; }
         catch (RuntimeException failure) { return false; }
     }
 
@@ -645,9 +660,13 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
     }
 
     void verifyReady() {
+        verifySchemaAndBucket(SCHEMA_PROBE);
+    }
+
+    private void verifySchemaAndBucket(String query) {
         ensureConfigured();
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement probe = connection.prepareStatement(SCHEMA_PROBE);
+             PreparedStatement probe = connection.prepareStatement(query);
              var rows = probe.executeQuery()) {
             // Return the connection before waiting on S3.
         } catch (java.sql.SQLException failure) {

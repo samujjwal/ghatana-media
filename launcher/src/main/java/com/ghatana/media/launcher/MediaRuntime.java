@@ -12126,12 +12126,16 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             // Provider result with any inline synthesized audio replaced by its canonical artifact reference.
             final java.util.concurrent.atomic.AtomicReference<Map<String, Object>> registeredResult =
                     new java.util.concurrent.atomic.AtomicReference<>();
-            Optional<ProcessingJob> current = jobStore.find(running.tenantId(), running.jobId());
+            if (!lease.tenantId().equals(running.tenantId()) || !lease.jobId().equals(running.jobId())) {
+                throw new IllegalStateException("Provider completion has a mismatched job lease");
+            }
+            var finalization = jobStore.readForFinalization(lease);
+            Optional<ProcessingJob> current = finalization.job();
             if (current.isEmpty() || terminal(current.get().status())) {
                 jobStore.release(lease);
                 return;
             }
-            if (!jobStore.leaseValid(lease)) {
+            if (!finalization.leaseValid()) {
                 audit.warn("MEDIA_JOB_STALE_WORKER_REJECTED tenantId={} jobId={} fencingToken={}",
                         running.tenantId(), running.jobId(), lease.fencingToken());
                 return;

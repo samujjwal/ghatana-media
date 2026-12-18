@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaLifecycleEventPublisher;
 import com.ghatana.media.runtime.MediaLifecyclePublicationReceipt;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobLease;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
@@ -71,7 +72,21 @@ class PostgresqlMediaJobStoreMetricsTest {
                     null, Map.of(), "", runningAccepted.version() + 1,
                     runningAccepted.expectedArtifactVersion(), runningAccepted.requestFingerprint());
             var started = initial.startAttempt(runningAccepted, running, lease, 1, REQUEST_FINGERPRINT);
+            var current = initial.readForFinalization(lease);
+            assertThat(current.job()).isEqualTo(initial.find(lease.tenantId(), lease.jobId()));
+            assertThat(current.leaseValid()).isTrue();
+            assertThat(initial.readForFinalization(new JobLease(lease.tenantId(), lease.jobId(),
+                    "worker-b", lease.fencingToken(), lease.expiresAt())).leaseValid()).isFalse();
+            assertThat(initial.readForFinalization(new JobLease(lease.tenantId(), lease.jobId(),
+                    lease.ownerId(), lease.fencingToken() + 1, lease.expiresAt())).leaseValid()).isFalse();
+            assertThat(initial.readForFinalization(new JobLease(lease.tenantId(), lease.jobId(),
+                    lease.ownerId(), lease.fencingToken(), Instant.EPOCH)).leaseValid()).isFalse();
+            var absent = initial.readForFinalization(new JobLease("another-tenant", lease.jobId(),
+                    lease.ownerId(), lease.fencingToken(), lease.expiresAt()));
+            assertThat(absent.job()).isEmpty();
+            assertThat(absent.leaseValid()).isFalse();
             expireLease(started.running());
+            assertThat(initial.readForFinalization(lease).leaseValid()).isFalse();
 
             ProcessingJob unknown = job("job-unknown-" + runId, JobStatus.OUTCOME_UNKNOWN, 1);
             initial.create(unknown);
@@ -130,6 +145,8 @@ class PostgresqlMediaJobStoreMetricsTest {
                     tenant, jobId, 1, "different-delegation-reference-" + suffix))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("cannot change");
+            assertThatThrownBy(() -> initial.persistWorkloadDelegationReference(tenant, jobId, 2, delegationRef))
+                    .isInstanceOf(IllegalStateException.class);
             assertThat(initial.workloadDelegationReference(tenant, jobId, 2)).isEmpty();
 
             try (PostgresqlMediaJobStore restarted = new PostgresqlMediaJobStore()) {

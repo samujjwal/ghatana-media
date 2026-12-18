@@ -100,6 +100,21 @@ class PostgresqlMediaProcessingAttemptReadTest {
                     "", FINGERPRINT);
             MediaLifecycleEvent completedEvent = event(completed, "MEDIA_JOB_COMPLETED");
             initial.commitFinalOutcome(started.running(), withReceipt, completed, observation, completedEvent);
+            assertThat(initial.readForFinalization(lease).leaseValid()).isFalse();
+            try (Connection connection = DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 PreparedStatement query = connection.prepareStatement(
+                         "SELECT lease_owner,lease_expires_at,lease_token FROM media_processing_jobs WHERE tenant_id=? AND job_id=?")) {
+                query.setString(1, tenant);
+                query.setString(2, jobId);
+                try (var row = query.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getString("lease_owner")).isNull();
+                    assertThat(row.getObject("lease_expires_at")).isNull();
+                    assertThat(row.getLong("lease_token")).isEqualTo(lease.fencingToken());
+                }
+            }
+            initial.release(lease);
             try (Connection connection = DriverManager.getConnection(
                          POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
                  PreparedStatement insert = connection.prepareStatement(

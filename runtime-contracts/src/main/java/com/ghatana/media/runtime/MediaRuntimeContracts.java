@@ -4175,6 +4175,16 @@ public final class MediaRuntimeContracts {
         /** Checks a read-only UNKNOWN recorder reconciliation fence without treating UNKNOWN as nonterminal. */
         default boolean unknownRecorderRenderReconciliationLeaseValid(JobLease lease) { return false; }
         boolean leaseValid(JobLease lease);
+        /** A read-side fence only. The terminal write must still compare the job revision and lease. */
+        record FinalizationRead(Optional<ProcessingJob> job, boolean leaseValid) { }
+
+        default FinalizationRead readForFinalization(JobLease lease) {
+            Optional<ProcessingJob> job = find(lease.tenantId(), lease.jobId());
+            boolean active = job.isPresent() && (job.get().status() == JobStatus.ACCEPTED
+                    || job.get().status() == JobStatus.RUNNING);
+            return new FinalizationRead(job, active && leaseValid(lease));
+        }
+
         void release(JobLease lease);
         List<ProcessingJob> recoverable(int limit);
         default List<ProcessingJob> recoverableAfter(int limit, RecoveryCursor cursor) {

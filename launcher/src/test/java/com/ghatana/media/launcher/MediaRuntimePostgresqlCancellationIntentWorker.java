@@ -32,7 +32,7 @@ public final class MediaRuntimePostgresqlCancellationIntentWorker {
         String jobId = args[2];
         String cancellationRequestId = args[3];
         String requestIdentity = "submit-" + jobId;
-        Path artifactRoot = Files.createTempDirectory("media-pg-cancel-runtime-");
+        Path artifactRoot = Files.createDirectory(marker.getParent().resolve("artifacts"));
         var directPublications = new AtomicInteger();
         MediaLifecycleEventPublisher publisher = new MediaLifecycleEventPublisher() {
             @Override public String publisherId() { return "test-event-plane"; }
@@ -54,7 +54,27 @@ public final class MediaRuntimePostgresqlCancellationIntentWorker {
                     jobId, requestIdentity, tenantId, "principal-cancel-runtime", "artifact-cancel-runtime",
                     JobType.VISION, "local", JobStatus.ACCEPTED, Instant.now(), null, null, Map.of(), "",
                     1L, "", "a".repeat(64));
-            jobs.create(accepted);
+            // Native intents must inherit the workspace persisted by the job owner.
+            // A legacy unbound job must roll back both the request and its event.
+            var unbound = new ProcessingJob(jobId + "-unbound", requestIdentity + "-unbound",
+                    tenantId, accepted.principalId(), accepted.artifactId(), accepted.jobType(),
+                    accepted.providerId(), JobStatus.ACCEPTED, accepted.createdAt(), null, null,
+                    Map.of(), "", 1L, "", "b".repeat(64));
+            jobs.create(unbound);
+            try {
+                runtime.requestJobCancellation(tenantId, unbound.principalId(), unbound.jobId(),
+                        cancellationRequestId + "-unbound", 1L, "USER_REQUEST");
+                throw new AssertionError("unbound cancellation wrote a native intent");
+            } catch (IllegalStateException denied) {
+                if (!(denied.getCause() instanceof java.sql.SQLException cause)
+                        || !cause.getMessage().contains("persisted source-owner workspace attribution")) throw denied;
+            }
+            ProcessingJob unchanged = jobs.find(tenantId, unbound.jobId()).orElseThrow();
+            if (unchanged.version() != 1 || !unchanged.result().isEmpty()) {
+                throw new AssertionError("failed cancellation advanced an unbound job");
+            }
+            String workspaceId = "workspace-" + jobId;
+            jobs.create(accepted, accepted.requestFingerprint(), workspaceId);
 
             var first = runtime.requestJobCancellation(
                     tenantId, accepted.principalId(), jobId, cancellationRequestId, 1L, "USER_REQUEST");
@@ -75,11 +95,14 @@ public final class MediaRuntimePostgresqlCancellationIntentWorker {
                          System.getenv("MEDIA_POSTGRES_JDBC_URL"), System.getenv("MEDIA_POSTGRES_USER"),
                          System.getenv("MEDIA_CANCEL_TEST_DB_PASSWORD"));
                  var query = connection.prepareStatement(
-                         "SELECT payload_json FROM media_processing_lifecycle_outbox "
+                         "SELECT payload_json,workspace_id,workspace_native_position FROM media_processing_lifecycle_outbox "
                                  + "WHERE tenant_id=? AND event_type='media.job.cancel_requested'")) {
                 query.setString(1, tenantId);
                 try (var rows = query.executeQuery()) {
                     if (!rows.next()) throw new AssertionError("native cancellation intent is missing");
+                    if (!workspaceId.equals(rows.getString(2)) || rows.getLong(3) != 1L) {
+                        throw new AssertionError("cancellation did not retain the job owner's first workspace position");
+                    }
                     Map<String, Object> event = JSON.readValue(rows.getString(1), new TypeReference<>() { });
                     Map<?, ?> payload = (Map<?, ?>) event.get("payload");
                     if (!Set.of("jobId", "cancellationRequestId", "cancellationDisposition")

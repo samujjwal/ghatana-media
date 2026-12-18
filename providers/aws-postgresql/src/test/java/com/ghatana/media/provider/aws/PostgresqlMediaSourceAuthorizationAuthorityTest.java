@@ -108,6 +108,8 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                  var failingObserver = fixture.authority().bind((stage, nanos) -> {
                      throw new IllegalStateException("observation failure");
                  })) {
+                assertThat(fixture.authority().ready()).isTrue();
+                assertThat(checkouts.getAndSet(0)).as("combined core and source schema probe").isOne();
                 var resolved = fixture.authority().resolve(exact, actor);
                 assertThat(resolved.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
                 assertThat(checkouts.getAndSet(0)).as("initial reads and locked issuance").isEqualTo(2);

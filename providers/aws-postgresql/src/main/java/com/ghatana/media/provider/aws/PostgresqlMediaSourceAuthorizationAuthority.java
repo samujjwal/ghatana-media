@@ -1219,24 +1219,10 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
     @Override
     public boolean ready() {
         PolicyBinding binding = policyBinding.get();
-        if (closed.get() || binding == null || !state.ready()) return false;
+        if (closed.get() || binding == null || !state.sourceAuthorizationReady()) return false;
         try {
-            if (!binding.engine().isOpen()) return false;
+            return binding.engine().isOpen();
         } catch (RuntimeException unavailable) {
-            return false;
-        }
-        try (Connection connection = state.connection();
-             PreparedStatement records = connection.prepareStatement(
-                     "SELECT tenant_id FROM media_source_records WHERE 1=0");
-             PreparedStatement decisions = connection.prepareStatement(
-                     "SELECT tenant_id FROM media_source_rights_decisions WHERE 1=0");
-             PreparedStatement consents = connection.prepareStatement(
-                     "SELECT tenant_id FROM media_consents WHERE 1=0");
-             var recordResult = records.executeQuery();
-             var decisionResult = decisions.executeQuery();
-             var consentResult = consents.executeQuery()) {
-            return true;
-        } catch (Exception failure) {
             return false;
         }
     }
