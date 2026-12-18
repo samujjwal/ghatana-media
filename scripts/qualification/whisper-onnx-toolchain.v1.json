@@ -1,0 +1,17 @@
+{
+  "python": "3.12.14",
+  "packages": {
+    "torch": "2.14.0",
+    "numpy": "2.3.5",
+    "onnx": "1.19.1",
+    "onnxruntime": "1.23.2",
+    "openai-whisper": "20250625",
+    "ml_dtypes": "0.5.4",
+    "flatbuffers": "25.9.23",
+    "tiktoken": "0.12.0",
+    "numba": "0.63.1",
+    "llvmlite": "0.46.0"
+  },
+  "torchRuntimeVersion": "2.14.0+cu130",
+  "whisperModelSourceSha256": "473491a97554ad1d0beaaef6fe91d965f12785b466b93ebb61024307b50ad683"
+}
