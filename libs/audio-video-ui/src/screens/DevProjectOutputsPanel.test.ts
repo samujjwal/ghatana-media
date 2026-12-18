@@ -851,6 +851,9 @@ describe("DevProjectOutputsPanel export", () => {
   it("maps typed failures truthfully and never claims delivery", async () => {
     const cases: Array<[number, string, RegExp, string]> = [
       [409, "EXPORT_REQUEST_CONFLICT", /already bound to a different artifact version or destination/u, "error"],
+      [409, "EXPORT_REVIEW_STALE", /reviewed version is no longer current/u, "denied"],
+      [409, "EXPORT_REVIEW_REQUIRED", /assigned-reviewer ACCEPT/u, "denied"],
+      [409, "EXPORT_REVIEW_AUTHORITY_UNAVAILABLE", /review authority is unavailable/u, "denied"],
       [404, "DESTINATION_NOT_FOUND", /not configured on this DEV_ONLY host/u, "error"],
       [404, "ARTIFACT_VERSION_NOT_FOUND", /exact artifact version is not available/u, "error"],
       [422, "EXPORT_LIMIT_EXCEEDED", /size limit/u, "error"],

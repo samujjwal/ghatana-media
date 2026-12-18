@@ -628,6 +628,14 @@ export function describeExportFailure(error: unknown): Outcome {
   const make = (tone: OutcomeTone, text: string, extra: Partial<Outcome> = {}): Outcome =>
     ({ tone, code, text, retrySameRequest: false, discardRequest: false, ...extra });
   if (status === 0 || code === "OUTCOME_UNKNOWN" || code === "INVALID_RESPONSE" || status === 502) return make("unknown", unknownText, { retrySameRequest: true });
+  if (status === 409 && code.startsWith("EXPORT_REVIEW_")) {
+    const reason = code === "EXPORT_REVIEW_STALE" || code === "EXPORT_REVIEW_SUPERSEDED"
+      ? "The reviewed version is no longer current. Review the current version before exporting."
+      : code === "EXPORT_REVIEW_AUTHORITY_UNAVAILABLE"
+        ? "The exact-version review authority is unavailable."
+        : "A current assigned-reviewer ACCEPT in the APPROVAL scope is required for this exact version.";
+    return make("denied", `Not exported: ${reason} Nothing was delivered.`);
+  }
   if (status === 409) return make("error", "CONFLICT: this request identity is already bound to a different artifact version or destination. Nothing new was exported. The next export uses a new identity.", { discardRequest: true });
   if (status === 404) {
     if (code === "DESTINATION_NOT_FOUND") return make("error", "That destination is not configured on this DEV_ONLY host. Nothing was exported.");

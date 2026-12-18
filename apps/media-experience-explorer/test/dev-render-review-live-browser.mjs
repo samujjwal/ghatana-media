@@ -19,7 +19,7 @@ const reviewerPrincipal = requiredEnv("MEDIA_DEV_RENDER_REVIEW_BROWSER_REVIEWER_
 const expectedArtifactId = requiredEnv("MEDIA_DEV_RENDER_REVIEW_BROWSER_ARTIFACT_ID");
 const expectedArtifactSha256 = requiredEnv("MEDIA_DEV_RENDER_REVIEW_BROWSER_ARTIFACT_SHA256");
 const expectedArtifactVersionId = requiredEnv("MEDIA_DEV_RENDER_REVIEW_BROWSER_ARTIFACT_VERSION_ID");
-// Optional: a destination configured on the live host. When set, the reloaded page also exports the render to it.
+// Optional: a destination configured on the live host. Export requires a current reviewed render.
 const exportDestinationId = process.env.MEDIA_DEV_RENDER_REVIEW_BROWSER_DESTINATION_ID?.trim() || null;
 const proxyPort = positivePort(requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT"));
 const viteBinary = requiredEnv("MEDIA_DEV_VITE_BINARY");
@@ -406,6 +406,67 @@ try {
   await disclaimer.getByText("A DEV_ONLY ACCEPT is not human approval.").waitFor();
   assert.ok((await page.locator("[data-review-case]").textContent()).includes("humanReviewApproval=false"));
 
+  let exportReceipt = null;
+  if (exportDestinationId) {
+    // Rights and consent (owner decision 2026-11-14, uploader plus reviewer): the uploader states EXTERNAL_DELIVERY
+    // rights for the exact render version in the UI; external delivery stays refused until a DIFFERENT person confirms.
+    const rights = page.locator("#dev-rights");
+    await rights.waitFor();
+    await rights.getByLabel(/EXTERNAL_DELIVERY \(needs a second person\)/u).check();
+    await rights.getByLabel(/Basis/u).fill("TEST: synthetic render produced from a generated frame in this browser run");
+    await rights.getByLabel(/I am stating this as myself/u).check();
+    await rights.getByRole("button", { name: "Record my statement" }).click();
+    await page.locator("#rights-status").filter({ hasText: /Recorded statement att-/u }).waitFor();
+    const attestationId = (await page.locator("#rights-status").textContent()).match(/Recorded statement (att-[0-9a-f-]+)/u)[1];
+    assert.ok((await rights.textContent()).includes(renderArtifactVersionId), "the statement shows the exact render version");
+    await page.getByLabel("Destination ID").fill(exportDestinationId);
+    await page.getByRole("button", { name: "Export render artifact" }).click();
+    expectedForbiddenPaths.add("/dev/v1/exports");
+    await page.locator("#export-status").filter({ hasText: /EXPORT_RIGHTS_NOT_ADMITTED/u }).waitFor();
+    assert.equal(await page.getByRole("article", { name: "Export result" }).count(), 0, "a refused export shows no delivery");
+    // The author cannot confirm their own statement.
+    await rights.getByLabel(/I have read the statement/u).check();
+    assert.equal(await rights.getByRole("button", { name: `Confirm statement ${attestationId}` }).isDisabled(), true);
+    // The second person confirms under their own DEV_ONLY identity in their own browser context.
+    await reviewerPage.locator("#confirmer-known-rights-id").fill(attestationId);
+    await reviewerPage.locator("#confirmer-rights-known-form").getByRole("button", { name: "Open statement" }).click();
+    const confirmButton = reviewerPage.getByRole("button", { name: `Confirm statement ${attestationId}` });
+    await confirmButton.waitFor();
+    assert.equal(await confirmButton.isDisabled(), true, "confirmation needs the explicit acknowledgement");
+    await reviewerPage.locator("#confirmer-rights-act-sure").check();
+    await confirmButton.click();
+    await reviewerPage.locator("#confirmer-rights-status").filter({ hasText: new RegExp(`Confirmed statement ${attestationId} as ${reviewerPrincipal}`, "u") }).waitFor();
+    await page.getByRole("button", { name: "Re-read statements" }).click();
+    await rights.locator(`[data-attestation='${attestationId}'][data-status='CONFIRMED']`).waitFor();
+    await rights.locator("[data-verdict='ADMITTED'][data-scope='EXTERNAL_DELIVERY']").waitFor();
+    await page.getByLabel("Destination ID").fill(exportDestinationId);
+    await page.getByRole("button", { name: "Export render artifact" }).click();
+    const exportResult = page.getByRole("article", { name: "Export result" });
+    await exportResult.waitFor({ timeout: 30_000 });
+    // 202 is never delivery: poll with Check again until a destination receipt exists.
+    for (let attempt = 0; attempt < 20 && (await exportResult.getAttribute("data-destination-confirmed")) !== "true"; attempt += 1) {
+      await page.getByRole("button", { name: "Check again" }).click();
+      await delay(500);
+    }
+    assert.equal(await exportResult.getAttribute("data-destination-confirmed"), "true", "the export must end destination-confirmed");
+    const exportText = await exportResult.textContent();
+    assert.ok(exportText.includes(renderSha), "the destination digest must equal the render artifact sha256");
+    exportReceipt = (await exportResult.locator("dt", { hasText: "Destination receipt" }).locator("xpath=following-sibling::dd").textContent()).trim();
+    assert.ok(exportReceipt.length > 0);
+    const exportPosts = apiRequests.filter(({ method, path }) => method === "POST" && path === "/dev/v1/exports");
+    assert.ok(exportPosts.length >= 1);
+    const exportBody = JSON.parse(exportPosts[0].body);
+    assert.equal(exportBody.artifactId, renderArtifactId);
+    assert.equal(exportBody.artifactVersionId, renderArtifactVersionId, "the export must name the exact render artifact version");
+    assert.equal(exportBody.destinationId, exportDestinationId);
+    assert.ok(exportPosts.every(({ body }) => JSON.parse(body).requestId === exportBody.requestId), "all export attempts must reuse one request identity");
+    // Exporting again replays the same operation: HTTP 200 with the same receipt, no second request identity.
+    await page.getByRole("button", { name: "Export render artifact" }).click();
+    await page.locator("#export-status").filter({ hasText: "Replayed or read back (HTTP 200)" }).waitFor();
+    assert.ok((await exportResult.textContent()).includes(exportReceipt));
+  }
+
+
   // Edit the timeline through the UI: the project head moves and the case goes STALE.
   const secondScene = `scene-${crypto.randomUUID()}`;
   await page.getByLabel("New scene ID").fill(secondScene);
@@ -435,6 +496,16 @@ try {
   });
   assert.equal(staleAttempt.status(), 409);
   assert.equal((await staleAttempt.json()).error.code, "REVIEW_SUBJECT_STALE");
+  if (exportDestinationId) {
+    // A new effect must recheck review currentness even when a previous export was confirmed.
+    const staleExport = await page.request.post(`${baseUrl}/dev/v1/exports`, {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { requestId: `stale-export-${crypto.randomUUID()}`, artifactId: renderArtifactId,
+        artifactVersionId: renderArtifactVersionId, destinationId: exportDestinationId },
+    });
+    assert.equal(staleExport.status(), 409);
+    assert.equal((await staleExport.json()).error.code, "EXPORT_REVIEW_STALE");
+  }
   // The previously shown render is flagged as no longer the head.
   await page.getByText("Not the current head:").waitFor();
   const staleCaseRevision = await page.locator("[data-review-case] dt", { hasText: "Case revision" })
@@ -519,65 +590,6 @@ try {
   assert.equal(await page.locator("[data-review-case] li[data-assignment-status='ACTIVE']").count(), 1, "the assignment reads back durably");
   assert.deepEqual(reviewerErrors.filter((text) => !/status of 409/u.test(text)), [], `reviewer page errors: ${JSON.stringify(reviewerErrors)}`);
 
-  let exportReceipt = null;
-  if (exportDestinationId) {
-    // Rights and consent (owner decision 2026-11-14, uploader plus reviewer): the uploader states EXTERNAL_DELIVERY
-    // rights for the exact render version in the UI; external delivery stays refused until a DIFFERENT person confirms.
-    const rights = page.locator("#dev-rights");
-    await rights.waitFor();
-    await rights.getByLabel(/EXTERNAL_DELIVERY \(needs a second person\)/u).check();
-    await rights.getByLabel(/Basis/u).fill("TEST: synthetic render produced from a generated frame in this browser run");
-    await rights.getByLabel(/I am stating this as myself/u).check();
-    await rights.getByRole("button", { name: "Record my statement" }).click();
-    await page.locator("#rights-status").filter({ hasText: /Recorded statement att-/u }).waitFor();
-    const attestationId = (await page.locator("#rights-status").textContent()).match(/Recorded statement (att-[0-9a-f-]+)/u)[1];
-    assert.ok((await rights.textContent()).includes(renderArtifactVersionId), "the statement shows the exact render version");
-    await page.getByLabel("Destination ID").fill(exportDestinationId);
-    await page.getByRole("button", { name: "Export render artifact" }).click();
-    expectedForbiddenPaths.add("/dev/v1/exports");
-    await page.locator("#export-status").filter({ hasText: /EXPORT_RIGHTS_NOT_ADMITTED/u }).waitFor();
-    assert.equal(await page.getByRole("article", { name: "Export result" }).count(), 0, "a refused export shows no delivery");
-    // The author cannot confirm their own statement.
-    await rights.getByLabel(/I have read the statement/u).check();
-    assert.equal(await rights.getByRole("button", { name: `Confirm statement ${attestationId}` }).isDisabled(), true);
-    // The second person confirms under their own DEV_ONLY identity in their own browser context.
-    await reviewerPage.locator("#confirmer-known-rights-id").fill(attestationId);
-    await reviewerPage.locator("#confirmer-rights-known-form").getByRole("button", { name: "Open statement" }).click();
-    const confirmButton = reviewerPage.getByRole("button", { name: `Confirm statement ${attestationId}` });
-    await confirmButton.waitFor();
-    assert.equal(await confirmButton.isDisabled(), true, "confirmation needs the explicit acknowledgement");
-    await reviewerPage.locator("#confirmer-rights-act-sure").check();
-    await confirmButton.click();
-    await reviewerPage.locator("#confirmer-rights-status").filter({ hasText: new RegExp(`Confirmed statement ${attestationId} as ${reviewerPrincipal}`, "u") }).waitFor();
-    await page.getByRole("button", { name: "Re-read statements" }).click();
-    await rights.locator(`[data-attestation='${attestationId}'][data-status='CONFIRMED']`).waitFor();
-    await rights.locator("[data-verdict='ADMITTED'][data-scope='EXTERNAL_DELIVERY']").waitFor();
-    await page.getByLabel("Destination ID").fill(exportDestinationId);
-    await page.getByRole("button", { name: "Export render artifact" }).click();
-    const exportResult = page.getByRole("article", { name: "Export result" });
-    await exportResult.waitFor({ timeout: 30_000 });
-    // 202 is never delivery: poll with Check again until a destination receipt exists.
-    for (let attempt = 0; attempt < 20 && (await exportResult.getAttribute("data-destination-confirmed")) !== "true"; attempt += 1) {
-      await page.getByRole("button", { name: "Check again" }).click();
-      await delay(500);
-    }
-    assert.equal(await exportResult.getAttribute("data-destination-confirmed"), "true", "the export must end destination-confirmed");
-    const exportText = await exportResult.textContent();
-    assert.ok(exportText.includes(renderSha), "the destination digest must equal the render artifact sha256");
-    exportReceipt = (await exportResult.locator("dt", { hasText: "Destination receipt" }).locator("xpath=following-sibling::dd").textContent()).trim();
-    assert.ok(exportReceipt.length > 0);
-    const exportPosts = apiRequests.filter(({ method, path }) => method === "POST" && path === "/dev/v1/exports");
-    assert.ok(exportPosts.length >= 1);
-    const exportBody = JSON.parse(exportPosts[0].body);
-    assert.equal(exportBody.artifactId, renderArtifactId);
-    assert.equal(exportBody.artifactVersionId, renderArtifactVersionId, "the export must name the exact render artifact version");
-    assert.equal(exportBody.destinationId, exportDestinationId);
-    assert.ok(exportPosts.every(({ body }) => JSON.parse(body).requestId === exportBody.requestId), "all export attempts must reuse one request identity");
-    // Exporting again replays the same operation: HTTP 200 with the same receipt, no second request identity.
-    await page.getByRole("button", { name: "Export render artifact" }).click();
-    await page.locator("#export-status").filter({ hasText: "Replayed or read back (HTTP 200)" }).waitFor();
-    assert.ok((await exportResult.textContent()).includes(exportReceipt));
-  }
 
   assert.deepEqual(pageErrors, [], `browser page errors: ${JSON.stringify(pageErrors)}`);
   // Only the deliberate missing-project probe (404) and the deliberate rights-refused export (403) may log; any other console error fails the journey.
