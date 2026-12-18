@@ -405,6 +405,34 @@ class MediaDevStructuredCliBatchIT {
                     assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
                             + sdkRequest + "'", tenant)).isEqualTo(1);
 
+                    // Both installed consumers must make a foreign job indistinguishable from an absent job.
+                    // The request identity is deliberately known to the caller and grants no read authority.
+                    String missingJob = "job-missing-" + run;
+                    Cli missingRead = cliCommand(work, cliPort, tenant, principal, outputReadToken, "job", "get",
+                            "--job", missingJob, "--request-id", sdkRequest);
+                    assertThat(missingRead.exit()).isNotZero();
+                    assertThat(missingRead.stdout()).isBlank();
+                    assertThat(missingRead.stderrJson().path("code").asString()).isEqualTo("JOB_NOT_FOUND");
+                    JsonNode missingSdk = deniedJobReadThroughInstalledSdk(
+                            work, cliPort, tenant, principal, outputReadToken, missingJob, sdkRequest);
+                    assertThat(missingSdk.path("status").asInt()).isEqualTo(404);
+                    String foreignTenant = "tenant-foreign-" + run;
+                    String foreignToken = auth.tokenForTenant(foreignTenant, subject,
+                            List.of("media:job:read", "media:project:dev:read"));
+                    long readsBeforeForeign = forwarder.requestsMatching("GET /api/v1/jobs/");
+                    long submissionsBeforeForeign = forwarder.requestsMatching("POST /api/v1/jobs");
+                    Cli foreignRead = cliCommand(work, cliPort, foreignTenant, principal, foreignToken, "job", "get",
+                            "--job", sdkJobId, "--request-id", sdkRequest);
+                    assertThat(foreignRead.exit()).isEqualTo(missingRead.exit());
+                    assertThat(foreignRead.stdout()).isBlank();
+                    assertThat(foreignRead.stderrJson().path("commandId")).isEqualTo(missingRead.stderrJson().path("commandId"));
+                    assertThat(foreignRead.stderrJson().path("code")).isEqualTo(missingRead.stderrJson().path("code"));
+                    assertThat(foreignRead.stderr()).doesNotContain(sourceArtifacts.get(24), sdkJob.path("result").toString());
+                    assertThat(deniedJobReadThroughInstalledSdk(work, cliPort, foreignTenant, principal,
+                            foreignToken, sdkJobId, sdkRequest)).isEqualTo(missingSdk);
+                    assertThat(forwarder.requestsMatching("GET /api/v1/jobs/")).isEqualTo(readsBeforeForeign + 2);
+                    assertThat(forwarder.requestsMatching("POST /api/v1/jobs")).isEqualTo(submissionsBeforeForeign);
+
                     String sdkDeniedRequest = "sdk-denied-" + run;
                     JsonNode sdkDenied = submitThroughInstalledSdk(work, cliPort, tenant, principal,
                             auth.token(List.of("media:job:read")), sourceArtifacts.get(24), sdkDeniedRequest, 10_000);
@@ -818,6 +846,30 @@ class MediaDevStructuredCliBatchIT {
                 console.log(JSON.stringify(job));
                 """, Integer.toString(port), tenant, principal, jobId, requestId), token, 10_000);
         assertThat(readback.exit).as(readback.toString()).isZero();
+        return readback.stdoutJson();
+    }
+
+    private static JsonNode deniedJobReadThroughInstalledSdk(Path work, int port, String tenant, String principal,
+            String token, String jobId, String requestId) throws Exception {
+        Cli readback = invokeCli(work, List.of("node", "--input-type=module", "--eval", """
+                import { createMediaCanonicalClient } from '@audio-video/client/canonical-operations';
+                import { MediaClientError } from '@audio-video/client/http-core';
+                const [port, tenantId, principal, jobId, requestId] = process.argv.slice(1);
+                const client = createMediaCanonicalClient({
+                  baseUrl: `http://127.0.0.1:${port}`, tenantId,
+                  defaultHeaders: { "X-Principal-Id": principal },
+                  getAccessToken: () => process.env.GHATANA_MEDIA_BEARER_TOKEN,
+                  requestTimeoutMs: 10000,
+                });
+                try {
+                  await client.getJobByRequest(jobId, requestId);
+                  throw new Error('A job outside the caller scope must not be returned');
+                } catch (error) {
+                  if (!(error instanceof MediaClientError)) throw error;
+                  console.log(JSON.stringify({ status: error.statusCode, code: error.detail.code }));
+                }
+                """, Integer.toString(port), tenant, principal, jobId, requestId), token, 10_000);
+        assertThat(readback.exit()).as(readback.toString()).isZero();
         return readback.stdoutJson();
     }
 
