@@ -165,7 +165,7 @@ public final class LocalWhisperCppRunner {
         return parse(result.json(), language, result.elapsedMillis());
     }
 
-    /** Exact-word matching against timestamped ASR tokens. Mismatches produce no alignment. */
+    /** Exact-word matching against Whisper's word-split segment estimates. Mismatches produce no alignment. */
     public java.util.Optional<WhisperWordAlignment.Result> alignWords(byte[] wav, String language, String expectedText,
             Duration budget, BoundedProcessRunner.CancellationToken cancellation) throws LocalSpeechException {
         if (wav == null || wav.length < 44 || wav.length > MAX_INPUT_BYTES
@@ -178,7 +178,7 @@ public final class LocalWhisperCppRunner {
             throw new LocalSpeechException(LocalSpeechException.Code.INVALID_INPUT, "alignment requires 16 kHz PCM");
         }
         RunOutput result = runJson(wav, language, budget, cancellation, true);
-        return WhisperWordAlignment.parse(result.json(), expectedText, pcm.samples().length, wav,
+        return WhisperWordAlignment.parseWordSegments(result.json(), expectedText, pcm.samples().length, wav,
                 config.modelSha256(), executableSha256);
     }
 
@@ -215,6 +215,9 @@ public final class LocalWhisperCppRunner {
             command.addAll(List.of("-m", config.modelFile().toString(),
                     "-f", input.toString(), "-l", language, "-t", Integer.toString(config.threads()),
                     "-np", full ? "-ojf" : "-oj", "-of", outputBase.toString()));
+            // whisper.cpp wraps at token boundaries beginning with a space. Its emitted segment offsets
+            // remain usable when an individual token has a zero-length interval.
+            if (full) command.addAll(List.of("-ml", "1", "-sow"));
             if (!executableMatchesPin()) {
                 throw new LocalSpeechException(LocalSpeechException.Code.RUNTIME_UNAVAILABLE,
                         "whisper.cpp executable changed before dispatch");

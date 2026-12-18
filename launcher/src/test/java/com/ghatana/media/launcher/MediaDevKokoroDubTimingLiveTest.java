@@ -1,12 +1,16 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.tts.local.LocalKokoroTtsProvider;
+import com.ghatana.stt.local.PcmWav;
+import com.ghatana.stt.local.WhisperWordAlignment;
+import com.ghatana.stt.provider.LocalWhisperCppSttProvider;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -23,6 +27,56 @@ class MediaDevKokoroDubTimingLiveTest {
             root = root.getParent();
         }
         return java.util.Objects.requireNonNull(root, "media repository root");
+    }
+
+    @Test void realSpanishWordSegmentsBindExactStockAudioAndItsResampling() throws Exception {
+        String root = System.getenv("MEDIA_DEV_KOKORO_TIMING_ROOT");
+        String shared = System.getenv("MEDIA_DEV_KOKORO_SHARED_ROOT");
+        assumeTrue(root != null && !root.isBlank() && shared != null && !shared.isBlank(),
+                "isolated current-worker manifest and shared Whisper installation not configured");
+        Path repo = repository(), modelRoot = Path.of(root).toAbsolutePath(), sharedRoot = Path.of(shared).toAbsolutePath();
+        var tts = LocalKokoroTtsProvider.fromEnvironment(Map.of(
+                "MEDIA_LOCAL_MODEL_ROOT", modelRoot.toString(),
+                "MEDIA_KOKORO_PYTHON", modelRoot.resolve("runtimes/kokoro-venv/bin/python").toString(),
+                "MEDIA_KOKORO_SCRIPT", repo.resolve("tools/model-runtimes/kokoro_synth.py").toString(),
+                "MEDIA_KOKORO_WORKER_SCRIPT", repo.resolve("tools/model-runtimes/kokoro_worker.py").toString(),
+                "MEDIA_KOKORO_WORKER", "true"));
+        try (var stt = LocalWhisperCppSttProvider.fromEnvironment(Map.of(
+                "MEDIA_WHISPER_MODEL_ROOT", sharedRoot.toString(),
+                "MEDIA_WHISPER_CPP_BIN", sharedRoot.resolve("runtimes/whisper.cpp-src/build-vulkan/bin/whisper-cli").toString(),
+                "MEDIA_WHISPER_CPP_THREADS", "8"))) {
+            assertTrue(tts.ready(), "explicitly configured Kokoro must verify");
+            assertTrue(stt.ready(), "explicitly configured Whisper must verify");
+            var synthesizer = tts.synthesizer();
+            assertNotNull(synthesizer);
+            try {
+                // A fresh stock-voice phrase, independent of the J16 quality holdout.
+                String text = "La casa es azul.";
+                var speech = synthesizer.synthesize(text, "ef_dora", 1.0, Duration.ofMinutes(2), () -> false);
+                var samples = MediaDevDubTiming.decodeWav(speech.wav());
+                var placed = MediaDevDubTiming.fit(new MediaDevDubTiming.Segment("s1", 0, 10000, samples), null);
+                byte[] registered = MediaDevDubTiming.encodeWav(samples);
+                byte[] input = PcmWav.toMono16k(registered);
+                var result = stt.runner().alignWords(input, "es", text, Duration.ofMinutes(3), () -> false)
+                        .orElseThrow(() -> new AssertionError("Whisper did not provide exact, confident word segments"));
+                assertEquals("WHISPER_WORD_SPLIT_SEGMENTS", result.timingBasis());
+                assertEquals(WhisperWordAlignment.sha256(text.getBytes(StandardCharsets.UTF_8)), result.textSha256());
+                assertEquals(WhisperWordAlignment.sha256(input), result.inputWavSha256());
+                assertEquals(WhisperWordAlignment.normalizedWords(text), result.words().stream().map(WhisperWordAlignment.Word::text).toList());
+                var segments = List.of(new MediaDevTranslationRuntime.Segment("s1", 0, 10000, "The house is blue", text));
+                var audioRef = Map.<String, Object>of("sha256", WhisperWordAlignment.sha256(registered));
+                var projection = MediaDevDubWordTiming.view(List.of(placed), segments, audioRef, Map.of(),
+                        registered, input, result, "TEST_ONLY:stock-voice");
+                assertEquals("ASR_ESTIMATED_EXACT_TEXT_MATCH", projection.get("status"));
+                assertEquals("WHISPER_WORD_SPLIT_SEGMENTS", projection.get("timingBasis"));
+                byte[] changed = input.clone();
+                changed[changed.length - 1] ^= 1;
+                assertEquals("INPUT_BINDING_MISMATCH", MediaDevDubWordTiming.view(List.of(placed), segments, audioRef,
+                        Map.of(), registered, changed, result, "TEST_ONLY:stock-voice").get("status"));
+            } finally {
+                synthesizer.worker().close();
+            }
+        }
     }
 
     @Test void realWorkerProjectsEnglishWordsAndRendersSpanishPredictedMouths() throws Exception {

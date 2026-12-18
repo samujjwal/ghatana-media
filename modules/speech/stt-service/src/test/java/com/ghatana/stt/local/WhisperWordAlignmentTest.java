@@ -17,6 +17,40 @@ class WhisperWordAlignmentTest {
                 + ",\"to\":" + to + "},\"p\":" + probability + "}";
     }
 
+    private static String segment(String text, int from, int to, String tokens) {
+        return "{\"text\":\"" + text + "\",\"offsets\":{\"from\":" + from + ",\"to\":" + to
+                + "},\"tokens\":[" + tokens + "]}";
+    }
+
+    private static byte[] segments(String... segments) {
+        return ("{\"transcription\":[" + String.join(",", segments) + "]}").getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Test void wordSplitUsesOnlyPositiveDirectSegmentBoundsAndConfidentExactWords() {
+        String silence = segment("", 0, 160, token("[_BEG_]", 50365, 0, 0, 0.7));
+        String la = segment(" La", 160, 180, token(" La", 100, 160, 160, 0.89));
+        String casa = segment(" casa.", 180, 490, token(" casa", 101, 180, 490, 0.96)
+                + "," + token(".", 102, 490, 490, 0.9));
+        var result = WhisperWordAlignment.parseWordSegments(segments(silence, la, casa), "La casa.", 16_000, WAV, "m", "r");
+        assertThat(result).isPresent();
+        assertThat(result.orElseThrow().timingBasis()).isEqualTo("WHISPER_WORD_SPLIT_SEGMENTS");
+        assertThat(result.orElseThrow().words()).containsExactly(new WhisperWordAlignment.Word("la", 160, 180, 0.89),
+                new WhisperWordAlignment.Word("casa", 180, 490, 0.96));
+        assertThat(WhisperWordAlignment.parseWordSegments(segments(silence, la, casa), "La cosa.", 16_000, WAV, "m", "r")).isEmpty();
+        assertThat(WhisperWordAlignment.parseWordSegments(segments(la, casa), "La casa.", 4_000, WAV, "m", "r")).isEmpty();
+        for (String invalid : new String[] {
+                segment(" La", 160, 160, token(" La", 100, 160, 160, 0.89)),
+                segment(" La", 160, 180, token(" La", 100, 160, 160, 0.49)),
+                segment(" La casa", 160, 490, token(" La casa", 100, 160, 490, 0.9)),
+                segment(" La", 160, 200, token(" La", 100, 160, 160, 0.89))}) {
+            assertThat(WhisperWordAlignment.parseWordSegments(segments(invalid, casa), "La casa.", 16_000, WAV, "m", "r"))
+                    .isEmpty();
+        }
+        // The older token-boundary path still refuses a zero-duration word.
+        assertThat(WhisperWordAlignment.parse(json(token(" La", 100, 160, 160, 0.89), " La"),
+                "La", 16_000, WAV, "m", "r")).isEmpty();
+    }
+
     private static final byte[] WAV = {1, 2, 3};
 
     @Test

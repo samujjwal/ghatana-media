@@ -157,9 +157,10 @@ final class MediaDevDubWordTiming {
         view.put("textSha256", result.textSha256());
         view.put("modelSha256", result.modelSha256());
         view.put("runtimeSha256", result.runtimeSha256());
+        view.put("timingBasis", result.timingBasis());
         view.put("rightsEvidence", rightsEvidence);
         view.put("segments", List.copyOf(segments));
-        view.put("note", "Whisper token timestamps and probabilities are estimates. Exact normalized text matching "
+        view.put("note", "Whisper timestamps and token probabilities are estimates. Exact normalized text matching "
                 + "does not establish forced alignment or observed visual lip synchronization.");
         return view;
     }

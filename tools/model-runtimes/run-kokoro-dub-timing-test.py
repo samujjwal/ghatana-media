@@ -16,6 +16,7 @@ import tempfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shared-root", type=Path, default=Path.home() / ".local/share/ghatana-media")
+    parser.add_argument("--alignment-only", action="store_true", help="run only the real Spanish Whisper alignment test")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[2]
     shared = args.shared_root.resolve()
@@ -55,11 +56,14 @@ def main():
         for key in ("files", "ownerDecision", "languageAdmissions", "verifiedLanguages", "voiceCloning"):
             if generated.get(key) != manifest.get(key):
                 raise ValueError("isolated manifest differs from installed " + key)
-        environment = dict(os.environ, MEDIA_DEV_KOKORO_TIMING_ROOT=str(root))
+        environment = dict(os.environ, MEDIA_DEV_KOKORO_TIMING_ROOT=str(root), MEDIA_DEV_KOKORO_SHARED_ROOT=str(shared))
+        tasks = ([":services:media:modules:speech:stt-service:test", "--tests", "com.ghatana.stt.local.WhisperWordAlignmentTest",
+                  ":services:media:launcher:test", "--tests", "com.ghatana.media.launcher.MediaDevKokoroDubTimingLiveTest.realSpanishWordSegmentsBindExactStockAudioAndItsResampling",
+                  "--tests", "com.ghatana.media.launcher.MediaDevDubWordTimingTest"]
+                 if args.alignment_only else [":services:media:launcher:test", "--tests", "com.ghatana.media.launcher.MediaDevKokoroDubTimingLiveTest.realWorkerProjectsEnglishWordsAndRendersSpanishPredictedMouths",
+                                              "--tests", "com.ghatana.media.launcher.MediaDevDubFaceRendererTest"])
         return subprocess.run([
-            str(repo / "gradlew"), ":services:media:launcher:test",
-            "--tests", "com.ghatana.media.launcher.MediaDevKokoroDubTimingLiveTest",
-            "--tests", "com.ghatana.media.launcher.MediaDevDubFaceRendererTest",
+            str(repo / "gradlew"), *tasks,
             "-Pghatana.media.compositeScope=FOCUSED", "-Pghatana.media.focusedModules=runtime-integration",
             "--offline", "--max-workers=1", "--no-daemon"], cwd=repo, env=environment).returncode
 
