@@ -1114,6 +1114,166 @@
           "legendFormat": "{{service}} / {{instance}}"
         }
       ]
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 58
+      },
+      "id": 55,
+      "title": "Media workflow and provider health",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "description": "Maximum observed unknown-finality backlog per service. Unavailable store queries are excluded.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 59
+      },
+      "id": 56,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "title": "Durable workflow backlog",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "max by (service) (media_workflow_unknown_backlog{contract_version=\"v1\"} and on (job, instance, service, contract_version) (media_workflow_aggregate_store_queries_supported{contract_version=\"v1\"} == 1))",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "description": "Observed render-stage duration across replicas. No observations produce no quantile.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 59
+      },
+      "id": 57,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "title": "Render stage latency p95",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, service) (rate(media_workflow_stage_duration_seconds_bucket{contract_version=\"v1\", stage=\"render\"}[5m])))",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "description": "Worst observed readiness per service and modality. 1 is healthy, 0 degraded, -1 unavailable.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 67
+      },
+      "id": 58,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "title": "Provider readiness by modality",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "min by (service, modality) (media_provider_profile_readiness{contract_version=\"v1\"})",
+          "legendFormat": "{{service}} / {{modality}}"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "description": "Counts observed profile series without a measured quality timestamp. Missing profile observations remain absent.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 67
+      },
+      "id": 59,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "title": "Provider profiles without measured quality",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "count by (service, modality) ((media_provider_profile_readiness{contract_version=\"v1\"} == media_provider_profile_readiness{contract_version=\"v1\"}) unless (media_provider_quality_observation_timestamp_seconds{contract_version=\"v1\"} == media_provider_quality_observation_timestamp_seconds{contract_version=\"v1\"})) or on (service, modality) (0 * count by (service, modality) (media_provider_profile_readiness{contract_version=\"v1\"} == media_provider_profile_readiness{contract_version=\"v1\"}))",
+          "legendFormat": "{{service}} / {{modality}}"
+        }
+      ]
     }
   ],
   "refresh": "30s",
@@ -1172,5 +1332,5 @@
   "timezone": "browser",
   "title": "Audio-Video Platform — STT / TTS / Vision / Multimodal / AI Voice",
   "uid": "audio-video-platform-001",
-  "version": 2
+  "version": 3
 }
