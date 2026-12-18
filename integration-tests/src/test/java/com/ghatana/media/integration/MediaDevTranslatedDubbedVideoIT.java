@@ -270,6 +270,7 @@ class MediaDevTranslatedDubbedVideoIT {
             byte[] bytes = s3Bytes(LOCALSTACK, live.bucket, storedArtifact(POSTGRES, live.tenant, live.owner, id));
             assertThat(sha256(bytes)).isEqualTo(artifact.path("sha256").asString());
             assertThat(stream(probe(bytes, "mp4"), "subtitle").path("codec_name").asString()).isEqualTo("mov_text");
+            live.measureAnimatedActivity(bytes);
 
             live.restart();
             assertThat(live.ownerGet("/dev/v1/dubs/animate/" + id, 200).path("video").path("lineage")).isEqualTo(lineage);
@@ -1222,6 +1223,22 @@ class MediaDevTranslatedDubbedVideoIT {
             assertThat(result.path("rendered").path("frames").asInt())
                     .isEqualTo(result.path("source").path("frames").asInt());
             System.out.println("J16_SYNTHETIC_VISUAL_ACTIVITY " + result);
+        }
+
+        /** Independently measure the registered animated output on its decoded audio/video clock. */
+        void measureAnimatedActivity(byte[] video) throws Exception {
+            Path script = locate("scripts/qualification/measure-j16-visual-activity.py");
+            assertThat(script).as("independent J16 visual activity measurement").isNotNull();
+            Path rendered = Files.write(work.resolve("animated-activity.mp4"), video);
+            JsonNode result = JSON.readTree(qualificationCommand(List.of("python3", script.toString(),
+                    rendered.toString(), "--activity-only", "--ffmpeg", ffmpeg(), "--ffprobe", ffprobe())));
+            assertThat(result.path("visualSyncQualification").asString()).isEqualTo("NOT_ESTABLISHED");
+            JsonNode measurement = result.path("measurement");
+            assertThat(measurement.path("frames").asInt()).isEqualTo(130);
+            assertThat(measurement.path("apertureEnergyCorrelation").isNumber()).isTrue();
+            assertThat(measurement.path("visualOnsets").asInt()).isPositive();
+            assertThat(measurement.path("audioOnsets").asInt()).isPositive();
+            System.out.println("J16_ANIMATED_DECODED_ACTIVITY " + result);
         }
 
         /**
