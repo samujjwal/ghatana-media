@@ -335,15 +335,22 @@ export function createBrowserCameraMediaDevicePort(
       // waiting for a later frame request to discover `readyState !== live`.
       // Event dispatch must not leak a cleanup exception as an unhandled host
       // callback throw. The later explicit close still reports the failure.
-      const onTrackEnded = () => { try { stop(); } catch { /* surfaced by explicit close */ } };
+      const onTrackUnavailable = () => { try { stopWithListenerCleanup(); } catch { /* surfaced by explicit close */ } };
       const stopWithListenerCleanup = () => {
         if (!listenerRemovalAttempted) {
           listenerRemovalAttempted = true;
-          try { track.removeEventListener("ended", onTrackEnded); } catch { recordCleanupFailure(); }
+          try { track.removeEventListener("ended", onTrackUnavailable); } catch { recordCleanupFailure(); }
+          try { track.removeEventListener("mute", onTrackUnavailable); } catch { recordCleanupFailure(); }
         }
         stop();
       };
-      try { track.addEventListener("ended", onTrackEnded, { once: true }); }
+      try {
+        track.addEventListener("ended", onTrackUnavailable, { once: true });
+        // A muted track can remain live while the video element retains its last
+        // frame. Release it immediately instead of publishing stale pixels.
+        track.addEventListener("mute", onTrackUnavailable, { once: true });
+        if (track.muted) throw new Error("requested browser camera is muted");
+      }
       catch (error) {
         try { stopWithListenerCleanup(); } catch { /* preserve startup failure */ }
         throw error;
@@ -356,13 +363,13 @@ export function createBrowserCameraMediaDevicePort(
         // The track may end while play() is pending (for example, if the
         // camera is unplugged). Do not expose a device whose stream has
         // already been torn down by the ended handler.
-        if (stopped || track.readyState !== "live") {
+        if (stopped || track.readyState !== "live" || track.muted) {
           throw new Error("requested browser camera became unavailable during startup");
         }
       } catch (error) { stopWithListenerCleanup(); throw error; }
       const assertSource = () => {
         const current = options.presentationClock?.(request);
-        if (stopped || signal.aborted || track.readyState !== "live"
+        if (stopped || signal.aborted || track.readyState !== "live" || track.muted
           || generation !== selectionGeneration || track.getSettings().deviceId !== deviceId
           || options.sourceVersionRef(deviceId) !== request.sourceVersionRef
           || current?.sourceClockRef !== presentationClock?.sourceClockRef
@@ -372,9 +379,9 @@ export function createBrowserCameraMediaDevicePort(
         }
       };
       const read = async (frameSignal: AbortSignal) => {
-        if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live") return null;
+        if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live" || track.muted) return null;
         const draw = () => {
-          if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live") {
+          if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live" || track.muted) {
             throw new Error("camera ended before presentation");
           }
           assertSource();
@@ -397,7 +404,7 @@ export function createBrowserCameraMediaDevicePort(
           const timer = setTimeout(() => reject(new Error("camera frame encoding timed out")), timeoutMillis);
           canvas.toBlob((result) => { clearTimeout(timer); result ? resolve(result) : reject(new Error("browser camera JPEG encoding failed")); }, "image/jpeg");
         });
-        if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live") return null;
+        if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live" || track.muted) return null;
         // Canvas may fall back to PNG when JPEG encoding is unavailable.
         // Never publish those bytes under the bound JPEG codec profile.
         if (blob.type !== "image/jpeg") throw new Error("browser camera did not encode a JPEG frame");
@@ -424,7 +431,7 @@ export function createBrowserCameraMediaDevicePort(
             reject(new Error("camera frame byte conversion failed"));
           });
         });
-        if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live") return null;
+        if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live" || track.muted) return null;
         if (buffer.byteLength === 0 || buffer.byteLength > maxFrameBytes) {
           throw new Error("browser camera frame bytes exceeded the configured byte bound");
         }

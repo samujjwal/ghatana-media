@@ -12,7 +12,7 @@ function setup(state: PermissionState = "granted", options: { available?: boolea
   mediaTime?: number; presentationOrigin?: () => string; revision?: () => string;
   pendingPermissionSubscription?: boolean; domSetupFailure?: boolean; pauseFailure?: boolean;
   listenerRemovalFailure?: boolean; trackStopFailure?: boolean; secondTrack?: boolean;
-  consentUnsubscribeFailure?: boolean; sourceVersionThrowsOnSecond?: boolean; getTracksFailure?: boolean } = {}) {
+  consentUnsubscribeFailure?: boolean; sourceVersionThrowsOnSecond?: boolean; getTracksFailure?: boolean; initiallyMuted?: boolean } = {}) {
   let permissionState = state;
   const listeners: Array<() => void> = [];
   let permissionQueries = 0;
@@ -23,13 +23,17 @@ function setup(state: PermissionState = "granted", options: { available?: boolea
   let opens = 0; let stops = 0; let reads = 0; let plays = 0; let creates = 0;
   let sourceVersionCalls = 0;
   let finishOpen!: () => void; let finishPlay!: () => void; let revoke!: () => void;
-  const trackListeners: Array<() => void> = [];
+  const trackListeners = new Map<string, Set<() => void>>();
   const width = options.videoWidth ?? 2; const height = options.videoHeight ?? 2;
-  const track = { kind: "video", readyState: "live", getSettings: () => ({ deviceId: options.deviceId ?? "device-A", width, height }),
-    addEventListener: (_: string, listener: () => void) => trackListeners.push(listener),
-    removeEventListener: (_: string, listener: () => void) => {
+  const track = { kind: "video", readyState: "live", muted: options.initiallyMuted ?? false,
+    getSettings: () => ({ deviceId: options.deviceId ?? "device-A", width, height }),
+    addEventListener: (event: string, listener: () => void) => {
+      if (!trackListeners.has(event)) trackListeners.set(event, new Set());
+      trackListeners.get(event)!.add(listener);
+    },
+    removeEventListener: (event: string, listener: () => void) => {
       if (options.listenerRemovalFailure) throw new Error("synthetic listener cleanup failure");
-      const i = trackListeners.indexOf(listener); if (i >= 0) trackListeners.splice(i, 1);
+      trackListeners.get(event)?.delete(listener);
     },
     stop: () => { stops++; if (options.trackStopFailure) throw new Error("synthetic device stop failure"); } };
   const anotherTrack = { stop: () => { stops++; } };
@@ -103,7 +107,8 @@ function setup(state: PermissionState = "granted", options: { available?: boolea
   const adapter = new CameraCaptureAdapter({ mediaDevices: port, consent, frameClock: clock, maxFrameBytes: 64, maxFrames: 4 });
   revoke = () => { permissionState = "denied"; listeners.forEach((listener) => listener()); };
   return { adapter, port, counts: () => ({ opens, stops, reads, draws }), details: () => ({ plays, creates }), revoke, deviceOpenStarted,
-    unplug() { track.readyState = "ended"; trackListeners.slice().forEach((listener) => listener()); },
+    unplug() { track.readyState = "ended"; [...(trackListeners.get("ended") ?? [])].forEach((listener) => listener()); },
+    mute() { track.muted = true; [...(trackListeners.get("mute") ?? [])].forEach((listener) => listener()); },
     resize(width: number, height: number) { video.videoWidth = width; video.videoHeight = height; },
     permissionListenerCount: () => listeners.length, resolveOpen: () => finishOpen(), resolvePlay: () => finishPlay(),
     resolvePermissionSubscription: () => finishPermissionSubscription({ get state() { return permissionState; },
@@ -116,6 +121,38 @@ async function expectCode(promise: Promise<unknown>, code: string) {
 }
 
 describe("concrete browser camera host", () => {
+  it("releases a muted live camera without waiting for another frame", async () => {
+    const h = setup();
+    const session = await h.adapter.openSession(request);
+    h.mute();
+    expect(h.counts()).toMatchObject({ stops: 1, reads: 0, draws: 0 });
+    await expect(session.nextFrame()).rejects.toMatchObject({ name: "CameraCaptureError" });
+    await session.close();
+    expect(h.counts().stops).toBe(1);
+  });
+
+  it("rejects an already muted camera before playback or encoding", async () => {
+    const h = setup("granted", { initiallyMuted: true });
+    await expect(h.adapter.openSession(request)).rejects.toMatchObject({ name: "CameraCaptureError" });
+    expect(h.counts()).toMatchObject({ opens: 1, stops: 1, reads: 0, draws: 0 });
+    expect(h.details().plays).toBe(0);
+  });
+
+  it("discards an in flight JPEG when the camera becomes muted", async () => {
+    let finishEncoding!: (blob: Blob) => void;
+    let startEncoding!: () => void;
+    const encodingStarted = new Promise<void>((resolve) => { startEncoding = resolve; });
+    const h = setup("granted", { frame: (done) => { finishEncoding = done; startEncoding(); } });
+    const session = await h.adapter.openSession(request);
+    const frame = session.nextFrame();
+    await encodingStarted;
+    h.mute();
+    finishEncoding(new Blob([new Uint8Array([1, 2, 3])], { type: "image/jpeg" }));
+    await expect(frame).rejects.toMatchObject({ name: "CameraCaptureError" });
+    await session.close();
+    expect(h.counts()).toMatchObject({ stops: 1, reads: 1, draws: 1 });
+  });
+
   it("keeps one device owner through startup and capture without orphaning a stream", async () => {
     const h = setup("granted", { pendingOpen: true });
     const signal = new AbortController().signal;
