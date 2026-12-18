@@ -1,6 +1,7 @@
 package com.ghatana.media.integration;
 
 import com.ghatana.stt.core.grpc.proto.STTServiceGrpc;
+import com.ghatana.stt.core.grpc.proto.*;
 import com.ghatana.media.runtime.MediaConsentAdministration;
 import com.google.protobuf.ByteString;
 import com.nimbusds.jose.JWSAlgorithm;
@@ -61,11 +62,54 @@ class MediaDevCanonicalSttStreamingIT {
     private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
 
     private static String transportToken(String secret, String principal, String tenant) throws Exception {
+        return transportToken(secret, principal, tenant, "av:user");
+    }
+
+    private static String transportToken(String secret, String principal, String tenant, String role) throws Exception {
         var jwt = new SignedJWT(new JWSHeader(JWSAlgorithm.HS256), new JWTClaimsSet.Builder()
-                .subject(principal).claim("tenantId", tenant).claim("roles", List.of("av:user"))
+                .subject(principal).claim("tenantId", tenant).claim("roles", List.of(role))
                 .expirationTime(Date.from(Instant.now().plusSeconds(1800))).build());
         jwt.sign(new MACSigner(secret.getBytes(StandardCharsets.UTF_8)));
         return jwt.serialize();
+    }
+
+    private static void assertRpcRefusal(Runnable call, Status.Code code, String description) {
+        assertThatThrownBy(call::run).isInstanceOfSatisfying(StatusRuntimeException.class, failure -> {
+            assertThat(failure.getStatus().getCode()).isEqualTo(code);
+            if (description != null) assertThat(failure.getStatus().getDescription()).isEqualTo(description);
+        });
+    }
+
+    /** Exercise the real listener's supported queries and its explicitly unadmitted administration methods. */
+    private static void assertServiceMethods(ManagedChannel channel, STTServiceGrpc.STTServiceBlockingStub user,
+            String adminJwt, String oidc) {
+        assertThat(STTServiceGrpc.getServiceDescriptor().getMethods().stream()
+                .map(method -> method.getBareMethodName()).toList()).containsExactlyInAnyOrder(
+                "Transcribe", "StreamTranscribe", "LoadModel", "UnloadModel", "ListModels", "AdaptModel",
+                "GetStatus", "HealthCheck", "CreateProfile", "GetProfile", "UpdateProfile", "SubmitCorrection");
+        assertThat(user.getStatus(StatusRequest.newBuilder().setIncludeModelInfo(true).build()).getState())
+                .isEqualTo(EngineState.ENGINE_STATE_READY);
+        var models = user.listModels(ListModelsRequest.getDefaultInstance());
+        assertThat(models.getTotalCount()).isEqualTo(1);
+        assertThat(models.getLoadedCount()).isZero();
+        assertThat(user.healthCheck(HealthCheckRequest.getDefaultInstance()).getStatus())
+                .isEqualTo(HealthStatus.HEALTH_STATUS_HEALTHY);
+        var admin = stub(channel, adminJwt, oidc);
+        assertRpcRefusal(() -> user.loadModel(LoadModelRequest.getDefaultInstance()), Status.Code.PERMISSION_DENIED, null);
+        assertRpcRefusal(() -> user.unloadModel(UnloadModelRequest.getDefaultInstance()), Status.Code.PERMISSION_DENIED, null);
+        assertRpcRefusal(() -> user.adaptModel(AdaptRequest.getDefaultInstance()), Status.Code.PERMISSION_DENIED, null);
+        assertRpcRefusal(() -> admin.loadModel(LoadModelRequest.getDefaultInstance()), Status.Code.FAILED_PRECONDITION,
+                "STT_RESIDENT_MODEL_MANAGEMENT_NOT_ADMITTED");
+        assertRpcRefusal(() -> admin.unloadModel(UnloadModelRequest.getDefaultInstance()), Status.Code.FAILED_PRECONDITION,
+                "STT_RESIDENT_MODEL_MANAGEMENT_NOT_ADMITTED");
+        assertRpcRefusal(() -> admin.adaptModel(AdaptRequest.getDefaultInstance()), Status.Code.FAILED_PRECONDITION,
+                "STT_ADAPTATION_NOT_ADMITTED");
+        assertRpcRefusal(() -> user.createProfile(CreateProfileRequest.getDefaultInstance()), Status.Code.FAILED_PRECONDITION,
+                "STT_SPEAKER_PROFILE_NOT_ADMITTED");
+        assertRpcRefusal(() -> user.getProfile(GetProfileRequest.getDefaultInstance()), Status.Code.FAILED_PRECONDITION,
+                "STT_SPEAKER_PROFILE_NOT_ADMITTED");
+        assertRpcRefusal(() -> user.updateProfile(UpdateProfileRequest.getDefaultInstance()), Status.Code.FAILED_PRECONDITION,
+                "STT_SPEAKER_PROFILE_NOT_ADMITTED");
     }
 
     private static STTServiceGrpc.STTServiceBlockingStub stub(ManagedChannel channel, String jwt, String oidc) {
@@ -331,6 +375,13 @@ class MediaDevCanonicalSttStreamingIT {
                     TlsChannelCredentials.newBuilder().trustManager(cert.toFile())
                             .keyManager(cert.toFile(), key.toFile()).build()).build();
             var client = stub(channel, transportToken(secret, auth.principal(), tenant), token);
+            assertServiceMethods(channel, client, transportToken(secret, auth.principal(), tenant, "av:admin"), token);
+            var unary = client.transcribe(TranscribeRequest.newBuilder().setTenantId(tenant)
+                    .setWorkspaceId(auth.workspace()).setRequestId("stt-unary-census-" + run)
+                    .setArtifactId(sourceId).setArtifactVersionId(source.versionId()).setLanguage("en").build());
+            assertThat(unary.getText()).isNotBlank();
+            assertThat(unary.getTranscriptVersionId()).isNotBlank();
+            assertThat(unary.getCaptionsVersionId()).isNotBlank();
             var opened = post(port, tenant, token, "/dev/v1/speech/transcriptions/stream/open",
                     Map.of("artifactId", sourceId, "artifactVersionId", source.versionId(), "language", "en"), 201);
             String stream = opened.path("streamId").asString(), connection = opened.path("connectionToken").asString();
@@ -354,6 +405,16 @@ class MediaDevCanonicalSttStreamingIT {
             launcher = builder.start();
             awaitReady(launcher, port, log);
             auth.selectWorkspaceContext(port, token);
+            // A missing sequence must fail without appending a frame or finalizing the session.
+            var gap = new StreamCall(client);
+            gap.requests.onNext(first);
+            gap.requests.onNext(second.toBuilder().setSequence(3).setTimestampMs(10_000).build());
+            gap.requests.onCompleted();
+            assertThatThrownBy(() -> gap.done.get(120, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(StatusRuntimeException.class)
+                    .satisfies(error -> assertThat(((StatusRuntimeException) error.getCause()).getStatus().getCode())
+                            .isEqualTo(Status.Code.INVALID_ARGUMENT));
+            assertThat(streamOutcomes(tenant, stream)).isEqualTo(Map.of("ACK", 1L));
             var resumed = new StreamCall(client);
             resumed.requests.onNext(first);
             resumed.requests.onNext(second);
@@ -400,7 +461,24 @@ class MediaDevCanonicalSttStreamingIT {
             String corrected = reference.equals(finalResult.getFirst().getText()) ? reference + " Thank you." : reference;
             var correction = Map.of("requestId", "stream-caption-" + run, "baseArtifactId", machineId,
                     "expectedVersionId", machineVersion, "correctedText", corrected);
-            var revised = post(port, tenant, token, "/dev/v1/captions/transcript-revisions", correction, 201);
+            var wire = CorrectionRequest.newBuilder().setTextOnlyRevision(true).setRequestId("stream-caption-" + run)
+                    .setTenantId(tenant).setWorkspaceId(auth.workspace())
+                    .setBaseCaptionArtifactId(machineId).setBaseCaptionVersionId(machineVersion)
+                    .setParentTranscriptVersionRef(registered.path("transcript").path("artifact").path("artifactVersionId").asString())
+                    .setExpectedSourceVersionId(source.versionId()).setOriginalText(finalResult.getFirst().getText())
+                    .setCorrectedText(corrected).build();
+            assertRpcRefusal(() -> client.submitCorrection(wire.toBuilder().setParentTranscriptVersionRef("wrong-parent").build()),
+                    Status.Code.FAILED_PRECONDITION, null);
+            assertRpcRefusal(() -> client.submitCorrection(wire.toBuilder().setExpectedSourceVersionId("wrong-source").build()),
+                    Status.Code.FAILED_PRECONDITION, null);
+            var correctedRpc = client.submitCorrection(wire);
+            assertThat(correctedRpc.getAccepted()).isTrue();
+            assertThat(correctedRpc.getAdmissionStatus()).isEqualTo("CANDIDATE");
+            assertThat(correctedRpc.getVocabularyUpdates()).isZero();
+            var revised = post(port, tenant, token, "/dev/v1/captions/transcript-revisions", correction, 200);
+            assertThat(revised.path("lineage").path("transcript").path("artifactId").asString())
+                    .isEqualTo(correctedRpc.getTranscriptId());
+            assertThat(client.submitCorrection(wire).getTranscriptId()).isEqualTo(correctedRpc.getTranscriptId());
             String captionId = revised.path("captionId").asString();
             String captionVersion = revised.path("artifact").path("artifactVersionId").asString();
             var openedReview = post(port, tenant, token, "/dev/v1/reviews", Map.of("subject", Map.of(
