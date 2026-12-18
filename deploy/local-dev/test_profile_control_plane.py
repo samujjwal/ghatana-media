@@ -421,6 +421,44 @@ class CapacityProfileTest(unittest.TestCase):
         profile.archive_recovered_journal(self.gate, {"targetBindingRef": "target"}, self.facts)
         self.assertTrue((self.gate / ("capacity-profile-journal.jsonl.recovered-" + request_id)).exists())
 
+    def test_empty_journal_requires_no_dispatch_and_verified_restoration(self):
+        target = {"targetBindingRef": "target", "mediaDatabase": "db"}
+        self.facts.update(targetBindingRef="target")
+        args = (self.gate, target, self.facts, "shared")
+        journal = self.gate / "capacity-profile-journal.jsonl"
+        result = self.gate / "capacity-profile-result.json"
+        profile.stack._write_private(journal, "")
+        report = {"schema": "media.dev.capacity-profile.v1", "scope": "DEV_ONLY_CONTROL_PLANE",
+                  "qualified": False, "submitted": 0, "targetRestored": True, "cancelRoleRestored": True,
+                  "unknownRequestIds": [], "unresolvedJobIds": [], "tiers": [], "deploymentPolicySha256": "policy",
+                  "externalWork": {"state": "NOT_MEASURED", "intervals": None}}
+        with (patch.object(profile, "require_policy_snapshot", return_value=("path", "policy")),
+              patch.object(profile.stack, "_psql", return_value=b"0") as read):
+            for key, invalid in (("submitted", 1), ("submitted", False), ("tiers", [{}]), ("qualified", True),
+                                 ("deploymentPolicySha256", "other"), ("unknownRequestIds", ["request"]),
+                                 ("unresolvedJobIds", ["job"]), ("runId", "unbound"),
+                                 ("targetRestored", False), ("cancelRoleRestored", False)):
+                profile.stack._write_private(result, json.dumps({**report, key: invalid}))
+                with self.subTest(key=key), self.assertRaises(profile.stack.StackError):
+                    profile.archive_recovered_journal(*args)
+            read.assert_not_called()
+            profile.stack._write_private(result, json.dumps(report))
+            self.assertRegex(profile.verify_unstarted_run(self.gate, "shared", target, self.facts),
+                             r"^unstarted-[0-9]+$")
+            run = "a" * 32
+            report["runId"] = run
+            profile.stack._write_private(result, json.dumps(report))
+            read.return_value = b"1"
+            with self.assertRaisesRegex(profile.stack.StackError, "durable work"):
+                profile.archive_recovered_journal(*args)
+            self.assertTrue(journal.exists())
+            self.assertIn("pxd296-" + run + "-%", read.call_args.args[-1])
+            read.return_value = b"0"
+            profile.archive_recovered_journal(*args)
+        self.assertFalse(journal.exists())
+        self.assertEqual(journal.with_name(journal.name + ".recovered-unstarted-" + run).read_bytes(), b"")
+        self.assertEqual(json.loads(result.with_name(result.name + ".recovered-unstarted-" + run).read_text()), report)
+
     def test_drained_warmup_requires_every_terminal_record_before_preserving_history(self):
         self.facts.update(targetBindingRef="target", workspaceId="workspace")
         target = {"targetBindingRef": "target", "mediaDatabase": "db"}
@@ -666,13 +704,8 @@ class CapacityProfileTest(unittest.TestCase):
 
     def test_limits_are_effective_limits_not_requested_values(self):
         result = SimpleNamespace(stdout=b"200000 100000\n4294967296\n128\nMax open files 4096 4096 files\n")
-        with patch.object(profile.stack, "_run", return_value=result) as run:
-            limits = profile.verify_limits("container", 1)
-            self.assertEqual(limits["cpuCores"], 2)
-            self.assertIn('test "$JAVA_TOOL_OPTIONS" = "' + limits["javaToolOptions"] + '" || exit 1',
-                          run.call_args.args[0][-1])
-            self.assertIn('JAVA_TOOL_OPTIONS: "' + limits["javaToolOptions"] + '"',
-                          Path(profile.__file__).with_name("compose.capacity.yml").read_text())
+        with patch.object(profile.stack, "_run", return_value=result):
+            self.assertEqual(profile.verify_limits("container", 1)["cpuCores"], 2)
         result.stdout = b"max 100000\n4294967296\n128\nMax open files 4096 4096 files\n"
         with patch.object(profile.stack, "_run", return_value=result):
             with self.assertRaises((ValueError, profile.stack.StackError)):

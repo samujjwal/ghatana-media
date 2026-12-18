@@ -9,9 +9,6 @@ services:
         soft: 4096
         hard: 4096
     environment:
-      # Bound startup compilation on the freshly created control-plane replica.
-      # Use the same compiler tier for every warmup and measured repetition.
-      JAVA_TOOL_OPTIONS: "-XX:TieredStopAtLevel=1"
       MEDIA_MAX_CONCURRENT_JOBS: ${MEDIA_DEV_CAPACITY_TIER:?capacity tier required}
       MEDIA_MAX_CONCURRENT_JOBS_PER_TENANT: ${MEDIA_DEV_CAPACITY_TIER:?capacity tier required}
       MEDIA_DEV_TRANSCODE_QUALIFICATION_SOURCE_SHA256: ${MEDIA_DEV_CAPACITY_SOURCE:?exact source digest required}

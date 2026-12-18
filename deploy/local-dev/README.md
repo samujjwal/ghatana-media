@@ -555,9 +555,7 @@ check. Missing PostgreSQL pool histograms stop the run before any temporary
 role change. Each tier still needs fresh, process-bound telemetry, and the
 launcher checks authority on every submission.
 
-The capacity override fixes HotSpot compilation at tier 1 for all three
-concurrency levels. The runner checks the configured JVM option alongside the
-effective resource limits. The ordinary launcher retains its JVM defaults.
+The capacity replica uses the ordinary launcher's JVM defaults.
 The private HTTPS proxy reuses connections to Shared without caching decisions
 or retrying requests. Every delegation and membership check still reaches Shared.
 
@@ -592,6 +590,12 @@ the original request digests, provider receipts, terminal cancellations and
 absence of outputs against the journal and database. It retains the original
 journal and result under their run identifier. A drained warmup can still fail
 the capacity criteria.
+
+If provisioning fails before the first submission, the next run can preserve
+the empty journal and failed result under an `unstarted-` identifier. This
+requires a matching policy, zero submissions, no pending identities, verified
+restoration of both the target and roles, and a database check for conflicting
+work. An empty journal alone gives no permission to start another run.
 
 For each window, `clientShedByStage` attributes missed admissions to the
 occupied lane. `afterResponse` separates the acknowledgement and journal from

@@ -756,8 +756,7 @@ def window_complete(window, count):
 def verify_limits(container, tier):
     cpu, memory, tasks, descriptors = PROFILES[tier]
     # Check effective cgroup v2 limits and PID 1's inherited descriptor limit.
-    command = ('test "$JAVA_TOOL_OPTIONS" = "-XX:TieredStopAtLevel=1" || exit 1; '
-               "cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max; "
+    command = ("cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max; "
                "grep '^Max open files' /proc/1/limits")
     raw = stack._run(["docker", "exec", container, "sh", "-c", command], timeout=20).stdout.decode().splitlines()
     if len(raw) != 4:
@@ -767,8 +766,7 @@ def verify_limits(container, tier):
     if (quota != cpu * period or int(raw[1]) != memory * 1024 * 1024 or int(raw[2]) != tasks
             or limits[-3:-1] != [str(descriptors), str(descriptors)]):
         raise stack.StackError("effective capacity limits differ from the reference tier")
-    return {"cpuCores": cpu, "memoryMiB": memory, "tasks": tasks, "fileDescriptors": descriptors,
-            "javaToolOptions": "-XX:TieredStopAtLevel=1"}
+    return {"cpuCores": cpu, "memoryMiB": memory, "tasks": tasks, "fileDescriptors": descriptors}
 
 
 def reservation_within_limits(tier):
@@ -1325,6 +1323,38 @@ def verify_drained_run(state, shared, target, facts):
     return prefix
 
 
+def verify_unstarted_run(state, shared, target, facts):
+    """Preserve a provisioning failure only when neither the journal nor the database saw work."""
+    journal = state / "capacity-profile-journal.jsonl"
+    result = state / "capacity-profile-result.json"
+    report = stack._load_json(result)
+    created = journal.stat().st_mtime_ns
+    if (not target.get("targetBindingRef") or facts.get("targetBindingRef") != target["targetBindingRef"]
+            or report.get("schema") != "media.dev.capacity-profile.v1" or report.get("scope") != "DEV_ONLY_CONTROL_PLANE"
+            or report.get("deploymentPolicySha256") != require_policy_snapshot(state)[1]
+            or report.get("qualified") is not False or report.get("tiers") != []
+            or type(report.get("submitted")) is not int or report["submitted"] != 0
+            or report.get("unknownRequestIds") != [] or report.get("unresolvedJobIds") != []
+            or report.get("targetRestored") is not True or report.get("cancelRoleRestored") is not True
+            or report.get("externalWork") != {"state": "NOT_MEASURED", "intervals": None}
+            or not 0 < created <= result.stat().st_mtime_ns <= time.time_ns()
+            or next(_journal_events(state), None) is not None or journal.stat().st_size != 0):
+        raise stack.StackError("empty capacity journal lacks a restored zero-submission result")
+    # The journal is opened exclusively before provisioning. Older reports have no
+    # run identifier, so also exclude every capacity job since before its creation.
+    since = created // 1_000_000 - 60_000
+    run = report.get("runId")
+    if "runId" in report and (not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run)):
+        raise stack.StackError("invalid unstarted capacity run identity")
+    same_run = f" OR request_id LIKE 'pxd296-{run}-%'" if run else ""
+    query = f"""SELECT count(*) FROM media_processing_jobs
+                 WHERE status IN ('ACCEPTED','RUNNING')
+                    OR (request_id LIKE 'pxd296-%' AND created_at >= {since}){same_run}"""
+    if stack._psql(state, shared, target["mediaDatabase"], query).decode().strip() != "0":
+        raise stack.StackError("empty capacity journal conflicts with durable work")
+    return "unstarted-" + (run or str(created))
+
+
 def archive_recovered_journal(state, target, facts, shared=None):
     """Retain a fenced, read-only reconciled run before starting a fresh one."""
     journal = state / "capacity-profile-journal.jsonl"
@@ -1334,7 +1364,9 @@ def archive_recovered_journal(state, target, facts, shared=None):
     unknown = prior["unknownSubmissions"]
     jobs = prior["unresolvedJobs"]
     rejected = prior["rejectedSubmissions"]
-    if not unknown and not jobs and not rejected and not prior["notSentSubmissions"] and shared is not None:
+    if journal.stat().st_size == 0 and shared is not None:
+        request = verify_unstarted_run(state, shared, target, facts)
+    elif not unknown and not jobs and not rejected and not prior["notSentSubmissions"] and shared is not None:
         request = verify_drained_run(state, shared, target, facts)
     elif not unknown and not jobs and len(rejected) == 1 and not prior["notSentSubmissions"] and shared is not None:
         request, digest = next(iter(rejected.items()))
@@ -1660,6 +1692,7 @@ def _execute_profile(state, shared, target, facts, gate, legacy_hold, binding, p
     client = LocalHttpClient()
     backend = Backend(facts, Token(state, binding, initial), gate, journal, client)
     report = {"schema": "media.dev.capacity-profile.v1", "scope": "DEV_ONLY_CONTROL_PLANE", "qualified": False,
+              "runId": backend.run,
               "deploymentPolicySha256": policy[1],
               "schedule": {"rate": RATE, "warmups": WARMUP, "measured": MEASURED, "repetitions": REPETITIONS},
               "externalWork": {"state": "NOT_MEASURED", "intervals": None},
