@@ -5,7 +5,7 @@ import com.ghatana.media.runtime.localmodel.LocalModelManifest;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.URI;
@@ -30,6 +30,7 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
@@ -305,26 +306,22 @@ public final class LocalKokoroWorker implements AutoCloseable {
         HttpRequest request = HttpRequest.newBuilder(uri.resolve("/v1/synthesize"))
                 .timeout(Duration.ofMillis(deadlineMillis + 5_000)).header("Authorization", "Bearer " + bearer)
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
-        CompletableFuture<HttpResponse<InputStream>> future =
-                http.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
+        // An InputStream response completes at the headers. Reading it synchronously would
+        // bypass both cancellation and the request budget if the worker stalled mid-body.
+        CompletableFuture<HttpResponse<byte[]>> future = http.sendAsync(request,
+                ignored -> new BoundedBodySubscriber(MAX_RESPONSE_BYTES));
         try {
-            HttpResponse<InputStream> response = awaitCancellable(future, cancellation);
-            try (InputStream stream = response.body()) {
-                byte[] data = stream.readNBytes(MAX_RESPONSE_BYTES + 1);
-                if (data.length > MAX_RESPONSE_BYTES) {
-                    throw new LocalTtsException(LocalTtsException.Code.OUTPUT_TOO_LARGE,
-                            "Kokoro worker output exceeded its ceiling");
-                }
-                if (response.statusCode() == 200) {
-                    String device = response.headers().firstValue("X-Kokoro-Device").orElse("unknown");
-                    long[] shape = LocalKokoroSynthesizer.validate(data);
-                    String header = response.headers().firstValue("X-Kokoro-Phoneme-Timing").orElse(null);
-                    if (!includeTiming && header != null) throw new LocalTtsException(
-                            LocalTtsException.Code.OUTPUT_INVALID, "unexpected Kokoro timing");
-                    return new Result(data, device, shape[1], 0, KokoroPhonemeTiming.decode(header, text, voice, data, shape[1]));
-                }
-                throw refusal(response.statusCode(), new String(data, StandardCharsets.UTF_8));
+            HttpResponse<byte[]> response = awaitCancellable(future, cancellation, remaining);
+            byte[] data = response.body();
+            if (response.statusCode() == 200) {
+                String device = response.headers().firstValue("X-Kokoro-Device").orElse("unknown");
+                long[] shape = LocalKokoroSynthesizer.validate(data);
+                String header = response.headers().firstValue("X-Kokoro-Phoneme-Timing").orElse(null);
+                if (!includeTiming && header != null) throw new LocalTtsException(
+                        LocalTtsException.Code.OUTPUT_INVALID, "unexpected Kokoro timing");
+                return new Result(data, device, shape[1], 0, KokoroPhonemeTiming.decode(header, text, voice, data, shape[1]));
             }
+            throw refusal(response.statusCode(), new String(data, StandardCharsets.UTF_8));
         } catch (LocalTtsException typed) {
             throw typed;
         } catch (InterruptedException interrupted) {
@@ -333,12 +330,16 @@ public final class LocalKokoroWorker implements AutoCloseable {
             throw new LocalTtsException(LocalTtsException.Code.CANCELLED, "Kokoro synthesis was interrupted");
         } catch (ExecutionException failure) {
             Throwable cause = failure.getCause();
+            for (Throwable current = cause; current != null; current = current.getCause()) {
+                if (current instanceof BodyLimitException) {
+                    throw new LocalTtsException(LocalTtsException.Code.OUTPUT_TOO_LARGE,
+                            "Kokoro worker output exceeded its ceiling");
+                }
+            }
             if (cause instanceof java.net.http.HttpConnectTimeoutException || cause instanceof java.net.ConnectException) {
                 throw new WorkerUnreachable(false, false);
             }
             if (cause instanceof HttpTimeoutException) throw new WorkerUnreachable(true, true);
-            throw new WorkerUnreachable(true, false);
-        } catch (IOException failure) {
             throw new WorkerUnreachable(true, false);
         }
     }
@@ -366,19 +367,66 @@ public final class LocalKokoroWorker implements AutoCloseable {
         };
     }
 
-    private HttpResponse<InputStream> awaitCancellable(CompletableFuture<HttpResponse<InputStream>> future,
-                                                       BoundedProcessRunner.CancellationToken cancellation)
-            throws InterruptedException, ExecutionException, LocalTtsException {
+    private HttpResponse<byte[]> awaitCancellable(CompletableFuture<HttpResponse<byte[]>> future,
+            BoundedProcessRunner.CancellationToken cancellation, Duration remaining)
+            throws InterruptedException, ExecutionException, LocalTtsException, WorkerUnreachable {
+        long deadline = System.nanoTime() + remaining.toNanos();
         while (true) {
+            if (cancellation.isCancelled()) {
+                future.cancel(true);
+                throw new LocalTtsException(LocalTtsException.Code.CANCELLED, "Kokoro synthesis was cancelled");
+            }
+            long nanos = deadline - System.nanoTime();
+            if (nanos <= 0) {
+                future.cancel(true);
+                throw new WorkerUnreachable(true, true);
+            }
             try {
-                return future.get(100, TimeUnit.MILLISECONDS);
-            } catch (TimeoutException stillRunning) {
+                HttpResponse<byte[]> response = future.get(
+                        Math.min(nanos, TimeUnit.MILLISECONDS.toNanos(100)), TimeUnit.NANOSECONDS);
                 if (cancellation.isCancelled()) {
-                    future.cancel(true);
                     throw new LocalTtsException(LocalTtsException.Code.CANCELLED, "Kokoro synthesis was cancelled");
                 }
+                return response;
+            } catch (TimeoutException stillRunning) {
+                // Recheck cancellation and the budget even after response headers arrive.
             }
         }
+    }
+
+    private static final class BodyLimitException extends IOException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    /** Count bytes before passing them to the accumulating subscriber. */
+    private static final class BoundedBodySubscriber implements HttpResponse.BodySubscriber<byte[]> {
+        private final HttpResponse.BodySubscriber<byte[]> delegate = HttpResponse.BodySubscribers.ofByteArray();
+        private final long limit;
+        private Flow.Subscription subscription;
+        private long received;
+        private boolean failed;
+
+        BoundedBodySubscriber(long limit) { this.limit = limit; }
+        @Override public java.util.concurrent.CompletionStage<byte[]> getBody() { return delegate.getBody(); }
+        @Override public void onSubscribe(Flow.Subscription subscription) {
+            this.subscription = subscription;
+            delegate.onSubscribe(subscription);
+        }
+        @Override public void onNext(List<ByteBuffer> buffers) {
+            if (failed) return;
+            for (ByteBuffer buffer : buffers) {
+                if (buffer.remaining() > limit - received) {
+                    failed = true;
+                    subscription.cancel();
+                    delegate.onError(new BodyLimitException());
+                    return;
+                }
+                received += buffer.remaining();
+            }
+            delegate.onNext(buffers);
+        }
+        @Override public void onError(Throwable failure) { if (!failed) delegate.onError(failure); }
+        @Override public void onComplete() { if (!failed) delegate.onComplete(); }
     }
 
     private static final class WorkerUnreachable extends Exception {

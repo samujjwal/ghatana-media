@@ -87,6 +87,15 @@ class LocalKokoroWorkerTest {
                     if m == "504": return self.send(504, b'{"error":"DEADLINE_EXCEEDED"}')
                     if m == "files": return self.send(503, b'{"error":"FILES_CHANGED"}')
                     if m == "garbage": return self.send(200, b"not a wav", "audio/wav")
+                    if m == "partial-hang":
+                        self.send_response(200)
+                        self.send_header("Content-Length", "2")
+                        self.end_headers()
+                        self.wfile.write(b"x")
+                        self.wfile.flush()
+                        open(os.path.join(here, "partial-sent"), "w").close()
+                        time.sleep(3600)
+                        return
                     if m == "hang": time.sleep(3600)
                     if m == "slow": time.sleep(5)
                     self.send(200, wav, "audio/wav", {"X-Kokoro-Device": "cuda:0"})
@@ -297,6 +306,46 @@ class LocalKokoroWorkerTest {
                 () -> w.synthesize("hello", "af_heart", 1.0, Duration.ofSeconds(60), cancel::get));
         assertThat(failure.code()).isEqualTo(LocalTtsException.Code.CANCELLED);
         assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(5));
+    }
+
+    @Test
+    void cancellationStopsWaitingAfterResponseHeadersAndPartialBody() throws Exception {
+        var w = worker(3, Duration.ofSeconds(1));
+        ok(w);
+        mode("partial-hang");
+        var cancel = new AtomicBoolean();
+        Thread canceller = new Thread(() -> {
+            long deadline = System.nanoTime() + Duration.ofSeconds(8).toNanos();
+            try {
+                while (!Files.exists(dir.resolve("partial-sent")) && System.nanoTime() < deadline) Thread.sleep(10);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } finally {
+                cancel.set(true);
+            }
+        });
+        canceller.start();
+        try {
+            long started = System.nanoTime();
+            var failure = org.junit.jupiter.api.Assertions.assertThrows(LocalTtsException.class,
+                    () -> w.synthesize("hello", "af_heart", 1.0, Duration.ofSeconds(15), cancel::get));
+            assertThat(Files.exists(dir.resolve("partial-sent"))).isTrue();
+            assertThat(failure.code()).isEqualTo(LocalTtsException.Code.CANCELLED);
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(12));
+        } finally {
+            canceller.interrupt();
+            canceller.join(1000);
+        }
+    }
+
+    @Test
+    void bodyStallExceedsBudgetAndWithdrawsTheHungWorker() throws Exception {
+        var w = worker(3, Duration.ofSeconds(1));
+        ok(w);
+        mode("partial-hang");
+        assertThat(failure(w, Duration.ofSeconds(2)).code()).isEqualTo(LocalTtsException.Code.TIMEOUT);
+        assertThat(Files.exists(dir.resolve("partial-sent"))).isTrue();
+        assertThat(w.running()).isFalse();
     }
 
     @Test
