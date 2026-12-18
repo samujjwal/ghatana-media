@@ -305,7 +305,35 @@ final class MediaDevProviderCatalog {
                 || !(snapshot.get("fullProductReady") instanceof Boolean full)
                 || (startup && !core) || (full && !core)) return Map.of("state", "UNAVAILABLE");
         return Map.of("state", "OBSERVED", "startupReady", startup,
-                "coreExecutionReady", core, "fullProductReady", full);
+                "coreExecutionReady", core, "fullProductReady", full,
+                "processingProviders", projectProcessingProviders(snapshot.get("components")));
+    }
+
+    /** Project the runtime's own selection observations without exposing its diagnostic reasons. */
+    private static Map<String, Object> projectProcessingProviders(Object components) {
+        if (!(components instanceof Map<?, ?> map) || !(map.get("processingProviders") instanceof List<?> rows)
+                || rows.size() > 32) return Map.of("state", "UNAVAILABLE");
+        List<Map<String, Object>> providers = new ArrayList<>();
+        Set<String> ids = new java.util.HashSet<>();
+        Set<String> kinds = java.util.Arrays.stream(com.ghatana.media.runtime.MediaRuntimeContracts.JobType.values())
+                .map(Enum::name).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        for (Object value : rows) {
+            if (!(value instanceof Map<?, ?> row) || !(row.get("providerId") instanceof String id)
+                    || !id.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}") || !ids.add(id)
+                    || !(row.get("ready") instanceof Boolean ready) || !(row.get("usable") instanceof Boolean usable)
+                    || !(row.get("productionEligible") instanceof Boolean eligible)
+                    || !(row.get("boundary") instanceof String boundary)
+                    || !Set.of("LOCAL", "EXTERNAL", "unknown").contains(boundary)
+                    || !(row.get("capabilities") instanceof List<?> capabilities) || capabilities.size() > kinds.size()
+                    || capabilities.stream().anyMatch(capability -> !(capability instanceof String kind) || !kinds.contains(kind))
+                    || new java.util.HashSet<>(capabilities).size() != capabilities.size()
+                    || (usable && (!ready || capabilities.isEmpty() || "unknown".equals(boundary)))) {
+                return Map.of("state", "UNAVAILABLE");
+            }
+            providers.add(Map.of("providerId", id, "ready", ready, "usable", usable,
+                    "productionEligible", eligible, "boundary", boundary, "capabilities", List.copyOf(capabilities)));
+        }
+        return Map.of("state", "OBSERVED", "providers", List.copyOf(providers));
     }
 
     private Entry probeOne(Probe probe, Instant checkedAt, long deadline) {

@@ -21,6 +21,20 @@ export class DevProviderCatalogHostError extends Error {
 export const DEV_PROVIDER_STATES = ["READY", "DEGRADED", "UNAVAILABLE", "NOT_ADMITTED", "WITHDRAWN"] as const;
 export type DevProviderState = typeof DEV_PROVIDER_STATES[number];
 
+const PROCESSING_KINDS = ["TRANSCODE", "SPEECH_TO_TEXT", "TEXT_TO_SPEECH", "VISION", "MULTIMODAL", "RENDER"] as const;
+export interface HostProcessingProvider {
+  readonly providerId: string;
+  readonly ready: boolean;
+  readonly usable: boolean;
+  readonly productionEligible: boolean;
+  readonly boundary: "LOCAL" | "EXTERNAL" | "unknown";
+  readonly capabilities: readonly string[];
+}
+type HostProcessingProviders = { readonly state: "UNAVAILABLE" } | {
+  readonly state: "OBSERVED";
+  readonly providers: readonly HostProcessingProvider[];
+};
+
 export interface DevProviderEntry {
   readonly providerId: string;
   readonly kind: string;
@@ -62,6 +76,7 @@ export interface DevProviderCatalogView {
     readonly startupReady: boolean;
     readonly coreExecutionReady: boolean;
     readonly fullProductReady: boolean;
+    readonly processingProviders?: HostProcessingProviders;
   };
 }
 
@@ -78,6 +93,33 @@ const strings = (value: unknown, field: string): readonly string[] => {
   if (!Array.isArray(value) || value.length > 256) throw new TypeError(`${field} must be a bounded list`);
   return value.map((item, index) => text(item, `${field}[${index}]`, 128));
 };
+
+function parseHostProcessingProviders(value: unknown): HostProcessingProviders {
+  if (value === undefined) return { state: "UNAVAILABLE" };
+  const observation = record(value, "processingProviders");
+  if (observation.state === "UNAVAILABLE") return { state: "UNAVAILABLE" };
+  if (observation.state !== "OBSERVED" || !Array.isArray(observation.providers) || observation.providers.length > 32) {
+    throw new TypeError("invalid host processing providers");
+  }
+  const ids = new Set<string>();
+  const providers = observation.providers.map((value: unknown): HostProcessingProvider => {
+    const row = record(value, "host processing provider");
+    const id = text(row.providerId, "host providerId", 128);
+    const capabilities = strings(row.capabilities, "host capabilities");
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(id) || ids.has(id)
+      || typeof row.ready !== "boolean" || typeof row.usable !== "boolean" || typeof row.productionEligible !== "boolean"
+      || (row.boundary !== "LOCAL" && row.boundary !== "EXTERNAL" && row.boundary !== "unknown")
+      || new Set(capabilities).size !== capabilities.length
+      || capabilities.some((kind) => !(PROCESSING_KINDS as readonly string[]).includes(kind))
+      || (row.usable && (!row.ready || capabilities.length === 0 || row.boundary === "unknown"))) {
+      throw new TypeError("invalid host processing provider");
+    }
+    ids.add(id);
+    return { providerId: id, ready: row.ready, usable: row.usable, productionEligible: row.productionEligible,
+      boundary: row.boundary, capabilities };
+  });
+  return { state: "OBSERVED", providers };
+}
 
 /** Parses one provider row; an unknown state is refused rather than shown as healthy. */
 export function parseDevProviderEntry(raw: unknown): DevProviderEntry {
@@ -183,7 +225,8 @@ export function parseDevProviderCatalog(body: unknown): DevProviderCatalogView {
     && typeof host.coreExecutionReady === "boolean" && typeof host.fullProductReady === "boolean"
     && (!host.startupReady || host.coreExecutionReady) && (!host.fullProductReady || host.coreExecutionReady)) {
     hostReadiness = { state: "OBSERVED", startupReady: host.startupReady,
-      coreExecutionReady: host.coreExecutionReady, fullProductReady: host.fullProductReady };
+      coreExecutionReady: host.coreExecutionReady, fullProductReady: host.fullProductReady,
+      ...(host.processingProviders === undefined ? {} : { processingProviders: parseHostProcessingProviders(host.processingProviders) }) };
   } else {
     throw new TypeError("invalid host readiness observation");
   }

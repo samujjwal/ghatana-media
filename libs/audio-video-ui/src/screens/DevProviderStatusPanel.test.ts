@@ -38,6 +38,19 @@ describe("parseDevProviderCatalog", () => {
     expect(() => parseDevProviderCatalog({ ...(catalog() as object),
       hostReadiness: { state: "OBSERVED" } })).toThrow(/host readiness/u);
   });
+  it("validates host provider selection separately from DEV probes", () => {
+    const provider = { providerId: "local-whisper", ready: true, usable: true,
+      productionEligible: false, boundary: "LOCAL", capabilities: ["SPEECH_TO_TEXT"] };
+    const host = { state: "OBSERVED", startupReady: true, coreExecutionReady: true, fullProductReady: false };
+    const parse = (providers: unknown[]) => parseDevProviderCatalog({ ...(catalog() as object),
+      hostReadiness: { ...host, processingProviders: { state: "OBSERVED", providers } } });
+    expect(parse([provider]).hostReadiness).toMatchObject({ processingProviders: { state: "OBSERVED", providers: [provider] } });
+    expect(parse([]).hostReadiness).toMatchObject({ processingProviders: { state: "OBSERVED", providers: [] } });
+    expect(() => parse([provider, provider])).toThrow(/host processing provider/u);
+    expect(() => parse([{ ...provider, ready: false }])).toThrow(/host processing provider/u);
+    expect(() => parse([{ ...provider, capabilities: ["OBJECT_DETECTION"] }])).toThrow(/host processing provider/u);
+    expect(() => parse([{ ...provider, providerId: "private/path" }])).toThrow(/host processing provider/u);
+  });
   it("requires exact unexpired language evidence for a qualified speech observation", () => {
     const until = new Date(Date.parse(observedAt) + 30_000).toISOString();
     const qualified = row({ verifiedLanguages: ["en-US", "ne"], runtime: {
@@ -139,6 +152,22 @@ describe("parseDevProviderCatalog", () => {
 });
 
 describe("DevProviderStatusPanel", () => {
+  it("shows host selection without treating DEV readiness as production eligibility", async () => {
+    const body = { ...(catalog() as object), hostReadiness: { state: "OBSERVED", startupReady: true,
+      coreExecutionReady: true, fullProductReady: false, processingProviders: { state: "OBSERVED", providers: [
+        { providerId: "local-whisper", ready: true, usable: false, productionEligible: true,
+          boundary: "LOCAL", capabilities: ["SPEECH_TO_TEXT"] },
+      ] } } };
+    const get = vi.fn<DevProviderCatalogPort["get"]>().mockResolvedValueOnce({ status: 200, body })
+      .mockRejectedValueOnce(new Error("host unavailable"));
+    render(React.createElement(DevProviderStatusPanel, { catalog: port(get), live: false }));
+    const providers = await screen.findByRole("region", { name: "Host processing providers" });
+    expect(providers.textContent).toContain("Host usable: No");
+    expect(providers.textContent).toContain("Production eligibility declared: Yes");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh now" }));
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("region", { name: "Host processing providers" })).toBeNull();
+  });
   it("shows the configured detection target and marks it unknown when the observation fails", async () => {
     const detector = row({ providerId: "grounding-dino", kind: "OBJECT_DETECTION", state: "DEGRADED",
       reason: "BROKER_PREFLIGHT_ONLY", runtime: { targetClass: "dog", qualityQualification: "NOT_QUALIFIED" } });

@@ -49,6 +49,7 @@ function ProviderStatusObservation({ catalog, refreshIntervalMs = 5000, live: in
   const inFlight = React.useRef(false);
   const mounted = React.useRef(true);
   const period = Math.max(1000, refreshIntervalMs);
+  const hostProviders = view?.hostReadiness.state === "OBSERVED" ? view.hostReadiness.processingProviders : undefined;
 
   const refresh = React.useCallback(async (): Promise<void> => {
     if (inFlight.current) return;
@@ -137,6 +138,17 @@ function ProviderStatusObservation({ catalog, refreshIntervalMs = 5000, live: in
           <dt>Core execution</dt><dd>{view.hostReadiness.coreExecutionReady ? "Ready" : "Not ready"}</dd>
           <dt>Full product</dt><dd>{view.hostReadiness.fullProductReady ? "Ready" : "Not ready"}</dd>
         </dl>}
+      {!stale && view.hostReadiness.state === "OBSERVED" && <section aria-label="Host processing providers">
+        <h4>Host processing providers</h4>
+        {hostProviders?.state !== "OBSERVED" ? <p>Unknown · provider selection observations unavailable.</p>
+          : hostProviders.providers.length === 0 ? <p>No processing providers are configured on this host.</p>
+          : <ul>{hostProviders.providers.map((provider) => <li key={provider.providerId}>
+            <strong>{provider.providerId}</strong> · {provider.capabilities.join(", ") || "No capabilities"}
+            <br />Ready: {provider.ready ? "Yes" : "No"} · Host usable: {provider.usable ? "Yes" : "No"}
+            <br />Production eligibility declared: {provider.productionEligible ? "Yes" : "No"} · Boundary: {provider.boundary}
+          </li>)}</ul>}
+        <p>Host selection observations do not establish caller rights or future availability.</p>
+      </section>}
     </section>}
 
     {view && <table aria-label="Local provider readiness" id="provider-table">

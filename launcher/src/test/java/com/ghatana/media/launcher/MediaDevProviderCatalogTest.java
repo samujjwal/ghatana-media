@@ -69,10 +69,12 @@ class MediaDevProviderCatalogTest {
                 Duration.ofSeconds(2), null, snapshot::get);
         try {
             assertThat(catalog.view()).containsEntry("hostReadiness", Map.of("state", "OBSERVED",
-                    "startupReady", true, "coreExecutionReady", true, "fullProductReady", false));
+                    "startupReady", true, "coreExecutionReady", true, "fullProductReady", false,
+                    "processingProviders", Map.of("state", "UNAVAILABLE")));
             snapshot.set(Map.of("ready", false, "coreExecutionReady", false, "fullProductReady", false));
             assertThat(catalog.view()).containsEntry("hostReadiness", Map.of("state", "OBSERVED",
-                    "startupReady", false, "coreExecutionReady", false, "fullProductReady", false));
+                    "startupReady", false, "coreExecutionReady", false, "fullProductReady", false,
+                    "processingProviders", Map.of("state", "UNAVAILABLE")));
             snapshot.set(Map.of("ready", true, "coreExecutionReady", false, "fullProductReady", true));
             assertThat(catalog.view()).containsEntry("hostReadiness", Map.of("state", "UNAVAILABLE"));
             snapshot.set(Map.of("ready", true));
@@ -87,6 +89,35 @@ class MediaDevProviderCatalogTest {
         } finally {
             failed.close();
         }
+    }
+
+    @Test
+    void hostProviderSelectionProjectsOnlyCanonicalDecisionsAndRejectsInvalidRows() {
+        var provider = Map.<String, Object>of("providerId", "local-whisper", "ready", true,
+                "usable", false, "productionEligible", true, "boundary", "LOCAL",
+                "capabilities", List.of("SPEECH_TO_TEXT"), "reason", "private diagnostic");
+        var snapshot = Map.<String, Object>of("ready", true, "coreExecutionReady", true, "fullProductReady", false,
+                "components", Map.of("processingProviders", List.of(provider)));
+        var projected = MediaDevProviderCatalog.projectHostReadiness(snapshot);
+        assertThat(projected).containsEntry("processingProviders", Map.of("state", "OBSERVED", "providers", List.of(
+                Map.of("providerId", "local-whisper", "ready", true, "usable", false,
+                        "productionEligible", true, "boundary", "LOCAL", "capabilities", List.of("SPEECH_TO_TEXT")))));
+        assertThat(projected.toString()).doesNotContain("private diagnostic");
+
+        var empty = Map.<String, Object>of("ready", true, "coreExecutionReady", true, "fullProductReady", false,
+                "components", Map.of("processingProviders", List.of()));
+        assertThat(MediaDevProviderCatalog.projectHostReadiness(empty)).containsEntry("processingProviders",
+                Map.of("state", "OBSERVED", "providers", List.of()));
+        var duplicate = Map.<String, Object>of("ready", true, "coreExecutionReady", true, "fullProductReady", false,
+                "components", Map.of("processingProviders", List.of(provider, provider)));
+        assertThat(MediaDevProviderCatalog.projectHostReadiness(duplicate)).containsEntry("processingProviders",
+                Map.of("state", "UNAVAILABLE"));
+        var inconsistent = Map.<String, Object>of("providerId", "local-whisper", "ready", false,
+                "usable", true, "productionEligible", false, "boundary", "LOCAL", "capabilities", List.of("SPEECH_TO_TEXT"));
+        var invalid = Map.<String, Object>of("ready", true, "coreExecutionReady", true, "fullProductReady", false,
+                "components", Map.of("processingProviders", List.of(inconsistent)));
+        assertThat(MediaDevProviderCatalog.projectHostReadiness(invalid)).containsEntry("processingProviders",
+                Map.of("state", "UNAVAILABLE"));
     }
 
     @Test
