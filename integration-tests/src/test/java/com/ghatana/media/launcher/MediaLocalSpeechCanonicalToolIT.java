@@ -268,6 +268,13 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
                     new MediaJobSubmissionContext("foreign-workspace", "test-only-user-bearer")), Duration.ofSeconds(20));
             assertThat(wrongWorkspace.status()).isEqualTo(ToolExecutionStatus.DENIED);
             assertThat(wrongWorkspace.output()).isNull();
+            var wrongTenant = runPromise(() -> host.execute(sttEnvelope,
+                    new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            "foreign-tenant", PRINCIPAL, Instant.now()),
+                    new MediaJobSubmissionContext(WORKSPACE, "test-only-user-bearer")), Duration.ofSeconds(20));
+            assertThat(wrongTenant.status()).isEqualTo(ToolExecutionStatus.DENIED);
+            assertThat(wrongTenant.output()).isNull();
+            assertThat(jobStore.list(TENANT, 100)).hasSize(jobsAfterStt);
             @SuppressWarnings("unchecked") Map<String, Object> sttOut = (Map<String, Object>) stto.output();
             assertThat(sttOut).containsEntry("status", "COMPLETED").containsEntry("jobType", "SPEECH_TO_TEXT");
             String jobId = (String) sttOut.get("jobId");
@@ -392,14 +399,6 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
                 assertThat(ogg.failure().code()).isEqualTo("TTS_AUDIO_ENCODING_NOT_SUPPORTED");
             }
 
-            assertThat(grants.revoke("stt-grant", Instant.now())).isTrue();
-            int jobsBeforeRevokedReplay = jobStore.list(TENANT, 100).size();
-            var withheld = runPromise(() -> host.execute(sttEnvelope, caller,
-                    new MediaJobSubmissionContext(WORKSPACE, "test-only-user-bearer")), Duration.ofSeconds(20));
-            assertThat(withheld.status()).isEqualTo(ToolExecutionStatus.DENIED);
-            assertThat(withheld.output()).isNull();
-            assertThat(jobStore.list(TENANT, 100)).hasSize(jobsBeforeRevokedReplay);
-
             // Reopen only after all tool calls: MediaRuntime owns and closes its injected stores/providers.
             // Fresh store clients prove the successful canonical job and transcript CAS lineage survived restart.
             runtime.close();
@@ -441,6 +440,39 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
                 var persistedSource = restartedRuntime.artifact(TENANT, PRINCIPAL, source.artifactId()).orElseThrow();
                 assertThat(persistedSource.version().value()).isEqualTo(successfulStt[1]);
                 assertThat(persistedSource.sha256()).isEqualTo(successfulStt[3]);
+
+                // Reconstruct the actual Tools host and its durable stores, then replay without dispatch.
+                var restartedBridge = new MediaToolJobBridge(new RuntimeMediaJobSubmissionPort(restartedRuntime), "test",
+                        new MediaToolJobBridge.SpeechProfilePin(profile.profileId(), profile.profileVersion(),
+                                profile.configurationDigest()), Duration.ofMinutes(5),
+                        Map.of(com.ghatana.media.runtime.MediaRuntimeContracts.JobType.SPEECH_TO_TEXT, governance()));
+                var restartedGrants = new FileMediaDelegationGrantStore(toolState.resolve("grants"));
+                var restartedLedger = new FileInvocationLedger(toolState.resolve("ledger"), key,
+                        Duration.ofMinutes(30), Clock.systemUTC());
+                var restartedHost = new MediaCanonicalDelegatedToolHost(newMediaToolRuntime(), restartedLedger, restartedBridge,
+                        restartedGrants, mediaToolContracts(), Clock.systemUTC());
+                int jobsBeforeReplay = restartedJobs.list(TENANT, 100).size();
+                var restartedReplay = runPromise(() -> restartedHost.execute(sttEnvelope, caller,
+                        new MediaJobSubmissionContext(WORKSPACE, "test-only-user-bearer")), Duration.ofSeconds(30));
+                assertThat(restartedReplay.status()).isEqualTo(ToolExecutionStatus.SUCCESS);
+                assertThat(restartedReplay.output()).isEqualTo(stto.output());
+                assertThat(restartedJobs.list(TENANT, 100)).hasSize(jobsBeforeReplay);
+
+                // Revoking the actual source-rights record withholds a previously recorded result.
+                assertThat(administration.revoke(TENANT, source.artifactId(), source.versionId(), caller,
+                        "revoke-speech-source").orElseThrow().revoked()).isTrue();
+                var revokedSource = runPromise(() -> restartedHost.execute(sttEnvelope, caller,
+                        new MediaJobSubmissionContext(WORKSPACE, "test-only-user-bearer")), Duration.ofSeconds(30));
+                assertThat(revokedSource.status()).isEqualTo(ToolExecutionStatus.DENIED);
+                assertThat(revokedSource.output()).isNull();
+                assertThat(restartedJobs.list(TENANT, 100)).hasSize(jobsBeforeReplay);
+
+                assertThat(restartedGrants.revoke("stt-grant", Instant.now())).isTrue();
+                var revokedGrant = runPromise(() -> restartedHost.execute(sttEnvelope, caller,
+                        new MediaJobSubmissionContext(WORKSPACE, "test-only-user-bearer")), Duration.ofSeconds(30));
+                assertThat(revokedGrant.status()).isEqualTo(ToolExecutionStatus.DENIED);
+                assertThat(revokedGrant.output()).isNull();
+                assertThat(restartedJobs.list(TENANT, 100)).hasSize(jobsBeforeReplay);
             }
         }
     }
