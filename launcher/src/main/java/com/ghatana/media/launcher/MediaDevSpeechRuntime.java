@@ -1035,6 +1035,39 @@ public final class MediaDevSpeechRuntime {
                 "recognizer segments overlap or cannot be bounded to the exact source PCM clock");
     }
 
+    /** Bind optional word estimates to this transcript and its exact normalized input clock. */
+    static Map<String, Object> wordTimingDocument(LocalWhisperCppRunner.TimedTranscription timed, byte[] mono16k,
+                                                  PcmWav.Pcm sourcePcm) {
+        var unavailable = Map.<String, Object>of("status", "UNAVAILABLE");
+        if (timed == null || timed.alignment().isEmpty() || sourcePcm.sampleRate() <= 0) return unavailable;
+        var alignment = timed.alignment().orElseThrow();
+        var transcript = timed.transcription();
+        if (transcript == null || !"WHISPER_TOKEN_TIMESTAMPS".equals(alignment.timingBasis())
+                || !transcript.modelSha256().equals(alignment.modelSha256())
+                || !alignment.runtimeSha256().matches("[a-f0-9]{64}")
+                || !com.ghatana.stt.local.WhisperWordAlignment.sha256(mono16k).equals(alignment.inputWavSha256())
+                || !com.ghatana.stt.local.WhisperWordAlignment.sha256(transcript.text().getBytes(StandardCharsets.UTF_8))
+                        .equals(alignment.textSha256())
+                || !com.ghatana.stt.local.WhisperWordAlignment.normalizedWords(transcript.text())
+                        .equals(alignment.words().stream().map(w -> w.text()).toList())
+                || alignment.words().isEmpty()) return unavailable;
+        long sourceMillis = (sourcePcm.samples().length * 1000L + sourcePcm.sampleRate() - 1) / sourcePcm.sampleRate();
+        long previous = 0;
+        List<Map<String, Object>> words = new ArrayList<>();
+        for (var word : alignment.words()) {
+            if (word.startMillis() < previous || word.endMillis() <= word.startMillis() || word.endMillis() > sourceMillis) {
+                return unavailable;
+            }
+            words.add(Map.of("text", word.text(), "startMillis", word.startMillis(), "endMillis", word.endMillis()));
+            previous = word.endMillis();
+        }
+        return Map.of("status", "ESTIMATED", "basis", alignment.timingBasis(), "words", words,
+                "inputWavSha256", alignment.inputWavSha256(), "textSha256", alignment.textSha256(),
+                "modelSha256", alignment.modelSha256(), "runtimeSha256", alignment.runtimeSha256(),
+                "sourceSampleRate", sourcePcm.sampleRate(), "sourceSampleFrames", sourcePcm.samples().length,
+                "timeBase", "milliseconds from decoded source start");
+    }
+
     private TranscriptionResult produceTranscription(MediaDevProjectRenderRuntime.RegistrationContext context,
                                                      String tenantId, String principalId, TranscribeRequest request,
                                                      LocalWhisperCppRunner runner, MediaArtifact source,
@@ -1055,9 +1088,11 @@ public final class MediaDevSpeechRuntime {
         }
         final LocalWhisperCppRunner.Transcription result;
         final PcmWav.Pcm sourcePcm;
+        final LocalWhisperCppRunner.TimedTranscription timed;
+        final byte[] mono16k;
         try {
             sourcePcm = PcmWav.decode(sourceBytes);
-            byte[] mono16k = PcmWav.encode(PcmWav.resample(sourcePcm, 16_000));
+            mono16k = PcmWav.encode(PcmWav.resample(sourcePcm, 16_000));
             Duration timeout = sttBudget;
             if (deadline != null) {
                 long remainingNanos = deadline.remainingNanos();
@@ -1070,7 +1105,8 @@ public final class MediaDevSpeechRuntime {
                 if (remaining.compareTo(timeout) < 0) timeout = remaining;
             }
             requireSpeechActive(cancellation, request.requestId());
-            result = runner.transcribe(mono16k, request.language(), timeout, cancellation);
+            timed = runner.transcribeWithTokenTiming(mono16k, request.language(), timeout, cancellation);
+            result = timed.transcription();
         } catch (LocalSpeechException failure) {
             throw speechFailure(failure, request.requestId());
         }
@@ -1130,6 +1166,7 @@ public final class MediaDevSpeechRuntime {
         }
         transcriptDocument.put("segments", documentCues);
         transcriptDocument.put("segmentTimeBase", "milliseconds from the start of the decoded audio; unqualified");
+        transcriptDocument.put("wordTiming", wordTimingDocument(timed, mono16k, sourcePcm));
         if (!timing.adjustment().isEmpty()) transcriptDocument.put("recognizerTimingAdjustment", timing.adjustment());
         // Non-content registration marker: the store refuses byte-identical bytes under a new request, so
         // re-transcribing the same audio under a new requestId must differ. The transcript text is never altered.

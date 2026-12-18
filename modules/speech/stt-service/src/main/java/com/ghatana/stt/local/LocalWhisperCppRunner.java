@@ -185,6 +185,35 @@ public final class LocalWhisperCppRunner {
         return new TimedTranscription(transcription, alignment);
     }
 
+    /** Preserve ordinary transcript segments while reading word estimates from the same decoder pass. */
+    public TimedTranscription transcribeWithTokenTiming(byte[] wav, String language, Duration budget,
+            BoundedProcessRunner.CancellationToken cancellation) throws LocalSpeechException {
+        if (wav == null || wav.length < 44 || wav.length > MAX_INPUT_BYTES || !isRiffWave(wav)) {
+            throw new LocalSpeechException(LocalSpeechException.Code.INVALID_INPUT, "input must be a bounded RIFF/WAVE file");
+        }
+        var pcm = PcmWav.decode(wav);
+        if (pcm.sampleRate() != 16_000) {
+            throw new LocalSpeechException(LocalSpeechException.Code.INVALID_INPUT, "timed transcription requires 16 kHz PCM");
+        }
+        long started = System.nanoTime();
+        RunOutput result;
+        try {
+            result = runJson(wav, language, budget, cancellation, true, false);
+        } catch (LocalSpeechException failure) {
+            if (failure.code() != LocalSpeechException.Code.OUTPUT_TOO_LARGE) throw failure;
+            // Word metadata is optional. Retry ordinary output within the original total budget.
+            Duration limit = budget.compareTo(config.maxTimeout()) < 0 ? budget : config.maxTimeout();
+            Duration remaining = limit.minusNanos(Math.max(0, System.nanoTime() - started));
+            if (remaining.isNegative() || remaining.isZero()) {
+                throw new LocalSpeechException(LocalSpeechException.Code.TIMEOUT, "no time budget remains");
+            }
+            return new TimedTranscription(transcribe(wav, language, remaining, cancellation), java.util.Optional.empty());
+        }
+        Transcription transcription = parse(result.json(), language, result.elapsedMillis());
+        return new TimedTranscription(transcription, WhisperWordAlignment.parse(result.json(), transcription.text(),
+                pcm.samples().length, wav, config.modelSha256(), executableSha256));
+    }
+
     /** Exact-word matching against Whisper's word-split segment estimates. Mismatches produce no alignment. */
     public java.util.Optional<WhisperWordAlignment.Result> alignWords(byte[] wav, String language, String expectedText,
             Duration budget, BoundedProcessRunner.CancellationToken cancellation) throws LocalSpeechException {
@@ -206,6 +235,11 @@ public final class LocalWhisperCppRunner {
 
     private RunOutput runJson(byte[] wav, String language, Duration budget,
                               BoundedProcessRunner.CancellationToken cancellation, boolean full) throws LocalSpeechException {
+        return runJson(wav, language, budget, cancellation, full, full);
+    }
+
+    private RunOutput runJson(byte[] wav, String language, Duration budget,
+            BoundedProcessRunner.CancellationToken cancellation, boolean full, boolean splitWords) throws LocalSpeechException {
         Objects.requireNonNull(wav, "wav");
         if (wav.length < 44 || wav.length > MAX_INPUT_BYTES || !isRiffWave(wav)) {
             throw new LocalSpeechException(LocalSpeechException.Code.INVALID_INPUT,
@@ -237,7 +271,7 @@ public final class LocalWhisperCppRunner {
                     "-np", full ? "-ojf" : "-oj", "-of", outputBase.toString()));
             // whisper.cpp wraps at token boundaries beginning with a space. Its emitted segment offsets
             // remain usable when an individual token has a zero-length interval.
-            if (full) command.addAll(List.of("-ml", "1", "-sow"));
+            if (splitWords) command.addAll(List.of("-ml", "1", "-sow"));
             if (!executableMatchesPin()) {
                 throw new LocalSpeechException(LocalSpeechException.Code.RUNTIME_UNAVAILABLE,
                         "whisper.cpp executable changed before dispatch");
@@ -262,8 +296,11 @@ public final class LocalWhisperCppRunner {
                 throw new LocalSpeechException(LocalSpeechException.Code.PROCESS_FAILED,
                         "whisper.cpp exited with code " + result.exitCode());
             }
-            if (!Files.isRegularFile(outputJson, LinkOption.NOFOLLOW_LINKS) || Files.size(outputJson) > MAX_JSON_BYTES) {
+            if (!Files.isRegularFile(outputJson, LinkOption.NOFOLLOW_LINKS)) {
                 throw new LocalSpeechException(LocalSpeechException.Code.OUTPUT_INVALID, "no bounded JSON output");
+            }
+            if (Files.size(outputJson) > MAX_JSON_BYTES) {
+                throw new LocalSpeechException(LocalSpeechException.Code.OUTPUT_TOO_LARGE, "whisper.cpp output exceeded its ceiling");
             }
             return new RunOutput(Files.readAllBytes(outputJson), Duration.ofNanos(System.nanoTime() - started).toMillis());
         } catch (IOException failure) {

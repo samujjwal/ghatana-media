@@ -239,14 +239,14 @@ class MediaDevSpeechStreamTest {
         assertThatThrownBy(() -> realSpeech.transcribe(context, TENANT, PRINCIPAL, request, false, Duration.ZERO))
                 .isInstanceOfSatisfying(MediaDevSpeechRuntime.SpeechRefusedException.class,
                         failure -> assertThat(failure.code()).isEqualTo("SPEECH_TIMEOUT"));
-        verify(runner, never()).transcribe(any(), anyString(), any(), any());
-        when(runner.transcribe(any(), eq("en"), any(), any())).thenThrow(new com.ghatana.stt.local.LocalSpeechException(
+        verify(runner, never()).transcribeWithTokenTiming(any(), anyString(), any(), any());
+        when(runner.transcribeWithTokenTiming(any(), eq("en"), any(), any())).thenThrow(new com.ghatana.stt.local.LocalSpeechException(
                 com.ghatana.stt.local.LocalSpeechException.Code.PROCESS_FAILED, "test"));
         assertThatThrownBy(() -> realSpeech.transcribe(context, TENANT, PRINCIPAL, request, false, Duration.ofSeconds(30)))
                 .isInstanceOfSatisfying(MediaDevSpeechRuntime.SpeechRefusedException.class,
                         failure -> assertThat(failure.code()).isEqualTo("SPEECH_OUTCOME_UNKNOWN"));
         var timeout = org.mockito.ArgumentCaptor.forClass(Duration.class);
-        verify(runner).transcribe(any(), eq("en"), timeout.capture(), any());
+        verify(runner).transcribeWithTokenTiming(any(), eq("en"), timeout.capture(), any());
         assertThat(timeout.getValue()).isGreaterThan(Duration.ZERO).isLessThan(Duration.ofSeconds(30));
     }
 

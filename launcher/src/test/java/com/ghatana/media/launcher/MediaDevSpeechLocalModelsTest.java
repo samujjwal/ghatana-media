@@ -7,6 +7,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -20,7 +21,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -45,6 +45,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * FIXTURE ({@link FixtureSpeechRightsGate}); it proves the injectable port, not a real rights decision.</p>
  */
 class MediaDevSpeechLocalModelsTest {
+    @TempDir Path storage;
     private static final String TENANT = "tenant-local";
     private static final String PRINCIPAL = "principal-local";
     private static final String SECRET = "test-only-dev-project-secret-at-least-32-bytes";
@@ -105,7 +106,6 @@ class MediaDevSpeechLocalModelsTest {
     void realKokoroClipIsRegisteredThenRealWhisperTranscribesTheExactVersionWithWebVtt() throws Exception {
         assumeTrue(installed(), "local Whisper/Kokoro runtimes with verified manifests are not installed on this "
                 + "host (run tools/model-runtimes/install-local-manifests.sh)");
-        Path storage = Files.createTempDirectory("media-dev-speech-");
         MediaRuntime runtime = runtime(storage);
         FixtureSpeechRightsGate gate = new FixtureSpeechRightsGate();
         HttpServer server = server(runtime, speechRuntime(runtime, gate));
@@ -171,6 +171,21 @@ class MediaDevSpeechLocalModelsTest {
 
             // 4. owner-scoped reopen of the durable lineage.
             @SuppressWarnings("unchecked") String transcriptId = (String) ((Map<String, Object>) transcriptView.get("artifact")).get("artifactId");
+            MediaArtifact transcriptArtifact = runtime.artifact(TENANT, PRINCIPAL, transcriptId).orElseThrow();
+            ByteArrayOutputStream transcriptBytes = new ByteArrayOutputStream();
+            runtime.copyArtifactContent(TENANT, PRINCIPAL, transcriptId, transcriptArtifact.version(), transcriptBytes, 1 << 20).orElseThrow();
+            var wordTiming = JSON.readTree(transcriptBytes.toByteArray()).path("wordTiming");
+            String timingStatus = wordTiming.path("status").asString();
+            assertThat(timingStatus).isIn("ESTIMATED", "UNAVAILABLE");
+            if (timingStatus.equals("ESTIMATED")) {
+                var pcm = com.ghatana.stt.local.PcmWav.decode(wav.toByteArray());
+                byte[] normalizedWav = com.ghatana.stt.local.PcmWav.encode(com.ghatana.stt.local.PcmWav.resample(pcm, 16_000));
+                assertThat(wordTiming.path("inputWavSha256").asString()).isEqualTo(sha(normalizedWav));
+                assertThat(wordTiming.path("textSha256").asString()).isEqualTo(sha(transcript.getBytes(StandardCharsets.UTF_8)));
+                assertThat(wordTiming.path("modelSha256").asString()).isEqualTo(sttModel.get("weightsSha256"));
+                assertThat(wordTiming.path("sourceSampleFrames").asInt()).isEqualTo(pcm.samples().length);
+                assertThat(wordTiming.path("sourceSampleRate").asInt()).isEqualTo(pcm.sampleRate());
+            }
             HttpResponse<byte[]> reopened = get(server, "/dev/v1/speech/outputs/" + transcriptId, PRINCIPAL);
             assertThat(reopened.statusCode()).isEqualTo(200);
             assertThat(get(server, "/dev/v1/speech/outputs/" + transcriptId, "principal-other").statusCode()).isEqualTo(404);
@@ -203,12 +218,12 @@ class MediaDevSpeechLocalModelsTest {
             assertThat((String) againBody.get("text")).isNotBlank();
         } finally {
             server.stop(0);
+            runtime.close();
         }
     }
 
     @Test
     void absentModelsStayFailClosedWithATypedUnavailableResultAndNoEffect() throws Exception {
-        Path storage = Files.createTempDirectory("media-dev-speech-absent-");
         MediaRuntime runtime = runtime(storage);
         FixtureSpeechRightsGate gate = new FixtureSpeechRightsGate();
         MediaDevSpeechRuntime absent = MediaDevSpeechRuntime.compose(runtime, Map.of());
@@ -221,7 +236,7 @@ class MediaDevSpeechLocalModelsTest {
             HttpResponse<byte[]> synth = post(server, "/dev/v1/speech/syntheses",
                     Map.of("requestId", "absent-1", "text", "hello"));
             assertThat(synth.statusCode()).isEqualTo(503);
-            assertThat(code(synth)).isEqualTo("WORKSPACE_AUTHORITY_UNAVAILABLE");
+            assertThat(code(synth)).isEqualTo("SPEECH_RUNTIME_UNAVAILABLE");
             HttpResponse<byte[]> transcribe = post(server, "/dev/v1/speech/transcriptions", Map.of(
                     "requestId", "absent-2", "artifactId", "a", "artifactVersionId", "sha256:" + "0".repeat(64)));
             assertThat(transcribe.statusCode()).isEqualTo(404);
@@ -229,6 +244,7 @@ class MediaDevSpeechLocalModelsTest {
             assertThat(gate.consulted.get()).isZero();
         } finally {
             server.stop(0);
+            runtime.close();
         }
     }
 
@@ -271,7 +287,6 @@ class MediaDevSpeechLocalModelsTest {
 
     @Test
     void permissionsAndShapesAreEnforcedBeforeAnyInference() throws Exception {
-        Path storage = Files.createTempDirectory("media-dev-speech-perm-");
         MediaRuntime runtime = runtime(storage);
         HttpServer server = server(runtime, MediaDevSpeechRuntime.compose(runtime, Map.of()));
         try {
@@ -299,12 +314,12 @@ class MediaDevSpeechLocalModelsTest {
                 .as("GET is not a mapped DEV route permission, so the security filter refuses it").isEqualTo(403);
         } finally {
             server.stop(0);
+            runtime.close();
         }
     }
 
     @Test
     void speechReadbackRejectsForgedSchemaAndCorruptedRequiredLineage() throws Exception {
-        Path storage = Files.createTempDirectory("media-dev-speech-readback-");
         MediaRuntime runtime = runtime(storage);
         MediaDevSpeechRuntime speech = MediaDevSpeechRuntime.compose(runtime, Map.of());
         HttpServer server = server(runtime, speech);
@@ -447,7 +462,8 @@ class MediaDevSpeechLocalModelsTest {
 
     private static HttpServer server(MediaRuntime runtime, MediaDevSpeechRuntime speech) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, null, (MediaDevReviewRuntime) null)
+        var projects = new MediaDevProjectTimelineRuntime(new MediaDevProjectRenderHttpTest.InMemoryManagedStore());
+        MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, projects, (MediaDevReviewRuntime) null)
                 .withDevSpeech(speech);
         server.createContext("/", new MediaSecurityFilter(handler, "dev",
                 Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true", "MEDIA_DEV_JWT_HMAC_SECRET", SECRET), CLOCK));

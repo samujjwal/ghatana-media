@@ -89,6 +89,25 @@ class LocalWhisperCppRunnerTest {
     }
 
     @Test
+    void oversizedOptionalTokenOutputFallsBackToBoundedOrdinaryTranscript() throws Exception {
+        String preamble = """
+                for arg in "$@"; do
+                  if [ "$arg" = "-ojf" ]; then
+                    base=""
+                    while [ $# -gt 0 ]; do if [ "$1" = "-of" ]; then base="$2"; fi; shift; done
+                    head -c 3145728 /dev/zero > "$base.json"
+                    exit 0
+                  fi
+                done
+                """;
+        var runner = runner(LocalSpeechTestSupport.fakeCli(dir, GOOD, 0, preamble));
+        var result = runner.transcribeWithTokenTiming(LocalSpeechTestSupport.tinyWav16k(), "en",
+                Duration.ofSeconds(10), BoundedProcessRunner.CancellationToken.NEVER);
+        assertThat(result.transcription().text()).isEqualTo("Hello there. General Kenobi.");
+        assertThat(result.alignment()).isEmpty();
+    }
+
+    @Test
     @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "MEDIA_WHISPER_TIMED_TEST_CLI", matches = ".+")
     void nativeTimedTranscriptionReportsOnlyBoundedObservedWords() throws Exception {
         Path cli = Path.of(System.getenv("MEDIA_WHISPER_TIMED_TEST_CLI"));
@@ -112,6 +131,28 @@ class LocalWhisperCppRunnerTest {
             assertThat(word.endMillis()).isGreaterThan(word.startMillis()).isLessThanOrEqualTo(duration);
             previous = word.endMillis();
         }
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "MEDIA_WHISPER_TIMED_TEST_CLI", matches = ".+")
+    void nativeTokenTimingPreservesSegmentTranscriptAndBindsObservedWords() throws Exception {
+        Path cli = Path.of(System.getenv("MEDIA_WHISPER_TIMED_TEST_CLI"));
+        Path model = Path.of(System.getenv("MEDIA_WHISPER_TIMED_TEST_MODEL"));
+        byte[] audio = PcmWav.toMono16k(Files.readAllBytes(Path.of(System.getenv("MEDIA_WHISPER_TIMED_TEST_WAV"))));
+        var runner = new LocalWhisperCppRunner(new LocalWhisperCppRunner.Config(cli, model,
+                LocalModelManifest.sha256(model), 2, Duration.ofSeconds(90)));
+        var timed = runner.transcribeWithTokenTiming(audio, "en", Duration.ofSeconds(90),
+                BoundedProcessRunner.CancellationToken.NEVER);
+        var ordinary = runner.transcribe(audio, "en", Duration.ofSeconds(90), BoundedProcessRunner.CancellationToken.NEVER);
+        assertThat(timed.transcription().text()).isEqualTo(ordinary.text());
+        assertThat(timed.transcription().segments()).isEqualTo(ordinary.segments());
+        boolean expected = Boolean.parseBoolean(System.getenv().getOrDefault("MEDIA_WHISPER_TIMED_TEST_EXPECT_ALIGNMENT", "true"));
+        assertThat(timed.alignment().isPresent()).isEqualTo(expected);
+        timed.alignment().ifPresent(alignment -> {
+            assertThat(alignment.timingBasis()).isEqualTo("WHISPER_TOKEN_TIMESTAMPS");
+            assertThat(alignment.inputWavSha256()).isEqualTo(WhisperWordAlignment.sha256(audio));
+            assertThat(alignment.words()).isNotEmpty();
+        });
     }
 
     @Test
