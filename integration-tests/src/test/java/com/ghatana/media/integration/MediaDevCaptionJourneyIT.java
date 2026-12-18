@@ -170,8 +170,12 @@ class MediaDevCaptionJourneyIT {
                         "media.operation.artifact.derive.v1", "media.operation.transcription-submission.v1",
                         "media.operation.caption-draft-write.v1", "media.operation.caption-version-write.v1"))) {
             String principal = auth.principal();
-            String token = auth.token(List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
-                    "media:artifact:derive", "media:project:dev:read", "media:project:dev:write"), 900);
+            String reviewerSubject = "j03-stock-reviewer-" + run;
+            String reviewer = auth.addMember(tenant, reviewerSubject, Set.of()).principal();
+            List<String> permissions = List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+                    "media:artifact:derive", "media:project:dev:read", "media:project:dev:write");
+            String token = auth.token(permissions, 900);
+            String reviewerToken = auth.tokenForTenant(tenant, reviewerSubject, permissions, 900);
             try (var s3 = s3(LOCALSTACK)) {
                 s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
                 bucketCreated = true;
@@ -184,6 +188,7 @@ class MediaDevCaptionJourneyIT {
             env.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             env.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             env.put("MEDIA_RIGHTS_AUTHORITY", "postgresql");
+            env.put("MEDIA_DEV_REVIEW_ENABLED", "true");
             env.put("MEDIA_SOURCE_AUTHORIZATION_AUTHORITY_ID", "postgresql-media-source-authorization");
             env.put("MEDIA_WHISPER_MODEL_ROOT", tiny.toString());
             env.put("MEDIA_WHISPER_DEV_MODEL_KEY", "whisper-tiny-multilingual");
@@ -285,6 +290,19 @@ class MediaDevCaptionJourneyIT {
             String captionId = created.path("captionId").asString();
             assertThat(replay.path("captionId").asString()).isEqualTo(captionId);
             assertThat(replay.path("replayed").asBoolean()).isTrue();
+            // The isolated assigned test identity exercises review state only. It does not
+            // establish human approval or grant project source rights.
+            String captionVersion = created.path("artifact").path("artifactVersionId").asString();
+            JsonNode opened = post(port, tenant, token, "/dev/v1/reviews", Map.of("subject", Map.of(
+                    "kind", "ARTIFACT_VERSION", "artifactId", captionId, "artifactVersionId", captionVersion)), 201);
+            String reviewCase = opened.path("reviewCaseId").asString();
+            post(port, tenant, token, "/dev/v1/reviews/" + reviewCase + "/assignments", Map.of(
+                    "requestId", "stock-review-assignment-" + run, "expectedCaseRevision", 0,
+                    "reviewerPrincipalId", reviewer, "scopes", List.of("QUALITY"),
+                    "expiresAt", Instant.now().plusSeconds(600).toString()), 201);
+            JsonNode decision = post(port, tenant, reviewerToken, "/dev/v1/reviews/" + reviewCase + "/decisions",
+                    decision("stock-review-" + run, "ACCEPT"), 201);
+            assertThat(decision.path("establishesApproval").asBoolean()).isFalse();
             stopLauncher(launcher);
             launcher = startCorrectionLauncher(classpath, env, options, log);
             awaitReady(launcher, port, log);
@@ -300,8 +318,12 @@ class MediaDevCaptionJourneyIT {
             assertThat(lineage.path("rightsDecision").asString()).contains(attestation);
             assertThat(lineage.path("language").asString()).isEqualTo("en");
             assertThat(lineage.path("sourceClockEvidence")).isEqualTo(clock);
-            assertThat(reread.path("review").path("acceptedByAssignedReviewer").asBoolean()).isFalse();
+            assertThat(reread.path("review").path("acceptedByAssignedReviewer").asBoolean()).isTrue();
             assertThat(reread.path("review").path("establishesApproval").asBoolean()).isFalse();
+            JsonNode reviewReadback = get(port, tenant, token, "/dev/v1/reviews/" + reviewCase, 200);
+            assertThat(reviewReadback.path("reviewState").path("status").asString())
+                    .isEqualTo("IDP_VERIFIED_REVIEWER_ACCEPT_CURRENT");
+            assertThat(reviewReadback.path("reviewState").path("humanReviewApproval").asBoolean()).isFalse();
             assertThat(reread.path("cues").size()).isEqualTo(1);
             JsonNode cue = reread.path("cues").get(0);
             assertThat(cue.path("text").asString()).isEqualTo(corrected);
