@@ -32,6 +32,31 @@ def wav(samples, rate=24000):
 
 
 class ReanimatedFaceTest(unittest.TestCase):
+    def test_decoded_activity_lag_detects_shifted_audio_without_wraparound(self):
+        visual = MEASURE.load_measurer()
+        import random
+        rng = random.Random(16)
+        mouth = [rng.random() for _ in range(130)]
+        times = [i / 20 for i in range(130)]
+        aligned = visual.lagged_activity(times, mouth, mouth)
+        delayed_audio = [0.0] * 4 + mouth[:-4]
+        shifted = visual.lagged_activity(times, mouth, delayed_audio)
+        self.assertEqual(aligned["bestLagFrames"], 0)
+        self.assertEqual(shifted["bestLagFrames"], -4)
+        self.assertEqual(shifted["bestLagMillis"], -200)
+        self.assertAlmostEqual(shifted["bestLagCorrelation"], 1.0)
+        self.assertLess(shifted["zeroLagCorrelation"], 0.5)
+        self.assertEqual(aligned["comparedFrames"], shifted["comparedFrames"])
+
+    def test_lag_measurement_rejects_irregular_or_constant_activity(self):
+        visual = MEASURE.load_measurer()
+        times = [i / 20 for i in range(130)]
+        with self.assertRaises(ValueError):
+            visual.lagged_activity(times, [0] * 130, list(range(130)))
+        times[10] += 0.01
+        with self.assertRaises(ValueError):
+            visual.lagged_activity(times, list(range(130)), list(range(130)))
+
     def test_aperture_uses_each_exact_pcm_window(self):
         samples = [0] * 1200 + [1000] * 1200 + [0] * (156000 - 2400)
         apertures = GEN.apertures(wav(samples))

@@ -8,11 +8,13 @@ phonetic, viseme, or human lip synchronization.
 import argparse
 import json
 import math
+from pathlib import Path
 import statistics
 import struct
 import subprocess
 
 RATE = 24000
+MAX_LAG_FRAMES = 10  # 500 ms on the authored 20 fps clock, diagnostic search only
 
 
 def run(command):
@@ -27,6 +29,20 @@ def correlation(left, right):
     return numerator / denominator if denominator else None
 
 
+def require_activity_clock(path, ffprobe):
+    """The raw PCM decoder drops container offsets, so require a shared zero clock."""
+    streams = json.loads(run([ffprobe, "-v", "error", "-show_entries",
+        "stream=codec_type,start_time,duration,sample_rate,channels", "-of", "json", str(path)]))["streams"]
+    video = [s for s in streams if s.get("codec_type") == "video"]
+    audio = [s for s in streams if s.get("codec_type") == "audio"]
+    if (len(video) != 1 or len(audio) != 1 or int(audio[0].get("sample_rate", 0)) != RATE
+            or audio[0].get("channels") != 1
+            or any(abs(float(s.get("start_time", -1))) > 1 / RATE for s in video + audio)
+            or not 0 < float(video[0].get("duration", 0)) <= 10
+            or abs(float(video[0]["duration"]) - float(audio[0].get("duration", 0))) > 1 / RATE):
+        raise ValueError("a shared zero-origin mono 24 kHz audio/video clock is required")
+
+
 def decoded(path, ffmpeg, ffprobe):
     metadata = json.loads(run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_frames",
         "-show_entries", "stream=width,height,start_time,duration:frame=best_effort_timestamp_time", "-of", "json", str(path)]))
@@ -36,8 +52,10 @@ def decoded(path, ffmpeg, ffprobe):
     assert times and times[0] == 0 and all(b > a for a, b in zip(times, times[1:]))
     end = float(stream["duration"])
     assert end > times[-1]
+    if len(times) > 250 or end > 10:
+        raise ValueError("decoded video exceeds the J16 diagnostic bounds")
     rgb = run([ffmpeg, "-nostdin", "-v", "error", "-i", str(path), "-map", "0:v:0", "-fps_mode", "passthrough",
-               "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+               "-frames:v", "251", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
     frame_size = 640 * 360 * 3
     assert len(rgb) == len(times) * frame_size
     apertures = []
@@ -50,7 +68,7 @@ def decoded(path, ffmpeg, ffprobe):
                 count += r < 100 and g < 75 and b < 75
                 offset += 3
         apertures.append(count)
-    raw = run([ffmpeg, "-nostdin", "-v", "error", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", str(RATE),
+    raw = run([ffmpeg, "-nostdin", "-v", "error", "-i", str(path), "-t", "10", "-map", "0:a:0", "-ac", "1", "-ar", str(RATE),
                "-c:a", "pcm_s16le", "-f", "s16le", "-"])
     samples = struct.unpack(f"<{len(raw) // 2}h", raw)
     energy = []
@@ -59,6 +77,34 @@ def decoded(path, ffmpeg, ffprobe):
         assert window
         energy.append(math.sqrt(sum(s * s for s in window) / len(window)))
     return times, apertures, energy
+
+
+def lagged_activity(times, apertures, energy):
+    """Compare decoded aperture and RMS over equal, non-circular overlap at each lag.
+
+    Positive lag means the visible activity follows the audio. This measures
+    coarse activity, not phonetic agreement, and has no pass/fail threshold.
+    """
+    n = len(times)
+    if (n != len(apertures) or n != len(energy) or n <= 2 * MAX_LAG_FRAMES + 1
+            or any(not math.isfinite(t) for t in times)
+            or any(abs((b - a) - 0.05) > 0.000001 for a, b in zip(times, times[1:]))):
+        raise ValueError("a uniform 20 fps presentation clock is required")
+    margin = MAX_LAG_FRAMES
+    audio = energy[margin:n - margin]
+    scores = []
+    for lag in range(-margin, margin + 1):
+        score = correlation(apertures[margin + lag:n - margin + lag], audio)
+        if score is not None:
+            scores.append((lag, score))
+    if not scores:
+        raise ValueError("visual or acoustic activity is constant")
+    best_lag, best_score = max(scores, key=lambda pair: (pair[1], -abs(pair[0]), -pair[0]))
+    return {"zeroLagCorrelation": next((score for lag, score in scores if lag == 0), None),
+            "bestLagFrames": best_lag, "bestLagMillis": best_lag * 50,
+            "bestLagCorrelation": best_score, "comparedFrames": len(audio),
+            "searchLimitMillis": margin * 50,
+            "lagConvention": "POSITIVE_VISUAL_FOLLOWS_AUDIO"}
 
 
 def summarize(times, apertures, energy):
@@ -76,16 +122,29 @@ def summarize(times, apertures, energy):
     return {"frames": len(times), "mouthPixelRange": [min(apertures), max(apertures)],
             "apertureEnergyCorrelation": correlation(apertures, energy), "activeFrameJaccard": overlap / union,
             "visualOnsets": len(visual_onsets), "audioOnsets": len(audio_onsets),
-            "nearestAudioOnsetMeanAbsoluteMs": statistics.mean(onset_errors) if onset_errors else None}
+            "nearestAudioOnsetMeanAbsoluteMs": statistics.mean(onset_errors) if onset_errors else None,
+            "laggedActivity": lagged_activity(times, apertures, energy)}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source")
-    parser.add_argument("rendered")
+    parser.add_argument("rendered", nargs="?")
+    parser.add_argument("--activity-only", action="store_true", help="measure one decoded authored-face video")
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--ffprobe", default="ffprobe")
     args = parser.parse_args()
+    if args.activity_only:
+        path = Path(args.source)
+        if args.rendered or not path.is_file() or path.stat().st_size > 64 * 1024 * 1024:
+            parser.error("activity-only requires one bounded video")
+        require_activity_clock(path, args.ffprobe)
+        print(json.dumps({"scope": "DECODED_AUTHORED_MOUTH_AND_PCM_ACTIVITY",
+                          "visualSyncQualification": "NOT_ESTABLISHED",
+                          "measurement": summarize(*decoded(path, args.ffmpeg, args.ffprobe))}, sort_keys=True))
+        return
+    if not args.rendered:
+        parser.error("rendered video is required unless --activity-only is used")
     source = decoded(args.source, args.ffmpeg, args.ffprobe)
     rendered = decoded(args.rendered, args.ffmpeg, args.ffprobe)
     assert source[0] == rendered[0], "rendered frame timestamps changed"

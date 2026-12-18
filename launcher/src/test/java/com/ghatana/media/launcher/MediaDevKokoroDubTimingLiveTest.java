@@ -142,6 +142,18 @@ class MediaDevKokoroDubTimingLiveTest {
             assertEquals("MATCHED", measured.get("audioReadback"));
             assertEquals("MATCHED", measured.get("captionReadback"));
             assertEquals("NOT_ESTABLISHED", measured.get("visualSyncQualification"));
+            byte[] activity = MediaDevDubVideoMuxer.run(List.of("/usr/bin/python3",
+                    repo.resolve("scripts/qualification/measure-j16-visual-activity.py").toString(),
+                    "--activity-only", "--ffmpeg", ffmpeg.toString(), "--ffprobe", ffprobe.toString(), output.toString()),
+                    work, () -> {}, null, 0, 8192);
+            var activityResult = MediaDevDubSupport.JSON.readTree(activity);
+            assertEquals("NOT_ESTABLISHED", activityResult.path("visualSyncQualification").asString());
+            var activityMeasure = activityResult.path("measurement");
+            assertEquals(130, activityMeasure.path("frames").asInt());
+            var lag = activityMeasure.path("laggedActivity");
+            assertTrue(lag.path("zeroLagCorrelation").isNumber());
+            assertTrue(Math.abs(lag.path("bestLagFrames").asInt(100)) <= 10);
+            System.out.println("J16_DECODED_ACTIVITY_DIAGNOSTIC " + lag);
         } finally {
             synthesizer.worker().close();
         }

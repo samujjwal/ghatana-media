@@ -18,7 +18,10 @@ def main():
     parser.add_argument("--shared-root", type=Path, default=Path.home() / ".local/share/ghatana-media")
     parser.add_argument("--alignment-only", action="store_true", help="run only the real Spanish Whisper alignment test")
     parser.add_argument("--authorized-dub-only", action="store_true", help="run the real authorized Spanish dub HTTP integration test")
+    parser.add_argument("--render-only", action="store_true", help="run only the real Kokoro authored-face render and activity diagnostic")
     args = parser.parse_args()
+    if sum((args.alignment_only, args.authorized_dub_only, args.render_only)) > 1:
+        parser.error("select at most one focused test")
     repo = Path(__file__).resolve().parents[2]
     shared = args.shared_root.resolve()
     source = shared / "models/kokoro-82m"
@@ -58,7 +61,8 @@ def main():
             if generated.get(key) != manifest.get(key):
                 raise ValueError("isolated manifest differs from installed " + key)
         environment = dict(os.environ, MEDIA_DEV_KOKORO_TIMING_ROOT=str(root), MEDIA_DEV_KOKORO_SHARED_ROOT=str(shared))
-        tasks = ([":services:media:launcher:test", "--tests", "com.ghatana.media.launcher.MediaDevTranslationDubbingHttpTest.realAuthorizedSpanishDubRegistersBoundWordEstimates"]
+        tasks = ([":services:media:launcher:test", "--tests", "com.ghatana.media.launcher.MediaDevKokoroDubTimingLiveTest.realWorkerProjectsEnglishWordsAndRendersSpanishPredictedMouths"]
+                 if args.render_only else [":services:media:launcher:test", "--tests", "com.ghatana.media.launcher.MediaDevTranslationDubbingHttpTest.realAuthorizedSpanishDubRegistersBoundWordEstimates"]
                  if args.authorized_dub_only else [":services:media:modules:speech:stt-service:test", "--tests", "com.ghatana.stt.local.WhisperWordAlignmentTest",
                   ":services:media:launcher:test", "--tests", "com.ghatana.media.launcher.MediaDevKokoroDubTimingLiveTest.realSpanishWordSegmentsBindExactStockAudioAndItsResampling",
                   "--tests", "com.ghatana.media.launcher.MediaDevDubWordTimingTest"]
