@@ -2683,8 +2683,31 @@ class LocalStackTest(unittest.TestCase):
                   mock.patch.object(stack, "_gradle_lock", return_value=contextlib.nullcontext()),
                   mock.patch.object(stack, "_execute_gradle", side_effect=execute)):
                 with self.assertRaises(stack.StackError) as failure:
-                    stack.run_journey_test("J-03", state=root)
+                    stack.run_journey_test("J-02", state=root)
             self.assertIn(f"{test_class}.selected", str(failure.exception))
+            self.assertNotIn("secret token", str(failure.exception))
+
+    def test_failed_journey_keeps_fresh_failure_when_task_output_is_missing(self):
+        test_class = "com.ghatana.media.integration.SampleIT"
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+
+            def execute(command, cwd, env, *, capture=False, timeout=7200):
+                report = stack._journey_report_path(test_class)
+                report.parent.mkdir(parents=True, exist_ok=True)
+                report.write_text(f'<testsuite><testcase classname="{test_class}" name="selected()">'
+                                  '<failure message="secret token" /></testcase></testsuite>')
+                return subprocess.CompletedProcess(command, 1, b"secret token", b"")
+
+            with (mock.patch.object(stack, "MEDIA_ROOT", root),
+                  mock.patch.object(stack, "_journey_test_selectors", return_value=(((test_class, "selected"),), False)),
+                  mock.patch.object(stack, "_gradle_environment", return_value={}),
+                  mock.patch.object(stack, "_gradle_lock", return_value=contextlib.nullcontext()),
+                  mock.patch.object(stack, "_execute_gradle", side_effect=execute)):
+                with self.assertRaises(stack.StackError) as failure:
+                    stack.run_journey_test("J-02", state=root)
+            self.assertIn(f"{test_class}.selected", str(failure.exception))
+            self.assertIn("Gradle exit 1", str(failure.exception))
             self.assertNotIn("secret token", str(failure.exception))
 
     def test_journey_requires_actual_gradle_test_task_execution(self):

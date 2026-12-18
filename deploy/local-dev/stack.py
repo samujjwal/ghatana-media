@@ -5538,7 +5538,18 @@ def _execute_journey_selection(selection: str, selectors: tuple[tuple[str, str |
         task_output = (result.stdout + result.stderr).decode(errors="replace")
         # A failed Gradle invocation may still contain useful fresh test results,
         # but only when the integration task actually executed and failed.
-        _require_journey_test_task_execution(task_output, allow_failed=result.returncode != 0)
+        try:
+            _require_journey_test_task_execution(task_output, allow_failed=result.returncode != 0)
+        except StackError as exc:
+            # Preserve useful diagnostics even when Gradle's task line is missing
+            # or duplicated. A fresh failing report is never accepted as a pass.
+            failures = _journey_failure_cases(reports, previous_reports, started_ns, class_methods)
+            task_lines = [line.strip() for line in task_output.splitlines()
+                          if line.strip().startswith("> Task :services:media:integration-tests:test")]
+            detail = f"; Gradle exit {result.returncode}; task lines {len(task_lines)}"
+            if failures:
+                detail += f"; failing tests: {', '.join(failures)}"
+            raise StackError(f"{exc}{detail}") from exc
         # Runtime authorities and providers are external Gradle inputs. The
         # integration task is deliberately non-cacheable and must execute.
         reused = False
