@@ -393,16 +393,16 @@ try {
   await reviewerPage.locator("#review-status").filter({ hasText: /Recorded DEV_ONLY decision \(HTTP 201\).*establishesApproval=false/u }).waitFor();
   const reviewerRecords = reviewerPage.getByLabel("Review records");
   await reviewerRecords.getByText(/DEV_ONLY decision ACCEPT.*CURRENT/u).waitFor();
-  await reviewerRecords.getByText("DEV_ASSIGNED_REVIEWER_ACCEPT", { exact: true }).waitFor();
+  await reviewerRecords.getByText("IDP_VERIFIED_REVIEWER_ACCEPT", { exact: true }).waitFor();
   assert.match(await reviewerRecords.textContent(), new RegExp(`scope APPROVAL · by ${reviewerPrincipal}`, "u"));
-  assert.ok((await reviewerPage.locator("[data-review-case]").textContent()).includes("DEV_ASSIGNED_REVIEWER_ACCEPT_CURRENT"));
+  assert.ok((await reviewerPage.locator("[data-review-case]").textContent()).includes("IDP_VERIFIED_REVIEWER_ACCEPT_CURRENT"));
   assert.ok((await reviewerPage.locator("[data-review-case]").textContent()).includes("humanReviewApproval=false"));
   await reviewerPage.getByRole("note", { name: "Review approval disclaimer" }).getByText("A DEV_ONLY ACCEPT is not human approval.").waitFor();
   assert.equal(await reviewerPage.locator("#review-confirm").isChecked(), false, "confirmation must reset after a decision");
 
-  // The owner re-reads and sees the reviewer's records as DEV-only assigned-reviewer evidence.
+  // The owner re-reads and sees the reviewer's records as OIDC-verified reviewer evidence without human approval.
   await page.getByRole("button", { name: "Re-read review case" }).click();
-  await page.getByLabel("Review records").getByText("DEV_ASSIGNED_REVIEWER_ACCEPT", { exact: true }).waitFor();
+  await page.getByLabel("Review records").getByText("IDP_VERIFIED_REVIEWER_ACCEPT", { exact: true }).waitFor();
   await disclaimer.getByText("A DEV_ONLY ACCEPT is not human approval.").waitFor();
   assert.ok((await page.locator("[data-review-case]").textContent()).includes("humanReviewApproval=false"));
 
@@ -470,11 +470,11 @@ try {
   const records = await page.getByLabel("Review records").textContent();
   assert.match(records, /comment \(OPEN\)/u);
   assert.match(records, /DEV_ONLY decision ACCEPT/u);
-  assert.match(records, /DEV_ASSIGNED_REVIEWER_ACCEPT/u);
+  assert.match(records, /IDP_VERIFIED_REVIEWER_ACCEPT/u);
   assert.equal(await page.getByRole("button", { name: "Record DEV_ONLY decision" }).isDisabled(), true);
   await reviewerPage.getByRole("button", { name: "Re-read review case" }).click();
   await reviewerPage.locator("#review-status").filter({ hasText: /Re-read review case .*: STALE, case revision/u }).waitFor();
-  assert.match(await reviewerPage.getByLabel("Review records").textContent(), /DEV_ASSIGNED_REVIEWER_ACCEPT.*scope APPROVAL/u);
+  assert.match(await reviewerPage.getByLabel("Review records").textContent(), /IDP_VERIFIED_REVIEWER_ACCEPT.*scope APPROVAL/u);
   assert.equal(apiRequests.filter(({ method }) => method === "POST").length, postsBefore,
     "post-restart readback must not mutate");
 
@@ -515,7 +515,7 @@ try {
   const reopenedRecords = await page.getByLabel("Review records").textContent();
   assert.match(reopenedRecords, /comment \(OPEN\)/u);
   assert.match(reopenedRecords, /DEV_ONLY decision ACCEPT/u);
-  assert.match(reopenedRecords, /DEV_ASSIGNED_REVIEWER_ACCEPT/u);
+  assert.match(reopenedRecords, /IDP_VERIFIED_REVIEWER_ACCEPT/u);
   assert.equal(await page.locator("[data-review-case] li[data-assignment-status='ACTIVE']").count(), 1, "the assignment reads back durably");
   assert.deepEqual(reviewerErrors.filter((text) => !/status of 409/u.test(text)), [], `reviewer page errors: ${JSON.stringify(reviewerErrors)}`);
 
