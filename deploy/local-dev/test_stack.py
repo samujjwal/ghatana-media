@@ -401,9 +401,10 @@ class LocalStackTest(unittest.TestCase):
             stack.run_journey_batch(["J-10", "J-13"], state=state)
         self.assertEqual(env["MEDIA_J13_STUDIO_BROWSER"], "true")
 
-    def test_j24_builds_current_packed_client_once_before_running_selected_tests(self):
+    def test_packed_client_is_built_once_before_selected_host_tests(self):
         selectors = (("com.ghatana.media.integration.SampleIT", "selected"),)
-        for selection, expected in (("J-24", True), ("J-01,J-24", True), ("J-01", False)):
+        for selection, expected in (("J-23", True), ("J-24", True), ("J-23,J-24", True),
+                                    ("J-01,J-24", True), ("J-01", False)):
             with (self.subTest(selection=selection),
                   mock.patch.object(stack, "_gradle_lock", return_value=contextlib.nullcontext()),
                   mock.patch.object(stack, "_run") as build,

@@ -4,11 +4,12 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
-import { client, issuer, signIn } from './installed-owner-pkce.mjs';
+import { client, issuer, mediaOrigin, signIn } from './installed-owner-pkce.mjs';
 
 let step = 'selected owner';
 let status = '';
@@ -50,7 +51,7 @@ try {
   const workspace = env.MEDIA_J23_WORKSPACE;
   let token = await signIn(owner);
   async function call(path, method = 'GET', body) {
-    const response = await fetch('http://127.0.0.1:18090' + path, {
+    const response = await fetch(mediaOrigin + path, {
       method, redirect: 'error', signal: AbortSignal.timeout(20000),
       headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -70,7 +71,7 @@ try {
   step = 'Explorer startup';
   process.chdir(fileURLToPath(new URL('../', import.meta.url)));
   Object.assign(env, { VITE_MEDIA_OIDC_ISSUER: issuer, VITE_MEDIA_OIDC_CLIENT_ID: client,
-    MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: '18090', MEDIA_DEV_VITE_DISABLE_WATCH: '1' });
+    MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: new URL(mediaOrigin).port, MEDIA_DEV_VITE_DISABLE_WATCH: '1' });
   server = await createServer({ logLevel: 'silent', server: { host: '127.0.0.1', port: 4178, strictPort: true } });
   await server.listen();
   profile = mkdtempSync(join(tmpdir(), 'media-j23-'));
@@ -163,7 +164,7 @@ try {
     const query = new URLSearchParams({ versionId: clipTarget.version, version: 'sha256:' + pinnedSource.sha256 });
     for (let start = 0; start < pinnedSource.sizeBytes; start += 4 * 1024 * 1024) {
       const end = Math.min(start + 4 * 1024 * 1024, pinnedSource.sizeBytes) - 1;
-      const response = await fetch('http://127.0.0.1:18090/dev/v1/artifacts/'
+      const response = await fetch(mediaOrigin + '/dev/v1/artifacts/'
         + encodeURIComponent(clipTarget.source) + '/content?' + query, {
         redirect: 'error', signal: AbortSignal.timeout(20000),
         headers: { Authorization: 'Bearer ' + token, 'X-Tenant-Id': owner.tenant, Range: 'bytes=' + start + '-' + end },
@@ -186,6 +187,24 @@ try {
   const edits = base + '/timelines/' + encodeURIComponent(clipTarget?.timeline ?? 'offline') + '/edits';
   const current = async () => (await call(base)).currentRevision;
   let initial = await current();
+  if (!clipMode) {
+    // Resolve the public SDK from the offline-installed tarball, outside the
+    // repository. Compare its authenticated reads with the host observations.
+    step = 'packed SDK exact project readback';
+    const consumer = env.MEDIA_J23_PACKED_CONSUMER;
+    assert.ok(consumer && isAbsolute(consumer), 'an installed consumer is required');
+    const require = createRequire(consumer);
+    const sdkPath = require.resolve('@audio-video/client/dev-project-timeline');
+    assert.ok(!relative(join(dirname(consumer), 'node_modules'), sdkPath).startsWith('..'),
+      'the SDK must resolve from the isolated consumer');
+    const { MediaDevProjectTimelineClient } = require('@audio-video/client/dev-project-timeline');
+    const sdk = new MediaDevProjectTimelineClient({ baseUrl: mediaOrigin, bearerToken: token });
+    const observed = await sdk.getProject(project.projectId);
+    assert.deepEqual(observed.project, project);
+    assert.deepEqual(observed.currentRevision, initial);
+    const exact = await sdk.getRevision(project.projectId, initial.revisionId);
+    assert.deepEqual(exact.revision, initial);
+  }
   step = 'timeline creation';
   if (clipMode) {
     const graph = initial.timelines.find(t => t.graph.timelineId === clipTarget.timeline)?.graph;

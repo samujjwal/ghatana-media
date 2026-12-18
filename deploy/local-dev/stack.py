@@ -5530,8 +5530,8 @@ def _execute_journey_selection(selection: str, selectors: tuple[tuple[str, str |
     gradle = _journey_selector_gradle_command(selectors, offline=offline)
     reports = {test_class: _journey_report_path(test_class) for test_class in class_methods}
     with _gradle_lock():
-        if "J-24" in selection.split(","):
-            # The installed CLI test packs ignored dist trees. Rebuild the
+        if {"J-23", "J-24"}.intersection(selection.split(",")):
+            # Installed SDK and CLI tests pack ignored dist trees. Rebuild the
             # client and its types first so fresh JUnit results cannot be
             # attributed to stale package output. A batch builds them once.
             _run(["pnpm", "--filter", "@audio-video/client", "build"], cwd=MEDIA_ROOT, timeout=300)
