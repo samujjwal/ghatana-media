@@ -392,7 +392,7 @@ class MediaDevCaptionJourneyIT {
             JsonNode stt = live.ownerPost("/dev/v1/speech/transcriptions", transcribe, 201);
             long sttMillis = (System.nanoTime() - started) / 1_000_000;
             String machineText = stt.path("text").asString();
-            System.out.println("J03_REAL_WHISPER_TRANSCRIPT millis=" + sttMillis + " text=\"" + machineText + "\"");
+            System.out.println("J03_REAL_WHISPER_TRANSCRIPT millis=" + sttMillis);
             assertThat(normalize(machineText)).contains("big buck bunny is by the blender foundation");
             assertThat(stt.path("transcript").path("lineage").path("rightsDecision").asString()).contains(attestationId);
             String machineId = stt.path("captions").path("artifact").path("artifactId").asString();
