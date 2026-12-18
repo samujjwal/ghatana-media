@@ -367,6 +367,13 @@ Only the exact allowlisted selectors are accepted. The runner uses JDK 27, an in
 
 The manifest-backed journey selectors use the same managed runner. For example, `python3 deploy/local-dev/stack.py test J-08` validates the exact J-08 selectors against the canonical journey manifest and task register, runs them in the FULL source composite under the runner lock, then validates every selected class/method report for fresh, non-skipped passing results. `J-01` through `J-30` are accepted; arbitrary Gradle class and method filters are rejected.
 
+For `stack.py test J-03`, the selected private target must contain the verified
+Whisper Tiny bundle. The isolated tests use their own issuer, membership,
+source license registrar and storage. They verify the pinned audio against
+the product license catalog without changing the installed speech provider.
+The automated OIDC reviewer exercises the revision checks. Human approval
+and production speech qualification remain separate requirements.
+
 The runner locks the Media and sibling checkout directories themselves in canonical order, including symlinked siblings. It waits for the single-use Gradle process and orphaned writers, then validates the exact JUnit report before unlocking. An interrupt or timeout can therefore take longer than the client timeout. Do not forcibly kill the supervising worker while writers remain.
 
 ```sh

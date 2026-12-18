@@ -24,6 +24,13 @@ stack = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(stack)
 
 
+def journey_task_output(command, failed=False):
+    run_id, = [arg.split("=", 1)[1] for arg in command if arg.startswith("-Pghatana.media.journeyRun=")]
+    task = "> Task :services:media:integration-tests:test"
+    finish = task + " FAILED" if failed else f"MEDIA_JOURNEY_TASK {run_id} END"
+    return f"{task}\nMEDIA_JOURNEY_TASK {run_id} START\n{finish}\n".encode()
+
+
 class LocalStackTest(unittest.TestCase):
     def test_docker_failures_report_only_fixed_categories(self):
         secret = b"credential=do-not-print /private/target"
@@ -247,13 +254,13 @@ class LocalStackTest(unittest.TestCase):
                     stack.run_journey_batch([journey, "J-01"], state=pathlib.Path("/tmp/target"))
                 execute.assert_not_called()
 
-    def test_caption_journeys_bind_private_verified_tiny_and_product_registrar(self):
+    def test_caption_journeys_keep_isolated_and_installed_authorities_separate(self):
         state = pathlib.Path("/tmp/selected-media-target")
         env = {}
         with mock.patch.object(stack, "_whisper_tiny_overrides", return_value=[]) as verify:
             with self.assertRaisesRegex(stack.StackError, "verified Whisper Tiny"):
                 stack._caption_speech_environment(state, env)
-            verify.assert_called_once_with(state)
+            verify.assert_called_once_with(state, require_selected=True)
             self.assertNotIn("MEDIA_WHISPER_TINY_ROOT", env)
         with mock.patch.object(stack, "_whisper_tiny_overrides", return_value=["-f", "verified"]):
             stack._caption_speech_environment(state, env)
@@ -263,13 +270,39 @@ class LocalStackTest(unittest.TestCase):
               mock.patch.object(stack, "_licensed_source_test_environment") as license_env,
               mock.patch.object(stack, "_caption_speech_environment") as speech_env,
               mock.patch.object(stack, "_execute_journey_selection") as execute):
-            for selection in ("J-03", "J-25"):
-                stack.run_journey_test(selection, state=state)
-            self.assertEqual(license_env.call_count, 2)
-            license_env.assert_called_with(state, {}, include_product_license_registrar=True)
+            stack.run_journey_test("J-03", state=state)
+            license_env.assert_not_called()
+            speech_env.assert_called_once_with(state, {}, isolated=True)
+            stack.run_journey_test("J-25", state=state)
+            license_env.assert_called_once_with(state, {}, include_product_license_registrar=True)
             self.assertEqual(speech_env.call_count, 2)
             speech_env.assert_called_with(state, {})
             self.assertEqual(execute.call_count, 2)
+
+    def test_isolated_caption_journey_requires_catalog_and_exact_verified_private_bundle(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp).resolve()
+            private = {"MEDIA_LOCAL_DEV_ROOT": str(state)}
+            overlay = mock.Mock()
+            overlay.verified_overlay.return_value = (["-f", "verified"], {})
+            with (mock.patch.dict(sys.modules, {"whisper_tiny": overlay}),
+                  mock.patch.object(stack, "_env_values", return_value=private)):
+                self.assertEqual(stack._whisper_tiny_overrides(state), [])
+                overlay.verified_overlay.assert_not_called()
+                stack._caption_speech_environment(state, {}, isolated=True)
+                overlay.verified_overlay.assert_called_once_with(state / "whisper-tiny")
+                overlay.verified_overlay.side_effect = ValueError("digest")
+                with self.assertRaisesRegex(stack.StackError, "failed verification"):
+                    stack._caption_speech_environment(state, {}, isolated=True)
+                private["MEDIA_WHISPER_TINY_ROOT"] = str(state / "some-other-bundle")
+                with self.assertRaisesRegex(stack.StackError, "selected private"):
+                    stack._caption_speech_environment(state, {}, isolated=True)
+            with (mock.patch.object(stack, "_journey_test_selectors", return_value=((("sample", "test"),), False)),
+                  mock.patch.object(stack, "_gradle_environment", return_value={}),
+                  mock.patch.object(stack, "_execute_journey_selection") as execute):
+                with self.assertRaisesRegex(stack.StackError, "license catalog"):
+                    stack.run_journey_test("J-03", state=state)
+                execute.assert_not_called()
 
     def test_j16_binds_verified_small_pinned_tools_and_scoped_model_root(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -2689,7 +2722,7 @@ class LocalStackTest(unittest.TestCase):
                 report.write_text(f'<testsuite><testcase classname="{test_class}" name="selected()">'
                                   '<failure message="secret token" /></testcase></testsuite>')
                 return subprocess.CompletedProcess(command, 1,
-                    b"> Task :services:media:integration-tests:test FAILED\n", b"secret token")
+                    journey_task_output(command, failed=True), b"secret token")
 
             with (mock.patch.object(stack, "MEDIA_ROOT", root),
                   mock.patch.object(stack, "_journey_test_selectors", return_value=(((test_class, "selected"),), False)),
@@ -2726,19 +2759,22 @@ class LocalStackTest(unittest.TestCase):
 
     def test_journey_requires_actual_gradle_test_task_execution(self):
         task = "> Task :services:media:integration-tests:test"
-        stack._require_journey_test_task_execution(f"> Task :other:test UP-TO-DATE\n{task}\n")
-        stack._require_journey_test_task_execution(f"progress\r{task}\r\n")
-        stack._require_journey_test_task_execution(task + " FAILED\n", allow_failed=True)
-        stack._require_journey_test_task_execution(task + "\n", allow_failed=True)
-        for output in ("", task + " UP-TO-DATE\n", task + " FROM-CACHE\n",
-                       task + " SKIPPED\n", task + " NO-SOURCE\n",
-                       task + " FAILED\n", task + "\n" + task + "\n"):
-            with self.subTest(output=output), self.assertRaisesRegex(stack.StackError, "did not execute"):
-                stack._require_journey_test_task_execution(output)
-        for output in ("", task + " UP-TO-DATE\n", task + " SKIPPED\n",
-                       task + " FAILED\n" + task + " FAILED\n"):
-            with self.subTest(output=output), self.assertRaisesRegex(stack.StackError, "did not execute"):
-                stack._require_journey_test_task_execution(output, allow_failed=True)
+        run_id = "b" * 32
+        start = f"MEDIA_JOURNEY_TASK {run_id} START"
+        end = f"MEDIA_JOURNEY_TASK {run_id} END"
+        for lines in ([task, start, end], [task, start, "> Task :other:test", task, end]):
+            stack._require_journey_test_task_execution("progress\r" + "\r\n".join(lines), run_id)
+        stack._require_journey_test_task_execution(f"{task}\n{start}\n{task} FAILED\n", run_id, allow_failed=True)
+        for lines in ([], [task], [task, task], [start, end], [task, start], [task, end, start],
+                      [task, start, end, start, end], [task, start, start, end], [task, start, end, end],
+                      [task, start.replace(run_id, "c" * 32), end], [task, start, task + " FAILED"],
+                      *([task + " " + status, start, end] for status in
+                        ("UP-TO-DATE", "FROM-CACHE", "SKIPPED", "NO-SOURCE", "FAILED"))):
+            with self.subTest(lines=lines), self.assertRaisesRegex(stack.StackError, "did not execute"):
+                stack._require_journey_test_task_execution("\n".join(lines), run_id)
+        for lines in ([task, start, task + " SKIPPED"], [task, start, task + " FAILED", task + " FAILED"]):
+            with self.subTest(lines=lines), self.assertRaisesRegex(stack.StackError, "did not execute"):
+                stack._require_journey_test_task_execution("\n".join(lines), run_id, allow_failed=True)
 
     def test_journey_gradle_runner_keeps_exact_filters_in_full_composite(self):
         selectors = (
@@ -2794,7 +2830,7 @@ class LocalStackTest(unittest.TestCase):
                     now = time.time_ns()
                     os.utime(report, ns=(now, now))
                 return subprocess.CompletedProcess(
-                    command, 0, b"> Task :services:media:integration-tests:test\n", b"")
+                    command, 0, journey_task_output(command), b"")
 
             with (
                 mock.patch.object(stack, "MEDIA_ROOT", root),
@@ -2804,7 +2840,7 @@ class LocalStackTest(unittest.TestCase):
                 mock.patch.object(stack, "_gradle_lock", side_effect=gradle_lock),
                 mock.patch.object(stack, "_execute_gradle", side_effect=execute) as run,
             ):
-                stack.run_test("J-03", state=root / "target")
+                stack.run_test("J-01", state=root / "target")
 
             self.assertFalse(locked["value"])
             license_env.assert_not_called()
@@ -2827,7 +2863,7 @@ class LocalStackTest(unittest.TestCase):
                     now = time.time_ns()
                     os.utime(report, ns=(now, now))
                     return subprocess.CompletedProcess(
-                        command, 0, b"> Task :services:media:integration-tests:test\n", b"")
+                        command, 0, journey_task_output(command), b"")
 
                 with (
                     mock.patch.object(stack, "MEDIA_ROOT", root),

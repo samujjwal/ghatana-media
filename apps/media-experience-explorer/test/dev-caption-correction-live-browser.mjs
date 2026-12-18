@@ -108,7 +108,7 @@ try {
   });
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
-    if (path.startsWith("/dev/v1/")) apiRequests.push({ method: request.method(), path, body: request.postData(), headers: request.headers() });
+    if (path.startsWith("/dev/v1/")) apiRequests.push({ method: request.method(), path, body: request.postData() });
   });
 
   async function connect(target, bearer) {
@@ -154,7 +154,7 @@ try {
   assert.equal(await page.getByLabel("Cue 1 text").inputValue(), machineFirstText, "discard restores the opened version");
 
   // ---- 3. Keyboard-only edit and save: focus, select all, type, Ctrl+Enter ----
-  const humanText1 = "And so, my fellow Americans, ask not what your country can do for you;";
+  const humanText1 = "Big Buck Bunny is by the Blender Foundation. [first pass]";
   await page.getByLabel("Cue 1 text").focus();
   await page.keyboard.press("Control+A");
   await page.keyboard.type(humanText1);
@@ -175,7 +175,7 @@ try {
   assert.match(await page.locator("#caption-edit").textContent(), /[1-9]\d* text/u);
 
   // ---- 4. Unknown outcome: the host registers the version but the browser sees a failure; retry is idempotent ----
-  const humanText2 = `${humanText1} [second pass]`;
+  const humanText2 = "Big Buck Bunny is by the Blender Foundation. [second pass]";
   await page.getByLabel("Cue 1 text").focus();
   await page.keyboard.press("Control+A");
   await page.keyboard.type(humanText2);
@@ -246,7 +246,10 @@ try {
   await reviewerPage.locator("#review-confirm").check();
   await reviewerPage.getByRole("button", { name: "Record DEV_ONLY decision" }).click();
   await reviewerPage.locator("#review-status").filter({ hasText: /Recorded DEV_ONLY decision \(HTTP 201\).*establishesApproval=false/u }).waitFor();
-  assert.ok((await reviewerPage.locator("[data-review-case]").textContent()).includes("DEV_ASSIGNED_REVIEWER_ACCEPT_CURRENT"));
+  const assignedCase = reviewerPage.locator("[data-review-case]");
+  assert.equal(await assignedCase.getAttribute("data-review-case"), reviewCaseId);
+  assert.match(await assignedCase.textContent(), /IDP_VERIFIED_REVIEWER_ACCEPT_CURRENT/u);
+  assert.match(await assignedCase.textContent(), /establishesApproval=false · humanReviewApproval=false/u);
 
   // The owner reopens the exact version: it is now accepted by the assigned reviewer, never an approval.
   await openCaption(page, v2);
@@ -297,7 +300,7 @@ try {
   assert.equal(apiRequests.filter(({ method }) => method === "POST").length, postsBefore, "readback must not mutate");
   await reviewerPage.getByRole("button", { name: "Re-read review case" }).click();
   await reviewerPage.locator("#review-status").filter({ hasText: /Re-read review case .*: CURRENT/u }).waitFor();
-  assert.match(await reviewerPage.getByLabel("Review records").textContent(), /DEV_ASSIGNED_REVIEWER_ACCEPT/u);
+  assert.match(await reviewerPage.getByLabel("Review records").textContent(), /IDP_VERIFIED_REVIEWER_ACCEPT/u);
 
   assert.deepEqual(pageErrors, [], `browser page errors: ${JSON.stringify(pageErrors)}`);
   // Only the deliberate unknown-outcome abort and the deliberate conflict may log.
