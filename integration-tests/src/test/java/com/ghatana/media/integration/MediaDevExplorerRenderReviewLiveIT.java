@@ -295,9 +295,15 @@ class MediaDevExplorerRenderReviewLiveIT {
         conditions.put("providerVersion", MediaSourceAuthorizationContracts.PROJECT_RENDER_PROVIDER_VERSION);
         var rule = MediaDevProjectTimelineRestartIT.timelineSourceUseRule(
                 "test-j21-render-" + run, tenant, "MEDIA_SOURCE_ARTIFACT", source, "READ", conditions);
+        var projectConditions = new HashMap<>(conditions);
+        projectConditions.put("policyTargetType", "MEDIA_PROJECT");
+        projectConditions.put("policyTargetId", project);
+        var projectRule = MediaDevProjectTimelineRestartIT.timelineSourceUseRule(
+                "test-j21-render-project-" + run, tenant, "MEDIA_PROJECT", project,
+                "WRITE_IRREVERSIBLE", projectConditions);
         byte[] snapshot = JSON.writeValueAsBytes(Map.of(
                 "schemaVersion", "media.policy-snapshot.v1", "source", "test-fixture:exact-synthetic-j21-render",
-                "version", "test-j21-render-" + run, "rules", java.util.List.of(rule)));
+                "version", "test-j21-render-" + run, "rules", java.util.List.of(rule, projectRule)));
         Files.write(policy, snapshot);
         environment.put("MEDIA_SOURCE_AUTHORIZATION_AUTHORITY_ID", "postgresql-media-source-authorization");
         environment.put("MEDIA_POLICY_SNAPSHOT_PATH", policy.toAbsolutePath().toString());

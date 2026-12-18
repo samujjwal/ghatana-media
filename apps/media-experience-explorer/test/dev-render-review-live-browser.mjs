@@ -275,7 +275,10 @@ try {
   const renderButton = page.getByRole("button", { name: "Render exact revision" });
   await renderButton.click();
   try {
-    await page.locator("#render-status").filter({ hasText: "Created (HTTP 201)" }).waitFor({ timeout: 90_000 });
+    await page.locator("#render-status").filter({
+      hasText: /Created \(HTTP 201\)|SOURCE_USE_NOT_AUTHORIZED|SOURCE_USE_AUTHORITY_|RENDER_/u,
+    }).waitFor({ timeout: 90_000 });
+    assert.match(await renderStatus.textContent(), /Created \(HTTP 201\)/u);
   } catch (error) {
     throw new Error(`render did not complete: status=${await renderStatus.textContent()}; alert=${await page.getByRole("alert").allTextContents()}; `
       + `diagnostics=${JSON.stringify(diagnostics.slice(-6))}; console=${JSON.stringify(consoleErrors)}; viteOutput=${viteOutput.slice(-1500)}; cause=${error.message}`);
