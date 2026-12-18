@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { execFile as execFileCallback, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
-import { readFile, realpath, writeFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { assertStudioKeyboardAction } from "./studio-keyboard-check.mjs";
@@ -119,30 +119,17 @@ try {
   await page.evaluate(async () => { await document.fonts.ready; });
   const screenshot = await canvas.screenshot({ animations: "disabled", caret: "hide" });
   const baseline = new URL("./visual-baselines/animation-preview-frame-47.png", import.meta.url);
-  if (process.env.MEDIA_STUDIO_UPDATE_J12_VISUAL_BASELINE === "animation-preview-frame-47.png") {
-    await writeFile(baseline, screenshot);
-  } else {
-    assert.ok(!process.env.MEDIA_STUDIO_UPDATE_J12_VISUAL_BASELINE, "Unknown J12 baseline update");
-  }
+  assert.ok(!process.env.MEDIA_STUDIO_UPDATE_J12_VISUAL_BASELINE, "Baseline updates are disabled during verification");
   const expected = await readFile(baseline);
+  let visualDifference = null;
   if (!screenshot.equals(expected)) {
     const pixels = comparePngBuffers(expected, screenshot);
-    const diagnosticDirectory = process.env.MEDIA_STUDIO_J12_VISUAL_DIAGNOSTIC_DIR?.trim();
-    if (diagnosticDirectory) {
-      const geometry = await canvas.evaluate((element) => {
-        const rect = element.getBoundingClientRect();
-        const style = getComputedStyle(element);
-        return { tag: element.tagName, width: rect.width, height: rect.height, x: rect.x, y: rect.y,
-          border: style.border, padding: style.padding, outline: style.outline, background: style.backgroundColor,
-          children: [...element.children].map(child => child.tagName) };
-      });
-      await writeFile(resolve(diagnosticDirectory, "actual.png"), screenshot);
-      await writeFile(resolve(diagnosticDirectory, "geometry.json"), JSON.stringify(geometry, null, 2));
+    if (pixels.differingPixels !== 0) {
+      visualDifference = `Animation preview differs from the reviewed pinned pixel baseline (` +
+        `${pixels.differingPixels} pixels; bounds=${JSON.stringify(pixels.bounds)}; ` +
+        `max channel delta=${pixels.maximumChannelDelta}; expected sha256=${createHash("sha256").update(expected).digest("hex")}; ` +
+        `actual sha256=${createHash("sha256").update(screenshot).digest("hex")})`;
     }
-    assert.equal(pixels.differingPixels, 0, "Animation preview differs from the reviewed pinned pixel baseline "
-      + `(${pixels.differingPixels} pixels; bounds=${JSON.stringify(pixels.bounds)}; `
-      + `max channel delta=${pixels.maximumChannelDelta}; expected sha256=${createHash("sha256").update(expected).digest("hex")}; `
-      + `actual sha256=${createHash("sha256").update(screenshot).digest("hex")})`);
   }
   const renderResponse = page.waitForResponse((r) => new URL(r.url()).pathname === "/dev/v1/animations/renders" && r.request().method() === "POST", { timeout: 120000 });
   renderResponse.catch(() => {});
@@ -191,7 +178,8 @@ try {
   await panel.locator("[data-render-result]").waitFor();
   await verifyOutputs();
   assert.deepEqual(errors, []);
-  emit({ event: "reopened", renderId });
+  // The integration test checks this after verifying the actual persisted outputs.
+  emit({ event: "reopened", renderId, visualDifference });
 } finally {
   if (browser) await browser.close();
   lines.close();

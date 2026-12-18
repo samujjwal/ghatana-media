@@ -127,6 +127,7 @@ class MediaStudioJ12AnimationLiveIT {
             env.put("MEDIA_DEV_PLAYWRIGHT_MODULE", playwright.toString());
             browser = builder.start();
             JsonNode rendered;
+            JsonNode browserReopened;
             try (var output = new BufferedReader(new InputStreamReader(browser.getInputStream(), StandardCharsets.UTF_8));
                  var input = new BufferedWriter(new OutputStreamWriter(browser.getOutputStream(), StandardCharsets.UTF_8))) {
                 rendered = event(browser, output, "rendered", log);
@@ -136,8 +137,8 @@ class MediaStudioJ12AnimationLiveIT {
                 auth.selectWorkspaceContext(port, token);
                 input.write("RESTARTED\n");
                 input.flush();
-                JsonNode reopened = event(browser, output, "reopened", log);
-                assertThat(reopened.path("renderId").asString()).isEqualTo(rendered.path("renderId").asString());
+                browserReopened = event(browser, output, "reopened", log);
+                assertThat(browserReopened.path("renderId").asString()).isEqualTo(rendered.path("renderId").asString());
             }
             assertThat(browser.waitFor(60, TimeUnit.SECONDS)).isTrue();
             assertThat(browser.exitValue()).as("Studio browser log: " + log).isZero();
@@ -168,6 +169,9 @@ class MediaStudioJ12AnimationLiveIT {
             assertThat(denied.statusCode()).as(denied.body()).isEqualTo(403);
             assertThat(JSON.readTree(denied.body()).path("error").path("code").asString())
                     .isEqualTo("ARTIFACT_PERMISSION_REQUIRED");
+            assertThat(browserReopened.path("visualDifference").isNull())
+                    .as(browserReopened.path("visualDifference").asString(""))
+                    .isTrue();
             passed = true;
         } finally {
             if (browser != null && browser.isAlive()) stopProcessTree(browser);
