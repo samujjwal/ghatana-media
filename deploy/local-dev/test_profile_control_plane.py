@@ -925,6 +925,19 @@ class CapacityProfileTest(unittest.TestCase):
         resources.samples[-1] = (1, 1_000_000, 1024, 102, 3277)
         self.assertFalse(resources.finish(1)["withinLimits"])
 
+    def test_short_resource_interval_is_diagnostic_only(self):
+        resources = profile.Resources("container")
+        resources.thread = SimpleNamespace(join=lambda _: None, is_alive=lambda: False)
+        resources.samples = [(1, 500_000, 1024, 10, 20)]
+        with patch.object(resources, "sample", return_value=(1.5, 750_000, 2048, 11, 21)):
+            result = resources.finish(1)
+        self.assertEqual(result["state"], "NOT_MEASURED")
+        self.assertNotIn("withinLimits", result)
+        self.assertEqual(result["throughDrain"]["cpuUtilization"], .25)
+        self.assertEqual(result["throughDrain"]["tasks"], 11)
+        with patch.object(resources, "sample", side_effect=RuntimeError("private")):
+            self.assertEqual(resources.finish(1), {"state": "NOT_MEASURED"})
+
     def test_halted_window_does_not_count_unoffered_arrivals_as_rejections(self):
         class Driver:
             halted = threading.Event()
@@ -1178,6 +1191,14 @@ class PostgresDiagnosticsTest(unittest.TestCase):
         self.assertIn("current_database()", query)
         self.assertIn("pid <> pg_backend_pid()", query)
         self.assertNotRegex(query, r"\b(query|usename|application_name)\b")
+
+    def test_single_database_observation_cannot_qualify(self):
+        self.diagnostics.count = 1
+        self.diagnostics.peaks["transactions"] = 3
+        result = self.diagnostics.finish()
+        self.assertEqual(result["state"], "NOT_MEASURED")
+        self.assertEqual(result["singleObservation"]["transactions"], 3)
+        self.assertNotIn("peakTransactions", result)
 
     def test_invalid_or_incomplete_measurements_fail_closed(self):
         for value in (b"not json", b"null", json.dumps({**self.sample, "visible": False}).encode(),

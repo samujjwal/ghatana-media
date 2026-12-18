@@ -814,8 +814,23 @@ class Resources:
     def finish(self, tier):
         self.stop.set()
         self.thread.join(25)
-        if self.thread.is_alive() or self.failed or len(self.samples) < 2:
+        if self.thread.is_alive() or self.failed or not self.samples:
             return {"state": "NOT_MEASURED"}
+        if len(self.samples) == 1:
+            # A failed warmup can end before the next periodic sample. Preserve a
+            # diagnostic interval through drain, never use it to qualify headroom.
+            first = self.samples[0]
+            try:
+                last = self.sample()
+            except Exception:
+                return {"state": "NOT_MEASURED"}
+            if last[0] <= first[0] or last[1] < first[1]:
+                return {"state": "NOT_MEASURED"}
+            elapsed = last[0] - first[0]
+            return {"state": "NOT_MEASURED", "periodicSamples": 1,
+                    "throughDrain": {"seconds": elapsed,
+                                     "cpuUtilization": (last[1] - first[1]) / (elapsed * 1_000_000 * PROFILES[tier][0]),
+                                     "memoryBytes": last[2], "tasks": last[3], "fileDescriptors": last[4]}}
         first, last = self.samples[0], self.samples[-1]
         cpu, memory, tasks, descriptors = PROFILES[tier]
         intervals = list(zip(self.samples, self.samples[1:]))
@@ -912,8 +927,10 @@ COMMIT;"""
 
     def finish(self):
         self.close()
-        if self.thread.is_alive() or self.failed or self.count < 2:
+        if self.thread.is_alive() or self.failed or not self.count:
             return {"state": "NOT_MEASURED"}
+        if self.count == 1:
+            return {"state": "NOT_MEASURED", "periodicSamples": 1, "singleObservation": dict(self.peaks)}
         return {"state": "MEASURED", "samples": self.count, "intervalSeconds": self.INTERVAL_SECONDS,
                 "peakTransactions": self.peaks["transactions"],
                 "peakTransactionAgeMs": self.peaks["maxTransactionAgeMs"],
