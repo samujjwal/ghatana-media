@@ -186,12 +186,16 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
         when(runtime.artifact("tenant", "owner", MediaArtifactVersionReference.from(output))).thenReturn(Optional.of(output));
         when(runtime.job("tenant", "owner", "job")).thenReturn(Optional.of(job));
         when(runtime.jobByRequestId(job.requestId(), actor)).thenReturn(Optional.of(job));
+        var allowed = new AtomicBoolean(true);
+        var revokeDuringRead = new AtomicBoolean();
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
         when(runtime.copyArtifactContent(eq("tenant"), eq("owner"), eq("result"), eq(output.version()),
                 any(java.io.OutputStream.class), eq((long) bytes.length))).thenAnswer(call -> {
+                    reads.incrementAndGet();
                     call.getArgument(4, java.io.OutputStream.class).write(bytes);
+                    if (revokeDuringRead.get()) allowed.set(false);
                     return Optional.of(new ArtifactContentReadReceipt(output.version(), outputDigest, bytes.length));
                 });
-        var allowed = new AtomicBoolean(true);
         when(runtime.resolveSourceAuthorization(eq("tenant"), eq("owner"), eq("source"), eq(source.version()),
                 any(), eq("analysis"), eq(actor))).thenAnswer(call -> {
                     if (!allowed.get()) return new MediaSourceAuthorizationContracts.Decision(
@@ -247,6 +251,26 @@ final class MediaToolMultimodalBridgeTest extends EventloopTestBase {
         var jobs = new MediaToolJobBridge(new RuntimeMediaJobSubmissionPort(runtime), "dev")
                 .withOwnedMultimodal(plan, 1024, Duration.ZERO);
         var context = new MediaJobSubmissionContext("workspace", "test-bearer");
+        var observed = ownedBridge.reconcile(envelope, actor).orElseThrow();
+        assertThat(reads.get()).as("one bounded read for read-only reconciliation").isOne();
+        assertThat(jobs.replayRevalidator().revalidateResult(envelope, contract, actor, observed)).isEmpty();
+        var changed = ToolExecutionResult.succeeded(envelope.invocationId(), Map.of("operationId", "another-job"),
+                observed.sideEffectSummary(), envelope.invocationId(), now, Duration.ZERO);
+        assertThat(jobs.replayRevalidator().revalidateResult(envelope, contract, actor, changed)
+                .orElseThrow().status()).isEqualTo(ToolExecutionStatus.DENIED);
+        var changedSummary = ToolExecutionResult.succeeded(envelope.invocationId(), observed.output(),
+                Map.of("mediaJobId", "another-job"), envelope.invocationId(), now, Duration.ZERO);
+        assertThat(jobs.replayRevalidator().revalidateResult(envelope, contract, actor, changedSummary)
+                .orElseThrow().status()).isEqualTo(ToolExecutionStatus.DENIED);
+        revokeDuringRead.set(true);
+        assertThat(ownedBridge.current(envelope, actor)).as("revoked during artifact read").isFalse();
+        assertThat(allowed.get()).isFalse();
+        revokeDuringRead.set(false);
+        allowed.set(true);
+        when(runtime.jobByRequestId(job.requestId(), actor)).thenReturn(Optional.of(job), Optional.empty());
+        assertThat(ownedBridge.reconcile(envelope, actor)).as("request binding lost during readback").isEmpty();
+        when(runtime.jobByRequestId(job.requestId(), actor)).thenReturn(Optional.of(job));
+        verify(runtime, never()).submit(any(), any(), anyString(), anyString());
         // Recompose Tools and the durable ledger between calls so the Media replay fence is exercised
         // independently of the Tools runtime's own in-process duplicate suppression.
         for (int invocation = 0; invocation < 3; invocation++) {

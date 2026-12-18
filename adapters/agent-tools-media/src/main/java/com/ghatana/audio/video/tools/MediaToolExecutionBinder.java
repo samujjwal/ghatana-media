@@ -210,6 +210,12 @@ public final class MediaToolExecutionBinder {
     public interface ReplayRevalidator {
         Optional<ToolExecutionResult> revalidate(ToolExecutionEnvelope envelope, ToolContract contract,
                 AuthenticatedPrincipal authenticated) throws Exception;
+
+        /** Result-aware gates can also verify the exact projection about to be disclosed. */
+        default Optional<ToolExecutionResult> revalidateResult(ToolExecutionEnvelope envelope, ToolContract contract,
+                AuthenticatedPrincipal authenticated, ToolExecutionResult result) throws Exception {
+            return revalidate(envelope, contract, authenticated);
+        }
     }
 
     private static final java.util.concurrent.Executor RECONCILE_EXECUTOR = java.util.concurrent.Executors
@@ -381,7 +387,7 @@ public final class MediaToolExecutionBinder {
                     if (revalidator == null) {
                         return Promise.ofException(new InvocationReplayDeniedException());
                     }
-                    return revalidateSuccess(boundEnvelope, contract, authenticated, identity, () -> Promise.of(result));
+                    return revalidateSuccess(boundEnvelope, contract, authenticated, identity, result, () -> Promise.of(result));
                 })
                 .mapException(failure -> {
                     if (failure instanceof OutcomeUnknownException) return failure;
@@ -479,7 +485,7 @@ public final class MediaToolExecutionBinder {
                             // Keep the UNKNOWN fence untouched until rights and actor are rechecked.
                             if (revalidator == null) return Promise.<ToolExecutionResult>ofException(
                                     unknown(envelope, authenticated));
-                            return revalidateSuccess(envelope, contract, authenticated, identity, () ->
+                            return revalidateSuccess(envelope, contract, authenticated, identity, recovered, () ->
                                     completeRecovered(recovered, identity, envelope, authenticated));
                         }
                         return completeRecovered(recovered, identity, envelope, authenticated);
@@ -492,7 +498,7 @@ public final class MediaToolExecutionBinder {
         if (revalidator == null) {
             return workspaceBound ? Promise.ofException(new InvocationReplayDeniedException()) : Promise.of(prior.result());
         }
-        return revalidateSuccess(envelope, contract, authenticated, identity, () -> Promise.of(prior.result()));
+        return revalidateSuccess(envelope, contract, authenticated, identity, prior.result(), () -> Promise.of(prior.result()));
     }
 
     private Promise<ToolExecutionResult> completeRecovered(ToolExecutionResult recovered,
@@ -506,10 +512,11 @@ public final class MediaToolExecutionBinder {
 
     private Promise<ToolExecutionResult> revalidateSuccess(ToolExecutionEnvelope envelope, ToolContract contract,
             AuthenticatedPrincipal authenticated, RequestIdentity identity,
+            ToolExecutionResult result,
             java.util.function.Supplier<Promise<ToolExecutionResult>> onAuthorized) {
         return Promise.ofBlocking(RECONCILE_EXECUTOR, () -> {
                     try {
-                        return revalidator.revalidate(envelope, contract, authenticated);
+                        return revalidator.revalidateResult(envelope, contract, authenticated, result);
                     } catch (RuntimeException unexpected) {
                         throw new java.io.IOException("replay re-check failed", unexpected);
                     }

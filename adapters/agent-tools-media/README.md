@@ -121,7 +121,10 @@ original ledger entry intact, including any unresolved claim. The handler
 projects speech, synthesis and vision successes to their public fields after
 authorization, including successes recorded before result filtering was
 introduced. A mismatched tool or malformed result cannot disclose the payload.
-Multimodal results use their own typed result mapper.
+The owned multimodal bridge rechecks the exact request, child plan and current
+rights around one bounded result read. Before disclosure, its typed projection
+and job reference must match the recorded success. A mismatch or revocation
+withholds the response and preserves the ledger without a new submission.
 
 Run the focused transport test from the Media checkout with
 `./gradlew -Pghatana.media.compositeScope=FULL -Pghatana.media.agentToolsGrpc=true :services:media:adapters:agent-tools-media:test --tests '*MediaAgentGrpcServiceTest'`.

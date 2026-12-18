@@ -4,6 +4,7 @@
  */
 package com.ghatana.audio.video.tools;
 
+import com.ghatana.agent.framework.tools.ToolContract;
 import com.ghatana.agent.framework.tools.ToolExecutionEnvelope;
 import com.ghatana.agent.framework.tools.ToolExecutionFailure;
 import com.ghatana.agent.framework.tools.ToolExecutionResult;
@@ -303,71 +304,85 @@ public final class MediaToolJobBridge {
      * This method never submits a job or returns a stored result itself.
      */
     public MediaToolExecutionBinder.ReplayRevalidator replayRevalidator() {
-        return (envelope, contract, actor) -> {
-            if (actor == null || !actor.tenantId().equals(envelope.tenantId())
-                    || !MediaDeploymentProfiles.isSupported(deploymentProfile)
-                    || (MediaDeploymentProfiles.productionLike(deploymentProfile) && !actor.idpVerified())) {
-                return Optional.of(ToolExecutionResult.denied(envelope.invocationId(),
-                        "MEDIA_REPLAY_NOT_AUTHORIZED", Instant.now()));
+        return new MediaToolExecutionBinder.ReplayRevalidator() {
+            @Override public Optional<ToolExecutionResult> revalidate(ToolExecutionEnvelope envelope,
+                    ToolContract contract, AuthenticatedPrincipal actor) {
+                return checkReplay(envelope, actor, null);
             }
-            try {
-                if (MultimodalInferenceToolHandler.TOOL_ID.equals(envelope.toolId())) {
-                    if (multimodal != null && multimodal.current(envelope, actor)) return Optional.empty();
-                    throw new IllegalArgumentException("cross-modal replay authority unavailable");
-                }
-                var input = envelope.input();
-                JobType type;
-                String source;
-                switch (envelope.toolId()) {
-                    case SpeechToTextToolHandler.TOOL_ID -> {
-                        type = JobType.SPEECH_TO_TEXT;
-                        source = AgentToolInput.sourceArtifactId(AgentToolInput.source(
-                                input, "audioSource", "audioBytes", 20 * 1024 * 1024, false));
-                    }
-                    case TextToSpeechToolHandler.TOOL_ID -> {
-                        type = JobType.TEXT_TO_SPEECH;
-                        source = AgentToolInput.requiredString(input, "sourceArtifactId", 512);
-                    }
-                    case VisionAnalysisToolHandler.TOOL_ID -> {
-                        type = JobType.VISION;
-                        source = AgentToolInput.sourceArtifactId(AgentToolInput.source(
-                                input, "mediaSource", "imageBytes", 20 * 1024 * 1024, true));
-                    }
-                    default -> throw new IllegalArgumentException("unsupported replay operation");
-                }
-                String version = AgentToolInput.sourceVersion(input);
-                String requestId = requestIdFor(envelope.invocationId());
-                var job = port.findByRequestId(actor, requestId).filter(value ->
-                        requestId.equals(value.requestId()) && actor.tenantId().equals(value.tenantId())
-                                && actor.principalId().equals(value.principalId())
-                                && type == value.jobType() && source.equals(value.artifactId())
-                                && version.equals(value.expectedArtifactVersion())
-                                && value.completedAt() != null && !value.result().isEmpty()
-                                && value.requestFingerprint().matches("(?:sha256:)?[a-f0-9]{64}")
-                                && value.status() == com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus.COMPLETED)
-                        .orElseThrow();
-                String purpose = governance.getOrDefault(type, MediaGovernanceContext.compatibilityDefault()).purpose();
-                var decision = port.resolveSourceAuthorization(actor, source, new ArtifactVersion(version), type, purpose);
-                var evidence = decision == null ? null : decision.evidence();
-                boolean allowed = decision != null && decision.status() == MediaSourceAuthorizationContracts.Status.ALLOWED
-                        && evidence != null && evidence.currentAt(java.time.Clock.systemUTC())
-                        && actor.tenantId().equals(evidence.tenantId()) && actor.principalId().equals(evidence.principalId())
-                        && source.equals(evidence.artifactId()) && version.equals(evidence.sourceVersion().value())
-                        && !evidence.sourceVersionId().isBlank() && type.name().equals(evidence.operation())
-                        && purpose.equalsIgnoreCase(evidence.purpose()) && job.providerId().equals(evidence.providerId())
-                        && evidence.useMode() == MediaSourceAuthorizationContracts.UseMode.PROCESSING
-                        && evidence.processingBoundary() == ProcessingBoundary.LOCAL
-                        && "local".equals(evidence.processingRegion())
-                        && evidence.providerRetention() == ProviderDataRetention.NONE
-                        && evidence.humanConsentDisposition()
-                            == MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT;
-                if (allowed) return Optional.empty();
-            } catch (RuntimeException unavailableOrInvalid) {
-                // No source, no current authority, or no matching completed job: withhold the result.
+
+            @Override public Optional<ToolExecutionResult> revalidateResult(ToolExecutionEnvelope envelope,
+                    ToolContract contract, AuthenticatedPrincipal actor, ToolExecutionResult result) {
+                return checkReplay(envelope, actor, Objects.requireNonNull(result));
             }
+        };
+    }
+
+    private Optional<ToolExecutionResult> checkReplay(ToolExecutionEnvelope envelope,
+            AuthenticatedPrincipal actor, ToolExecutionResult result) {
+        if (actor == null || !actor.tenantId().equals(envelope.tenantId())
+                || !MediaDeploymentProfiles.isSupported(deploymentProfile)
+                || (MediaDeploymentProfiles.productionLike(deploymentProfile) && !actor.idpVerified())) {
             return Optional.of(ToolExecutionResult.denied(envelope.invocationId(),
                     "MEDIA_REPLAY_NOT_AUTHORIZED", Instant.now()));
-        };
+        }
+        try {
+            if (MultimodalInferenceToolHandler.TOOL_ID.equals(envelope.toolId())) {
+                if (multimodal != null && (result == null ? multimodal.current(envelope, actor)
+                        : multimodal.current(envelope, actor, result))) return Optional.empty();
+                throw new IllegalArgumentException("cross-modal replay authority unavailable");
+            }
+            var input = envelope.input();
+            JobType type;
+            String source;
+            switch (envelope.toolId()) {
+                case SpeechToTextToolHandler.TOOL_ID -> {
+                    type = JobType.SPEECH_TO_TEXT;
+                    source = AgentToolInput.sourceArtifactId(AgentToolInput.source(
+                            input, "audioSource", "audioBytes", 20 * 1024 * 1024, false));
+                }
+                case TextToSpeechToolHandler.TOOL_ID -> {
+                    type = JobType.TEXT_TO_SPEECH;
+                    source = AgentToolInput.requiredString(input, "sourceArtifactId", 512);
+                }
+                case VisionAnalysisToolHandler.TOOL_ID -> {
+                    type = JobType.VISION;
+                    source = AgentToolInput.sourceArtifactId(AgentToolInput.source(
+                            input, "mediaSource", "imageBytes", 20 * 1024 * 1024, true));
+                }
+                default -> throw new IllegalArgumentException("unsupported replay operation");
+            }
+            String version = AgentToolInput.sourceVersion(input);
+            String requestId = requestIdFor(envelope.invocationId());
+            var job = port.findByRequestId(actor, requestId).filter(value ->
+                    requestId.equals(value.requestId()) && actor.tenantId().equals(value.tenantId())
+                            && actor.principalId().equals(value.principalId())
+                            && type == value.jobType() && source.equals(value.artifactId())
+                            && version.equals(value.expectedArtifactVersion())
+                            && value.completedAt() != null && !value.result().isEmpty()
+                            && value.requestFingerprint().matches("(?:sha256:)?[a-f0-9]{64}")
+                            && value.status() == com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus.COMPLETED)
+                    .orElseThrow();
+            String purpose = governance.getOrDefault(type, MediaGovernanceContext.compatibilityDefault()).purpose();
+            var decision = port.resolveSourceAuthorization(actor, source, new ArtifactVersion(version), type, purpose);
+            var evidence = decision == null ? null : decision.evidence();
+            boolean allowed = decision != null && decision.status() == MediaSourceAuthorizationContracts.Status.ALLOWED
+                    && evidence != null && evidence.currentAt(java.time.Clock.systemUTC())
+                    && actor.tenantId().equals(evidence.tenantId()) && actor.principalId().equals(evidence.principalId())
+                    && source.equals(evidence.artifactId()) && version.equals(evidence.sourceVersion().value())
+                    && !evidence.sourceVersionId().isBlank() && type.name().equals(evidence.operation())
+                    && purpose.equalsIgnoreCase(evidence.purpose()) && job.providerId().equals(evidence.providerId())
+                    && evidence.useMode() == MediaSourceAuthorizationContracts.UseMode.PROCESSING
+                    && evidence.processingBoundary() == ProcessingBoundary.LOCAL
+                    && "local".equals(evidence.processingRegion())
+                    && evidence.providerRetention() == ProviderDataRetention.NONE
+                    && evidence.humanConsentDisposition()
+                        == MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT;
+            if (allowed) return Optional.empty();
+        } catch (RuntimeException unavailableOrInvalid) {
+            // No source, no current authority, or no matching completed job: withhold the result.
+        }
+        return Optional.of(ToolExecutionResult.denied(envelope.invocationId(),
+                "MEDIA_REPLAY_NOT_AUTHORIZED", Instant.now()));
     }
 
     Promise<ToolExecutionResult> submit(ToolExecutionEnvelope envelope, AuthenticatedPrincipal authenticated,

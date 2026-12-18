@@ -129,35 +129,37 @@ public final class MediaToolMultimodalBridge {
 
     /** Read-only replay requires current source, exact job and host-owned plan authority. */
     boolean current(ToolExecutionEnvelope envelope, AuthenticatedPrincipal actor) {
-        try {
-            var mapped = MultimodalCanonicalRequestAdapter.map(envelope, envelope.input());
-            var source = sources.resolve(actor, mapped).orElseThrow();
-            var job = jobs.findByRequestId(actor, mapped.binding().getRequestId()).orElseThrow();
-            var dimensions = Set.copyOf(mapped.binding().getAnalysisRequest().getDimensionsList());
-            return job.jobType() == JobType.MULTIMODAL && job.status() == JobStatus.COMPLETED
-                    && actor.tenantId().equals(job.tenantId()) && actor.principalId().equals(job.principalId())
-                    && mapped.binding().getRequestId().equals(job.requestId())
-                    && mapped.binding().getOperationRef().equals(job.canonicalTargetOperationRef())
-                    && Objects.equals((long) mapped.binding().getOperationVersion(), job.canonicalTargetOperationVersion())
-                    && source.artifactId().equals(job.artifactId()) && source.version().value().equals(job.expectedArtifactVersion())
-                    && authority.current(actor, source, mapped.binding(), job)
-                    && results.completed(envelope, actor, job.jobId(), fingerprintRef(job.requestFingerprint()),
-                            MediaArtifactVersionReference.from(source), dimensions).isPresent();
-        } catch (RuntimeException unavailable) {
-            return false;
-        }
+        return reconcile(envelope, actor).isPresent();
+    }
+
+    /** Bind the stored success to the currently authorized, independently decoded result. */
+    boolean current(ToolExecutionEnvelope envelope, AuthenticatedPrincipal actor, ToolExecutionResult prior) {
+        return reconcile(envelope, actor).filter(observed ->
+                observed.invocationId().equals(prior.invocationId())
+                        && observed.output().equals(prior.output())
+                        && observed.sideEffectSummary().equals(prior.sideEffectSummary())).isPresent();
     }
 
     /** Read-only reconstruction for an UNKNOWN fence. This never submits or resumes work. */
     Optional<ToolExecutionResult> reconcile(ToolExecutionEnvelope envelope, AuthenticatedPrincipal actor) {
         try {
-            if (!current(envelope, actor)) return Optional.empty();
             var mapped = MultimodalCanonicalRequestAdapter.map(envelope, envelope.input());
             var source = sources.resolve(actor, mapped).orElseThrow();
             var job = jobs.findByRequestId(actor, mapped.binding().getRequestId()).orElseThrow();
+            var dimensions = Set.copyOf(mapped.binding().getAnalysisRequest().getDimensionsList());
+            boolean matches = job.jobType() == JobType.MULTIMODAL && job.status() == JobStatus.COMPLETED
+                    && actor.tenantId().equals(job.tenantId()) && actor.principalId().equals(job.principalId())
+                    && mapped.binding().getRequestId().equals(job.requestId())
+                    && mapped.binding().getOperationRef().equals(job.canonicalTargetOperationRef())
+                    && Objects.equals((long) mapped.binding().getOperationVersion(), job.canonicalTargetOperationVersion())
+                    && source.artifactId().equals(job.artifactId()) && source.version().value().equals(job.expectedArtifactVersion());
+            if (!matches || !authority.current(actor, source, mapped.binding(), job)) return Optional.empty();
             var result = results.completed(envelope, actor, job.jobId(), fingerprintRef(job.requestFingerprint()),
-                    MediaArtifactVersionReference.from(source), Set.copyOf(mapped.binding().getAnalysisRequest().getDimensionsList()));
-            if (result.isEmpty() || !authority.current(actor, source, mapped.binding(), job)) return Optional.empty();
+                    MediaArtifactVersionReference.from(source), dimensions);
+            // Keep one bounded content read between two live plan checks. A moved request
+            // pointer or revocation during I/O must withhold even a prior durable success.
+            if (result.isEmpty() || jobs.findByRequestId(actor, job.requestId()).filter(job::equals).isEmpty()
+                    || !authority.current(actor, source, mapped.binding(), job)) return Optional.empty();
             Instant now = Instant.now();
             return Optional.of(ToolExecutionResult.succeeded(envelope.invocationId(), result.orElseThrow(),
                     Map.of("mediaJobId", job.jobId()), envelope.invocationId(), now, Duration.ZERO));
