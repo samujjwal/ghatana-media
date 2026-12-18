@@ -525,18 +525,38 @@ def _compose_args(state: pathlib.Path, shared_root: pathlib.Path, *,
     speech = _speech_grpc_override(state, _env_values(state))
     project_index = args.index("-p")
     args[project_index:project_index] = speech
-    tiny = _whisper_tiny_overrides(state)
+    tiny = _whisper_tiny_overrides(state) + _whisper_small_overrides(state)
     if tiny:
-        # Managed callers insert their dynamic overlays before -p. Keep Tiny
-        # last so its explicit Whisper binary wins over the grounded profile.
+        # Keep the selected Whisper overlay last so its binary wins over
+        # the grounded profile.
         args += tiny
     return args
+
+
+def _whisper_small_overrides(state: pathlib.Path) -> list[str]:
+    """Mount the pinned Spanish Small DEV candidate only for its bound target."""
+    env = _env_values(state)
+    root = env.get("MEDIA_WHISPER_SMALL_ROOT")
+    if root is None:
+        return []
+    expected = state.resolve() / "whisper-small"
+    if (env.get("MEDIA_LOCAL_DEV_ROOT") != str(state.resolve()) or root != str(expected)
+            or expected.is_symlink() or env.get("MEDIA_WHISPER_TINY_ROOT") is not None):
+        raise StackError("Small requires its exclusive selected private target bundle")
+    import whisper_tiny
+    try:
+        args, _ = whisper_tiny.verified_overlay(expected, "small")
+        return args
+    except (OSError, ValueError, KeyError, TypeError) as failure:
+        raise StackError("the selected private Small bundle failed verification") from failure
 
 
 def _whisper_tiny_overrides(state: pathlib.Path) -> list[str]:
     """Only the selected private target may opt into the verified Tiny bundle."""
     env = _env_values(state)
     root = env.get("MEDIA_WHISPER_TINY_ROOT")
+    if root is not None and env.get("MEDIA_WHISPER_SMALL_ROOT") is not None:
+        raise StackError("select only one Whisper DEV candidate")
     if root is None:
         return []
     expected = state.resolve() / "whisper-tiny"
@@ -609,7 +629,7 @@ def _compose_process_environment() -> dict[str, str]:
         "MEDIA_LICENSE_REGISTRAR_TOKEN_URL",
         "MEDIA_POLICY_SNAPSHOT_HOST_PATH",
         "MEDIA_POLICY_SNAPSHOT_SHA256",
-        "MEDIA_WHISPER_TINY_ROOT",
+        "MEDIA_WHISPER_TINY_ROOT", "MEDIA_WHISPER_SMALL_ROOT",
         "MEDIA_DEV_QWEN_CPU_PROFILE",
         "MEDIA_DEV_QWEN_MEMORY_LIMIT",
         "MEDIA_RUNTIME_CANDIDATE",
@@ -5160,6 +5180,12 @@ def run_journey_test(selection: str, *, offline: bool = True, state: pathlib.Pat
     elif requires_verified_license_catalog:
         _licensed_source_test_environment(
             state, env, include_product_license_registrar=selection in {"J-03", "J-07", "J-17", "J-19", "J-25"})
+    if selection == "J-16":
+        # The managed journey must use the same verified Small candidate as the
+        # selected target, including its lineage assertion in the real fixture.
+        env.pop("MEDIA_DEV_J16_WHISPER_SMALL_ROOT", None)
+        if _whisper_small_overrides(state):
+            env["MEDIA_DEV_J16_WHISPER_SMALL_ROOT"] = str(state.resolve() / "whisper-small")
     if selection in {"J-03", "J-25"}:
         _caption_speech_environment(state, env)
     if selection == "J-05":

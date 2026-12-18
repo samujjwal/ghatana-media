@@ -29,6 +29,72 @@ class TinyOverlayTest(unittest.TestCase):
         with patch.dict(os.environ, {"MEDIA_WHISPER_TINY_ROOT": "/untrusted"}):
             self.assertNotIn("MEDIA_WHISPER_TINY_ROOT", stack._compose_process_environment())
 
+    def test_small_is_target_bound_and_exclusive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp).resolve()
+            env = {"MEDIA_LOCAL_DEV_ROOT": str(state), "MEDIA_WHISPER_SMALL_ROOT": str(state / "whisper-small")}
+            with patch.object(stack, "_env_values", return_value=env), patch.object(
+                    whisper_tiny, "verified_overlay", return_value=(["-f", "small.yml"], {})) as verified:
+                self.assertEqual(stack._whisper_small_overrides(state), ["-f", "small.yml"])
+                verified.assert_called_once_with(state / "whisper-small", "small")
+                env["MEDIA_WHISPER_TINY_ROOT"] = str(state / "whisper-tiny")
+                with self.assertRaises(stack.StackError):
+                    stack._whisper_small_overrides(state)
+                env.pop("MEDIA_WHISPER_TINY_ROOT")
+                env["MEDIA_WHISPER_SMALL_ROOT"] = str(state / "other")
+                with self.assertRaises(stack.StackError):
+                    stack._whisper_small_overrides(state)
+        with patch.dict(os.environ, {"MEDIA_WHISPER_SMALL_ROOT": "/untrusted"}):
+            self.assertNotIn("MEDIA_WHISPER_SMALL_ROOT", stack._compose_process_environment())
+
+    def test_j16_uses_only_the_selected_verified_small_candidate(self):
+        state = Path("/tmp/selected-whisper-target")
+        for selected in (False, True):
+            with (patch.object(stack, "_journey_test_selectors", return_value=((), False)),
+                  patch.object(stack, "_gradle_environment", return_value={"MEDIA_DEV_J16_WHISPER_SMALL_ROOT": "/untrusted"}),
+                  patch.object(stack, "_whisper_small_overrides", return_value=["-f", "small.yml"] if selected else []),
+                  patch.object(stack, "_execute_journey_selection") as execute):
+                stack.run_journey_test("J-16", state=state)
+                env = execute.call_args.args[2]
+                if selected:
+                    self.assertEqual(env["MEDIA_DEV_J16_WHISPER_SMALL_ROOT"], str(state / "whisper-small"))
+                else:
+                    self.assertNotIn("MEDIA_DEV_J16_WHISPER_SMALL_ROOT", env)
+
+    def test_small_requires_exact_weights_and_spanish_evidence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            model = root / "models" / whisper_tiny.SMALL_KEY
+            runtime = root / "runtimes/whisper-tiny-v1"
+            model.mkdir(parents=True)
+            runtime.mkdir(parents=True)
+            files = {"ggml-small.bin": b"weights", "LICENSE-openai-whisper.txt": b"openai",
+                     "LICENSE-whisper.cpp.txt": b"cpp"}
+            for name, data in files.items():
+                (model / name).write_bytes(data)
+            (runtime / "whisper-cli").write_bytes(b"cli")
+            (runtime / "whisper-cli").chmod(0o700)
+            sha = lambda data: hashlib.sha256(data).hexdigest()
+            pins = dict(whisper_tiny.PINS, OPENAI_LICENSE=sha(b"openai"), CPP_LICENSE=sha(b"cpp"),
+                        RUNTIME=sha(b"cli"), RUNTIME_LIBRARIES={}, ABI_NOTICES={})
+            manifest = {"modelKey": whisper_tiny.SMALL_KEY, "runtime": {"executableSha256": pins["RUNTIME"],
+                        "librarySha256": {}}, "admission": {"productionEligible": False},
+                        "verifiedLanguages": ["en", "es"], "languageAdmissions": [
+                            {"language": "es", "evidenceSha256": whisper_tiny.SMALL_EVIDENCE}]}
+            manifest_path = model / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest))
+            with patch.object(whisper_tiny, "PINS", pins), patch.object(whisper_tiny, "SMALL_WEIGHTS", sha(b"weights")):
+                args, env = whisper_tiny.verified_overlay(root, "small")
+                self.assertEqual(args, ["-f", str(whisper_tiny.SMALL_OVERLAY)])
+                self.assertEqual(env["MEDIA_WHISPER_SMALL_ROOT"], str(root))
+                manifest["languageAdmissions"][0]["evidenceSha256"] = "0" * 64
+                manifest_path.write_text(json.dumps(manifest))
+                with self.assertRaisesRegex(ValueError, "Spanish"):
+                    whisper_tiny.verified_overlay(root, "small")
+                (model / "ggml-small.bin").write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "pin"):
+                    whisper_tiny.verified_overlay(root, "small")
+
     def test_only_exact_private_bundle_can_be_mounted(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
