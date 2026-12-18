@@ -605,6 +605,7 @@ def run_window(backend, lanes, count, rate):
     def clean(lane, job):
         nonlocal cleaning
         started = time.monotonic()
+        cancelled = False
         with lock:
             cleanup["started"] += 1
             cleaning += 1
@@ -617,14 +618,16 @@ def run_window(backend, lanes, count, rate):
                     for name, values in cleanup_timings.items():
                         if name in timing:
                             values.append(timing[name])
-                lanes[lane] = None
                 cleanup["succeeded"] += 1
+                cancelled = True
         except Exception:
             backend.halted.set()
             with lock:
                 cleanup["failed"] += 1
         finally:
             with lock:
+                if cancelled:
+                    lanes[lane] = None
                 cleanup_times.append((time.monotonic() - started) * 1000)
                 cleaning -= 1
                 busy[lane] = None
@@ -1283,6 +1286,9 @@ def verify_drained_run(state, shared, target, facts):
     """Verify a fully cancelled run without treating an incomplete measurement as passing."""
     report = stack._load_json(state / "capacity-profile-result.json")
     count = report.get("submitted")
+    run_id = report.get("runId")
+    if run_id is not None and (not isinstance(run_id, str) or not re.fullmatch(r"[0-9a-f]{32}", run_id)):
+        raise stack.StackError("invalid capacity run identity")
     if (not target.get("targetBindingRef") or facts.get("targetBindingRef") != target["targetBindingRef"]
             or report.get("schema") != "media.dev.capacity-profile.v1" or report.get("scope") != "DEV_ONLY_CONTROL_PLANE"
             or report.get("targetRestored") is not True or report.get("cancelRoleRestored") is not True
@@ -1304,6 +1310,8 @@ def verify_drained_run(state, shared, target, facts):
             if not re.fullmatch(r"pxd296-[0-9a-f]{32}-[1-9][0-9]*", request):
                 raise stack.StackError("invalid capacity journal request")
             prefix = prefix or request.rsplit("-", 1)[0]
+            if run_id is not None and prefix != "pxd296-" + run_id:
+                raise stack.StackError("capacity journal does not bind the reported run")
             expected = transcode.transcode_request(facts, request)
             if (len(progress) >= count or request != f"{prefix}-{len(progress) + 1}"
                     or event.get("requestDigest") != transcode.digest(transcode.canonical(expected))):
@@ -1339,7 +1347,12 @@ def verify_drained_run(state, shared, target, facts):
           AND j.expected_artifact_version={transcode.sql_text("sha256:" + facts["sha256"])}
           AND j.request_id LIKE '{prefix}-%' AND a.request_id=j.request_id
           AND j.request_fingerprint='sha256:' || a.request_fingerprint AND a.attempt_number=1
+          AND j.lease_owner IS NULL AND j.lease_expires_at IS NULL
           AND NOT a.outputs_recorded
+          AND (SELECT count(*) FROM media_processing_lifecycle_outbox e
+               WHERE e.tenant_id=j.tenant_id AND e.aggregate_type='processing-job'
+                 AND e.aggregate_id=j.job_id AND e.aggregate_version=j.version
+                 AND e.event_type='media.job.cancelled') = 1
           AND NOT EXISTS (SELECT FROM media_processing_attempts b WHERE b.tenant_id=j.tenant_id
                           AND b.job_id=j.job_id AND b.attempt_number<>1)
           AND NOT EXISTS (SELECT FROM media_processing_attempt_outputs o

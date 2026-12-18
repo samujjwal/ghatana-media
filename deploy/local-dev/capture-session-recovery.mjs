@@ -114,6 +114,29 @@ export function checkCommittedReceipt(receipt, previous, sequence, cursor) {
   assert.ok(receipt.sessionVersion >= previous.sessionVersion, 'Session version regressed');
 }
 
+// The ordinary session view binds this DEV exercise to a host-issued session.
+// It cannot establish the separate PXD-160 execution/recovery observation.
+export function checkCaptureSession(value, state, maximumBufferedBytes, lastSequence, allowedStates, now = Date.now()) {
+  assert.equal(value.sessionId, id(state.sessionId), 'Wrong capture session');
+  assert.equal(value.tenantId, state.binding.tenant, 'Wrong capture tenant');
+  assert.equal(value.principalId, state.binding.principal, 'Wrong capture principal');
+  assert.equal(value.providerId, 'local-stream-diagnostic');
+  assert.equal(value.streamKind, 'VIDEO');
+  assert.equal(value.maximumBufferedBytes, maximumBufferedBytes);
+  assert.equal(value.metadata?.['governance.consentId'], state.binding.consentId, 'Wrong capture consent');
+  assert.equal(value.metadata?.['governance.purpose'], 'capture');
+  assert.equal(value.metadata?.['governance.externalProcessingAllowed'], false);
+  assert.equal(value.metadata?.['governance.biometricProcessingAllowed'], false);
+  assert.equal(value.metadata?.['capture.grpc.versionDigest'], sha(state.binding.version), 'Source version changed');
+  assert.equal(value.lastSequence, lastSequence, 'Capture prefix changed');
+  assert.ok(allowedStates.includes(value.state) && value.finality === 'NONE', 'Unexpected capture state');
+  assert.ok(typeof value.leaseExpiresAt === 'string' && Date.parse(value.leaseExpiresAt) > now, 'Capture lease expired');
+  assert.ok(Number.isSafeInteger(value.version) && value.version > 0, 'Invalid capture session version');
+  for (const key of ['reconnectCount', 'acknowledgementRevision']) {
+    assert.ok(Number.isSafeInteger(value[key]) && value[key] >= 0, 'Invalid capture ' + key);
+  }
+}
+
 export async function connectCheckpointed(state, persist, connect) {
   assert.equal(state.pending, null, 'An ambiguous operation requires manual recovery');
   state.pending = 'connect';
@@ -168,19 +191,28 @@ export async function runRecovery(args, authenticate) {
   const baseFor = state => '/api/v1/streams/' + encodeURIComponent(id(state.sessionId));
   const streamCall = (state, suffix, method = 'GET', expected = 200) => call(baseFor(state) + suffix,
     method, undefined, expected, { 'X-Stream-Token': state.token });
+  const connect = (state, before) => connectCheckpointed(state, value => save(checkpointFile, value), async () => {
+    const connected = await streamCall(state, '/connect', 'POST');
+    checkCaptureSession(connected, state, maximumBufferedBytes, before.lastSequence, ['CONNECTED']);
+    assert.equal(connected.reconnectCount, before.reconnectCount + 1, 'Expected exactly one connection');
+    assert.equal(connected.version, before.version + 1, 'Connection did not bind the observed revision');
+    assert.equal(connected.acknowledgementRevision, before.acknowledgementRevision + 1);
+    return connected;
+  });
   const receipt = async (state, seq) => {
     const value = await streamCall(state, '/capture/' + seq + '/receipt');
     checkReceipt(value, seq, source.firstCursor + seq);
     return value;
   };
-  const pull = async state => {
+  const pull = async (state, prefix) => {
     const seq = state.receipts.length;
     assert.ok(seq < source.frames.length);
+    const last = seq + 1 === source.frames.length;
+    if (last) assert.equal(prefix?.lastSequence, seq - 1, 'Terminal capture requires the complete prefix');
     // An interrupted mutation remains pending and must never be automatically replayed.
     state.pending = 'capture/' + seq;
     await save(checkpointFile, state);
     const result = await streamCall(state, '/capture/' + seq, 'POST');
-    const last = seq + 1 === source.frames.length;
     assert.equal(result.disposition, last ? 'EOS' : 'ACCEPTED');
     assert.equal(result.acknowledgedFrames, 1, 'Configure the video batch limit to one');
     assert.equal(result.lastSourceCursor, String(source.firstCursor + seq));
@@ -188,26 +220,31 @@ export async function runRecovery(args, authenticate) {
     else {
       const terminal = await streamCall(state, '/terminal/' + source.frames.length + '/receipt');
       checkTerminal(terminal, source.frames.length);
+      assert.ok(terminal.receiptSessionVersion > prefix.version
+        && terminal.acknowledgementRevision > prefix.acknowledgementRevision, 'Terminal did not advance the prefix');
       state.terminal = terminal;
     }
     state.pending = null;
     await save(checkpointFile, state);
   };
   if (mode === 'start') {
-    const state = { schema: 'media.dev.j29-capture-recovery.v1', binding, pending: 'open', receipts: [] };
+    const state = { schema: 'media.dev.j29-capture-recovery.v1', binding, pending: 'open', receipts: [],
+      correlationId: 'j29-' + randomBytes(12).toString('hex') };
     await save(checkpointFile, state, true);
     const opened = await call('/api/v1/streams/capture', 'POST', { tenantId: owner.tenant, principalId: principal,
-      correlationId: 'j29-' + randomBytes(12).toString('hex'), streamKind: 'VIDEO', providerHint: 'local-stream-diagnostic',
+      correlationId: state.correlationId, streamKind: 'VIDEO', providerHint: 'local-stream-diagnostic',
       maximumBufferedBytes, leaseDuration: 'PT10M', metadata: {},
       clockDomainRef: source.clockEpoch, governanceContext: { consentId, purpose: 'capture', classification: 'INTERNAL',
         residency: 'local', allowedRegions: ['local'], externalProcessingAllowed: false, retentionPolicy: 'none',
         providerRetentionAllowed: false, biometricProcessingAllowed: false } }, 201);
     state.sessionId = id(opened.session.sessionId);
+    checkCaptureSession(opened.session, state, maximumBufferedBytes, -1, ['OPEN']);
+    assert.equal(opened.session.reconnectCount, 0);
     assert.ok(typeof opened.connectionToken === 'string' && opened.connectionToken.length > 0);
     state.token = opened.connectionToken;
     state.pending = null;
     await save(checkpointFile, state);
-    await connectCheckpointed(state, value => save(checkpointFile, value), () => streamCall(state, '/connect', 'POST'));
+    await connect(state, opened.session);
     await pull(state);
     assert.equal(state.receipts.length, 1);
     console.log(JSON.stringify({ outcome: 'CHECKPOINTED', sessionId: state.sessionId, frames: 1 }));
@@ -219,20 +256,25 @@ export async function runRecovery(args, authenticate) {
     assert.equal(state.receipts.length, 1, 'Expected the initial single-frame checkpoint');
     assert.deepEqual(await receipt(state, 0), state.receipts[0], 'Committed receipt changed across restart');
     const before = await streamCall(state, '');
-    assert.equal(before.lastSequence, 0);
-    await connectCheckpointed(state, value => save(checkpointFile, value), async () => {
-      const connected = await streamCall(state, '/connect', 'POST');
-      assert.ok(connected.reconnectCount > before.reconnectCount, 'Reconnect was not recorded');
-    });
+    checkCaptureSession(before, state, maximumBufferedBytes, 0, ['CONNECTED', 'DEGRADED']);
+    assert.equal(before.version, state.receipts[0].sessionVersion, 'Session changed after prefix read');
+    assert.equal(before.reconnectCount, 1, 'Unexpected connection since checkpoint');
     assert.ok(!state.terminal, 'Initial checkpoint cannot already be terminal');
+    const connected = await connect(state, before);
     while (state.receipts.length < source.frames.length - 1) await pull(state);
     // Frame inspection requires a connected session. EOS seals the prefix and
     // permits only the independently authorized terminal receipt.
+    const prefix = await streamCall(state, '');
+    checkCaptureSession(prefix, state, maximumBufferedBytes, source.frames.length - 2, ['CONNECTED']);
+    assert.equal(prefix.reconnectCount, connected.reconnectCount, 'Concurrent reconnect before EOS');
+    assert.equal(prefix.version, state.receipts.length === 1 ? connected.version : state.receipts.at(-1).sessionVersion);
     for (let seq = 0; seq < state.receipts.length; seq++) {
-      checkCommittedReceipt(await receipt(state, seq), state.receipts[seq], seq, source.firstCursor + seq);
+      const observed = await receipt(state, seq);
+      checkCommittedReceipt(observed, state.receipts[seq], seq, source.firstCursor + seq);
+      assert.equal(observed.sessionVersion, prefix.version, 'Mixed committed-prefix session versions');
     }
     assert.equal(state.receipts.length, source.frames.length - 1, 'Committed interval is incomplete');
-    await pull(state);
+    await pull(state, prefix);
     await streamCall(state, '/capture/0/receipt', 'GET', 403);
     const terminal = await streamCall(state, '/terminal/' + source.frames.length + '/receipt');
     checkTerminal(terminal, source.frames.length);

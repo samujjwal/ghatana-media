@@ -4225,6 +4225,23 @@ public final class MediaRuntimeContracts {
                 MediaTranscodeSubmissionSnapshot.DispatchAuthority authority, JobLease lease) {
             throw new UnsupportedOperationException("typed transcode effect marker is not supported");
         }
+        /** Persist the prepared identity before handoff. Stores may commit both facts in one fenced write. */
+        default ProcessingAttempt markTranscodeEffectStartedWithReceipt(
+                TranscodeActivation activation, MediaTranscodeSubmissionSnapshot snapshot,
+                MediaTranscodeSubmissionSnapshot.ReservationFacts reservation,
+                MediaTranscodeSubmissionSnapshot.DispatchAuthority authority, ProviderAttemptIdentity identity) {
+            java.util.Objects.requireNonNull(identity, "identity");
+            markTranscodeEffectStarted(activation.running(), snapshot, reservation, authority, activation.lease());
+            return recordProviderReceipt(activation.attempt(), activation.lease(),
+                    identity.providerOperationId(), identity.providerReceiptId());
+        }
+        /** Finalize only when the store proves the exact leased transcode never reached its provider. */
+        default ProcessingJob finalizeUnmarkedTranscode(
+                TranscodeActivation activation, MediaTranscodeSubmissionSnapshot snapshot,
+                MediaTranscodeSubmissionSnapshot.ReservationFacts reservation, ProcessingJob expected,
+                ProcessingJob terminal, MediaLifecycleEvent lifecycleEvent) {
+            throw new UnsupportedOperationException("unmarked transcode finalization is not supported");
+        }
         /**
          * Atomically records the canonical local-render attempt and its stable output slot before mux dispatch.
          * The lease fence is checked by the same job/attempt owner; no provider identity is created.
@@ -4412,6 +4429,11 @@ public final class MediaRuntimeContracts {
         default ProcessingJob reconcileExpired(
                 ProcessingJob expected, ProcessingJob terminal, MediaLifecycleEvent lifecycleEvent) {
             return update(expected, terminal);
+        }
+        /** Fail a typed transcode reservation only after proving it never reached a provider. */
+        default ProcessingJob failReservedTranscode(
+                ProcessingJob expected, ProcessingJob failed, MediaLifecycleEvent lifecycleEvent) {
+            throw new UnsupportedOperationException("reserved transcode failure is not supported");
         }
         /**
          * Finalizes a RUNNING job whose owner lease has expired from an exact, provider-authored final observation

@@ -29,35 +29,62 @@ def correlation(left, right):
     return numerator / denominator if denominator else None
 
 
+def require_audio_continuity(stream, frames):
+    """Raw PCM drops presentation timestamps. Prove every sample window before comparing it."""
+    total = stream.get("duration_ts")
+    if (stream.get("time_base") != f"1/{RATE}" or stream.get("start_pts") != 0
+            or type(total) is not int or not 0 < total <= RATE * 10
+            or abs(float(stream["duration"]) - total / RATE) > 1 / RATE):
+        raise ValueError("invalid J16 audio sample clock")
+    cursor = 0
+    for frame in frames:
+        pts, samples = frame.get("pts"), frame.get("nb_samples")
+        duration = frame.get("duration", frame.get("pkt_duration"))
+        if (type(pts) is not int or pts != cursor or type(samples) is not int or samples <= 0
+                or type(duration) is not int or duration != samples or cursor + samples > total):
+            raise ValueError("discontinuous J16 audio sample clock")
+        cursor += samples
+    if cursor != total:
+        raise ValueError("incomplete J16 audio sample clock")
+    return total
+
+
 def require_activity_clock(path, ffprobe):
-    """The raw PCM decoder drops container offsets, so require a shared zero clock."""
+    """Require a shared zero origin and a continuous audio presentation clock."""
     streams = json.loads(run([ffprobe, "-v", "error", "-show_entries",
-        "stream=codec_type,start_time,duration,sample_rate,channels", "-of", "json", str(path)]))["streams"]
+        "stream=codec_type,start_time,duration,sample_rate,channels,time_base,start_pts,duration_ts",
+        "-of", "json", str(path)]))["streams"]
     video = [s for s in streams if s.get("codec_type") == "video"]
     audio = [s for s in streams if s.get("codec_type") == "audio"]
     if (len(video) != 1 or len(audio) != 1 or int(audio[0].get("sample_rate", 0)) != RATE
             or audio[0].get("channels") != 1
-            or any(abs(float(s.get("start_time", -1))) > 1 / RATE for s in video + audio)
+            or not all(abs(float(s.get("start_time", -1))) <= 1 / RATE for s in video + audio)
             or not 0 < float(video[0].get("duration", 0)) <= 10
-            or abs(float(video[0]["duration"]) - float(audio[0].get("duration", 0))) > 1 / RATE):
+            or not abs(float(video[0]["duration"]) - float(audio[0].get("duration", 0))) <= 1 / RATE):
         raise ValueError("a shared zero-origin mono 24 kHz audio/video clock is required")
+    frames = json.loads(run([ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries",
+        "frame=pts,duration,pkt_duration,nb_samples", "-of", "json", str(path)]))["frames"]
+    return require_audio_continuity(audio[0], frames)
 
 
 def decoded(path, ffmpeg, ffprobe):
+    expected_samples = require_activity_clock(path, ffprobe)
     metadata = json.loads(run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_frames",
         "-show_entries", "stream=width,height,start_time,duration:frame=best_effort_timestamp_time", "-of", "json", str(path)]))
     stream = metadata["streams"][0]
-    assert (stream["width"], stream["height"], float(stream["start_time"])) == (640, 360, 0)
+    if (stream["width"], stream["height"], float(stream["start_time"])) != (640, 360, 0):
+        raise ValueError("unexpected J16 video dimensions or origin")
     times = [float(f["best_effort_timestamp_time"]) for f in metadata["frames"]]
-    assert times and times[0] == 0 and all(b > a for a, b in zip(times, times[1:]))
     end = float(stream["duration"])
-    assert end > times[-1]
+    if not times or times[0] != 0 or not all(b > a for a, b in zip(times, times[1:] + [end])):
+        raise ValueError("invalid J16 video presentation clock")
     if len(times) > 250 or end > 10:
         raise ValueError("decoded video exceeds the J16 diagnostic bounds")
     rgb = run([ffmpeg, "-nostdin", "-v", "error", "-i", str(path), "-map", "0:v:0", "-fps_mode", "passthrough",
                "-frames:v", "251", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
     frame_size = 640 * 360 * 3
-    assert len(rgb) == len(times) * frame_size
+    if len(rgb) != len(times) * frame_size:
+        raise ValueError("incomplete J16 video decode")
     apertures = []
     for frame in range(len(times)):
         count = 0
@@ -70,11 +97,14 @@ def decoded(path, ffmpeg, ffprobe):
         apertures.append(count)
     raw = run([ffmpeg, "-nostdin", "-v", "error", "-i", str(path), "-t", "10", "-map", "0:a:0", "-ac", "1", "-ar", str(RATE),
                "-c:a", "pcm_s16le", "-f", "s16le", "-"])
-    samples = struct.unpack(f"<{len(raw) // 2}h", raw)
+    if len(raw) != 2 * expected_samples:
+        raise ValueError("decoded PCM length differs from the J16 sample clock")
+    samples = struct.unpack(f"<{expected_samples}h", raw)
     energy = []
     for start, stop in zip(times, times[1:] + [end]):
         window = samples[round(start * RATE):round(stop * RATE)]
-        assert window
+        if not window:
+            raise ValueError("empty J16 audio sample window")
         energy.append(math.sqrt(sum(s * s for s in window) / len(window)))
     return times, apertures, energy
 
@@ -138,7 +168,6 @@ def main():
         path = Path(args.source)
         if args.rendered or not path.is_file() or path.stat().st_size > 64 * 1024 * 1024:
             parser.error("activity-only requires one bounded video")
-        require_activity_clock(path, args.ffprobe)
         print(json.dumps({"scope": "DECODED_AUTHORED_MOUTH_AND_PCM_ACTIVITY",
                           "visualSyncQualification": "NOT_ESTABLISHED",
                           "measurement": summarize(*decoded(path, args.ffmpeg, args.ffprobe))}, sort_keys=True))
@@ -147,8 +176,10 @@ def main():
         parser.error("rendered video is required unless --activity-only is used")
     source = decoded(args.source, args.ffmpeg, args.ffprobe)
     rendered = decoded(args.rendered, args.ffmpeg, args.ffprobe)
-    assert source[0] == rendered[0], "rendered frame timestamps changed"
-    assert source[1] == rendered[1], "rendered mouth pixels changed"
+    if source[0] != rendered[0]:
+        raise ValueError("rendered frame timestamps changed")
+    if source[1] != rendered[1]:
+        raise ValueError("rendered mouth pixels changed")
     print(json.dumps({"scope": "synthetic visual activity only", "visualSyncQualification": "NOT_ESTABLISHED",
                       "source": summarize(*source), "rendered": summarize(*rendered)}, sort_keys=True))
 

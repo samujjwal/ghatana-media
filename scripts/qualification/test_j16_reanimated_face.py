@@ -3,9 +3,11 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import wave
 
 
@@ -32,6 +34,45 @@ def wav(samples, rate=24000):
 
 
 class ReanimatedFaceTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ffprobe") and shutil.which("ffmpeg"), "FFmpeg tools unavailable")
+    def test_pinned_face_has_contiguous_audio_under_all_activity_paths(self):
+        source = GEN.ROOT / "examples/media-reference-pack/j16-animated-stock-v4/source.mp4"
+        self.assertEqual(GEN.digest(source.read_bytes()), GEN.SOURCE_V4_VIDEO_SHA)
+        visual = MEASURE.load_measurer()
+        times, aperture, energy = visual.decoded(source, "ffmpeg", "ffprobe")
+        self.assertEqual((len(times), len(aperture), len(energy)), (130, 130, 130))
+        self.assertEqual(times, [i / 20 for i in range(130)])
+        self.assertGreater(max(energy), 0)
+
+    def test_raw_audio_duration_cannot_conceal_a_gap_overlap_or_tail_loss(self):
+        visual = MEASURE.load_measurer()
+        stream = {"time_base": "1/24000", "start_pts": 0, "duration_ts": 2400, "duration": "0.1"}
+        frames = [{"pts": i, "duration": 800, "nb_samples": 800} for i in (0, 800, 1600)]
+        self.assertEqual(visual.require_audio_continuity(stream, frames), 2400)
+        for key, value in (("pts", 799), ("pts", 801), ("pts", 800.0),
+                           ("nb_samples", 799), ("duration", 801)):
+            with patch.dict(frames[1], {key: value}), self.assertRaises(ValueError):
+                visual.require_audio_continuity(stream, frames)
+        for key, value in (("time_base", "1/16000"), ("start_pts", 1), ("duration_ts", 2401)):
+            with patch.dict(stream, {key: value}), self.assertRaises(ValueError):
+                visual.require_audio_continuity(stream, frames)
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            visual.require_audio_continuity(stream, frames[:-1])
+
+    def test_decoded_path_checks_audio_before_observing_pixels(self):
+        visual = MEASURE.load_measurer()
+        streams = [
+            {"codec_type": "video", "start_time": 0, "duration": "0.1"},
+            {"codec_type": "audio", "start_time": 0, "duration": "0.1", "time_base": "1/24000",
+             "start_pts": 0, "duration_ts": 2400, "sample_rate": "24000", "channels": 1}]
+        frames = [{"pts": 0, "duration": 1200, "nb_samples": 1200},
+                  {"pts": 1201, "duration": 1200, "nb_samples": 1200}]
+        with patch.object(visual, "run", side_effect=[json.dumps({"streams": streams}),
+                                                    json.dumps({"frames": frames})]) as run:
+            with self.assertRaisesRegex(ValueError, "discontinuous"):
+                visual.decoded("clip", "ffmpeg", "ffprobe")
+            self.assertEqual([call.args[0][0] for call in run.call_args_list], ["ffprobe", "ffprobe"])
+
     def test_decoded_activity_lag_detects_shifted_audio_without_wraparound(self):
         visual = MEASURE.load_measurer()
         import random

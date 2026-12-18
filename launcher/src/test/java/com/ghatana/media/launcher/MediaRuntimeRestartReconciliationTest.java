@@ -39,6 +39,41 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MediaRuntimeRestartReconciliationTest {
 
     @Test
+    void durableUnstartedTranscodeCancellationReconcilesWithoutWaitingForRestart() throws Exception {
+        var root = Files.createTempDirectory("media-transcode-cancel-immediate-");
+        var accepted = canonicalAcceptedTranscode("immediate-transcode");
+        var current = new AtomicReference<>(accepted);
+        var jobs = org.mockito.Mockito.mock(MediaJobStore.class);
+        org.mockito.Mockito.when(jobs.durable()).thenReturn(true);
+        org.mockito.Mockito.when(jobs.find("tenant-a", accepted.jobId()))
+                .thenAnswer(ignored -> Optional.of(current.get()));
+        org.mockito.Mockito.when(jobs.update(org.mockito.ArgumentMatchers.any(ProcessingJob.class),
+                org.mockito.ArgumentMatchers.any(ProcessingJob.class))).thenAnswer(call -> {
+                    ProcessingJob updated = call.getArgument(1);
+                    current.set(updated);
+                    return updated;
+                });
+        org.mockito.Mockito.when(jobs.reconcileExpired(org.mockito.ArgumentMatchers.any(ProcessingJob.class),
+                org.mockito.ArgumentMatchers.any(ProcessingJob.class),
+                org.mockito.ArgumentMatchers.any())).thenAnswer(call -> {
+                    ProcessingJob updated = call.getArgument(1);
+                    current.set(updated);
+                    return updated;
+                });
+        org.mockito.Mockito.when(jobs.latestAttempt("tenant-a", accepted.jobId())).thenReturn(Optional.empty());
+        try (var runtime = transcodeRecoveryRuntime(root, jobs,
+                org.mockito.Mockito.mock(MediaJobWorkloadDelegation.class))) {
+            runtime.requestJobCancellation("tenant-a", "principal-a", accepted.jobId(),
+                    "cancel-immediate", 1, "ADMINISTRATIVE_STOP");
+            assertThat(current.get().status()).isEqualTo(JobStatus.CANCELLED);
+            assertThat(((Map<?, ?>) current.get().result().get("cancellationRequest")).get("providerOutcome"))
+                    .isEqualTo("NO_DISPATCH_PROVEN");
+            org.mockito.Mockito.verify(jobs).reconcileExpired(org.mockito.ArgumentMatchers.any(),
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+        }
+    }
+
+    @Test
     void canonicalTranscodeCancellationTakesPrecedenceOverDelegationReplay() throws Exception {
         var root = Files.createTempDirectory("media-transcode-cancel-restart-");
         var jobs = new LocalMediaRuntimeSupport.JobStore(false);

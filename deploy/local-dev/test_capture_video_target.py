@@ -82,6 +82,31 @@ class CaptureVideoTargetTest(unittest.TestCase):
                 target.validate_record({**self.record, "pairs": pairs}, self.owner, "asset", "version",
                                        "vision.track", self.measured)
 
+    @unittest.skipUnless(Path("/usr/bin/openssl").exists(), "OpenSSL required")
+    def test_loopback_tls_requires_both_certificate_key_pairs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            secrets = state / "secrets"
+            secrets.mkdir(mode=0o700)
+            def pem(name):
+                return secrets / ("media-capture-" + name + ".pem")
+            for role, trust in (("source-server", "grpc-trust-roots"), ("grpc-client", "source-trust-roots")):
+                subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "ec",
+                                "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+                                "-keyout", str(pem(role + "-key")), "-out", str(pem(role + "-cert")),
+                                "-subj", "/CN=isolated-test-" + role, "-addext", "subjectAltName=IP:127.0.0.1"],
+                               check=True, capture_output=True, timeout=15)
+                pem(trust).write_bytes(pem(role + "-cert").read_bytes())
+            for path in secrets.iterdir():
+                path.chmod(0o600)
+            self.assertEqual(len(target.require_tls(state)), 6)
+            for role, other in (("grpc-client", "source-server"), ("source-server", "grpc-client")):
+                saved = pem(role + "-key").read_bytes()
+                pem(role + "-key").write_bytes(pem(other + "-key").read_bytes())
+                with self.subTest(role=role), self.assertRaisesRegex(target.stack.StackError, "key do not match"):
+                    target.require_tls(state)
+                pem(role + "-key").write_bytes(saved)
+
     @unittest.skipUnless(Path("/usr/bin/ffmpeg").exists() and Path("/usr/bin/ffprobe").exists(), "FFmpeg required")
     def test_generated_source_stages_real_native_packets(self):
         with tempfile.TemporaryDirectory(prefix="capture-video-test-") as tmp:

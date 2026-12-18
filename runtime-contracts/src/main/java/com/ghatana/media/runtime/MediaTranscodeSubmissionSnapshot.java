@@ -27,6 +27,9 @@ public record MediaTranscodeSubmissionSnapshot(
     public static final String CAPABILITY_REF = "media.deliver.transcode";
     public static final String OPERATION_REF = "media.operation.capability.media-deliver-transcode";
     public static final long OPERATION_VERSION = 1;
+    /** The owner reserves the first attempt and fence atomically with an accepted transcode. */
+    public static final int FIRST_ATTEMPT = 1;
+    public static final long INITIAL_RESERVATION_FENCE = 1;
 
     public MediaTranscodeSubmissionSnapshot {
         if (!SCHEMA_VERSION.equals(schemaVersion) || !OPERATION_REF.equals(targetOperationRef)

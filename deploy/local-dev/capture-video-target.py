@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import subprocess
 import tempfile
 
@@ -126,6 +127,14 @@ def require_tls(state):
                                  *extra, str(paths[cert])], capture_output=True, timeout=15)
         if result.returncode:
             raise stack.StackError("deployment TLS certificates do not authorize the loopback capture connection")
+    # Chain validation alone cannot detect an independently rotated key. The
+    # launcher uses unattended TLS, so never ask for a key password here.
+    for role in ("source-server", "grpc-client"):
+        try:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if role == "source-server" else ssl.PROTOCOL_TLS_CLIENT)
+            context.load_cert_chain(paths[role + "-cert"], paths[role + "-key"], password=b"")
+        except (OSError, ValueError) as error:
+            raise stack.StackError("deployment capture TLS certificate and key do not match") from error
     return paths
 
 

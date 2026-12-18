@@ -8,6 +8,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
+import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.InvocationTargetException;
@@ -21,8 +22,54 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MediaRuntimeJobCancellationIntentTest {
+
+    @Test
+    void sameCancellationRetriesUnmarkedTranscodeFinalization(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) {
+        var backingStore = new LocalMediaRuntimeSupport.JobStore();
+        var finalizations = new AtomicInteger();
+        MediaJobStore jobStore = (MediaJobStore) Proxy.newProxyInstance(
+                MediaJobStore.class.getClassLoader(), new Class<?>[] {MediaJobStore.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("durable")) return true;
+                    if (method.getName().equals("reconcileExpired")) {
+                        if (finalizations.incrementAndGet() == 1) throw new IllegalStateException("temporary failure");
+                        return backingStore.update((ProcessingJob) arguments[0], (ProcessingJob) arguments[1]);
+                    }
+                    try { return method.invoke(backingStore, arguments); }
+                    catch (InvocationTargetException failure) { throw failure.getCause(); }
+                });
+        var config = new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                Duration.ofSeconds(2), 1, "", "", false, false, root);
+        var runtime = new MediaRuntime(config, new LocalMediaRuntimeSupport.FileArtifactStore(root), jobStore,
+                new LocalMediaRuntimeSupport.StreamStore(), null, MediaSemanticRedactionRuntime.disabled(config.jobTimeout()),
+                new MediaLifecycleEventPublisher() {
+                    @Override public String publisherId() { return "test"; }
+                    @Override public boolean ready() { return true; }
+                    @Override public boolean productionEligible() { return false; }
+                    @Override public void publish(MediaLifecycleEvent event) { }
+                }, List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()),
+                List.of(), List.of());
+        var job = new ProcessingJob("job-transcode", "submit-transcode", "tenant", "principal", "source",
+                JobType.TRANSCODE, "provider", JobStatus.ACCEPTED, Instant.now(), null, null, Map.of(), "", 1,
+                "sha256:" + "b".repeat(64), "a".repeat(64), MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                MediaTranscodeSubmissionSnapshot.OPERATION_VERSION);
+        backingStore.create(job);
+        try {
+            assertThatThrownBy(() -> runtime.requestJobCancellation("tenant", "principal", "job-transcode",
+                    "cancel-transcode", 1, "USER_REQUEST")).isInstanceOf(IllegalStateException.class);
+            assertThat(backingStore.find("tenant", "job-transcode").orElseThrow().status()).isEqualTo(JobStatus.ACCEPTED);
+            var replay = runtime.requestJobCancellation("tenant", "principal", "job-transcode",
+                    "cancel-transcode", 1, "USER_REQUEST");
+            assertThat(replay.replayed()).isTrue();
+            assertThat(replay.currentJobState()).isEqualTo("CANCELLED");
+            assertThat(finalizations).hasValue(2);
+        } finally {
+            runtime.close();
+        }
+    }
 
     @Test
     void unknownOutcomeCancellationDoesNotWriteOrContactProvider(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) {

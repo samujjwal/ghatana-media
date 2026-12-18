@@ -39,8 +39,27 @@ class MediaProvenTranscodeCancellationTest {
     }
 
     private static Map<String, Object> request() {
-        return Map.of("cancellationRequest", Map.of("operationRef", "media.operation-slice.cancel-job",
-                "state", "CANCEL_REQUESTED", "requestId", "cancel", "requestFingerprint", "d".repeat(64)));
+        return Map.of("cancellationRequest", cancellation());
+    }
+
+    private static Map<String, Object> cancellation() {
+        return Map.of("operationRef", "media.operation-slice.cancel-job", "state", "CANCEL_REQUESTED",
+                "requestId", "cancel", "expectedJobVersion", 2, "reason", "USER_REQUEST",
+                "requestFingerprint", "e1866ee57e6197a2e8d3959710f6ca6aefc35886c778947cfccbfe08e5a1c81b");
+    }
+
+    @Test void onlyTheOriginalDirectCommandCanProveTheStop() {
+        var proof = proof("operation", "receipt");
+        for (var changed : java.util.List.<Map<String, Object>>of(
+                Map.of("requestId", "other"), Map.of("reason", "ADMINISTRATIVE_STOP"),
+                Map.of("expectedJobVersion", 1), Map.of("expectedJobVersion", 3L),
+                Map.of("expectedJobVersion", 2.0), Map.of("requestFingerprint", "d".repeat(64)),
+                Map.of("parentCancellationCause", Map.of("parentJobId", "another")))) {
+            var command = new java.util.HashMap<>(cancellation());
+            command.putAll(changed);
+            var value = job(Map.of("cancellationRequest", command), "sha256:" + FINGERPRINT, true);
+            assertThat(MediaRuntime.provenTranscodeCancellation(value, attempt("job"), proof, true, true)).isFalse();
+        }
     }
 
     @Test void onlyExactPersistedCancellationAndProviderProofCanSkipSubmitDelegation() {

@@ -71,6 +71,7 @@ class MediaWorkloadDelegationGuardTest {
     private static MediaJobStore workloadStore() {
         MediaJobStore store = mock(MediaJobStore.class);
         doCallRealMethod().when(store).workloadDelegationBinding(anyString(), anyString(), anyInt());
+        doCallRealMethod().when(store).readForFinalization(any());
         return store;
     }
 
@@ -319,7 +320,9 @@ class MediaWorkloadDelegationGuardTest {
                 }
                 Thread.sleep(10);
             }
-            assertThat(terminal).isNotNull();
+            assertThat(terminal).as("final job state: %s, failure: %s",
+                    currentJob.get() == null ? null : currentJob.get().status(),
+                    currentJob.get() == null ? null : currentJob.get().failureCode()).isNotNull();
             assertThat(terminal.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
             assertThat(terminal.failureCode()).isEqualTo("WORKLOAD_DELEGATION_NO_LONGER_CURRENT");
             assertThat(terminal.result()).isEmpty();

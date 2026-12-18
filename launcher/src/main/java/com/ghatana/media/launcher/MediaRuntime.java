@@ -2934,11 +2934,15 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         return null;
                     });
                 } catch (WorkloadDelegationDeniedException denied) {
-                    markWorkloadDelegationNoEffect(accepted, "WORKLOAD_DELEGATION_DENIED");
+                    if (!markWorkloadDelegationNoEffect(accepted, "WORKLOAD_DELEGATION_DENIED")) {
+                        return canonicalTranscodeUnknown(requestId, "delegation refusal could not be durably reconciled");
+                    }
                     return canonicalTranscodeRejection(requestId, "WORKLOAD_DELEGATION_DENIED",
                             "current workspace membership denied this canonical transcode attempt");
                 } catch (WorkloadDelegationConflictException conflict) {
-                    markWorkloadDelegationNoEffect(accepted, "WORKLOAD_DELEGATION_CONFLICT");
+                    if (!markWorkloadDelegationNoEffect(accepted, "WORKLOAD_DELEGATION_CONFLICT")) {
+                        return canonicalTranscodeUnknown(requestId, "delegation conflict could not be durably reconciled");
+                    }
                     return canonicalTranscodeRejection(requestId, "WORKLOAD_DELEGATION_CONFLICT",
                             "canonical transcode delegation binding conflicts with the accepted attempt");
                 } catch (RuntimeException unavailable) {
@@ -6775,19 +6779,30 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 .orElseThrow(WorkloadDelegationUnavailableException::new);
     }
 
-    private void markWorkloadDelegationNoEffect(ProcessingJob job, String failureCode) {
-        if (!jobStore.durable()) return;
+    private boolean markWorkloadDelegationNoEffect(ProcessingJob job, String failureCode) {
+        if (!jobStore.durable()) return false;
         try {
             ProcessingJob latest = jobStore.find(job.tenantId(), job.jobId()).orElse(job);
+            // The create and resolve paths may both observe the same denial.
+            if (latest.status() == JobStatus.FAILED && failureCode.equals(latest.failureCode())
+                    && "NO_EFFECT_PROVEN".equals(latest.result().get("providerOutcome"))
+                    && "DENIED".equals(latest.result().get("workloadDecision"))) return true;
             if (latest.status() == JobStatus.ACCEPTED) {
-                jobStore.failUnclaimedJob(latest, transition(latest, JobStatus.FAILED,
-                        Map.of("providerOutcome", "NO_EFFECT_PROVEN", "workloadAuthorization", "DENIED"),
-                        failureCode));
+                ProcessingJob failed = transition(latest, JobStatus.FAILED,
+                        Map.of("providerOutcome", "NO_EFFECT_PROVEN", "workloadDecision", "DENIED"), failureCode);
+                if (latest.jobType() == JobType.TRANSCODE
+                        && MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(latest.canonicalTargetOperationRef())) {
+                    jobStore.failReservedTranscode(latest, failed, lifecycleEvent(latest, failed, "INTERNAL"));
+                } else {
+                    jobStore.failUnclaimedJob(latest, failed);
+                }
+                return true;
             }
         } catch (RuntimeException failure) {
             audit.error("MEDIA_WORKLOAD_DELEGATION_NO_EFFECT_PERSIST_FAILED tenantId={} jobId={} failureType={}",
                     job.tenantId(), job.jobId(), failure.getClass().getSimpleName());
         }
+        return false;
     }
 
     /**
@@ -9151,6 +9166,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (!fingerprint.equals(prior.get("requestFingerprint"))) {
                 throw new JobCancellationRequestConflictException();
             }
+            current = resumeTranscodeCancellation(current);
             JobCancellationState state = cancellationTerminal(current.status())
                     ? JobCancellationState.ALREADY_TERMINAL
                     : "UNKNOWN".equals(prior.get("providerOutcome"))
@@ -9235,6 +9251,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             Map<String, Object> racedRequest = canonicalCancellationRequest(latest.result());
             if (racedRequest != null && requestId.equals(racedRequest.get("requestId"))
                     && fingerprint.equals(racedRequest.get("requestFingerprint"))) {
+                latest = resumeTranscodeCancellation(latest);
                 JobCancellationState state = cancellationTerminal(latest.status())
                         ? JobCancellationState.ALREADY_TERMINAL
                         : "UNKNOWN".equals(racedRequest.get("providerOutcome"))
@@ -9253,6 +9270,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         JobControl control = activeJobs.get(jobId);
         ParentCancellationContext cancellationContext = persistedParentCancellationContext(reserved);
         if (noDispatchProven) {
+            // A durable typed reservation can be finalized without waiting for its queued worker.
+            // The store locks the job and proves the sole attempt has no lease, marker or output.
+            if (jobStore.durable() && current.jobType() == JobType.TRANSCODE
+                    && MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(current.canonicalTargetOperationRef())) {
+                try {
+                    finalizeScheduledTranscodeCancellation(reserved);
+                } catch (IllegalStateException raced) {
+                    ProcessingJob latest = jobStore.find(tenantId, jobId).orElseThrow();
+                    if (latest.status() == JobStatus.ACCEPTED) throw raced;
+                    // Activation or another terminal transition won the lock.
+                }
+            }
             CanonicalRenderCancellation renderCancellation = activeCanonicalRenderCancellations.get(jobId);
             if (renderCancellation != null && renderCancellation.matches(tenantId, principalId, current.requestId())) {
                 renderCancellation.request(requestId);
@@ -9359,6 +9388,21 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 .orElseThrow(JobCancellationNotFoundException::new);
     }
 
+    private ProcessingJob resumeTranscodeCancellation(ProcessingJob current) {
+        Map<String, Object> request = canonicalCancellationRequest(current.result());
+        if (!jobStore.durable() || current.status() != JobStatus.ACCEPTED || current.jobType() != JobType.TRANSCODE
+                || !MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(current.canonicalTargetOperationRef())
+                || request == null || !"NO_DISPATCH".equals(request.get("providerOutcome"))) return current;
+        try {
+            finalizeScheduledTranscodeCancellation(current);
+        } catch (IllegalStateException raced) {
+            ProcessingJob latest = findOwnedJobForCancellation(current.tenantId(), current.principalId(), current.jobId());
+            if (latest.status() == JobStatus.ACCEPTED) throw raced;
+            return latest;
+        }
+        return findOwnedJobForCancellation(current.tenantId(), current.principalId(), current.jobId());
+    }
+
     private JobCancellationResponse cancellationResponse(
             ProcessingJob job, String requestId, JobCancellationState state,
             boolean replayed, Instant observedAt) {
@@ -9435,12 +9479,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 || !attempt.providerOperationId().equals(submission.providerOperationId())
                 || !attempt.providerReceiptId().equals(submission.providerReceiptId())) return false;
         Map<String, Object> request = canonicalCancellationRequest(job.result());
-        return request != null && JOB_CANCELLATION_OPERATION.equals(request.get("operationRef"))
-                && "CANCEL_REQUESTED".equals(request.get("state"))
-                && request.get("requestId") instanceof String id
-                && id.matches("[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}")
-                && request.get("requestFingerprint") instanceof String fingerprint
-                && fingerprint.matches("[0-9a-f]{64}");
+        if (request == null || !JOB_CANCELLATION_OPERATION.equals(request.get("operationRef"))
+                || !"CANCEL_REQUESTED".equals(request.get("state")) || request.containsKey("parentCancellationCause")
+                || !(request.get("requestId") instanceof String id)
+                || !id.matches("[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}")
+                || !(request.get("reason") instanceof String reason)
+                || !Set.of("USER_REQUEST", "POLICY_CHANGE", "ADMINISTRATIVE_STOP").contains(reason)) return false;
+        Object version = request.get("expectedJobVersion");
+        if (!(version instanceof Integer || version instanceof Long)) return false;
+        long expectedVersion = ((Number) version).longValue();
+        return expectedVersion > 0 && expectedVersion < job.version()
+                && jobCancellationFingerprint(job.tenantId(), job.principalId(), job.jobId(), id, expectedVersion,
+                        reason, null).equals(request.get("requestFingerprint"));
     }
 
     private static boolean matchesCancellationFingerprint(ProcessingJob job, ProcessingAttempt attempt) {
@@ -11766,7 +11816,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
     }
 
-    private record ActivatedTranscode(JobLease lease, ProcessingJob running, ProcessingAttempt attempt,
+    private record ActivatedTranscode(MediaRuntimeContracts.TranscodeActivation activation,
                                       MediaTranscodeSubmissionSnapshot.DispatchAuthority authority) { }
 
     private CompletableFuture<?> activateScheduledTranscode(
@@ -11830,11 +11880,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         // per boundary against the original evidence, including its revocation epoch.
         Evidence freshRights = Objects.requireNonNull(requireCurrentSourceAuthorization(
                 request, source, provider, execution.sourceRights(), authenticated));
-        ProcessingAttempt reserved = jobStore.findProcessingAttempt(
-                        accepted.tenantId(), accepted.jobId(), 1)
-                .orElseThrow(() -> new IllegalStateException("canonical transcode reservation is unavailable"));
+        if (accepted.status() != JobStatus.ACCEPTED) {
+            throw new IllegalStateException("canonical transcode activation requires an accepted reservation");
+        }
+        // The store checks the actual job and attempt fence under lock during activation.
+        // The initial fence is fixed by the atomic reservation contract.
         String attemptId = com.ghatana.media.runtime.MediaAttemptId.fromPersistedKey(
-                accepted.tenantId(), accepted.jobId(), reserved.attemptNumber());
+                accepted.tenantId(), accepted.jobId(), MediaTranscodeSubmissionSnapshot.FIRST_ATTEMPT);
         String dispatchIntentId = "media-dispatch-intent-v1:" + attemptId.substring("media-attempt-v1:".length());
         Instant validUntil = min(profile.validUntil(), freshRights.expiresAt(), source.expiresAt());
         if (!validUntil.isAfter(checkedAt)) {
@@ -11845,52 +11897,109 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 freshRights.policyDecisionId());
         var activationAuthority = new MediaTranscodeSubmissionSnapshot.DispatchAuthority(
                 accepted.tenantId(), accepted.principalId(), accepted.jobId(), accepted.requestFingerprint(),
-                dispatchIntentId, accepted.version(), reserved.fencingToken(), checkedAt, validUntil, decisionRefs);
+                dispatchIntentId, accepted.version(), MediaTranscodeSubmissionSnapshot.INITIAL_RESERVATION_FENCE,
+                checkedAt, validUntil, decisionRefs);
         var activation = jobStore.activateTranscodeReservationWithReadback(accepted, execution.snapshot(),
                 execution.reservation(), activationAuthority, workerId, leaseExpiry);
         JobLease lease = activation.lease();
         ProcessingJob running = activation.running();
-        ProcessingAttempt attempt = activation.attempt();
         var markerAuthority = new MediaTranscodeSubmissionSnapshot.DispatchAuthority(
                 running.tenantId(), running.principalId(), running.jobId(), running.requestFingerprint(),
                 dispatchIntentId, running.version(), lease.fencingToken(), checkedAt, validUntil, decisionRefs);
-        return new ActivatedTranscode(lease, running, attempt, markerAuthority);
+        return new ActivatedTranscode(activation, markerAuthority);
     }
 
     private MediaTranscodeSubmissionSnapshot.DispatchAuthority revalidateTranscodeAtEffectBoundary(
             ProcessingJob running, ProcessingJobRequest request, MediaArtifact source,
             MediaProcessingProvider provider, MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
-            CanonicalTranscodeExecution execution, ActivatedTranscode activated) {
+            CanonicalTranscodeExecution execution, ActivatedTranscode activated,
+            ProcessingContext.MonotonicDeadline jobBudget, Cancellation cancellation) {
         Instant checkedAt = clock.instant();
-        var currentProfile = transcodeProfileAuthority.revalidate(execution.profileDecision(),
-                execution.snapshot().inputs(), authenticated);
-        if (!sameProfileApproval(currentProfile, execution.profileDecision(), execution.snapshot().inputs(), checkedAt)
-                || !(provider instanceof MediaDevFfmpegTranscodeProvider local)
-                || !local.matchesDeployment(currentProfile.configurationDigest(), currentProfile.targetSchemaDigest())
-                || !currentTranscodeProfileMatches(
-                        currentProfile, execution.snapshot(), execution.reservation())) {
-            throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
-                    "TRANSCODE_PROFILE", "current profile and destination approval changed or expired at effect boundary");
+        if (workloadDelegation != null) {
+            requireCurrentWorkloadDelegation(running, activated.activation().attempt().attemptNumber());
         }
-        MediaArtifact currentSource = artifactStore.artifact(request.tenantId(), source.artifactId(), source.version())
-                .filter(value -> value.principalId().equals(request.principalId()))
-                .filter(value -> value.versionId().equals(source.versionId()))
-                .filter(value -> value.sha256().equals(source.sha256()))
-                .filter(value -> value.expiresAt().isAfter(checkedAt))
-                .orElseThrow(() -> new MediaCapabilityNotAdmittedException(
-                        MediaCapabilityNotAdmittedException.Reason.SOURCE_VERSION_STALE, "TRANSCODE_SOURCE"));
-        Evidence rights = Objects.requireNonNull(requireCurrentSourceAuthorization(
-                request, currentSource, provider, execution.sourceRights(), authenticated));
-        Instant validUntil = min(currentProfile.validUntil(), rights.expiresAt(), currentSource.expiresAt());
-        if (!validUntil.isAfter(checkedAt)) {
-            throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
-                    "TRANSCODE_AUTHORITY", "profile, rights, or source expired before provider effect");
+        if (cancellation.cancelled() || jobBudget.expired() || closed.get()) {
+            throw new CancellationException("transcode stopped before effect authorization");
         }
-        var prior = activated.authority();
-        return new MediaTranscodeSubmissionSnapshot.DispatchAuthority(
-                running.tenantId(), running.principalId(), running.jobId(), running.requestFingerprint(),
-                prior.dispatchIntentId(), running.version(), activated.lease().fencingToken(), checkedAt, validUntil,
-                List.of(currentProfile.decisionRef(), rights.rightsDecisionId(), rights.policyDecisionId()));
+        Future<TranscodeSourceAuthority> sourceCheck;
+        long deadline = System.nanoTime() + Math.min(SOURCE_RIGHTS_CHECK_BUDGET.toNanos(),
+                Math.max(0, jobBudget.remainingNanos()));
+        try {
+            sourceCheck = sourceRightsExecutor().submit(() -> {
+                MediaArtifact currentSource = artifactStore.artifact(request.tenantId(), source.artifactId(), source.version())
+                        .filter(value -> value.principalId().equals(request.principalId()))
+                        .filter(value -> value.versionId().equals(source.versionId()))
+                        .filter(value -> value.sha256().equals(source.sha256()))
+                        .filter(value -> value.expiresAt().isAfter(checkedAt))
+                        .orElseThrow(() -> new MediaCapabilityNotAdmittedException(
+                                MediaCapabilityNotAdmittedException.Reason.SOURCE_VERSION_STALE, "TRANSCODE_SOURCE"));
+                Evidence rights = Objects.requireNonNull(requireCurrentSourceAuthorization(
+                        request, currentSource, provider, execution.sourceRights(), authenticated));
+                return new TranscodeSourceAuthority(currentSource, rights);
+            });
+        } catch (RejectedExecutionException saturated) {
+            throw new SourceRightsCheckUnavailableException("source-rights check executor is unavailable", saturated);
+        }
+        try {
+            var currentProfile = transcodeProfileAuthority.revalidate(execution.profileDecision(),
+                    execution.snapshot().inputs(), authenticated);
+            if (!sameProfileApproval(currentProfile, execution.profileDecision(), execution.snapshot().inputs(), checkedAt)
+                    || !(provider instanceof MediaDevFfmpegTranscodeProvider local)
+                    || !local.matchesDeployment(currentProfile.configurationDigest(), currentProfile.targetSchemaDigest())
+                    || !currentTranscodeProfileMatches(
+                            currentProfile, execution.snapshot(), execution.reservation())) {
+                throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                        "TRANSCODE_PROFILE", "current profile and destination approval changed or expired at effect boundary");
+            }
+            TranscodeSourceAuthority sourceAuthority;
+            while (true) {
+                if (cancellation.cancelled() || closed.get() || jobBudget.expired()) {
+                    throw new CancellationException("transcode stopped during effect authorization");
+                }
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) throw new TimeoutException("source-rights check budget expired");
+                try {
+                    sourceAuthority = sourceCheck.get(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(25)),
+                            TimeUnit.NANOSECONDS);
+                    break;
+                } catch (TimeoutException polling) {
+                    if (System.nanoTime() >= deadline) throw polling;
+                }
+            }
+            Evidence rights = sourceAuthority.rights();
+            Instant validUntil = min(currentProfile.validUntil(), rights.expiresAt(), sourceAuthority.source().expiresAt());
+            if (!validUntil.isAfter(clock.instant())) {
+                throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                        "TRANSCODE_AUTHORITY", "profile, rights, or source expired before provider effect");
+            }
+            var prior = activated.authority();
+            return new MediaTranscodeSubmissionSnapshot.DispatchAuthority(
+                    running.tenantId(), running.principalId(), running.jobId(), running.requestFingerprint(),
+                    prior.dispatchIntentId(), running.version(), activated.activation().lease().fencingToken(), checkedAt, validUntil,
+                    List.of(currentProfile.decisionRef(), rights.rightsDecisionId(), rights.policyDecisionId()));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new SourceRightsCheckUnavailableException("source-rights check was interrupted", interrupted);
+        } catch (TimeoutException timedOut) {
+            throw new SourceRightsCheckUnavailableException("source-rights check exceeded its budget", timedOut);
+        } catch (ExecutionException failed) {
+            if (failed.getCause() instanceof RuntimeException runtime) throw runtime;
+            throw new SourceRightsCheckUnavailableException("source-rights check failed", failed);
+        } finally {
+            if (!sourceCheck.isDone()) sourceCheck.cancel(true);
+        }
+    }
+
+    private record TranscodeSourceAuthority(MediaArtifact source, Evidence rights) { }
+
+    private void finalizeUnmarkedTranscode(
+            ActivatedTranscode activated, CanonicalTranscodeExecution execution, ProcessingJob latest) {
+        ProcessingJob terminal = canonicalCancellationRequest(latest.result()) != null
+                ? confirmedCancellation(latest, "NO_DISPATCH_PROVEN")
+                : transition(latest, JobStatus.FAILED, Map.of("providerOutcome", "NO_EFFECT_PROVEN"),
+                        "TRANSCODE_NOT_DISPATCHED");
+        jobStore.finalizeUnmarkedTranscode(activated.activation(), execution.snapshot(), execution.reservation(),
+                latest, terminal, lifecycleEvent(latest, terminal, "INTERNAL"));
     }
 
     private static Instant min(Instant first, Instant second, Instant third) {
@@ -12012,7 +12121,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 activatedTranscode = transcodeAdmissionMetrics.measure(MediaTranscodeAdmissionMetrics.Stage.ACTIVATION,
                         () -> activateCanonicalTranscode(accepted, request, dispatchArtifact,
                                 providers.getFirst(), authenticated, transcodeExecution, jobDeadline.plusSeconds(30)));
-                lease = activatedTranscode.lease();
+                lease = activatedTranscode.activation().lease();
             } else {
                 activatedTranscode = null;
                 lease = jobStore.claim(accepted, workerId, jobDeadline.plusSeconds(30));
@@ -12033,33 +12142,39 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 : null;
         if (tenantPermits != null && !tenantPermits.tryAcquire()) {
             ProcessingJob latest = jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
-            ProcessingJob failed = transition(latest, JobStatus.FAILED, Map.of(), "TENANT_CONCURRENCY_LIMIT");
-            if (activatedTranscode == null) jobStore.update(latest, failed);
-            else jobStore.update(lease, latest, failed);
-            jobStore.release(lease);
+            try {
+                if (activatedTranscode == null) {
+                    jobStore.update(latest, transition(latest, JobStatus.FAILED, Map.of(), "TENANT_CONCURRENCY_LIMIT"));
+                } else finalizeUnmarkedTranscode(activatedTranscode, transcodeExecution, latest);
+            } finally {
+                jobStore.release(lease);
+            }
             return CompletableFuture.failedFuture(new IllegalStateException(
                     "Media per-tenant job concurrency limit reached"));
         }
         if (!concurrency.tryAcquire()) {
             releaseTenantPermit(accepted.tenantId(), tenantPermits);
             ProcessingJob latest = jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
-            ProcessingJob failed = transition(latest, JobStatus.FAILED, Map.of(), "CONCURRENCY_LIMIT");
-            if (activatedTranscode == null) jobStore.update(latest, failed);
-            else jobStore.update(lease, latest, failed);
-            jobStore.release(lease);
+            try {
+                if (activatedTranscode == null) {
+                    jobStore.update(latest, transition(latest, JobStatus.FAILED, Map.of(), "CONCURRENCY_LIMIT"));
+                } else finalizeUnmarkedTranscode(activatedTranscode, transcodeExecution, latest);
+            } finally {
+                jobStore.release(lease);
+            }
             return CompletableFuture.failedFuture(new IllegalStateException("Media job concurrency limit reached"));
         }
         final ProcessingJob running;
         ProcessingAttempt attempt;
+        boolean transcodeMarkerAttempted = false;
         io.micrometer.core.instrument.Timer.Sample attemptSample = workflowMetrics.startTimer();
         try {
             if (activatedTranscode != null) {
-                running = activatedTranscode.running();
-                attempt = activatedTranscode.attempt();
+                running = activatedTranscode.activation().running();
+                attempt = activatedTranscode.activation().attempt();
                 if (cancellation.cancelled() || jobBudget.expired() || closed.get()) {
                     throw new CancellationException("transcode activation stopped before effect");
                 }
-                if (workloadDelegation != null) requireCurrentWorkloadDelegation(running, attempt.attemptNumber());
                 Optional<com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptIdentity> identity =
                         providers.getFirst().prepareAttemptIdentity(
                                 request, dispatchArtifact, ProviderAttemptContext.from(attempt));
@@ -12069,14 +12184,15 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 var prepared = identity.orElseThrow();
                 var effectAuthority = transcodeAdmissionMetrics.measure(MediaTranscodeAdmissionMetrics.Stage.EFFECT_AUTHORITY,
                         () -> revalidateTranscodeAtEffectBoundary(running, request, dispatchArtifact,
-                                providers.getFirst(), authenticated, transcodeExecution, activatedTranscode));
-                transcodeAdmissionMetrics.measure(MediaTranscodeAdmissionMetrics.Stage.EFFECT_PERSIST, () -> {
-                    jobStore.markTranscodeEffectStarted(running, transcodeExecution.snapshot(),
-                            transcodeExecution.reservation(), effectAuthority, lease);
-                    return null;
-                });
-                attempt = jobStore.recordProviderReceipt(attempt, lease,
-                        prepared.providerOperationId(), prepared.providerReceiptId());
+                                providers.getFirst(), authenticated, transcodeExecution, activatedTranscode, jobBudget,
+                                cancellation));
+                if (cancellation.cancelled() || jobBudget.expired() || closed.get()) {
+                    throw new CancellationException("transcode stopped before effect marker");
+                }
+                transcodeMarkerAttempted = true;
+                attempt = transcodeAdmissionMetrics.measure(MediaTranscodeAdmissionMetrics.Stage.EFFECT_PERSIST,
+                        () -> jobStore.markTranscodeEffectStartedWithReceipt(activatedTranscode.activation(),
+                                transcodeExecution.snapshot(), transcodeExecution.reservation(), effectAuthority, prepared));
             } else if (jobStore.durable()) {
                 AttemptStart started = jobStore.startAttempt(accepted, runningCandidate, lease, 1,
                         attemptFingerprint(request, dispatchArtifact, providers.getFirst()));
@@ -12100,13 +12216,26 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             try {
                 ProcessingJob latest = jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
                 if (transcodeExecution != null && latest.status() == JobStatus.RUNNING) {
-                    ProcessingJob unknown = transition(latest, JobStatus.OUTCOME_UNKNOWN,
-                            Map.of("providerOutcome", "UNKNOWN"), "PROCESSING_OUTCOME_UNKNOWN");
-                    jobStore.update(lease, latest, unknown);
+                    try {
+                        finalizeUnmarkedTranscode(activatedTranscode, transcodeExecution, latest);
+                    } catch (RuntimeException unproven) {
+                        if (!transcodeMarkerAttempted) throw unproven;
+                        // A marker commit may have succeeded despite a failed response. Only a
+                        // fresh fenced read may transition the still-running job to unknown.
+                        ProcessingJob current = jobStore.find(accepted.tenantId(), accepted.jobId()).orElseThrow();
+                        if (current.status() == JobStatus.RUNNING) {
+                            ProcessingJob unknown = transition(current, JobStatus.OUTCOME_UNKNOWN,
+                                    Map.of("providerOutcome", "UNKNOWN"), "PROCESSING_OUTCOME_UNKNOWN");
+                            jobStore.update(lease, current, unknown);
+                        }
+                    }
                 } else if (latest.status() == JobStatus.ACCEPTED) {
                     jobStore.update(latest, transition(latest, JobStatus.FAILED,
                             Map.of("providerOutcome", "NO_EFFECT_PROVEN"), "ATTEMPT_NOT_ADMITTED"));
                 }
+            } catch (RuntimeException recoveryFailure) {
+                audit.error("MEDIA_TRANSCODE_RECOVERY_FAILED tenantId={} jobId={} failureType={}",
+                        accepted.tenantId(), accepted.jobId(), recoveryFailure.getClass().getSimpleName());
             } finally {
                 jobStore.release(lease);
             }
@@ -12191,7 +12320,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 boolean workloadDenied = denialCause instanceof WorkloadDelegationDeniedException;
                 boolean workloadConflict = denialCause instanceof WorkloadDelegationConflictException;
                 if (workloadDenied || workloadConflict) {
-                    denial.put("workloadAuthorization", workloadDenied ? "DENIED"
+                    denial.put("workloadDecision", workloadDenied ? "DENIED"
                             : "CONFLICT_OR_EXPIRED");
                 }
                 if (deadlineExpiredBeforeProvider) {
@@ -12227,7 +12356,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     outcome != null && outcome.provider() == providers.getFirst(), cancellation.cancelled())
                     && !workloadDelegationCurrent(value, dispatchAttempt)) {
                 terminal = transition(value, JobStatus.OUTCOME_UNKNOWN,
-                        Map.of("providerOutcome", "UNKNOWN", "workloadAuthorization", "UNAVAILABLE_OR_REVOKED"),
+                        Map.of("providerOutcome", "UNKNOWN", "workloadDecision", "UNAVAILABLE_OR_REVOKED"),
                         "WORKLOAD_DELEGATION_NO_LONGER_CURRENT");
             } else if (cause != null) {
                 // The provider call was dispatched. Network errors, malformed replies and local
@@ -12258,7 +12387,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     } else if (!workloadDelegationCurrent(value, dispatchAttempt)) {
                         terminal = transition(value, JobStatus.OUTCOME_UNKNOWN,
                                 Map.of("providerOutcome", "SUCCEEDED",
-                                        "workloadAuthorization", "UNAVAILABLE_OR_REVOKED"),
+                                        "workloadDecision", "UNAVAILABLE_OR_REVOKED"),
                                 "WORKLOAD_DELEGATION_NO_LONGER_CURRENT");
                     } else {
                     Map<String, Object> providerResult = dispatchAttempt == null ? outcome.result() : outcome.submission().result();
@@ -12296,7 +12425,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 } catch (WorkloadDelegationLostBeforeArtifactEffectException authorityLost) {
                     terminal = transition(value, JobStatus.OUTCOME_UNKNOWN,
                             Map.of("providerOutcome", "SUCCEEDED",
-                                    "workloadAuthorization", "UNAVAILABLE_OR_REVOKED"),
+                                    "workloadDecision", "UNAVAILABLE_OR_REVOKED"),
                             "WORKLOAD_DELEGATION_NO_LONGER_CURRENT");
                 } catch (RuntimeException redactionFailure) {
                     boolean providerSucceeded = dispatchAttempt != null && outcome != null
@@ -12322,7 +12451,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 // durable Media job can expose or commit that result.
                 terminal = transition(value, JobStatus.OUTCOME_UNKNOWN,
                         Map.of("providerOutcome", "SUCCEEDED",
-                                "workloadAuthorization", "UNAVAILABLE_OR_REVOKED"),
+                                "workloadDecision", "UNAVAILABLE_OR_REVOKED"),
                         "WORKLOAD_DELEGATION_NO_LONGER_CURRENT");
             }
             ProviderSubmission submission = outcome == null ? null : outcome.submission();
@@ -12371,7 +12500,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         if (!workloadDelegationCurrent(value, dispatchAttempt)) {
                             terminal = transition(value, JobStatus.OUTCOME_UNKNOWN,
                                     Map.of("providerOutcome", "SUCCEEDED",
-                                            "workloadAuthorization", "UNAVAILABLE_OR_REVOKED"),
+                                            "workloadDecision", "UNAVAILABLE_OR_REVOKED"),
                                     "WORKLOAD_DELEGATION_NO_LONGER_CURRENT");
                             terminal = jobStore.recordProviderSuccessWithUnknownJob(value, recorded, terminal,
                                     new ProviderAttemptObservation(recorded.query(), submission.finality(), receiptId,
@@ -12408,7 +12537,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                             if (!workloadDelegationCurrent(value, dispatchAttempt)) {
                                 terminal = transition(value, JobStatus.OUTCOME_UNKNOWN,
                                         Map.of("providerOutcome", "SUCCEEDED",
-                                                "workloadAuthorization", "UNAVAILABLE_OR_REVOKED"),
+                                                "workloadDecision", "UNAVAILABLE_OR_REVOKED"),
                                         "WORKLOAD_DELEGATION_NO_LONGER_CURRENT");
                                 terminal = jobStore.recordProviderSuccessWithUnknownJob(value, recorded, terminal,
                                         new ProviderAttemptObservation(recorded.query(), submission.finality(), receiptId,

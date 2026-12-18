@@ -80,6 +80,15 @@ import static org.mockito.Mockito.when;
 
 /** Exercises the declared route manifest through the actual handler without opening a socket. */
 class MediaHttpDeclaredRouteParityTest {
+    private static MediaRuntime mockTranscodeRuntime() throws ReflectiveOperationException {
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        // Mockito bypasses the constructor, including initialization of the handler's metrics field.
+        var metrics = MediaRuntime.class.getDeclaredField("transcodeAdmissionMetrics");
+        metrics.setAccessible(true);
+        metrics.set(runtime, new MediaTranscodeAdmissionMetrics(new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
+        return runtime;
+    }
+
     private static final String TENANT = "route-tenant";
     private static final String PRINCIPAL = "route-principal";
     private static final String JWT_SECRET = "0123456789abcdef0123456789abcdef";
@@ -124,7 +133,8 @@ class MediaHttpDeclaredRouteParityTest {
                 (proxy, method, arguments) -> {
                     if (Set.of("create", "createRenderJob", "createTranscodeJob", "update",
                             "updateWithCancellationRequestIntent", "claim", "startAttempt", "startRenderAttempt",
-                            "activateTranscodeReservation", "markTranscodeEffectStarted", "markRenderDispatched",
+                            "activateTranscodeReservation", "activateTranscodeReservationWithReadback",
+                            "markTranscodeEffectStarted", "markTranscodeEffectStartedWithReceipt", "markRenderDispatched",
                             "recordProviderReceipt", "commitRecorderRenderFinalOutcome")
                             .contains(method.getName())) {
                         jobWriteEffects.incrementAndGet();
@@ -168,7 +178,7 @@ class MediaHttpDeclaredRouteParityTest {
 
     @Test
     void canonicalTranscodeResolvesExactWorkspaceWithoutAnExtraSourceMetadataRead() throws Exception {
-        MediaRuntime runtime = mock(MediaRuntime.class);
+        MediaRuntime runtime = mockTranscodeRuntime();
         when(runtime.readyForRequest()).thenReturn(true);
         when(runtime.config()).thenReturn(new MediaRuntimeConfig(true, "local", 8093,
                 4_096, 2_048, 4_096, Duration.ofSeconds(2), 2, "", "", true, false,
@@ -202,7 +212,7 @@ class MediaHttpDeclaredRouteParityTest {
         permissions.add(MediaRouteManifest.requiredPermission("POST", "/api/v2/jobs"));
         bearerToken = signedOidcJwt(permissions, signingKey);
 
-        MediaRuntime runtime = mock(MediaRuntime.class);
+        MediaRuntime runtime = mockTranscodeRuntime();
         when(runtime.readyForRequest()).thenReturn(true);
         when(runtime.config()).thenReturn(new MediaRuntimeConfig(true, "local", 8093,
                 4_096, 2_048, 4_096, Duration.ofSeconds(2), 2, "", "", true, false,
@@ -320,7 +330,8 @@ class MediaHttpDeclaredRouteParityTest {
         var jobWriteEffects = new AtomicInteger();
         Set<String> writeMethods = Set.of("create", "createRenderJob", "createTranscodeJob", "update",
                 "updateWithCancellationRequestIntent", "claim", "startAttempt", "startRenderAttempt",
-                "activateTranscodeReservation", "markTranscodeEffectStarted", "markRenderDispatched",
+                "activateTranscodeReservation", "activateTranscodeReservationWithReadback",
+                "markTranscodeEffectStarted", "markTranscodeEffectStartedWithReceipt", "markRenderDispatched",
                 "recordProviderReceipt", "commitRecorderRenderFinalOutcome");
         MediaJobStore durableJobs = (MediaJobStore) Proxy.newProxyInstance(
                 MediaJobStore.class.getClassLoader(), new Class<?>[] {MediaJobStore.class},

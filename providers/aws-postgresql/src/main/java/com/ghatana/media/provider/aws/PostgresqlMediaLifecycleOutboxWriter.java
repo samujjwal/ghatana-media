@@ -74,8 +74,8 @@ final class PostgresqlMediaLifecycleOutboxWriter {
             throw new SQLException("terminal P1 lifecycle event does not match persisted terminal job state");
         }
 
-        MediaLifecycleEvent origin = uniqueOrigin(connection, mapper, event.tenantId(), originType,
-                "processing-job", event.aggregateId());
+        MediaLifecycleEvent origin = findOrigin(connection, mapper, event.tenantId(), originType,
+                "processing-job", event.aggregateId(), true);
         if (!origin.tenantId().equals(job.tenantId()) || !origin.aggregateId().equals(job.jobId())
                 || !origin.aggregateType().equals("processing-job")
                 || !origin.principalId().equals(job.principalId())) {
@@ -140,27 +140,6 @@ final class PostgresqlMediaLifecycleOutboxWriter {
                 return result;
             }
         }
-    }
-
-    private static MediaLifecycleEvent uniqueOrigin(
-            Connection connection, ObjectMapper mapper, String tenantId, String eventType,
-            String aggregateType, String aggregateId) throws SQLException {
-        try (PreparedStatement count = connection.prepareStatement(
-                "SELECT COUNT(*) FROM media_processing_lifecycle_outbox WHERE tenant_id=? AND event_type=? "
-                        + "AND aggregate_type=? AND aggregate_id=?")) {
-            count.setString(1, tenantId);
-            count.setString(2, eventType);
-            count.setString(3, aggregateType);
-            count.setString(4, aggregateId);
-            try (java.sql.ResultSet row = count.executeQuery()) {
-                if (!row.next() || row.getLong(1) != 1) {
-                    throw new SQLException("terminal P1 lifecycle origin is missing or ambiguous");
-                }
-            }
-        }
-        MediaLifecycleEvent origin = findOrigin(connection, mapper, tenantId, eventType, aggregateType, aggregateId);
-        if (origin == null) throw new SQLException("terminal P1 lifecycle origin is missing");
-        return origin;
     }
 
     private static PersistedAttempt latestTerminalAttempt(
@@ -347,18 +326,34 @@ final class PostgresqlMediaLifecycleOutboxWriter {
     static MediaLifecycleEvent findOrigin(
             Connection connection, ObjectMapper mapper, String tenantId, String eventType,
             String aggregateType, String aggregateId) throws SQLException {
+        return findOrigin(connection, mapper, tenantId, eventType, aggregateType, aggregateId, false);
+    }
+
+    private static MediaLifecycleEvent findOrigin(
+            Connection connection, ObjectMapper mapper, String tenantId, String eventType,
+            String aggregateType, String aggregateId, boolean requireUnique) throws SQLException {
+        // Read the terminal origin and prove uniqueness in the same statement snapshot.
+        // Other callers still need the earliest envelope, even when there are multiple versions.
         try (PreparedStatement query = connection.prepareStatement(
                 "SELECT payload_json FROM media_processing_lifecycle_outbox WHERE tenant_id=? "
-                        + "AND event_type=? AND aggregate_type=? AND aggregate_id=? ORDER BY aggregate_version LIMIT 1")) {
+                        + "AND event_type=? AND aggregate_type=? AND aggregate_id=? "
+                        + (requireUnique ? "LIMIT 2" : "ORDER BY aggregate_version LIMIT 1"))) {
             query.setString(1, tenantId);
             query.setString(2, eventType);
             query.setString(3, aggregateType);
             query.setString(4, aggregateId);
             try (java.sql.ResultSet row = query.executeQuery()) {
-                if (!row.next()) return null;
+                if (!row.next()) {
+                    if (requireUnique) throw new SQLException("terminal P1 lifecycle origin is missing or ambiguous");
+                    return null;
+                }
+                String stored = row.getString(1);
+                if (requireUnique && row.next()) {
+                    throw new SQLException("terminal P1 lifecycle origin is missing or ambiguous");
+                }
                 try {
                     @SuppressWarnings("unchecked") java.util.Map<String, Object> envelope =
-                            mapper.readValue(row.getString(1), java.util.Map.class);
+                            mapper.readValue(stored, java.util.Map.class);
                     if (envelope.containsKey("eventVersion")) {
                         Object payload = envelope.get("payload");
                         if (!(payload instanceof java.util.Map<?, ?> attributes)) {
@@ -372,7 +367,7 @@ final class PostgresqlMediaLifecycleOutboxWriter {
                                 text(envelope, "dataClassification"),
                                 java.time.Instant.parse(text(envelope, "occurredAt")), stringMap(attributes));
                     }
-                    return mapper.readValue(row.getString(1), MediaLifecycleEvent.class);
+                    return mapper.readValue(stored, MediaLifecycleEvent.class);
                 } catch (SQLException invalid) {
                     throw invalid;
                 } catch (Exception invalid) {
@@ -465,7 +460,7 @@ final class PostgresqlMediaLifecycleOutboxWriter {
             };
             if ("job".equals(publicType)) {
                 insertAlias(connection, tenantId, publicType,
-                        redactor.redact("aggregate", aggregateId), aggregateId);
+                        redactor.redact("aggregate", aggregateId), aggregateId, "media.job.accepted".equals(eventType));
             }
         }
         if (workspacePosition != null && redactor != null) {
@@ -528,36 +523,47 @@ final class PostgresqlMediaLifecycleOutboxWriter {
         return suppliedWorkspaceId;
     }
 
-    private static void insertAlias(Connection connection, String tenantId, String aggregateType,
-                                    String alias, String aggregateId) throws SQLException {
+    private static boolean aliasExists(Connection connection, String tenantId, String aggregateType,
+                                       String alias, String aggregateId) throws SQLException {
         try (PreparedStatement find = connection.prepareStatement(
                 "SELECT aggregate_id FROM media_lifecycle_native_aliases WHERE tenant_id=? "
                         + "AND aggregate_type=? AND aggregate_alias=?")) {
             find.setString(1, tenantId); find.setString(2, aggregateType); find.setString(3, alias);
             try (java.sql.ResultSet row = find.executeQuery()) {
-                if (row.next()) {
-                    if (!aggregateId.equals(row.getString(1))) throw new SQLException("lifecycle alias collision detected");
-                    return;
-                }
+                if (!row.next()) return false;
+                if (!aggregateId.equals(row.getString(1))) throw new SQLException("lifecycle alias collision detected");
+                return true;
             }
         }
+    }
+
+    private static void insertAlias(Connection connection, String tenantId, String aggregateType,
+                                    String alias, String aggregateId, boolean acceptedJob) throws SQLException {
+        String sql = "INSERT INTO media_lifecycle_native_aliases (tenant_id,aggregate_type,aggregate_alias,aggregate_id) "
+                + "VALUES (?,?,?,?)";
+        // Acceptance normally creates the alias. Keep the read-first path for later job events.
+        if (acceptedJob && "PostgreSQL".equalsIgnoreCase(connection.getMetaData().getDatabaseProductName())) {
+            try (PreparedStatement insert = connection.prepareStatement(sql
+                    + " ON CONFLICT (tenant_id,aggregate_type,aggregate_alias) DO NOTHING")) {
+                insert.setString(1, tenantId); insert.setString(2, aggregateType);
+                insert.setString(3, alias); insert.setString(4, aggregateId);
+                if (insert.executeUpdate() == 1) return;
+            }
+            // A concurrent insert may only become visible in the next statement snapshot.
+            if (!aliasExists(connection, tenantId, aggregateType, alias, aggregateId)) {
+                throw new SQLException("conflicting lifecycle alias could not be verified");
+            }
+            return;
+        }
+        if (aliasExists(connection, tenantId, aggregateType, alias, aggregateId)) return;
         Savepoint savepoint = connection.setSavepoint();
-        try (PreparedStatement insert = connection.prepareStatement(
-                "INSERT INTO media_lifecycle_native_aliases (tenant_id,aggregate_type,aggregate_alias,aggregate_id) "
-                        + "VALUES (?,?,?,?)")) {
+        try (PreparedStatement insert = connection.prepareStatement(sql)) {
             insert.setString(1, tenantId); insert.setString(2, aggregateType);
             insert.setString(3, alias); insert.setString(4, aggregateId);
             insert.executeUpdate();
         } catch (SQLException duplicate) {
             connection.rollback(savepoint);
-            try (PreparedStatement find = connection.prepareStatement(
-                    "SELECT aggregate_id FROM media_lifecycle_native_aliases WHERE tenant_id=? "
-                            + "AND aggregate_type=? AND aggregate_alias=?")) {
-                find.setString(1, tenantId); find.setString(2, aggregateType); find.setString(3, alias);
-                try (java.sql.ResultSet row = find.executeQuery()) {
-                    if (!row.next() || !aggregateId.equals(row.getString(1))) throw duplicate;
-                }
-            }
+            if (!aliasExists(connection, tenantId, aggregateType, alias, aggregateId)) throw duplicate;
         } finally {
             try { connection.releaseSavepoint(savepoint); } catch (SQLException ignored) { }
         }
