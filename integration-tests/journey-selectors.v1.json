@@ -1752,7 +1752,7 @@
       "taskId": "media.dev.outcome-eligible-provider-catalog",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 1,
+      "selectorCount": 2,
       "classes": [
         "com.ghatana.media.integration.MediaDevProviderOutageLiveIT"
       ],
@@ -1764,7 +1764,17 @@
       "faultKinds": [],
       "evidenceEmpty": false,
       "evidenceNamesNotInIntegrationTree": [],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevProviderOutageLiveIT",
+          "method": "catalogReportsRealReadinessWithManifestFactsAndNoPathsOrProductionEligibility"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevProviderOutageLiveIT",
+          "method": "aRealChromiumSessionOnTheProviderStatusPageSeesTheOutageAndTheRecoveryLive"
+        }
+      ]
     }
   ]
 }

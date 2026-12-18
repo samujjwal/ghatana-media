@@ -256,9 +256,11 @@ class MediaDevProviderOutageLiveIT {
         String principal = "media-dev-outage-catalog-" + run;
         // Kokoro starts its worker on the first request: the catalog is UNAVAILABLE (worker not running) until then.
         // Preload warms it in the background; wait for every provider to be observed READY.
-        for (String provider : List.of("whisper", "kokoro", "florence", "qwen", "ffmpeg")) {
+        for (String provider : List.of("whisper", "kokoro", "florence", "ffmpeg")) {
             awaitProvider(principal, provider, "READY", Duration.ofMinutes(5));
         }
+        warmQwen();
+        awaitProvider(principal, "qwen", "READY", Duration.ofMinutes(5));
         HttpResponse<String> raw = send(port, tenant, token(principal), "GET", CATALOG, null);
         assertThat(raw.statusCode()).isEqualTo(200);
         JsonNode catalog = JSON.readTree(raw.body());
@@ -797,6 +799,7 @@ class MediaDevProviderOutageLiveIT {
         // The Kokoro worker starts on demand: make sure it is running before the page is opened.
         retryUntilCreated("/dev/v1/speech/syntheses", Map.of("requestId", "b-warm-" + run, "text", "Warming the voice."),
                 token(principal), "SPEECH_RUNTIME_UNAVAILABLE", "UNAVAILABLE", Duration.ofMinutes(3));
+        warmQwen();
         for (String provider : List.of("whisper", "kokoro", "florence", "qwen", "ffmpeg")) {
             awaitProvider(principal, provider, "READY", Duration.ofMinutes(3));
         }
@@ -1241,6 +1244,11 @@ class MediaDevProviderOutageLiveIT {
 
     /** Loads Qwen2.5-VL in the sidecar with one real question (a cold 7B load takes far longer than the lane deadline). */
     private static void warmQwen() throws Exception {
+        HttpResponse<String> health = HttpClient.newHttpClient().send(HttpRequest.newBuilder(
+                URI.create("http://127.0.0.1:" + sidecarPort + "/v1/health"))
+                .header("Authorization", "Bearer " + sidecarToken).GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(health.statusCode()).as("sidecar health").isEqualTo(200);
+        if (JSON.readTree(health.body()).path("qwenLoaded").asBoolean()) return;
         var image = new java.awt.image.BufferedImage(96, 96, java.awt.image.BufferedImage.TYPE_INT_RGB);
         for (int y = 0; y < 96; y++) for (int x = 0; x < 96; x++) image.setRGB(x, y, (x / 12 + y / 12) % 2 == 0 ? 0xDDDDDD : 0x335577);
         var png = new java.io.ByteArrayOutputStream();

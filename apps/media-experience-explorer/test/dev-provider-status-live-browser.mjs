@@ -119,9 +119,10 @@ try {
   const rowStates = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#provider-table tbody tr")]
     .map((tr) => [tr.getAttribute("data-provider-id"), { state: tr.getAttribute("data-state"), text: tr.textContent }])));
 
-  // ---- the page shows the real host catalog: five providers, states as visible text, no inline style, no path ----
+  // The page shows every provider in the real host catalog, including unconfigured providers.
   const initial = await rowStates();
-  assert.deepEqual(Object.keys(initial).sort(), ["ffmpeg", "florence", "kokoro", "qwen", "whisper"]);
+  assert.deepEqual(Object.keys(initial).sort(), ["ffmpeg", "florence", "grounding-dino", "kokoro", "qwen", "whisper"]);
+  assert.equal(initial["grounding-dino"].state, "UNAVAILABLE");
   for (const [id, row] of Object.entries(initial)) {
     assert.ok(row.text.toUpperCase().includes(row.state.replace("_", " ")), `${id} must show its state as text`);
   }
