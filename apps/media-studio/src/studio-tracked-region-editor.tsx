@@ -172,7 +172,7 @@ function StudioTrackedRegionEditorSession({ project, revision, client, getAccess
     return bindStudioTrackedRegionPort({ port: raw, client, project, target, tenantId, principalId,
       onRevisionObserved, isCurrent: () => alive.current && activeTarget.current === target });
   }, [target, client, project.projectId, project.workspaceId, project.ownerPrincipalId, getAccessToken, tenantId, principalId, onRevisionObserved]);
-  return <section aria-label="Tracked region editing">
+  return <section className="media-studio-project-tool" aria-label="Tracked region editing">
     <h3>Tracked region editing</h3>
     <p>Open a video clip from the current project revision to edit its tracked region and apply or restore a rendered version.</p>
     <label>Video clip <select value={choice} onChange={event => { opening.current += 1; activeTarget.current = null;

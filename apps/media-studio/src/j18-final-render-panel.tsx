@@ -183,7 +183,7 @@ export function J18FinalRenderPanel(props: J18FinalRenderPanelProps): React.Reac
     finally { task.finish(); }
   };
 
-  return <section aria-label="J18 final render submission">
+  return <section className="media-studio-project-tool" aria-label="J18 final render submission">
     <h3>J18 final render</h3>
     <p>DEV_ONLY · Prepare and explicitly confirm the exact render effect for this revision.</p>
     {!valid && <p role="status">A current project revision and authenticated caller are required.</p>}
