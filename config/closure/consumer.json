@@ -8,19 +8,114 @@
   },
   "sources": {
     "surfaces": [
-      { "schemaVersion": "closure-source-ref", "kind": "file", "ref": "config/closure/media-product-definition/surface.json" }
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-product-definition/surface.json"
+      },
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-build/surfaces.json"
+      }
     ],
     "phasePrograms": [
-      { "schemaVersion": "closure-source-ref", "kind": "file", "ref": "config/closure/media-product-definition/phase-program.json" }
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-product-definition/phase-program.json"
+      },
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-build/phase-program.json"
+      }
     ],
     "phaseBindings": [
-      { "schemaVersion": "closure-source-ref", "kind": "file", "ref": "config/closure/media-product-definition/phase-binding.json" }
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-product-definition/phase-binding.json"
+      },
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-build/phase-bindings.json"
+      }
     ],
     "obligations": [
-      { "schemaVersion": "closure-source-ref", "kind": "file", "ref": "config/closure/media-product-definition/obligations.json" }
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-product-definition/obligations.json"
+      },
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-build/obligations.json"
+      }
     ],
-    "dependencies": []
+    "dependencies": [],
+    "phasePolicies": [
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-build/phase-policies.json"
+      }
+    ],
+    "cases": [
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-build/cases.json"
+      }
+    ],
+    "caseExecutionBindings": [
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-build/case-execution-bindings.json"
+      }
+    ]
   },
-  "providerBindings": [],
-  "authority": "ghatana-media.product-definition.consumer-inputs"
+  "providerBindings": [
+    {
+      "schemaVersion": "closure-provider-binding",
+      "bindingId": "physical-discovery",
+      "capability": "physical-discovery",
+      "selection": {
+        "mode": "SINGLE"
+      },
+      "providerRef": {
+        "schemaVersion": "closure-provider-ref",
+        "id": "ghatana-tools.physical-discovery",
+        "version": "1",
+        "capability": "physical-discovery",
+        "determinism": "deterministic"
+      }
+    }
+  ],
+  "authority": "ghatana-media.product-definition.consumer-inputs",
+  "providerRegistry": {
+    "schemaVersion": "closure-source-ref",
+    "kind": "file",
+    "ref": "config/closure/provider-registry.json"
+  },
+  "capabilities": {
+    "physicalSurfaceProjection": {
+      "schemaVersion": "closure-capability-ref",
+      "contract": "media.build.engineering-projection.v1",
+      "version": "1",
+      "source": {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-build/surfaces.json"
+      }
+    }
+  },
+  "extensionRegistry": {
+    "schemaVersion": "closure-source-ref",
+    "kind": "file",
+    "ref": "config/closure/extensions/registry.json"
+  }
 }

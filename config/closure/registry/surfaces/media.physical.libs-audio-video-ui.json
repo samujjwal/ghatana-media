@@ -1,0 +1,110 @@
+{
+  "schemaVersion": "closure-surface",
+  "id": "media.physical.libs-audio-video-ui",
+  "kind": "PHYSICAL",
+  "title": "media.physical.libs-audio-video-ui",
+  "owner": {
+    "accountabilityRefs": [
+      {
+        "kind": "team",
+        "value": "media-ui-owner"
+      }
+    ],
+    "implementationUnitIds": [
+      "media.physical.libs-audio-video-ui"
+    ]
+  },
+  "type": "media-engineering",
+  "traits": [
+    "source-backed",
+    "physical-implementation"
+  ],
+  "phaseProgramRef": "media.build.engineering.v1",
+  "phasePolicyRef": "media.physical.libs-audio-video-ui.build-policy",
+  "phaseBindingRef": "media.physical.libs-audio-video-ui.build",
+  "intent": {
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-COMPOSE",
+      "MEDIA-REQ-CAP-DELIVER",
+      "MEDIA-REQ-CAP-EDIT",
+      "MEDIA-REQ-CAP-GENERATE-AUDIO",
+      "MEDIA-REQ-CAP-GENERATE-IMAGE",
+      "MEDIA-REQ-CAP-GENERATE-VIDEO",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-MULTIMODAL",
+      "MEDIA-REQ-CAP-PROJECT",
+      "MEDIA-REQ-CAP-PROVENANCE",
+      "MEDIA-REQ-CAP-QUALITY",
+      "MEDIA-REQ-CAP-RIGHTS",
+      "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+      "MEDIA-REQ-CAP-VISION"
+    ],
+    "journeyIds": [
+      "J-01",
+      "J-02",
+      "J-03",
+      "J-04",
+      "J-05",
+      "J-06",
+      "J-07",
+      "J-08",
+      "J-09",
+      "J-10",
+      "J-11",
+      "J-12",
+      "J-13",
+      "J-14",
+      "J-15",
+      "J-16",
+      "J-17",
+      "J-18",
+      "J-19",
+      "J-20",
+      "J-21",
+      "J-22",
+      "J-26",
+      "J-27",
+      "J-28",
+      "J-29",
+      "J-30"
+    ]
+  },
+  "composition": {
+    "childSurfaceIds": []
+  },
+  "closureDependencies": [],
+  "externalContractDependencyIds": [],
+  "obligationIds": [
+    "media.physical.libs-audio-video-ui.development-complete.source",
+    "media.physical.libs-audio-video-ui.development-verified.case"
+  ],
+  "extensions": {
+    "ghatana.lifecycle": {
+      "physicalSurfacePath": "libs/audio-video-ui",
+      "physicalSurfaceId": "media.physical.libs-audio-video-ui",
+      "requirementIds": [
+        "MEDIA-REQ-CAP-ARTIFACT",
+        "MEDIA-REQ-CAP-COMPOSE",
+        "MEDIA-REQ-CAP-DELIVER",
+        "MEDIA-REQ-CAP-EDIT",
+        "MEDIA-REQ-CAP-GENERATE-AUDIO",
+        "MEDIA-REQ-CAP-GENERATE-IMAGE",
+        "MEDIA-REQ-CAP-GENERATE-VIDEO",
+        "MEDIA-REQ-CAP-JOB",
+        "MEDIA-REQ-CAP-MULTIMODAL",
+        "MEDIA-REQ-CAP-PROJECT",
+        "MEDIA-REQ-CAP-PROVENANCE",
+        "MEDIA-REQ-CAP-QUALITY",
+        "MEDIA-REQ-CAP-RIGHTS",
+        "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+        "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+        "MEDIA-REQ-CAP-VISION"
+      ],
+      "sourcePaths": [
+        "libs/audio-video-ui/package.json"
+      ]
+    }
+  }
+}

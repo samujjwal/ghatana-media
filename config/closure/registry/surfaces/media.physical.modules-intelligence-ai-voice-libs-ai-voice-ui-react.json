@@ -1,0 +1,54 @@
+{
+  "schemaVersion": "closure-surface",
+  "id": "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react",
+  "kind": "PHYSICAL",
+  "title": "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react",
+  "owner": {
+    "accountabilityRefs": [
+      {
+        "kind": "team",
+        "value": "media-ui-owner"
+      }
+    ],
+    "implementationUnitIds": [
+      "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react"
+    ]
+  },
+  "type": "media-engineering",
+  "traits": [
+    "source-backed",
+    "physical-implementation"
+  ],
+  "phaseProgramRef": "media.build.engineering.v1",
+  "phasePolicyRef": "media.build.source-policy",
+  "phaseBindingRef": "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react.build",
+  "intent": {
+    "requirementIds": [
+      "MEDIA-REQ-CAP-SPEECH-SYNTHESIS"
+    ],
+    "journeyIds": [
+      "J-04",
+      "J-16"
+    ]
+  },
+  "composition": {
+    "childSurfaceIds": []
+  },
+  "closureDependencies": [],
+  "externalContractDependencyIds": [],
+  "obligationIds": [
+    "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react.development-complete.source"
+  ],
+  "extensions": {
+    "ghatana.lifecycle": {
+      "physicalSurfacePath": "modules/intelligence/ai-voice/libs/ai-voice-ui-react",
+      "physicalSurfaceId": "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react",
+      "requirementIds": [
+        "MEDIA-REQ-CAP-SPEECH-SYNTHESIS"
+      ],
+      "sourcePaths": [
+        "modules/intelligence/ai-voice/libs/ai-voice-ui-react/package.json"
+      ]
+    }
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "schemaVersion": "surface-test-manifest.v2",
+  "surfaceId": "media.physical.libs-audio-video-client",
+  "surfacePath": "libs/audio-video-client",
+  "tests": [
+    {
+      "id": "MEDIA-SDK-CANONICAL-OPERATIONS-001",
+      "kind": "contract",
+      "surfaceId": "media.physical.libs-audio-video-client",
+      "testRefs": [
+        "libs/audio-video-client/src/operations.test.ts"
+      ],
+      "vitestTestFile": {
+        "sourcePath": "libs/audio-video-client/src/operations.test.ts",
+        "configPath": "libs/audio-video-client/vitest.config.ts"
+      },
+      "bootstrap": {
+        "materialRefs": [
+          "libs/audio-video-client/vitest.config.ts"
+        ]
+      },
+      "productionPaths": [
+        "libs/audio-video-client/src/operations.ts",
+        "libs/audio-video-client/src/http-core.ts"
+      ],
+      "requirementRefs": [
+        "MEDIA-REQ-CAP-ARTIFACT",
+        "MEDIA-REQ-CAP-JOB",
+        "MEDIA-REQ-CAP-MULTIMODAL",
+        "MEDIA-REQ-CAP-PROJECT",
+        "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+        "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+        "MEDIA-REQ-CAP-STREAM",
+        "MEDIA-REQ-CAP-VISION"
+      ],
+      "authenticity": "real-surface",
+      "status": "source-selected"
+    }
+  ],
+  "testApplicability": {
+    "contract": {
+      "status": "represented",
+      "reason": "The exact existing SDK operations Vitest file is selected."
+    }
+  }
+}

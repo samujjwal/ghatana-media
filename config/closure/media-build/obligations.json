@@ -1,0 +1,709 @@
+[
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.physical.adapters-data-cloud-media.development-complete.source",
+    "closureSurfaceId": "media.physical.adapters-data-cloud-media",
+    "dimension": "development-complete",
+    "statement": "Public provider/library adapter implementation of Data Cloud MediaProcessorPort. The source types define adapter requests, results, supported operations, and failures; runtime wiring and qualification remain separate. Original task IDs: media.dev.projection-single-writer-policy, media.dev.optional-data-cloud-adapter.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+      "MEDIA-REQ-CAP-VISION",
+      "MEDIA-REQ-CAP-MULTIMODAL"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.physical.launcher.development-complete.source",
+    "closureSurfaceId": "media.physical.launcher",
+    "dimension": "development-complete",
+    "statement": "Runtime host candidate; public HTTP host is host-dependent until deployment admission. Original task IDs: media.dev.rights-and-policy, media.dev.canonical-artifact-storage, media.dev.canonical-job-reconciliation, media.dev.transactional-event-outbox, media.dev.rights-aware-cache, media.dev.stream-session-authority, media.dev.service-observability, media.dev.http-operation-parity, media.dev.authorized-agent-delegation, media.dev.web-host, media.dev.stt-streaming-and-caption, media.dev.multimodal-child-orchestration, media.dev.delivery-export-destination-ack, media.dev.production-studio-host.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-HEALTH",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-PROJECT",
+      "MEDIA-REQ-CAP-STREAM"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.physical.libs-audio-video-client.development-complete.source",
+    "closureSurfaceId": "media.physical.libs-audio-video-client",
+    "dimension": "development-complete",
+    "statement": "SDK consumer package; compatibility consolidation/public publication pending. Original task IDs: media.dev.sdk-source-declaration-crosswalk, media.dev.sdk-canonical-migration, media.dev.structured-cli, media.dev.web-host, media.dev.vision-document-intelligence, media.dev.capture-http-and-file-regression, media.dev.browser-source-capture, media.dev.desktop-source-capture, media.dev.mobile-source-capture, media.dev.terminal-source-capture, media.dev.grpc-source-capture, media.dev.camera-source-capture, media.dev.recorder-actual-execution, media.dev.recorder-narration-and-captions, media.dev.recorder-mux-and-final-artifact, media.dev.offline-reconnect, media.dev.interactive-demo-player.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-MULTIMODAL",
+      "MEDIA-REQ-CAP-PROJECT",
+      "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+      "MEDIA-REQ-CAP-STREAM",
+      "MEDIA-REQ-CAP-VISION"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.physical.libs-audio-video-types.development-complete.source",
+    "closureSurfaceId": "media.physical.libs-audio-video-types",
+    "dimension": "development-complete",
+    "statement": "Typed contract library consumed by SDK/UI/integrators. Original task IDs: media.dev.domain-contract-parity.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-MULTIMODAL",
+      "MEDIA-REQ-CAP-PROJECT",
+      "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+      "MEDIA-REQ-CAP-STREAM",
+      "MEDIA-REQ-CAP-VISION"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.physical.libs-audio-video-ui.development-complete.source",
+    "closureSurfaceId": "media.physical.libs-audio-video-ui",
+    "dimension": "development-complete",
+    "statement": "Presentation library; host-dependent GUI composition. Original task IDs: media.dev.web-host, media.dev.voice-workflow-ui, media.dev.browser-source-capture, media.dev.project-timeline-engine, media.dev.storyboard-and-shot-plan, media.dev.tracked-region-reversible-edits, media.dev.multitrack-composition-render, media.dev.quality-comparison-and-optimization, media.dev.versioned-review-and-approval, media.dev.offline-reconnect, media.dev.spatial-and-interactive-export, media.dev.interactive-demo-player, media.dev.production-studio-host, media.dev.outcome-first-use-project, media.dev.outcome-resumable-artifact-intake, media.dev.outcome-transcript-to-reviewed-captions, media.dev.outcome-authorized-voice-synthesis, media.dev.outcome-vision-detection-and-tracking, media.dev.outcome-grounded-cross-modal-result, media.dev.outcome-audio-restoration, media.dev.outcome-video-enhancement, media.dev.outcome-brief-to-reviewed-media, media.dev.outcome-reference-continuity, media.dev.outcome-reversible-tracked-edit, media.dev.outcome-two-dimensional-animation, media.dev.outcome-three-dimensional-animation, media.dev.outcome-scientific-simulation, media.dev.outcome-validated-simulation-pass, media.dev.outcome-translated-dubbed-video, media.dev.outcome-music-effects-master, media.dev.outcome-multitrack-finished-master, media.dev.outcome-bounded-quality-improvement, media.dev.outcome-durable-job-recovery, media.dev.outcome-version-specific-review, media.dev.outcome-acknowledged-delivery, media.dev.outcome-offline-conflict-reconnect, media.dev.outcome-structured-command-batch, media.dev.outcome-authorized-agent-outcome, media.dev.outcome-retention-and-erasure, media.dev.outcome-provider-outage-safe-path, media.dev.outcome-spatial-interactive-delivery, media.dev.outcome-live-session-recovery, media.dev.outcome-eligible-provider-catalog.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-COMPOSE",
+      "MEDIA-REQ-CAP-DELIVER",
+      "MEDIA-REQ-CAP-EDIT",
+      "MEDIA-REQ-CAP-GENERATE-AUDIO",
+      "MEDIA-REQ-CAP-GENERATE-IMAGE",
+      "MEDIA-REQ-CAP-GENERATE-VIDEO",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-MULTIMODAL",
+      "MEDIA-REQ-CAP-PROJECT",
+      "MEDIA-REQ-CAP-PROVENANCE",
+      "MEDIA-REQ-CAP-QUALITY",
+      "MEDIA-REQ-CAP-RIGHTS",
+      "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+      "MEDIA-REQ-CAP-VISION"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react.development-complete.source",
+    "closureSurfaceId": "media.physical.modules-intelligence-ai-voice-libs-ai-voice-ui-react",
+    "dimension": "development-complete",
+    "statement": "Nested AI Voice presentation package; real host and Shared component acceptance are pending. The package/provider is a separate physical package candidate; deployment remains host-dependent. Original task IDs: media.dev.voice-workflow-ui.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-SPEECH-SYNTHESIS"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.physical.modules-intelligence-multimodal-service.development-complete.source",
+    "closureSurfaceId": "media.physical.modules-intelligence-multimodal-service",
+    "dimension": "development-complete",
+    "statement": "Multimodal gRPC implementation candidate. Original task IDs: media.dev.grpc-operation-parity, media.dev.multimodal-child-orchestration, media.dev.multimodal-grounding-and-quality.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-MULTIMODAL",
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+      "MEDIA-REQ-CAP-VISION"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.physical.modules-speech-stt-service.development-complete.source",
+    "closureSurfaceId": "media.physical.modules-speech-stt-service",
+    "dimension": "development-complete",
+    "statement": "Speech recognition gRPC implementation candidate. Original task IDs: media.dev.grpc-operation-parity, media.dev.stt-model-and-quality, media.dev.stt-streaming-and-caption, media.dev.dubbing-and-translation.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.physical.modules-speech-tts-service.development-complete.source",
+    "closureSurfaceId": "media.physical.modules-speech-tts-service",
+    "dimension": "development-complete",
+    "statement": "Synthesis gRPC implementation candidate; authorized voice governed by canonical Media domain. Original task IDs: media.dev.grpc-operation-parity, media.dev.tts-model-and-rights, media.dev.tts-streaming-and-finality, media.dev.dubbing-and-translation.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-SPEECH-SYNTHESIS"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.physical.modules-vision-vision-service.development-complete.source",
+    "closureSurfaceId": "media.physical.modules-vision-vision-service",
+    "dimension": "development-complete",
+    "statement": "Vision gRPC implementation candidate. Original task IDs: media.dev.grpc-operation-parity, media.dev.vision-model-and-geometry, media.dev.vision-document-intelligence, media.dev.video-restoration-and-comparison, media.dev.tracked-region-reversible-edits.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-VISION",
+      "MEDIA-REQ-CAP-VISION-SCENE-TEXT"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.physical.providers-aws-postgresql.development-complete.source",
+    "closureSurfaceId": "media.physical.providers-aws-postgresql",
+    "dimension": "development-complete",
+    "statement": "Deployment-specific persistence provider; region/runtime admission is host-dependent. The package/provider is a separate physical package candidate; deployment remains host-dependent. Original task IDs: media.dev.canonical-artifact-storage, media.dev.database-upgrade-compatibility, media.dev.canonical-job-reconciliation, media.dev.transactional-event-outbox, media.dev.invocation-store-security, media.dev.stt-streaming-and-caption, media.dev.tts-streaming-and-finality, media.dev.delivery-export-destination-ack.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-PROJECT",
+      "MEDIA-REQ-CAP-STREAM"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.physical.runtime-contracts.development-complete.source",
+    "closureSurfaceId": "media.physical.runtime-contracts",
+    "dimension": "development-complete",
+    "statement": "Java runtime contracts package; contract producer/consumer role, not an independently hosted endpoint. Original task IDs: media.dev.domain-contract-parity, media.dev.rights-and-policy, media.dev.canonical-job-reconciliation, media.dev.public-events, media.dev.authorized-agent-delegation, media.dev.recorder-actual-execution, media.dev.project-timeline-engine, media.dev.storyboard-and-shot-plan, media.dev.animation-3d-rig-and-spatial, media.dev.scientific-simulation-engine, media.dev.versioned-review-and-approval.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-PROJECT",
+      "MEDIA-REQ-CAP-PROVENANCE",
+      "MEDIA-REQ-CAP-RIGHTS",
+      "MEDIA-REQ-CAP-STREAM"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.composition.ingestion-and-versioned-artifacts.development-complete.source",
+    "closureSurfaceId": "media.composition.ingestion-and-versioned-artifacts",
+    "dimension": "development-complete",
+    "statement": "Versioned intake, artifact identity, provenance and governed output boundaries across runtime and contract owners. Original task IDs: media.dev.canonical-artifact-storage, media.dev.database-upgrade-compatibility.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-PROVENANCE",
+      "MEDIA-REQ-CAP-RIGHTS"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.composition.governed-job-execution.development-complete.source",
+    "closureSurfaceId": "media.composition.governed-job-execution",
+    "dimension": "development-complete",
+    "statement": "Job admission, state, cancellation, retry and result publication across host, contracts and worker service boundaries. Original task IDs: media.dev.canonical-job-reconciliation, media.dev.transactional-event-outbox.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-HEALTH",
+      "MEDIA-REQ-CAP-JOB"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.composition.speech-and-caption-workflows.development-complete.source",
+    "closureSurfaceId": "media.composition.speech-and-caption-workflows",
+    "dimension": "development-complete",
+    "statement": "Transcription, authorized synthesis, versioned transcript/caption review, and job integration. Original task IDs: media.dev.stt-streaming-and-caption, media.dev.tts-streaming-and-finality.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-AUDIO-ANALYSIS",
+      "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.composition.vision-and-multimodal-analysis.development-complete.source",
+    "closureSurfaceId": "media.composition.vision-and-multimodal-analysis",
+    "dimension": "development-complete",
+    "statement": "Typed image/video analysis and cross-modal results over shared artifact/job contracts. Original task IDs: media.dev.multimodal-child-orchestration, media.dev.vision-document-intelligence.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-MULTIMODAL",
+      "MEDIA-REQ-CAP-VISION",
+      "MEDIA-REQ-CAP-VISION-SCENE-TEXT"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.composition.creation-composition-and-delivery.development-complete.source",
+    "closureSurfaceId": "media.composition.creation-composition-and-delivery",
+    "dimension": "development-complete",
+    "statement": "Media creation, composition, quality and delivery outcomes across source artifacts, jobs, and consumer contracts. Original task IDs: media.dev.project-timeline-engine, media.dev.delivery-export-destination-ack.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-COMPOSE",
+      "MEDIA-REQ-CAP-DELIVER",
+      "MEDIA-REQ-CAP-EDIT",
+      "MEDIA-REQ-CAP-GENERATE-AUDIO",
+      "MEDIA-REQ-CAP-GENERATE-IMAGE",
+      "MEDIA-REQ-CAP-GENERATE-VIDEO",
+      "MEDIA-REQ-CAP-QUALITY"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.composition.client-and-machine-interfaces.development-complete.source",
+    "closureSurfaceId": "media.composition.client-and-machine-interfaces",
+    "dimension": "development-complete",
+    "statement": "Stable typed client, service and user interface contracts for product and integrating consumers. Original task IDs: media.dev.sdk-source-declaration-crosswalk, media.dev.http-operation-parity, media.dev.grpc-operation-parity.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-complete"
+      ],
+      "blockingIn": [
+        "development-complete"
+      ],
+      "affects": [
+        "development-complete"
+      ]
+    },
+    "caseIds": [],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-MULTIMODAL",
+      "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+      "MEDIA-REQ-CAP-VISION"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.physical.modules-speech-tts-service.development-verified.case",
+    "closureSurfaceId": "media.physical.modules-speech-tts-service",
+    "dimension": "development-verified",
+    "statement": "TTS rejects malformed, non-finite, out-of-range and unqualified effects before provider or persistent work.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-verified"
+      ],
+      "blockingIn": [
+        "development-verified"
+      ],
+      "affects": [
+        "development-verified"
+      ]
+    },
+    "caseIds": [
+      "media.physical.modules-speech-tts-service.tts-control-validation.case"
+    ],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-SPEECH-SYNTHESIS"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.physical.libs-audio-video-client.development-verified.case",
+    "closureSurfaceId": "media.physical.libs-audio-video-client",
+    "dimension": "development-verified",
+    "statement": "The TypeScript SDK preserves canonical operation routes, idempotency and the 2 GiB upload boundary.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-verified"
+      ],
+      "blockingIn": [
+        "development-verified"
+      ],
+      "affects": [
+        "development-verified"
+      ]
+    },
+    "caseIds": [
+      "media.physical.libs-audio-video-client.sdk-canonical-operations.case"
+    ],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-MULTIMODAL",
+      "MEDIA-REQ-CAP-PROJECT",
+      "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+      "MEDIA-REQ-CAP-STREAM",
+      "MEDIA-REQ-CAP-VISION"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.physical.libs-audio-video-types.development-verified.case",
+    "closureSurfaceId": "media.physical.libs-audio-video-types",
+    "dimension": "development-verified",
+    "statement": "Canonical TypeScript domain contracts preserve route, protocol and invalid-value behavior.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-verified"
+      ],
+      "blockingIn": [
+        "development-verified"
+      ],
+      "affects": [
+        "development-verified"
+      ]
+    },
+    "caseIds": [
+      "media.physical.libs-audio-video-types.types-domain-parity.case"
+    ],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-MULTIMODAL",
+      "MEDIA-REQ-CAP-PROJECT",
+      "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+      "MEDIA-REQ-CAP-STREAM",
+      "MEDIA-REQ-CAP-VISION"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.physical.libs-audio-video-ui.development-verified.case",
+    "closureSurfaceId": "media.physical.libs-audio-video-ui",
+    "dimension": "development-verified",
+    "statement": "The voice-synthesis UI preserves its source-defined authorization and interaction boundary independently of Explorer fixtures.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-verified"
+      ],
+      "blockingIn": [
+        "development-verified"
+      ],
+      "affects": [
+        "development-verified"
+      ]
+    },
+    "caseIds": [
+      "media.physical.libs-audio-video-ui.voice-synthesis-panel.case"
+    ],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-COMPOSE",
+      "MEDIA-REQ-CAP-DELIVER",
+      "MEDIA-REQ-CAP-EDIT",
+      "MEDIA-REQ-CAP-GENERATE-AUDIO",
+      "MEDIA-REQ-CAP-GENERATE-IMAGE",
+      "MEDIA-REQ-CAP-GENERATE-VIDEO",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-MULTIMODAL",
+      "MEDIA-REQ-CAP-PROJECT",
+      "MEDIA-REQ-CAP-PROVENANCE",
+      "MEDIA-REQ-CAP-QUALITY",
+      "MEDIA-REQ-CAP-RIGHTS",
+      "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+      "MEDIA-REQ-CAP-VISION"
+    ]
+  },
+  {
+    "schemaVersion": "ghatana.assurance.obligation",
+    "id": "media.composition.client-and-machine-interfaces.development-verified.case",
+    "closureSurfaceId": "media.composition.client-and-machine-interfaces",
+    "dimension": "development-verified",
+    "statement": "The client/machine-interface composition checks its direct typed-contract joins without duplicating child proof.",
+    "disposition": "REQUIRED",
+    "programId": "media.build.engineering.v1",
+    "phaseSemantics": {
+      "applicableIn": [
+        "development-verified"
+      ],
+      "blockingIn": [
+        "development-verified"
+      ],
+      "affects": [
+        "development-verified"
+      ]
+    },
+    "caseIds": [
+      "media.composition.client-and-machine-interfaces.typed-contract-composition.case"
+    ],
+    "observerIds": [],
+    "oracleIds": [],
+    "requirementIds": [
+      "MEDIA-REQ-CAP-ARTIFACT",
+      "MEDIA-REQ-CAP-JOB",
+      "MEDIA-REQ-CAP-MULTIMODAL",
+      "MEDIA-REQ-CAP-SPEECH-SYNTHESIS",
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+      "MEDIA-REQ-CAP-VISION"
+    ]
+  }
+]

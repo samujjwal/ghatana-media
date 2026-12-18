@@ -1,0 +1,133 @@
+[
+  {
+    "schemaVersion": "ghatana.closure.phase-policy",
+    "id": "media.build.source-policy",
+    "programId": "media.build.engineering.v1",
+    "compatibilityPreset": false,
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {},
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-policy",
+    "id": "media.physical.modules-speech-tts-service.build-policy",
+    "programId": "media.build.engineering.v1",
+    "compatibilityPreset": false,
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {
+        "obligationIds": [
+          "media.physical.modules-speech-tts-service.development-verified.case"
+        ],
+        "caseIds": [
+          "media.physical.modules-speech-tts-service.tts-control-validation.case"
+        ]
+      },
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-policy",
+    "id": "media.physical.libs-audio-video-client.build-policy",
+    "programId": "media.build.engineering.v1",
+    "compatibilityPreset": false,
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {
+        "obligationIds": [
+          "media.physical.libs-audio-video-client.development-verified.case"
+        ],
+        "caseIds": [
+          "media.physical.libs-audio-video-client.sdk-canonical-operations.case"
+        ]
+      },
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-policy",
+    "id": "media.physical.libs-audio-video-types.build-policy",
+    "programId": "media.build.engineering.v1",
+    "compatibilityPreset": false,
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {
+        "obligationIds": [
+          "media.physical.libs-audio-video-types.development-verified.case"
+        ],
+        "caseIds": [
+          "media.physical.libs-audio-video-types.types-domain-parity.case"
+        ]
+      },
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-policy",
+    "id": "media.physical.libs-audio-video-ui.build-policy",
+    "programId": "media.build.engineering.v1",
+    "compatibilityPreset": false,
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {
+        "obligationIds": [
+          "media.physical.libs-audio-video-ui.development-verified.case"
+        ],
+        "caseIds": [
+          "media.physical.libs-audio-video-ui.voice-synthesis-panel.case"
+        ]
+      },
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  },
+  {
+    "schemaVersion": "ghatana.closure.phase-policy",
+    "id": "media.composition.client-and-machine-interfaces.build-policy",
+    "programId": "media.build.engineering.v1",
+    "compatibilityPreset": false,
+    "phases": {
+      "baseline": {},
+      "authority-model": {},
+      "development-complete": {},
+      "development-verified": {
+        "obligationIds": [
+          "media.composition.client-and-machine-interfaces.development-verified.case"
+        ],
+        "caseIds": [
+          "media.composition.client-and-machine-interfaces.typed-contract-composition.case"
+        ]
+      },
+      "integration-ready": {},
+      "system-verified": {},
+      "production-qualified": {},
+      "release-ready": {}
+    }
+  }
+]

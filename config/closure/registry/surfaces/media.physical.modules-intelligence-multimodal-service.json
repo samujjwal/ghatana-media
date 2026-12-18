@@ -1,0 +1,57 @@
+{
+  "schemaVersion": "closure-surface",
+  "id": "media.physical.modules-intelligence-multimodal-service",
+  "kind": "PHYSICAL",
+  "title": "media.physical.modules-intelligence-multimodal-service",
+  "owner": {
+    "accountabilityRefs": [
+      {
+        "kind": "team",
+        "value": "media-runtime"
+      }
+    ],
+    "implementationUnitIds": [
+      "media.physical.modules-intelligence-multimodal-service"
+    ]
+  },
+  "type": "media-engineering",
+  "traits": [
+    "source-backed",
+    "physical-implementation"
+  ],
+  "phaseProgramRef": "media.build.engineering.v1",
+  "phasePolicyRef": "media.build.source-policy",
+  "phaseBindingRef": "media.physical.modules-intelligence-multimodal-service.build",
+  "intent": {
+    "requirementIds": [
+      "MEDIA-REQ-CAP-MULTIMODAL",
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+      "MEDIA-REQ-CAP-VISION"
+    ],
+    "journeyIds": [
+      "J-06"
+    ]
+  },
+  "composition": {
+    "childSurfaceIds": []
+  },
+  "closureDependencies": [],
+  "externalContractDependencyIds": [],
+  "obligationIds": [
+    "media.physical.modules-intelligence-multimodal-service.development-complete.source"
+  ],
+  "extensions": {
+    "ghatana.lifecycle": {
+      "physicalSurfacePath": "modules/intelligence/multimodal-service",
+      "physicalSurfaceId": "media.physical.modules-intelligence-multimodal-service",
+      "requirementIds": [
+        "MEDIA-REQ-CAP-MULTIMODAL",
+        "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+        "MEDIA-REQ-CAP-VISION"
+      ],
+      "sourcePaths": [
+        "modules/intelligence/multimodal-service/build.gradle.kts"
+      ]
+    }
+  }
+}

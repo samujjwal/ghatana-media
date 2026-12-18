@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "ghatana.closure.provider-registry",
+  "capabilityPolicies": [
+    {
+      "capability": "physical-discovery",
+      "selection": "SINGLE"
+    }
+  ],
+  "providers": [
+    {
+      "id": "ghatana-tools.physical-discovery",
+      "version": "1",
+      "capabilities": [
+        "physical-discovery"
+      ],
+      "proofClassIds": [],
+      "operations": [
+        {
+          "operationId": "physical-discovery",
+          "capabilityIds": [
+            "physical-discovery"
+          ],
+          "inputSchemaRef": "scripts/verification/physical-discovery/schemas/physical-discovery-input.v1.schema.json",
+          "outputSchemaRef": "scripts/verification/physical-discovery/schemas/physical-discovery-output.v1.schema.json",
+          "executionRequirement": {
+            "runtimeRef": "node",
+            "resourceClass": "PHYSICAL_DISCOVERY",
+            "resources": {
+              "cpuUnits": 1,
+              "memoryMiB": 256,
+              "processSlots": 1
+            }
+          },
+          "sourceRef": {
+            "schemaVersion": "closure-source-ref",
+            "kind": "file",
+            "ref": "scripts/verification/physical-discovery/physical-discovery-provider.mjs",
+            "digest": "sha256:2e778602d5c5e6a21e562afb397fdf952e7da91dfa789df89fa498fc61b753e6"
+          },
+          "inputSchemaFingerprint": "sha256:a536093c76cc28f221ca9be4c8433d2e72e79d2b16f308f98c7499e7e0d8dc9a",
+          "outputSchemaFingerprint": "sha256:11aae6ac5d65b8232f353dfe5e5b0bd39d71b8f331935f181bb9e121eb89deeb"
+        }
+      ],
+      "transport": {
+        "kind": "process",
+        "version": "1",
+        "adapterId": "ghatana.process",
+        "adapterVersion": "1",
+        "entryPoint": "scripts/verification/physical-discovery/physical-discovery-provider.mjs"
+      },
+      "runtimeRequirements": {
+        "executionRuntimeRef": "node",
+        "resourceRuntimeRefs": []
+      },
+      "determinism": "deterministic",
+      "requestSchemaRef": "https://ghatana.io/schemas/closure/provider-request.schema.json",
+      "resultSchemaRef": "https://ghatana.io/schemas/closure/provider-result.schema.json",
+      "owner": "engineering-tools",
+      "sourceRef": {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "scripts/verification/physical-discovery/physical-discovery-provider.mjs",
+        "digest": "sha256:2e778602d5c5e6a21e562afb397fdf952e7da91dfa789df89fa498fc61b753e6"
+      },
+      "semanticFingerprint": "sha256:586e5ef2021640d14acd8c62edfc2e9520dd7d9859a68032710cffdc44fe68ab"
+    }
+  ]
+}

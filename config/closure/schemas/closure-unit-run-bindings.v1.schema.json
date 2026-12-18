@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ghatana.io/schemas/tools/closure-unit-run-bindings.v1.schema.json",
+  "title": "Tools ClosureUnit run bindings v1",
+  "description": "Owner-authored, path-portable run bindings for exact ClosureUnit phases. Repository roots and planner schema fingerprints are resolved by the canonical CLI at invocation time.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "bindings"],
+  "properties": {
+    "schemaVersion": { "const": "ghatana.closure-unit-run-bindings.v1" },
+    "bindings": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/binding" }
+    }
+  },
+  "$defs": {
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["phaseId", "targetPath", "definitionRefs", "producerRefs", "executionTargets", "plannerRequest"],
+      "properties": {
+        "phaseId": { "type": "string", "minLength": 1 },
+        "targetPath": { "$ref": "#/$defs/repositoryReference" },
+        "definitionRefs": { "$ref": "#/$defs/repositoryReferences" },
+        "producerRefs": { "$ref": "#/$defs/repositoryReferences" },
+        "authorityReferences": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/authorityReference" }
+        },
+        "closureAuthorityRef": { "$ref": "#/$defs/closureAuthorityReference" },
+        "executionTargets": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/executionTarget" }
+        },
+        "explicitRevalidation": { "type": "boolean" },
+        "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 3600000 },
+        "plannerRequest": {
+          "type": "object",
+          "description": "Validated against config/schemas/closure-unit-planner-request.v1.schema.json before planning and execution.",
+          "additionalProperties": true
+        }
+      },
+      "anyOf": [
+        { "required": ["authorityReferences"] },
+        { "required": ["closureAuthorityRef"] }
+      ]
+    },
+    "repositoryReference": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?:\\.|(?!/)(?![A-Za-z]:/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*[?#]).+)$"
+    },
+    "repositoryReferences": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/repositoryReference" }
+    },
+    "authorityReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "refId", "ownerRepository", "authorityKind", "relativePath", "contentFingerprint", "semanticRole", "scope"],
+      "properties": {
+        "schemaVersion": { "const": "authority-reference" },
+        "refId": { "type": "string", "minLength": 1 },
+        "ownerRepository": { "type": "string", "minLength": 1 },
+        "ownerProduct": { "type": "string", "minLength": 1 },
+        "authorityKind": { "type": "string", "minLength": 1 },
+        "relativePath": { "$ref": "#/$defs/repositoryReference" },
+        "contentFingerprint": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "semanticRole": { "type": "string", "minLength": 1 },
+        "scope": { "type": "string", "minLength": 1 }
+      }
+    },
+    "closureAuthorityReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "relativePath", "authorityId", "closureSurfaceId", "phaseId"],
+      "properties": {
+        "schemaVersion": { "const": "ghatana.closure-authority-reference" },
+        "relativePath": { "$ref": "#/$defs/repositoryReference" },
+        "authorityId": { "type": "string", "minLength": 1 },
+        "closureSurfaceId": { "type": "string", "minLength": 1 },
+        "phaseId": { "type": "string", "minLength": 1 }
+      }
+    },
+    "executionTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["executionRootId", "targetPath", "operationIds"],
+      "properties": {
+        "executionRootId": { "type": "string", "minLength": 1 },
+        "rootExecutionIdentity": { "type": "string", "minLength": 1 },
+        "executionGroupId": { "type": "string", "minLength": 1 },
+        "targetPath": { "$ref": "#/$defs/repositoryReference" },
+        "operationIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ghatana.io/schemas/closure/implementation-facet-binding.v1.schema.json",
+  "title": "Lifecycle implementation facet binding v1",
+  "description": "Optional owner-authored input at config/closure/semantic-identities.json#/surfaces/*/implementationFacetBinding. It relates one delivery ClosureSurface and implementation authority to one already-declared physical distribution facet. The projection writer requires exact source identity, owner, root, physical ID, provider, and manifest matches. It does not create a unit, infer an alias, or assert acceptance.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "closureSurfaceId", "deliveryIdentity", "deliveryImplementationUnitId", "physicalImplementationUnitId", "sourceRoot", "facet"],
+  "properties": {
+    "schemaVersion": { "const": "ghatana.lifecycle.implementation-facet-binding.v1" },
+    "closureSurfaceId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z][A-Za-z0-9._:/-]*$" },
+    "deliveryIdentity": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z][A-Za-z0-9._:/-]*$" },
+    "deliveryImplementationUnitId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z][A-Za-z0-9._:/-]*$" },
+    "physicalImplementationUnitId": { "type": "string", "minLength": 1, "maxLength": 320, "pattern": "^implementation:[A-Za-z][A-Za-z0-9._:/-]*$" },
+    "sourceRoot": { "$ref": "#/$defs/repositoryPath" },
+    "facet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["surfaceId", "providerId", "path", "manifestPath"],
+      "properties": {
+        "surfaceId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[a-z0-9][a-z0-9._/-]*$" },
+        "providerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+        "path": { "$ref": "#/$defs/repositoryPath" },
+        "manifestPath": { "$ref": "#/$defs/repositoryPath" }
+      }
+    }
+  },
+  "$defs": {
+    "repositoryPath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*(?:^|/)\\.(?:/|$))[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$"
+    }
+  }
+}

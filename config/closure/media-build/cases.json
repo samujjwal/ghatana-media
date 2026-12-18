@@ -1,0 +1,165 @@
+[
+  {
+    "schemaVersion": "semantic-case",
+    "id": "media.physical.modules-speech-tts-service.tts-control-validation.case",
+    "closureSurfaceId": "media.physical.modules-speech-tts-service",
+    "obligationIds": [
+      "media.physical.modules-speech-tts-service.development-verified.case"
+    ],
+    "caseType": [
+      "negative",
+      "authorization"
+    ],
+    "statement": "TTS rejects malformed, non-finite, out-of-range and unqualified effects before provider or persistent work.",
+    "assertions": [
+      {
+        "id": "media.physical.modules-speech-tts-service.tts-control-validation.case.assertion",
+        "statement": "Request validation refuses invalid controls and supported NOT_ADMITTED requests perform no library or file effects.",
+        "required": true
+      }
+    ],
+    "primaryOwner": {
+      "type": "automated-test",
+      "ownerId": "com.ghatana.tts.service.PersistentTtsServiceControlValidationTest"
+    },
+    "executionBindingIds": [
+      "media.physical.modules-speech-tts-service.tts-control-validation.binding"
+    ],
+    "requiredObserverIds": [],
+    "runtime": {
+      "isolationClass": "PROCESS_SAFE"
+    },
+    "seedIds": []
+  },
+  {
+    "schemaVersion": "semantic-case",
+    "id": "media.physical.libs-audio-video-client.sdk-canonical-operations.case",
+    "closureSurfaceId": "media.physical.libs-audio-video-client",
+    "obligationIds": [
+      "media.physical.libs-audio-video-client.development-verified.case"
+    ],
+    "caseType": [
+      "contract",
+      "positive",
+      "negative"
+    ],
+    "statement": "The TypeScript SDK preserves canonical operation routes, idempotency and the 2 GiB upload boundary.",
+    "assertions": [
+      {
+        "id": "media.physical.libs-audio-video-client.sdk-canonical-operations.case.assertion",
+        "statement": "Canonical synthesis/transcription mappings, conflict handling and exact upload-limit positive/negative cases remain source-compatible.",
+        "required": true
+      }
+    ],
+    "primaryOwner": {
+      "type": "automated-test",
+      "ownerId": "libs/audio-video-client/src/operations.test.ts"
+    },
+    "executionBindingIds": [
+      "media.physical.libs-audio-video-client.sdk-canonical-operations.binding"
+    ],
+    "requiredObserverIds": [],
+    "runtime": {
+      "isolationClass": "PROCESS_SAFE"
+    },
+    "seedIds": []
+  },
+  {
+    "schemaVersion": "semantic-case",
+    "id": "media.physical.libs-audio-video-types.types-domain-parity.case",
+    "closureSurfaceId": "media.physical.libs-audio-video-types",
+    "obligationIds": [
+      "media.physical.libs-audio-video-types.development-verified.case"
+    ],
+    "caseType": [
+      "contract",
+      "positive",
+      "negative"
+    ],
+    "statement": "Canonical TypeScript domain contracts preserve route, protocol and invalid-value behavior.",
+    "assertions": [
+      {
+        "id": "media.physical.libs-audio-video-types.types-domain-parity.case.assertion",
+        "statement": "The existing domain-parity and protocol projections accept valid vectors and reject incompatible values.",
+        "required": true
+      }
+    ],
+    "primaryOwner": {
+      "type": "automated-test",
+      "ownerId": "libs/audio-video-types/src/domain-parity.test.ts"
+    },
+    "executionBindingIds": [
+      "media.physical.libs-audio-video-types.types-domain-parity.binding"
+    ],
+    "requiredObserverIds": [],
+    "runtime": {
+      "isolationClass": "PROCESS_SAFE"
+    },
+    "seedIds": []
+  },
+  {
+    "schemaVersion": "semantic-case",
+    "id": "media.physical.libs-audio-video-ui.voice-synthesis-panel.case",
+    "closureSurfaceId": "media.physical.libs-audio-video-ui",
+    "obligationIds": [
+      "media.physical.libs-audio-video-ui.development-verified.case"
+    ],
+    "caseType": [
+      "ui",
+      "positive",
+      "negative"
+    ],
+    "statement": "The voice-synthesis UI preserves its source-defined authorization and interaction boundary independently of Explorer fixtures.",
+    "assertions": [
+      {
+        "id": "media.physical.libs-audio-video-ui.voice-synthesis-panel.case.assertion",
+        "statement": "The existing production UI component tests retain their visible state, denial and interaction behavior without claiming licensed voice output.",
+        "required": true
+      }
+    ],
+    "primaryOwner": {
+      "type": "automated-test",
+      "ownerId": "libs/audio-video-ui/src/screens/VoiceSynthesisPanel.test.ts"
+    },
+    "executionBindingIds": [
+      "media.physical.libs-audio-video-ui.voice-synthesis-panel.binding"
+    ],
+    "requiredObserverIds": [],
+    "runtime": {
+      "isolationClass": "PROCESS_SAFE"
+    },
+    "seedIds": []
+  },
+  {
+    "schemaVersion": "semantic-case",
+    "id": "media.composition.client-and-machine-interfaces.typed-contract-composition.case",
+    "closureSurfaceId": "media.composition.client-and-machine-interfaces",
+    "obligationIds": [
+      "media.composition.client-and-machine-interfaces.development-verified.case"
+    ],
+    "caseType": [
+      "composition",
+      "contract"
+    ],
+    "statement": "The client/machine-interface composition checks its direct typed-contract joins without duplicating child proof.",
+    "assertions": [
+      {
+        "id": "media.composition.client-and-machine-interfaces.typed-contract-composition.case.assertion",
+        "statement": "The source-owned typed contract binding tests reconcile Java, TypeScript, HTTP and gRPC projections while semantic admission remains separate.",
+        "required": true
+      }
+    ],
+    "primaryOwner": {
+      "type": "automated-test",
+      "ownerId": "tests/media-typed-contract-bindings.test.mjs"
+    },
+    "executionBindingIds": [
+      "media.composition.client-and-machine-interfaces.typed-contract-composition.binding"
+    ],
+    "requiredObserverIds": [],
+    "runtime": {
+      "isolationClass": "PROCESS_SAFE"
+    },
+    "seedIds": []
+  }
+]

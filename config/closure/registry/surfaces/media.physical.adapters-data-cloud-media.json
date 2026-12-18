@@ -1,0 +1,55 @@
+{
+  "schemaVersion": "closure-surface",
+  "id": "media.physical.adapters-data-cloud-media",
+  "kind": "PHYSICAL",
+  "title": "media.physical.adapters-data-cloud-media",
+  "owner": {
+    "accountabilityRefs": [
+      {
+        "kind": "team",
+        "value": "media-runtime"
+      }
+    ],
+    "implementationUnitIds": [
+      "media.physical.adapters-data-cloud-media"
+    ]
+  },
+  "type": "media-engineering",
+  "traits": [
+    "source-backed",
+    "physical-implementation"
+  ],
+  "phaseProgramRef": "media.build.engineering.v1",
+  "phasePolicyRef": "media.build.source-policy",
+  "phaseBindingRef": "media.physical.adapters-data-cloud-media.build",
+  "intent": {
+    "requirementIds": [
+      "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+      "MEDIA-REQ-CAP-VISION",
+      "MEDIA-REQ-CAP-MULTIMODAL"
+    ],
+    "journeyIds": []
+  },
+  "composition": {
+    "childSurfaceIds": []
+  },
+  "closureDependencies": [],
+  "externalContractDependencyIds": [],
+  "obligationIds": [
+    "media.physical.adapters-data-cloud-media.development-complete.source"
+  ],
+  "extensions": {
+    "ghatana.lifecycle": {
+      "physicalSurfacePath": "adapters/data-cloud-media",
+      "physicalSurfaceId": "media.physical.adapters-data-cloud-media",
+      "requirementIds": [
+        "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION",
+        "MEDIA-REQ-CAP-VISION",
+        "MEDIA-REQ-CAP-MULTIMODAL"
+      ],
+      "sourcePaths": [
+        "adapters/data-cloud-media/build.gradle.kts"
+      ]
+    }
+  }
+}

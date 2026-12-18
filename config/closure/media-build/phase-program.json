@@ -1,0 +1,91 @@
+{
+  "schemaVersion": "closure-phase-program",
+  "programId": "media.build.engineering.v1",
+  "title": "Media engineering delivery",
+  "description": "Owner-qualified Build/engineering projection over the existing physical topology. Product-definition PDP inputs and original task acceptance remain separate.",
+  "metadata": {
+    "topologySource": ".product-experience/surfaces/media-physical-topology.v1.json",
+    "originalRegisterSource": "docs/development/remaining-work.json",
+    "buildContractBridge": "docs/implementation/MEDIA-BUILD-CONTRACT-BRIDGE.v1.json",
+    "buildWorkPackages": "docs/implementation/MEDIA-BUILD-WORK-PACKAGES.v1.json",
+    "exclusionBoundary": "Support-only, subsumed and archived topology nodes remain reconciled but do not become independent ClosureSurfaces."
+  },
+  "phases": [
+    {
+      "schemaVersion": "ghatana.closure.phase-definition",
+      "id": "baseline",
+      "title": "BASELINE",
+      "dependsOn": [],
+      "applicability": "APPLICABLE"
+    },
+    {
+      "schemaVersion": "ghatana.closure.phase-definition",
+      "id": "authority-model",
+      "title": "AUTHORITY MODEL",
+      "dependsOn": [
+        "baseline"
+      ],
+      "applicability": "APPLICABLE"
+    },
+    {
+      "schemaVersion": "ghatana.closure.phase-definition",
+      "id": "development-complete",
+      "title": "DEVELOPMENT COMPLETE",
+      "dependsOn": [
+        "authority-model"
+      ],
+      "applicability": "APPLICABLE"
+    },
+    {
+      "schemaVersion": "ghatana.closure.phase-definition",
+      "id": "development-verified",
+      "title": "DEVELOPMENT VERIFIED",
+      "dependsOn": [
+        "development-complete"
+      ],
+      "applicability": "APPLICABLE"
+    },
+    {
+      "schemaVersion": "ghatana.closure.phase-definition",
+      "id": "integration-ready",
+      "title": "INTEGRATION READY",
+      "dependsOn": [
+        "development-verified"
+      ],
+      "applicability": "APPLICABLE"
+    },
+    {
+      "schemaVersion": "ghatana.closure.phase-definition",
+      "id": "system-verified",
+      "title": "SYSTEM VERIFIED",
+      "dependsOn": [
+        "integration-ready"
+      ],
+      "applicability": "APPLICABLE"
+    },
+    {
+      "schemaVersion": "ghatana.closure.phase-definition",
+      "id": "production-qualified",
+      "title": "PRODUCTION QUALIFIED",
+      "dependsOn": [
+        "system-verified"
+      ],
+      "applicability": "APPLICABLE",
+      "claimTypes": [
+        "QUALIFICATION"
+      ]
+    },
+    {
+      "schemaVersion": "ghatana.closure.phase-definition",
+      "id": "release-ready",
+      "title": "RELEASE READY",
+      "dependsOn": [
+        "production-qualified"
+      ],
+      "applicability": "APPLICABLE",
+      "claimTypes": [
+        "RELEASE"
+      ]
+    }
+  ]
+}

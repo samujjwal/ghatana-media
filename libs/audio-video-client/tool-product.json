@@ -1,0 +1,45 @@
+{
+  "schemaVersion": "ghatana.tool-product.v1",
+  "toolId": "media-audio-video-client",
+  "name": "Media Audio/Video Client",
+  "version": "0.1.0-SNAPSHOT",
+  "coordinate": "@audio-video/client",
+  "kind": "library",
+  "category": "media-client",
+  "lifecycleState": "active",
+  "owner": "ghatana:ghatana-media",
+  "entrypoints": [
+    {
+      "type": "library"
+    }
+  ],
+  "capabilities": [
+    "media-canonical-operations"
+  ],
+  "permissions": {
+    "filesystem": "read-only",
+    "network": "denied",
+    "subprocess": "denied",
+    "environment": "denied",
+    "credentials": "denied",
+    "repositoryMutation": "denied"
+  },
+  "security": {
+    "shellExecution": "prohibited",
+    "pathContainment": true,
+    "boundedOutput": true,
+    "timeoutRequired": true
+  },
+  "ai": {
+    "authority": "none"
+  },
+  "evidence": {
+    "canonicalAuthority": false
+  },
+  "distribution": [
+    "npm"
+  ],
+  "roles": [
+    "library"
+  ]
+}

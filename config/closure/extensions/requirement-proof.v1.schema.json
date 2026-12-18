@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ghatana.io/schemas/tools/requirement-proof.v1.schema.json",
+  "title": "Tools Obligation Requirement Proof Mapping v1",
+  "description": "Strict transport for scoped requirement IDs proven by a canonical obligation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["requirementIds"],
+  "properties": {
+    "requirementIds": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "pattern": "^[A-Za-z][A-Za-z0-9._:/-]*$"
+      }
+    }
+  }
+}
