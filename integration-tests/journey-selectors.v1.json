@@ -1525,7 +1525,7 @@
       "taskId": "media.dev.outcome-authorized-agent-outcome",
       "taskState": "OPEN",
       "runnable": true,
-      "selectorCount": 12,
+      "selectorCount": 13,
       "classes": [
         "com.ghatana.media.integration.MediaDevAgentDelegationIT",
         "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
@@ -1598,6 +1598,10 @@
         {
           "class": "com.ghatana.media.launcher.MediaLocalSpeechCanonicalToolIT",
           "method": "agentSpeechToolsRunRealLocalModelsThroughTheCanonicalJobAndTranscriptStores"
+        },
+        {
+          "class": "com.ghatana.media.launcher.MediaLocalSpeechCanonicalToolIT",
+          "method": "agentVisionToolRunsRealLocalModelAndRechecksExactSourceRights"
         }
       ]
     },
