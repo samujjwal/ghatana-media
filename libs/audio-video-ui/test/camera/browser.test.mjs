@@ -174,8 +174,24 @@ test("synthetic browser cameras switch and discard an in-flight frame on Media c
           subscribe(_r, listener) { listeners.add(listener); return () => listeners.delete(listener); },
         },
       });
-      const session = await host.adapter.openSession(requests[0]);
       const outcome = promise => promise.then(() => "FRAME_RELEASED", error => error.code);
+      // stop() does not emit an ended event. Lose the actual track between JPEG
+      // encoding and publication, then require a fresh session before recovery.
+      const lost = await host.adapter.openSession(requests[0]);
+      const lossGate = armGate();
+      let loss, afterLoss;
+      try {
+        const pending = outcome(lost.nextFrame());
+        await bounded(lossGate.reached);
+        streams[0].getVideoTracks()[0].stop();
+        lossGate.release();
+        loss = await bounded(pending);
+        afterLoss = await host.indicator.readIndicator("camera");
+      } finally {
+        lossGate.release();
+        await lost.close();
+      }
+      const session = await host.adapter.openSession(requests[0]);
       const observeFrame = async () => {
         const frame = await session.nextFrame();
         const image = await createImageBitmap(new Blob([frame.bytes], { type: "image/jpeg" }));
@@ -191,7 +207,7 @@ test("synthetic browser cameras switch and discard an in-flight frame on Media c
         await session.switchDevice(requests[1]);
         switchingGate.release();
         const switchedRead = await oldRead;
-        const oldTracks = streams[0].getTracks().map(t => t.readyState);
+        const oldTracks = streams[1].getTracks().map(t => t.readyState);
         const second = [await observeFrame(), await observeFrame()];
         const revokeGate = armGate();
         const revokedRead = outcome(session.nextFrame());
@@ -202,7 +218,7 @@ test("synthetic browser cameras switch and discard an in-flight frame on Media c
         const revoked = await revokedRead;
         await session.close();
         const allTracks = streams.flatMap(stream => stream.getTracks().map(t => t.readyState));
-        return { first, second, switchedRead, revoked, oldTracks, allTracks, requests, listeners: listeners.size };
+        return { loss, afterLoss, first, second, switchedRead, revoked, oldTracks, allTracks, requests, listeners: listeners.size };
       } finally {
         await session.close();
       }
@@ -213,12 +229,15 @@ test("synthetic browser cameras switch and discard an in-flight frame on Media c
       assert.equal(frames[0].epoch, frames[1].epoch);
       assert.ok(BigInt(frames[1].ticks) > BigInt(frames[0].ticks));
     }
+    assert.equal(observed.loss, "DEVICE_UNAVAILABLE");
+    assert.equal(observed.afterLoss.trackObservation.streamClosed, true);
+    assert.equal(observed.afterLoss.trackObservation.selectedTrack.readyState, "ended");
     assert.notEqual(observed.first[0].epoch, observed.second[0].epoch);
     assert.notEqual(observed.first[0].source, observed.second[0].source);
     assert.equal(observed.switchedRead, "DEVICE_SWITCHED");
     assert.equal(observed.revoked, "CONSENT_REVOKED");
     assert.deepEqual(observed.oldTracks, ["ended"]);
-    assert.deepEqual(observed.allTracks, ["ended", "ended"]);
+    assert.deepEqual(observed.allTracks, ["ended", "ended", "ended"]);
     assert.equal(observed.listeners, 0);
   } finally {
     await browser.close();
