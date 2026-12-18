@@ -763,6 +763,7 @@ class MediaDevJobRestartRecoveryIT {
     private static void j29ConcurrentClients(Fixture f, String owner, String openBody, int clients) throws Exception {
         var connected = new CountDownLatch(clients);
         var start = new CountDownLatch(1);
+        var durations = new long[clients];
         try (var http = HttpClient.newHttpClient();
              var workers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
             var results = new ArrayList<java.util.concurrent.Future<Void>>();
@@ -783,7 +784,9 @@ class MediaDevJobRestartRecoveryIT {
                     }
                     assertThat(start.await(120, TimeUnit.SECONDS)).isTrue();
                     String base = "/api/v1/streams/" + session;
+                    long started = System.nanoTime();
                     JsonNode batch = j29Request(http, f, owner, token, base + "/capture/0", "", 200);
+                    durations[client] = System.nanoTime() - started;
                     assertThat(batch.path("disposition").asString())
                             .as(() -> "client " + client + "/" + clients + ": " + batch + " " + captureFailureReasons(f.log))
                             .isEqualTo("ACCEPTED");
@@ -800,11 +803,19 @@ class MediaDevJobRestartRecoveryIT {
                 start.countDown();
             }
             for (var result : results) result.get(5, TimeUnit.MINUTES);
+        } finally {
+            var completed = java.util.Arrays.stream(durations).filter(n -> n > 0).sorted().toArray();
+            if (completed.length > 0) {
+                System.out.printf("J29_CAPTURE clients=%d responses=%d p95Ms=%d maxMs=%d%n", clients, completed.length,
+                        TimeUnit.NANOSECONDS.toMillis(completed[(int) Math.ceil(completed.length * 0.95) - 1]),
+                        TimeUnit.NANOSECONDS.toMillis(completed[completed.length - 1]));
+            }
         }
     }
 
     private static List<String> captureFailureReasons(Path log) {
-        var reason = java.util.regex.Pattern.compile("Media audio capture (?:OUTCOME_)?UNKNOWN after [0-9]+ acknowledgements: [A-Za-z ]{1,96}");
+        var reason = java.util.regex.Pattern.compile("Media audio capture (?:OUTCOME_)?UNKNOWN after [0-9]+ acknowledgements: [A-Za-z ]{1,96}"
+                + "|Capture RPC (?:READBACK|BATCH) failed: [A-Z_]{1,32}");
         try (var lines = Files.lines(log)) {
             return lines.map(reason::matcher).filter(java.util.regex.Matcher::find)
                     .map(java.util.regex.Matcher::group).distinct().limit(5).toList();

@@ -4597,6 +4597,13 @@ public final class MediaRuntimeContracts {
         default java.util.Optional<String> lifecycleWorkspaceId(String tenantId, String sessionId) {
             return java.util.Optional.empty();
         }
+        /** Read the immutable workspace for this exact session owner, without authorizing membership or use. */
+        default Optional<String> streamWorkspaceId(String tenantId, String principalId, String sessionId) {
+            return find(tenantId, sessionId)
+                    .filter(s -> s.tenantId().equals(tenantId) && s.principalId().equals(principalId)
+                            && s.sessionId().equals(sessionId))
+                    .flatMap(s -> lifecycleWorkspaceId(tenantId, sessionId));
+        }
         /** Whether this store atomically persists the stream-open event with session creation. */
         default boolean supportsAtomicStreamOpenedLifecycleEvent() { return false; }
         /**

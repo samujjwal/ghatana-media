@@ -276,6 +276,24 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
     }
 
     @Override
+    public Optional<String> streamWorkspaceId(String tenantId, String principalId, String sessionId) {
+        ensureOpen();
+        requireScopedIdentity(tenantId, principalId, sessionId);
+        try (Connection connection = state.connection();
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT workspace_id FROM media_stream_sessions WHERE tenant_id=? AND principal_id=? AND session_id=?")) {
+            query.setString(1, tenantId);
+            query.setString(2, principalId);
+            query.setString(3, sessionId);
+            try (ResultSet row = query.executeQuery()) {
+                return row.next() ? Optional.ofNullable(row.getString(1)) : Optional.empty();
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("read owner-scoped Media stream workspace", failure);
+        }
+    }
+
+    @Override
     public Optional<StreamSessionReadSnapshot> readStateSnapshot(
             String tenantId, String principalId, String sessionId) {
         ensureOpen();

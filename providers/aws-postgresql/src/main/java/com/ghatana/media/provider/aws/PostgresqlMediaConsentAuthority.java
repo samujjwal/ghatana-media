@@ -44,7 +44,6 @@ public final class PostgresqlMediaConsentAuthority implements MediaConsentAuthor
                 || governance == null || governance.consentId().isBlank()) {
             return ConsentDecision.unverified();
         }
-        long now = Instant.now().toEpochMilli();
         String sql = """
                 SELECT purposes_csv, allowed_regions_csv, external_processing_allowed,
                        biometric_processing_allowed, granted_at, expires_at, revoked_at
@@ -61,6 +60,8 @@ public final class PostgresqlMediaConsentAuthority implements MediaConsentAuthor
                 long grantedAt = result.getLong("granted_at");
                 Long expiresAt = nullableLong(result, "expires_at");
                 Long revokedAt = nullableLong(result, "revoked_at");
+                // Pool checkout and query execution can outlast a short-lived capture grant.
+                long now = Instant.now().toEpochMilli();
                 if (grantedAt > now || revokedAt != null || expiresAt != null && expiresAt <= now) {
                     return ConsentDecision.unverified();
                 }

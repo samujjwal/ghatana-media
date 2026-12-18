@@ -18,6 +18,7 @@ import com.ghatana.video.streaming.VideoStreamSession;
 import io.grpc.Context;
 import io.grpc.Grpc;
 import io.grpc.ManagedChannel;
+import io.grpc.StatusRuntimeException;
 import io.grpc.TlsChannelCredentials;
 import java.io.IOException;
 import java.io.InputStream;
@@ -40,6 +41,7 @@ import java.util.function.Function;
  * Every capture resumes from the durable session, never from a transport-side read offset.
  */
 public final class CaptureGrpcClient implements AutoCloseable {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(CaptureGrpcClient.class);
     private final ManagedChannel channel;
     private final long timeoutMillis;
 
@@ -378,7 +380,13 @@ public final class CaptureGrpcClient implements AutoCloseable {
     }
 
     private Decision authorize(Position requested) {
-        var decision = stub().withMaxInboundMessageSize(16384).readback(requested);
+        Decision decision;
+        try {
+            decision = stub().withMaxInboundMessageSize(16384).readback(requested);
+        } catch (StatusRuntimeException failure) {
+            LOG.warn("Capture RPC READBACK failed: {}", failure.getStatus().getCode());
+            throw failure;
+        }
         if (decision.getStatus() == Decision.Status.AUTHORIZED) {
             var p = decision.getAuthorizedPosition();
             require(p.hasCursor() && p.getCursor() >= 0 && p.getCursor() < Long.MAX_VALUE
@@ -424,6 +432,9 @@ public final class CaptureGrpcClient implements AutoCloseable {
             } finally {
                 context.detach(previous);
             }
+        } catch (StatusRuntimeException failure) {
+            LOG.warn("Capture RPC BATCH failed: {}", failure.getStatus().getCode());
+            throw failure;
         }
     }
 

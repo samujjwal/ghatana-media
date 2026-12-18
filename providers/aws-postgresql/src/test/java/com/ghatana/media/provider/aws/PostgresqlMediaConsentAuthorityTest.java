@@ -1,5 +1,6 @@
 package com.ghatana.media.provider.aws;
 
+import com.ghatana.media.runtime.MediaOperationDeadline;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaConsentAuthority;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext;
 import com.ghatana.media.runtime.MediaConsentAdministration;
@@ -20,6 +21,7 @@ import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 
 import java.sql.PreparedStatement;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
@@ -70,6 +72,52 @@ class PostgresqlMediaConsentAuthorityTest {
                     governance("consent-valid"), "speech_to_text").verified()).isFalse();
             assertThat(fixture.authority().verify("tenant-a", "other-principal",
                     governance("consent-valid"), "speech_to_text").verified()).isFalse();
+        }
+    }
+
+    @Test
+    void readinessRequiresEveryRuntimeTableAndRecoversAfterRestoration() throws Exception {
+        try (Fixture fixture = openFixture();
+             var connection = fixture.state().connection();
+             var schema = connection.createStatement()) {
+            for (String table : new String[] {"media_upload_sessions", "media_artifacts",
+                    "media_processing_jobs", "media_stream_sessions"}) {
+                long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+                MediaOperationDeadline budget = () -> deadline - System.nanoTime();
+                assertThat(fixture.state().ready(budget)).as(table).isTrue();
+                schema.execute("ALTER TABLE " + table + " RENAME TO temporarily_unavailable");
+                try {
+                    assertThat(fixture.authority().ready()).as(table).isFalse();
+                    assertThat(fixture.state().ready(budget)).as(table).isFalse();
+                } finally {
+                    schema.execute("ALTER TABLE temporarily_unavailable RENAME TO " + table);
+                }
+                assertThat(fixture.authority().ready()).as(table).isTrue();
+                assertThat(fixture.state().ready(budget)).as(table).isTrue();
+            }
+        }
+    }
+
+    @Test
+    void consentExpiringWhileWaitingForDatabaseIsUnverified() throws Exception {
+        var expiry = new java.util.concurrent.atomic.AtomicLong();
+        try (Fixture fixture = openFixture(connection -> {
+            long until = expiry.get();
+            if (until != 0) {
+                try {
+                    Thread.sleep(Math.max(0, until - System.currentTimeMillis() + 1));
+                } catch (InterruptedException interrupted) {
+                    throw new AssertionError(interrupted);
+                }
+            }
+            return connection;
+        })) {
+            long expiresAt = Instant.now().plusMillis(500).toEpochMilli();
+            seed(fixture, "tenant-a", "consent-expiring", "principal-a", expiresAt - 60_000, expiresAt, null);
+            expiry.set(expiresAt);
+            assertThat(System.currentTimeMillis()).isLessThan(expiresAt);
+            assertThat(fixture.authority().verify("tenant-a", "principal-a",
+                    governance("consent-expiring"), "speech_to_text").verified()).isFalse();
         }
     }
 
@@ -209,6 +257,10 @@ class PostgresqlMediaConsentAuthorityTest {
     }
 
     private static Fixture openFixture() throws Exception {
+        return openFixture(null);
+    }
+
+    private static Fixture openFixture(java.util.function.UnaryOperator<java.sql.Connection> decorator) throws Exception {
         String bucket = "media-consent-test-" + java.util.UUID.randomUUID();
         try (S3Client client = S3Client.builder()
                 .endpointOverride(LOCALSTACK.getEndpoint())
@@ -234,7 +286,7 @@ class PostgresqlMediaConsentAuthorityTest {
         environment.put("MEDIA_S3_SECRET_KEY_REFERENCE", "secret:env:MEDIA_TEST_S3_SECRET_KEY");
         environment.put("MEDIA_TEST_S3_ACCESS_KEY", LOCALSTACK.getAccessKey());
         environment.put("MEDIA_TEST_S3_SECRET_KEY", LOCALSTACK.getSecretKey());
-        AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+        AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment, null, decorator);
         MediaConsentAuthority authority = null;
         PostgresqlMediaConsentAdministration administration = null;
         MediaAwsPostgresqlRuntimeState state = null;

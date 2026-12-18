@@ -66,7 +66,11 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
             Instant now = Instant.now();
             var opening = new StreamSession(tenant, id, "owner", StreamKind.AUDIO, "provider",
                     StreamState.OPEN, -1, 0, 1024, 0, now.plusSeconds(60), now, now, null, Map.of(), 1);
-            var opened = streams.createWithLeasePolicy(opening, TOKEN_HASH, null, null, 1);
+            var opened = streams.createWithLeasePolicy(opening, TOKEN_HASH, null, "workspace-fenced", 1);
+            assertThat(streams.streamWorkspaceId(tenant, "owner", id)).contains("workspace-fenced");
+            assertThat(streams.streamWorkspaceId(tenant, "other", id)).isEmpty();
+            assertThat(streams.streamWorkspaceId("other", "owner", id)).isEmpty();
+            assertThat(streams.streamWorkspaceId(tenant, "owner", "other")).isEmpty();
             assertThat(opened.leaseAuthority().fencingToken()).isEqualTo(1);
             var connected = streams.connect(opened, TOKEN_HASH, now.plusSeconds(60));
             assertThat(connected.leaseAuthority().fencingToken()).isEqualTo(2);

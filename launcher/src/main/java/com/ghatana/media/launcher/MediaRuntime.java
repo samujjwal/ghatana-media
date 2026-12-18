@@ -9990,13 +9990,15 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     /** Source disclosure requires a live consent authority even for local processing. */
     boolean captureSourceConsentAllowed(StreamSession observed) {
-        return consentAuthority != null && consentAuthority.ready() && captureDisclosureAllowed(observed);
+        // verifiedStreamConsent checks readiness immediately before every verification.
+        // Keep the explicit presence requirement because local streams can otherwise run without an authority.
+        return consentAuthority != null && captureDisclosureAllowed(observed);
     }
 
     /** Reads only the immutable workspace persisted when this exact owner-scoped stream was opened. */
     Optional<String> streamWorkspaceId(String tenantId, String principalId, String sessionId) {
-        if (stream(tenantId, principalId, sessionId).isEmpty()) return Optional.empty();
-        return streamStore.lifecycleWorkspaceId(tenantId, sessionId)
+        ensureOpen();
+        return streamStore.streamWorkspaceId(tenantId, principalId, sessionId)
                 .filter(workspaceId -> workspaceId != null && !workspaceId.isBlank()
                         && workspaceId.equals(workspaceId.strip()));
     }
@@ -10600,7 +10602,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     /** Current consent for receipt metadata, independently of the expired processing lease. */
     boolean terminalReceiptDisclosureAllowed(StreamSession observed) {
         ensureOpen();
-        if (consentAuthority == null || !consentAuthority.ready()
+        // As for source disclosure, verifiedStreamConsent owns the live readiness check.
+        if (consentAuthority == null
                 || config.productionLike() && !consentAuthority.productionEligible()) return false;
         try {
             var provider = provider(observed.providerId(), observed.streamKind());

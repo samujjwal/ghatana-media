@@ -29,7 +29,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ScheduledFuture;
@@ -42,6 +41,12 @@ import java.util.function.UnaryOperator;
 
 /** Shared lifecycle for Media PostgreSQL metadata and S3 object storage. */
 final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistenceState {
+    // Resolve every required table, column and SELECT privilege without fetching tenant rows.
+    private static final String SCHEMA_PROBE = """
+            SELECT u.tenant_id, a.tenant_id, j.tenant_id, s.tenant_id
+            FROM media_upload_sessions u, media_artifacts a, media_processing_jobs j, media_stream_sessions s
+            WHERE 1=0
+            """;
     private static final int MAX_PARALLEL_COMMIT_CANCEL_REQUESTS = 4;
     private static final Object LOCK = new Object();
     private static MediaAwsPostgresqlRuntimeState shared;
@@ -54,6 +59,7 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
     private final PostgresqlPoolMetricsTracker poolMetrics = new PostgresqlPoolMetricsTracker();
     private final Semaphore streamCommitPermits;
     private final S3Client s3;
+    private final BucketReadinessProbe bucketReadiness = new BucketReadinessProbe(this::verifyBucket);
     private final String bucket;
     private final String prefix;
     private final boolean configured;
@@ -641,41 +647,28 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
     void verifyReady() {
         ensureConfigured();
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement uploads = connection.prepareStatement(
-                     "SELECT tenant_id FROM media_upload_sessions WHERE 1=0");
-             PreparedStatement artifacts = connection.prepareStatement(
-                     "SELECT tenant_id FROM media_artifacts WHERE 1=0");
-             PreparedStatement jobs = connection.prepareStatement(
-                     "SELECT tenant_id FROM media_processing_jobs WHERE 1=0");
-             PreparedStatement streams = connection.prepareStatement(
-                     "SELECT tenant_id FROM media_stream_sessions WHERE 1=0");
-             var uploadResult = uploads.executeQuery();
-             var artifactResult = artifacts.executeQuery();
-             var jobResult = jobs.executeQuery();
-             var streamResult = streams.executeQuery()) {
-            // Opening every result set proves that all required runtime tables are queryable.
+             PreparedStatement probe = connection.prepareStatement(SCHEMA_PROBE);
+             var rows = probe.executeQuery()) {
+            // Return the connection before waiting on S3.
         } catch (java.sql.SQLException failure) {
             throw new IllegalStateException("Media PostgreSQL schema is not ready", failure);
         }
-        try {
-            s3.headBucket(HeadBucketRequest.builder().bucket(bucket).build());
-        } catch (RuntimeException failure) {
-            throw new IllegalStateException("Media S3 bucket is not ready", failure);
-        }
+        bucketReadiness.verify();
+        ensureConfigured();
+    }
+
+    private void verifyBucket() {
+        ensureConfigured();
+        s3.headBucket(HeadBucketRequest.builder().bucket(bucket).build());
     }
 
     void verifyReady(MediaOperationDeadline deadline) {
         ensureConfigured();
         deadline.requireRemainingNanos();
-        try (Connection connection = connection(deadline)) {
-            for (String table : List.of("media_upload_sessions", "media_artifacts", "media_processing_jobs",
-                    "media_stream_sessions")) {
-                deadline.requireRemainingNanos();
-                try (PreparedStatement probe = connection.prepareStatement("SELECT tenant_id FROM " + table + " WHERE 1=0");
-                     var rows = probe.executeQuery()) {
-                    deadline.requireRemainingNanos();
-                }
-            }
+        try (Connection connection = connection(deadline);
+             PreparedStatement probe = connection.prepareStatement(SCHEMA_PROBE);
+             var rows = probe.executeQuery()) {
+            deadline.requireRemainingNanos();
         } catch (java.sql.SQLException failure) {
             deadline.requireRemainingNanos();
             throw new IllegalStateException("Media PostgreSQL schema is not ready", failure);
