@@ -1402,6 +1402,29 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
     }
 
     @Test
+    void humanSourceUsesCanonicalGrantedConsentScope() throws Exception {
+        try (Fixture fixture = openFixture(); var administration = new PostgresqlMediaConsentAdministration()) {
+            String tenant = "tenant-canonical-consent";
+            String principal = "principal-a";
+            var consent = administration.grant(new com.ghatana.media.runtime.MediaConsentAdministration.GrantRequest(
+                    tenant, principal, "grant-canonical", "trace", "test-policy", Set.of("transcription"),
+                    Set.of("local"), true, false, null)).record();
+            fixture.administration().register(humanRegister(tenant, principal, "artifact-a", consent.consentId()),
+                    authenticated(tenant, principal));
+            assertThat(fixture.authority().resolve(request(tenant, principal, "artifact-a"),
+                    authenticated(tenant, principal)).status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+
+            var commaScope = administration.grant(new com.ghatana.media.runtime.MediaConsentAdministration.GrantRequest(
+                    tenant, principal, "grant-comma", "trace", "test-policy", Set.of("captioning,transcription"),
+                    Set.of("local"), true, false, null)).record();
+            fixture.administration().register(humanRegister(tenant, principal, "artifact-b", commaScope.consentId()),
+                    authenticated(tenant, principal));
+            assertThat(fixture.authority().resolve(request(tenant, principal, "artifact-b"),
+                    authenticated(tenant, principal)).status()).isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+        }
+    }
+
+    @Test
     void humanSourceRequiresLiveConsentAtAdmissionAndRevalidation() throws Exception {
         try (Fixture fixture = openFixture()) {
             fixture.administration().register(humanRegister("tenant-human", "principal-a", "artifact-human", "consent-human"),

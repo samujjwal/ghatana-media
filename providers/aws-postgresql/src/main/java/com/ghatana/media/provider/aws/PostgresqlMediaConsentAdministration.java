@@ -490,7 +490,14 @@ public final class PostgresqlMediaConsentAdministration implements MediaConsentA
         return Set.copyOf(result);
     }
 
-    private static String encodeStringSet(Set<String> values) {
+    static boolean consentScopeContains(String stored, String requested) {
+        if (requested == null || requested.isBlank()) return false;
+        String normalized = requested.trim().toLowerCase(java.util.Locale.ROOT);
+        Set<String> values = decodeStringSet(stored);
+        return values.contains("*") || values.contains(normalized);
+    }
+
+    static String encodeStringSet(Set<String> values) {
         List<String> sorted = values.stream().sorted().toList();
         StringBuilder encoded = new StringBuilder(SET_V2_PREFIX).append(sorted.size()).append(':');
         for (String value : sorted) encoded.append(value.length()).append(':').append(value);

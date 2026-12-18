@@ -891,7 +891,8 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
                         && result.getLong("expires_at") <= System.currentTimeMillis())) {
                     throw new IllegalStateException("Transcript consent is missing, revoked, or expired");
                 }
-                if (!csvContains(result.getString("purposes_csv"), draft.processingPurpose())) {
+                if (!PostgresqlMediaConsentAdministration.consentScopeContains(
+                        result.getString("purposes_csv"), draft.processingPurpose())) {
                     throw new IllegalStateException("Transcript processing purpose is not permitted by consent");
                 }
             }

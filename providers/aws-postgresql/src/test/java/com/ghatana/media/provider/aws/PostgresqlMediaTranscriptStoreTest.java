@@ -226,6 +226,31 @@ class PostgresqlMediaTranscriptStoreTest {
     }
 
     @Test
+    void transcriptCommitUsesCanonicalConsentScopeWithoutSplittingValues() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            var state = fixture.state();
+            String digest = "b".repeat(64);
+            seed(state, "tenant-canonical", "principal-a", "source-a", "job-a", "consent-a", digest, false);
+            try (Connection connection = state.connection(); PreparedStatement update = connection.prepareStatement(
+                    "UPDATE media_consents SET purposes_csv=? WHERE tenant_id=? AND consent_id=?")) {
+                update.setString(1, PostgresqlMediaConsentAdministration.encodeStringSet(
+                        java.util.Set.of("transcription", "capture")));
+                update.setString(2, "tenant-canonical");
+                update.setString(3, "consent-a");
+                assertThat(update.executeUpdate()).isEqualTo(1);
+                assertThat(fixture.store().append(draft("tenant-canonical", "principal-a", "transcript-a",
+                        "source-a", "job-a", "consent-a", digest, "allowed")).draft().text()).isEqualTo("allowed");
+                update.setString(1, PostgresqlMediaConsentAdministration.encodeStringSet(
+                        java.util.Set.of("transcription,capture")));
+                assertThat(update.executeUpdate()).isEqualTo(1);
+                assertThatThrownBy(() -> fixture.store().append(draft("tenant-canonical", "principal-a", "transcript-b",
+                        "source-a", "job-a", "consent-a", digest, "denied")))
+                        .isInstanceOf(IllegalStateException.class).hasMessageContaining("purpose");
+            }
+        }
+    }
+
+    @Test
     void rejectsUnboundAndConsentMismatchedPurposesWithoutPersisting() throws Exception {
         try (Fixture fixture = openFixture()) {
             var store = fixture.store();

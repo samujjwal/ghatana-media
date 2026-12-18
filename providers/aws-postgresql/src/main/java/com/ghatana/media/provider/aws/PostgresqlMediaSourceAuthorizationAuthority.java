@@ -541,8 +541,9 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 if (grantedAt > now.toEpochMilli() || expiresAt != null && expiresAt <= now.toEpochMilli()) {
                     return MediaSourceAuthorizationContracts.Status.STALE;
                 }
-                if (!containsScope(row.getString("purposes_csv"), request.purpose())
-                        || !containsScope(row.getString("allowed_regions_csv"), request.processingRegion())
+                if (!PostgresqlMediaConsentAdministration.consentScopeContains(row.getString("purposes_csv"), request.purpose())
+                        || !PostgresqlMediaConsentAdministration.consentScopeContains(
+                                row.getString("allowed_regions_csv"), request.processingRegion())
                         || request.processingBoundary() == ProcessingBoundary.EXTERNAL
                                 && !row.getBoolean("external_processing_allowed")
                         // The persisted consent contract does not carry retention permission.
@@ -665,14 +666,6 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             query.setLong(7, now.toEpochMilli());
             try (ResultSet row = query.executeQuery()) { return row.next() && !row.next(); }
         }
-    }
-
-    private static boolean containsScope(String csv, String requested) {
-        if (csv == null || requested == null) return false;
-        String normalized = requested.trim().toLowerCase(java.util.Locale.ROOT);
-        return !normalized.isBlank() && java.util.Arrays.stream(csv.split(","))
-                .map(value -> value.trim().toLowerCase(java.util.Locale.ROOT))
-                .anyMatch(value -> value.equals("*") || value.equals(normalized));
     }
 
     private static Long nullableLong(ResultSet row, String column) throws SQLException {
