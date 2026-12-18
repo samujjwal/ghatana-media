@@ -151,11 +151,12 @@ try {
     const noun = renderFormat === "mp4" ? "MP4" : "GIF";
     const section = renderScope.getByRole("region", { name: `${noun} content` });
     await section.getByRole("button", { name: new RegExp(`^Preview ${noun}`, "u") }).click();
-    await section.getByText(/Bytes verified against the registered version/u).waitFor({ timeout: 30_000 });
+    const verified = section.getByText(new RegExp(`^${noun} bytes verified against the registered version`, "u"));
+    await verified.waitFor({ timeout: 30_000 });
     const media = section.locator(renderFormat === "mp4" ? "video[data-verified-preview='mp4']" : "img[data-verified-preview='gif']");
     await media.waitFor({ timeout: 10_000 });
     assert.match(await media.getAttribute("src"), /^blob:/u, `${label}: the preview must be a blob URL, never a token-bearing host URL`);
-    const verifiedText = await section.getByText(/Bytes verified against the registered version/u).first().textContent();
+    const verifiedText = await verified.first().textContent();
     assert.ok(verifiedText.includes(expectedSha), `${label}: the verified message must carry the registered sha256`);
     if (renderFormat === "mp4") {
       await media.evaluate((video) => new Promise((resolveLoad, rejectLoad) => {
