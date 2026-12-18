@@ -2,7 +2,7 @@ import React from "react";
 import type { MediaCanonicalClient, CanonicalFinalRenderJobReadback } from "@audio-video/client/canonical-operations";
 import { readFinalRenderJobOutcome, type FinalRenderJobAdmissionReceipt, type PreparedJ18FinalRenderJob } from "@audio-video/client/recorder-orchestrator";
 import type { DevProject, DevProjectRevision } from "@audio-video/client/dev-project-timeline";
-import { DevReviewSection, type DevReviewPort } from "@audio-video/ui/screens";
+import { DevReviewSection, DevVerifiedContent, type DevArtifactContentReader, type DevReviewPort } from "@audio-video/ui/screens";
 import { J22DeliveryReadback, type DeliveryRead } from "./j22-delivery-readback";
 import { J18PublishedExport, type StudioExportClient } from "./j18-published-export";
 
@@ -25,6 +25,8 @@ export interface J18FinalRenderPanelProps {
   /** Existing DEV_ONLY review authority for the authenticated Studio caller. */
   readonly reviewPort?: DevReviewPort;
   readonly exportClient?: StudioExportClient;
+  /** Caller-scoped content reads for inspecting the published master and caption sidecar. */
+  readonly contentReader?: DevArtifactContentReader;
 }
 
 const newReviewRequestId = (): string => `studio-review:${crypto.randomUUID()}`;
@@ -71,6 +73,9 @@ type State = { readonly kind: "idle" | "preparing" | "submitting" | "rejected" |
 /** Explicit render effects are separate from the read-only preparation inspector. */
 export function J18FinalRenderPanel(props: J18FinalRenderPanelProps): React.ReactElement {
   const binding = bindingFor(props);
+  // Verified bytes must be discarded when the caller's content authority changes.
+  const contentSession = React.useMemo(() => crypto.randomUUID(),
+    [props.contentReader, props.accessToken, props.getAccessToken, props.tenantId, props.principalId]);
   const current = React.useRef(binding);
   current.current = binding;
   const epoch = React.useRef(0);
@@ -231,6 +236,24 @@ export function J18FinalRenderPanel(props: J18FinalRenderPanelProps): React.Reac
         && <J22DeliveryReadback read={props.deliveryRead}
           artifactId={state.readback.j18MultitrackRenderResult.artifactVersionRef.artifactId}
           versionId={state.readback.j18MultitrackRenderResult.artifactVersionRef.versionId} />}
+      {valid && props.contentReader && state.readback?.outcome === "OBSERVED"
+        && state.readback.readObservation.effectFinality === "PUBLISHED" && state.readback.j18MultitrackRenderResult && (() => {
+          const result = state.readback.j18MultitrackRenderResult;
+          const { artifactId, versionId } = result.artifactVersionRef;
+          return <section aria-label="Published render content">
+            <p>Preview reads and verifies the exact published master. Whole-file preview is limited to 8 MiB.</p>
+            <DevVerifiedContent key={JSON.stringify([contentSession, artifactId, versionId, result.contentDigest])}
+              reader={props.contentReader} kind="mp4" displayName="published master"
+              artifact={{ artifactId, artifactVersionId: versionId, contentType: "video/mp4", sizeBytes: null, sha256: result.contentDigest }} />
+            {result.companionArtifacts.map((companion) => {
+              const ref = companion.artifactVersionRef;
+              if (ref.tenantId !== binding.tenant) return null;
+              return <DevVerifiedContent key={JSON.stringify([contentSession, ref.artifactId, ref.versionId, companion.contentDigest])}
+                reader={props.contentReader} kind="vtt" displayName="published captions"
+                artifact={{ artifactId: ref.artifactId, artifactVersionId: ref.versionId, contentType: "text/vtt", sizeBytes: null, sha256: companion.contentDigest }} />;
+            })}
+          </section>;
+        })()}
       {valid && props.exportClient && state.readback?.outcome === "OBSERVED"
         && state.readback.readObservation.effectFinality === "PUBLISHED" && state.readback.j18MultitrackRenderResult && (() => {
           const { artifactVersionRef, contentDigest } = state.readback.j18MultitrackRenderResult;

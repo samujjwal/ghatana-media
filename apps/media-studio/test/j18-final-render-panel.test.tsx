@@ -105,6 +105,45 @@ describe("J18 final render submission", () => {
     expect(section.queryByRole("heading", { name: /Review case case-a/u })).toBeNull();
   });
 
+  it("previews only the verified published master and keeps caption downloads bound to their versions", async () => {
+    const bytes = new Uint8Array([1, 2, 3]);
+    const sha256 = "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81";
+    const originalCrypto = crypto;
+    const digestBytes = Uint8Array.from(sha256.match(/../gu)!, part => parseInt(part, 16));
+    const digest = vi.fn(async () => digestBytes.buffer);
+    vi.stubGlobal("crypto", { randomUUID: () => originalCrypto.randomUUID(), subtle: { digest } });
+    const createUrl = vi.fn(() => "blob:verified-master");
+    const revokeUrl = vi.fn();
+    class PreviewURL extends URL {
+      static createObjectURL = createUrl;
+      static revokeObjectURL = revokeUrl;
+    }
+    vi.stubGlobal("URL", PreviewURL);
+    const readArtifactContent = vi.fn(async () => ({ status: 200, contentType: "video/mp4", bytes }));
+    const h = setup();
+    h.read.mockResolvedValue({ outcome: "OBSERVED", job: { status: "COMPLETED" }, readObservation: { effectFinality: "PUBLISHED" },
+      j18MultitrackRenderResult: { sourceSnapshotDigest: snapshot, renderProfileRef: "profile-a", renderProfileVersionRef: { profileVersionRef: "profile-version-a" },
+        projectRevisionRef: { tenantId: "tenant-a", projectId: "project-a", revisionId: "revision-1" },
+        artifactVersionRef: { tenantId: "tenant-a", artifactId: "output-a", versionId: "version-a" }, contentDigest: sha256,
+        companionArtifacts: [{ artifactVersionRef: { tenantId: "tenant-a", artifactId: "caption-a", versionId: "caption-version" }, contentDigest: "b".repeat(64) }] }
+    } as unknown as CanonicalFinalRenderJobReadback);
+    const view = render(<J18FinalRenderPanel {...props} client={h.client} contentReader={{ readArtifactContent }} />);
+    try {
+      await ready(); confirm();
+      await screen.findByText(/Acknowledgement does not establish publication/u);
+      fireEvent.click(screen.getByRole("button", { name: "Read render outcome" }));
+      const content = within(await screen.findByRole("region", { name: "Published render content" }));
+      expect(readArtifactContent).not.toHaveBeenCalled();
+      fireEvent.click(content.getByRole("button", { name: /Preview published master/u }));
+      expect(await content.findByLabelText(/Preview of registered MP4 output-a/u)).toBeTruthy();
+      expect(readArtifactContent).toHaveBeenCalledWith({ artifactId: "output-a", artifactVersionId: "version-a", sha256, maxBytes: 8 * 1024 * 1024 });
+      expect(digest).toHaveBeenCalledWith("SHA-256", expect.any(ArrayBuffer));
+      expect(content.getByRole("button", { name: "Download published captions" })).toBeTruthy();
+      view.unmount();
+      expect(revokeUrl).toHaveBeenCalledWith("blob:verified-master");
+    } finally { view.unmount(); vi.unstubAllGlobals(); }
+  });
+
   it("hands only an acknowledged job to the existing status workspace on explicit navigation", async () => {
     const h = setup();
     const inspect = vi.fn();

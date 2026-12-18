@@ -130,6 +130,8 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
     () => createMediaStudioDevProjectOutputsPort(accessTokenProvider, tenantId, principalId, fetch, window.location.origin),
     [accessTokenProvider, tenantId, principalId],
   );
+  const contentReader = React.useMemo(() => outputs.readArtifactContent
+    ? { readArtifactContent: outputs.readArtifactContent } : undefined, [outputs]);
   const animation = React.useMemo(() => tenantId && principalId && accessToken && outputs.readArtifactContent
     ? createStudioAnimationPort(accessTokenProvider, tenantId, outputs.readArtifactContent) : null,
   [tenantId, principalId, accessToken, accessTokenProvider, outputs]);
@@ -248,7 +250,7 @@ export function MediaStudioProjectWorkspace({ client, accessToken, getAccessToke
         {canonicalClient && <J18FinalRenderPanel client={canonicalClient} accessToken={accessToken}
           getAccessToken={getAccessToken} tenantId={tenantId} principalId={principalId}
           project={project} revision={revision} onInspectJob={onInspectJob} deliveryRead={deliveryRead} reviewPort={outputs}
-          exportClient={exportClient} />}
+          exportClient={exportClient} {...(contentReader ? { contentReader } : {})} />}
         <DevProjectTimelineWorkspaceScreen key={timelineHeadRefreshVersion} client={client} outputs={outputs} project={project} revision={revision}
           principalId={tenantId && principalId && accessToken ? principalId : undefined}
           onRevisionObserved={onRevisionObserved} scopeNotice={STUDIO_TIMELINE_SCOPE_NOTICE} />
