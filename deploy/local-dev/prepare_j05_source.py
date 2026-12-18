@@ -20,7 +20,9 @@ def prepare(state: Path, username: str, verify: bool = False) -> dict:
     candidate = stack._runtime_selection_path(state)
     if candidate is None:
         raise stack.StackError("a selected managed runtime candidate is required")
-    entries = [e for e in stack._load_json(candidate / "catalog.json")["entries"] if e["id"] == CATALOG_ID]
+    # The selected candidate verifies the catalog digest and rejects symlinks.
+    # Its public catalog can retain the source file's ordinary read permissions.
+    entries = [e for e in json.loads((candidate / "catalog.json").read_bytes())["entries"] if e["id"] == CATALOG_ID]
     if (len(entries) != 1 or entries[0]["preparedArtifactSha256"] != SHA
             or entries[0]["allowedProcessingPurposes"] != ["vision.track"]
             or hashlib.sha256((stack.MEDIA_ROOT / VIDEO).read_bytes()).hexdigest() != SHA):
