@@ -7318,11 +7318,21 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 List.of(MediaSpeechToTextAdmission.Reason.LANGUAGE_NOT_INDIVIDUALLY_QUALIFIED)));
     }
 
-    private static boolean hasExactSourceClockMetadata(
+    static boolean hasExactSourceClockMetadata(
             MediaArtifact artifact, MediaSourceAuthorizationContracts.Evidence evidence) {
-        if (artifact == null || evidence == null || evidence.sourceClockEvidenceRef().isBlank()) return false;
-        return com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec
-                .declaredSourceClock(artifact.metadata()).isPresent();
+        if (artifact == null || evidence == null
+                || !artifact.tenantId().equals(evidence.tenantId())
+                || !artifact.principalId().equals(evidence.principalId())
+                || !artifact.artifactId().equals(evidence.artifactId())
+                || !artifact.versionId().equals(evidence.sourceVersionId())
+                || !artifact.version().equals(evidence.sourceVersion())
+                || !artifact.sha256().equals(evidence.sourceSha256())) return false;
+        var clock = com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec
+                .declaredSourceClock(artifact.metadata());
+        return clock.isPresent() && clock.orElseThrow().durationTicks() > 0
+                && clock.orElseThrow().mappingEvidenceRef().equals(evidence.sourceClockEvidenceRef())
+                && com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec
+                        .declaredSourceClockEpoch(artifact.metadata()).isPresent();
     }
 
     private static String stringParameter(Map<String, Object> parameters, String key) {

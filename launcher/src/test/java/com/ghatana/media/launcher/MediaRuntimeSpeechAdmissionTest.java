@@ -47,6 +47,35 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MediaRuntimeSpeechAdmissionTest {
 
     @Test
+    void sourceClockAdmissionRequiresTheExactAuthorizedMapping() {
+        var metadata = sourceClockMetadata();
+        var source = new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact(
+                "tenant-a", "principal-a", "source", "source.wav", "audio/wav", 1, "a".repeat(64),
+                "object://source", "INTERNAL", Instant.now(), Instant.now().plusSeconds(60), metadata);
+        var request = new MediaSourceAuthorizationContracts.Request(source.tenantId(), source.principalId(),
+                source.artifactId(), source.version(), source.sha256(), "SPEECH_TO_TEXT", "transcription",
+                "provider", "v1", ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, source.versionId());
+        var authorization = evidence(request);
+        assertThat(MediaRuntime.hasExactSourceClockMetadata(source, authorization)).isTrue();
+        for (var changes : List.of(Map.<String, Object>of("sourceClockMappingEvidenceRef", "wrong"),
+                Map.<String, Object>of("sourceClockEpochOffsetTicks", new java.math.BigDecimal("0.5")),
+                Map.<String, Object>of("sourceDurationTicks", 0))) {
+            var changed = new java.util.HashMap<>(metadata);
+            changed.putAll(changes);
+            var altered = new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact(
+                    source.tenantId(), source.principalId(), source.artifactId(), source.versionId(),
+                    source.fileName(), source.contentType(), source.sizeBytes(), source.sha256(), source.objectReference(),
+                    source.classification(), source.createdAt(), source.expiresAt(), changed);
+            assertThat(MediaRuntime.hasExactSourceClockMetadata(altered, authorization)).isFalse();
+        }
+        var otherVersion = new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact(
+                source.tenantId(), source.principalId(), source.artifactId(), "other-version",
+                source.fileName(), source.contentType(), source.sizeBytes(), source.sha256(), source.objectReference(),
+                source.classification(), source.createdAt(), source.expiresAt(), metadata);
+        assertThat(MediaRuntime.hasExactSourceClockMetadata(otherVersion, authorization)).isFalse();
+    }
+
+    @Test
     void sourceAuthorizationRevalidationKeepsTheOriginalDecisionAndExactArtifactTuple() throws Exception {
         var root = Files.createTempDirectory("media-source-authorization-revalidation-");
         AtomicInteger revalidations = new AtomicInteger();
@@ -775,7 +804,7 @@ class MediaRuntimeSpeechAdmissionTest {
 
     private static Map<String, Object> sourceClockMetadata() {
         return Map.of("sourceClockId", "fixture-clock",
-                "sourceClockMappingEvidenceRef", "fixture-clock-evidence",
+                "sourceClockMappingEvidenceRef", "fixture-source-clock-evidence",
                 "sourceClockTicksPerSecond", 1,
                 "sourceDurationTicks", 1);
     }
