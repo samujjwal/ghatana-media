@@ -53,6 +53,7 @@ export function J18PublishedExport(props: Props): React.ReactElement {
   });
   const [result, setResult] = React.useState<DevExportResult | null>(null);
   const [choosingAnother, setChoosingAnother] = React.useState(false);
+  const [canResume, setCanResume] = React.useState(false);
   const [message, setMessage] = React.useState(() => request ? "An existing export requires readback." : "No export requested.");
   const [busy, setBusy] = React.useState(false);
   const active = React.useRef<AbortController | null>(null);
@@ -65,7 +66,7 @@ export function J18PublishedExport(props: Props): React.ReactElement {
     const controller = new AbortController();
     active.current = controller;
     const current = () => active.current === controller && !controller.signal.aborted;
-    setBusy(true); setResult(null);
+    setBusy(true); setResult(null); setCanResume(false);
     let selected: DevExportRequest | null = null;
     let creating = false;
     try {
@@ -93,14 +94,21 @@ export function J18PublishedExport(props: Props): React.ReactElement {
         setChoosingAnother(false);
         setMessage("Reading the existing export outcome…");
         const value = verify(await props.client.getExport(selected.requestId, controller.signal), selected, props.digest);
-        if (current()) setResult(value);
+        if (current()) {
+          setResult(value);
+          setCanResume(readOnly && ["QUEUED", "SENT", "OUTCOME_UNKNOWN"].includes(value.status));
+        }
       }
       if (current()) setMessage("Export outcome read from the Media host.");
     } catch (error) {
       if (!current()) return;
       // An explicit rejection is safe to correct. Ambiguous or malformed
       // responses retain the marker and can only be reconciled by readback.
-      if (creating && selected && error instanceof MediaClientError
+      if (readOnly && selected && error instanceof MediaClientError && error.statusCode === 404
+        && error.detail.code === "EXPORT_NOT_FOUND") {
+        setCanResume(true);
+        setMessage("The host has no visible export for this request. You may explicitly retry the same request identity.");
+      } else if (creating && selected && error instanceof MediaClientError
         && [400, 401, 403, 404, 422].includes(error.statusCode ?? 0)) {
         try {
           sessionStorage.removeItem(destinationKey(key, selected.destinationId));
@@ -111,6 +119,29 @@ export function J18PublishedExport(props: Props): React.ReactElement {
         setMessage(selected ? `Export ${selected.requestId} is unconfirmed. Read the same request before attempting another export.`
           : "Local export tracking is unavailable. No export was submitted.");
       }
+    } finally {
+      if (current()) { active.current = null; setBusy(false); }
+    }
+  };
+
+  // The host reconciles the destination and fences dispatch before resuming an
+  // existing request. Never generate a new identity after an uncertain effect.
+  const resume = async (): Promise<void> => {
+    if (!valid || !request || !canResume || active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    const current = () => active.current === controller && !controller.signal.aborted;
+    setBusy(true); setCanResume(false); setResult(null);
+    try {
+      const saved = markerFor(key, props);
+      if (!saved || saved.requestId !== request.requestId || saved.destinationId !== request.destinationId) {
+        throw new Error("Export marker changed");
+      }
+      setMessage("Requesting reconciliation of the same export. The host may resume an authorized transfer.");
+      const value = verify(await props.client.createExport(saved, controller.signal), saved, props.digest);
+      if (current()) { setResult(value); setMessage("Export outcome returned by the Media host."); }
+    } catch {
+      if (current()) setMessage("The existing export remains unconfirmed. Read the same request before retrying.");
     } finally {
       if (current()) { active.current = null; setBusy(false); }
     }
@@ -128,6 +159,7 @@ export function J18PublishedExport(props: Props): React.ReactElement {
     {request && <>
       <p>Request <code>{request.requestId}</code> · destination <code>{request.destinationId}</code></p>
       <button type="button" disabled={busy} onClick={() => void run(true)}>Read export outcome</button>
+      {canResume && <button type="button" disabled={busy} onClick={() => void resume()}>Reconcile or resume the same export</button>}
       {delivered(result) && <button type="button" disabled={busy} onClick={() => {
         setRequest(null); setResult(null); setDestination(""); setChoosingAnother(true);
         setMessage("Enter another destination. Existing requests for that destination will be read back.");

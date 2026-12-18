@@ -53,6 +53,45 @@ describe("published J18 export", () => {
     expect(h.createExport).toHaveBeenCalledTimes(1);
   });
 
+  it("requires readback and explicit action before retrying the same missing request", async () => {
+    const h = setup();
+    h.createExport.mockRejectedValueOnce(new Error("connection lost"));
+    render(<J18PublishedExport {...props} client={h.client} />);
+    submit();
+    await screen.findByText(/is unconfirmed/u);
+    const request = h.createExport.mock.calls[0]![0];
+    expect(screen.queryByRole("button", { name: /Reconcile or resume/u })).toBeNull();
+    h.getExport.mockRejectedValueOnce(new MediaClientError({ code: "EXPORT_NOT_FOUND" } as never, 404));
+    fireEvent.click(screen.getByRole("button", { name: "Read export outcome" }));
+    const resume = await screen.findByRole("button", { name: /Reconcile or resume/u });
+    expect(h.createExport).toHaveBeenCalledTimes(1);
+    fireEvent.click(resume);
+    await screen.findByText(/Delivered with destination receipt/u);
+    expect(h.createExport).toHaveBeenLastCalledWith(request, expect.any(AbortSignal));
+  });
+
+  it("keeps the same marker when resumption is denied and never offers retry on a generic read failure", async () => {
+    const h = setup();
+    h.createExport.mockRejectedValueOnce(new Error("connection lost"));
+    render(<J18PublishedExport {...props} client={h.client} />);
+    submit();
+    await screen.findByText(/is unconfirmed/u);
+    const request = h.createExport.mock.calls[0]![0];
+    h.getExport.mockRejectedValueOnce(new MediaClientError({ code: "OTHER_NOT_FOUND" } as never, 404));
+    fireEvent.click(screen.getByRole("button", { name: "Read export outcome" }));
+    await waitFor(() => expect(h.getExport).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("button", { name: /Reconcile or resume/u })).toBeNull();
+    h.getExport.mockResolvedValueOnce(receipt(request, { status: "OUTCOME_UNKNOWN", destinationConfirmed: false,
+      destinationReceiptRef: null, ackState: "UNKNOWN" }));
+    fireEvent.click(screen.getByRole("button", { name: "Read export outcome" }));
+    const resume = await screen.findByRole("button", { name: /Reconcile or resume/u });
+    h.createExport.mockRejectedValueOnce(new MediaClientError({ code: "EXPORT_RIGHTS_NOT_ADMITTED" } as never, 403));
+    fireEvent.click(resume);
+    await screen.findByText(/existing export remains unconfirmed/u);
+    expect(h.createExport).toHaveBeenLastCalledWith(request, expect.any(AbortSignal));
+    expect(sessionStorage.length).toBe(2);
+  });
+
   it("reuses an earlier destination request and permits a different destination after confirmation", async () => {
     const h = setup();
     render(<J18PublishedExport {...props} client={h.client} />);
