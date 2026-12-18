@@ -222,7 +222,12 @@ class MediaDevExplorerDubbingLiveIT {
                     .isEqualTo(event.path("revisedVersion").asString());
             JsonNode mux = get(port, tenant, token, "/dev/v1/dubs/mux/" + event.path("videoId").asString(), 200);
             String muxId = mux.path("video").path("artifact").path("artifactId").asString();
-            var storedVideo = storedArtifact(POSTGRES, tenant, principal, muxId, event.path("videoVersion").asString());
+            assertThat(muxId).isEqualTo(event.path("videoId").asString());
+            var storedVideo = storedArtifact(POSTGRES, tenant, principal, muxId);
+            assertThat(storedVideo.versionId()).isEqualTo(event.path("videoVersion").asString())
+                    .isEqualTo(mux.path("video").path("artifact").path("artifactVersionId").asString());
+            assertThat(storedVideo.sha256()).isEqualTo(event.path("videoSha256").asString())
+                    .isEqualTo(mux.path("video").path("artifact").path("sha256").asString());
             byte[] muxedVideo = s3Bytes(LOCALSTACK, bucket, storedVideo);
             assertThat(sha256(muxedVideo)).isEqualTo(event.path("videoSha256").asString());
             assertThat(mux.path("video").path("lineage").path("source").path("artifactVersionId").asString()).isEqualTo(videoVersion);
