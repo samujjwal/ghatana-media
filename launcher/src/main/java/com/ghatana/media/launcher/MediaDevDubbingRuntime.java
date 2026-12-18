@@ -432,7 +432,7 @@ final class MediaDevDubbingRuntime {
                 if (evidence != null) {
                     wordTiming = MediaDevDubWordTiming.view(placed, translation.segments(),
                             MediaDevDubSupport.ref(audio.artifact()), MediaDevDubSupport.ref(base),
-                            evidence.input(), evidence.result(), evidence.rightsEvidence());
+                            wav, evidence.input(), evidence.result(), evidence.rightsEvidence());
                 }
             } catch (com.ghatana.stt.local.LocalSpeechException
                      | MediaDevSpeechRuntime.SpeechRefusedException

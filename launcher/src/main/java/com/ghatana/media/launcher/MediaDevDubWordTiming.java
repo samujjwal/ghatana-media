@@ -1,6 +1,8 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.stt.local.WhisperWordAlignment;
+import com.ghatana.stt.local.PcmWav;
+import com.ghatana.stt.local.LocalSpeechException;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -45,18 +47,29 @@ final class MediaDevDubWordTiming {
             List<Map<String, Object>> words = new ArrayList<>();
             long offset = p.placedStartMillis() * (MediaDevDubTiming.SAMPLE_RATE / 1000);
             int previousEnd = 0;
+            long previousSampleEnd = 0;
             for (int j = 0; j < timing.words().size(); j++) {
                 var word = timing.words().get(j);
-                if (!expected.get(j).equals(WhisperWordAlignment.normalizedWords(word.text()).stream()
-                        .findFirst().orElse("")) || word.firstSpan() < previousEnd
+                if (!List.of(expected.get(j)).equals(WhisperWordAlignment.normalizedWords(word.text()))
+                        || word.firstSpan() < previousEnd || word.firstSpan() < 0
                         || word.endSpanExclusive() <= word.firstSpan() || word.endSpanExclusive() > timing.spans().size()) {
                     return unavailable("INPUT_BINDING_MISMATCH");
                 }
                 long from = timing.spans().get(word.firstSpan()).startSample();
                 long to = timing.spans().get(word.endSpanExclusive() - 1).endSampleExclusive();
-                if (from < 0 || to <= from || to > s.samples().length) return unavailable("INPUT_BINDING_MISMATCH");
+                if (from < previousSampleEnd || to <= from || to > s.samples().length) {
+                    return unavailable("INPUT_BINDING_MISMATCH");
+                }
+                long cursor = from;
+                for (int k = word.firstSpan(); k < word.endSpanExclusive(); k++) {
+                    var span = timing.spans().get(k);
+                    if (span.startSample() != cursor || span.endSampleExclusive() <= cursor
+                            || span.endSampleExclusive() > s.samples().length) return unavailable("INPUT_BINDING_MISMATCH");
+                    cursor = span.endSampleExclusive();
+                }
                 words.add(Map.of("text", word.text(), "startTick", offset + from, "endTickExclusive", offset + to));
                 previousEnd = word.endSpanExclusive();
+                previousSampleEnd = to;
             }
             segments.add(Map.of("segmentId", p.segmentId(), "textSha256", textHash,
                     "synthesizedWavSha256", wavHash, "weightsSha256", s.weightsSha256(), "words", List.copyOf(words)));
@@ -75,15 +88,40 @@ final class MediaDevDubWordTiming {
     static Map<String, Object> view(List<MediaDevDubTiming.Placed> placed,
                                     List<MediaDevTranslationRuntime.Segment> translated,
                                     Map<String, Object> audioRef, Map<String, Object> transcriptRef,
-                                    byte[] asrInput, WhisperWordAlignment.Result result, String rightsEvidence) {
+                                    byte[] registeredWav, byte[] asrInput, WhisperWordAlignment.Result result,
+                                    String rightsEvidence) {
         if (result == null) return unavailable("NO_EXACT_CONFIDENT_MATCH");
         String expected = expectedText(translated);
-        if (placed.size() != translated.size()
+        if (placed.size() != translated.size() || registeredWav == null || asrInput == null
+                || !WhisperWordAlignment.sha256(registeredWav).equals(audioRef.get("sha256"))
                 || !result.textSha256().equals(WhisperWordAlignment.sha256(expected.getBytes(StandardCharsets.UTF_8)))
                 || !result.inputWavSha256().equals(WhisperWordAlignment.sha256(asrInput))) {
             return unavailable("INPUT_BINDING_MISMATCH");
         }
+        // The recognizer runs on a deterministic 16 kHz conversion of the registered
+        // 24 kHz track. Bind both clocks before projecting any word timestamps.
+        try {
+            var pcm = PcmWav.decode(registeredWav);
+            if (pcm.sampleRate() != MediaDevDubTiming.SAMPLE_RATE
+                    || !Arrays.equals(asrInput, PcmWav.encode(PcmWav.resample(pcm, 16_000)))) {
+                return unavailable("INPUT_BINDING_MISMATCH");
+            }
+            for (var segment : placed) {
+                long offset = segment.placedStartMillis() * (MediaDevDubTiming.SAMPLE_RATE / 1000);
+                if (offset < 0 || offset + segment.samples().length > pcm.samples().length) {
+                    return unavailable("INPUT_BINDING_MISMATCH");
+                }
+                for (int i = 0; i < segment.samples().length; i++) {
+                    if (pcm.samples()[(int) offset + i] != segment.samples()[i]) {
+                        return unavailable("INPUT_BINDING_MISMATCH");
+                    }
+                }
+            }
+        } catch (LocalSpeechException invalid) {
+            return unavailable("INPUT_BINDING_MISMATCH");
+        }
         int at = 0;
+        long previousEnd = 0;
         List<Map<String, Object>> segments = new ArrayList<>();
         for (int i = 0; i < placed.size(); i++) {
             var p = placed.get(i);
@@ -98,11 +136,14 @@ final class MediaDevDubWordTiming {
                 if (at >= result.words().size()) return unavailable("INPUT_BINDING_MISMATCH");
                 var word = result.words().get(at++);
                 long from = word.startMillis() * 24, to = word.endMillis() * 24;
-                if (!expectedWord.equals(word.text()) || from < start || to > end || to <= from) {
+                if (!expectedWord.equals(word.text()) || from < start || from < previousEnd || to > end || to <= from
+                        || !Double.isFinite(word.minimumTokenProbability()) || word.minimumTokenProbability() < .5
+                        || word.minimumTokenProbability() > 1) {
                     return unavailable("OUTSIDE_PLACED_SEGMENT");
                 }
                 words.add(Map.of("text", word.text(), "startTick", from, "endTickExclusive", to,
                         "minimumTokenProbability", word.minimumTokenProbability()));
+                previousEnd = to;
             }
             segments.add(Map.of("segmentId", p.segmentId(), "words", List.copyOf(words)));
         }
