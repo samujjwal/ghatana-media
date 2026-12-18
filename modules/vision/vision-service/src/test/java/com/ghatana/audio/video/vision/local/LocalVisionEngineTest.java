@@ -53,6 +53,35 @@ class LocalVisionEngineTest {
     }
 
     @Test
+    void malformedAnalysisCannotBecomeGroundedEvidence() throws Exception {
+        var response = new java.util.concurrent.atomic.AtomicReference<String>();
+        try (var sidecar = new LocalVisionTestFixtures.FakeSidecar((path, body) -> response.get())) {
+            var engine = engine(sidecar, true);
+            byte[] png = LocalVisionTestFixtures.testImagePng();
+            for (String results : List.of("null", "{}", "{\"caption\":null}", "{\"caption\":42}")) {
+                response.set("{\"results\":" + results + ",\"imageSize\":{\"width\":640,\"height\":480}}");
+                assertThatThrownBy(() -> engine.analyze(png, LocalVisionTestFixtures.sha256(png), Set.of("caption")))
+                        .isInstanceOfSatisfying(LocalVisionSidecarClient.SidecarRejectedException.class,
+                                e -> assertThat(e.code()).isEqualTo("MALFORMED_RESPONSE"));
+            }
+            for (String detect : List.of("null", "{\"bboxes\":[[1,2,3,4]],\"labels\":[]}",
+                    "{\"bboxes\":[[1,2,3,4]],\"labels\":[null]}",
+                    "{\"bboxes\":[[1,2]],\"labels\":[\"box\"]}")) {
+                response.set("{\"results\":{\"detect\":" + detect + "},\"imageSize\":{\"width\":640,\"height\":480}}");
+                assertThatThrownBy(() -> engine.analyze(png, LocalVisionTestFixtures.sha256(png), Set.of("detect")))
+                        .isInstanceOfSatisfying(LocalVisionSidecarClient.SidecarRejectedException.class,
+                                e -> assertThat(e.code()).isEqualTo("MALFORMED_RESPONSE"));
+            }
+            response.set("{\"results\":{\"caption\":\"\",\"detect\":{\"bboxes\":[],\"labels\":[]}},"
+                    + "\"imageSize\":{\"width\":640,\"height\":480}}");
+            var empty = (Map<?, ?>) engine.analyze(png, LocalVisionTestFixtures.sha256(png), Set.of("caption", "detect"))
+                    .get("results");
+            assertThat(empty.get("caption")).isEqualTo("");
+            assertThat((List<?>) empty.get("objects")).isEmpty();
+        }
+    }
+
+    @Test
     void answerGenerationBudgetIsBoundedBeforeDispatch() throws Exception {
         var body = new java.util.concurrent.atomic.AtomicReference<String>();
         try (var sidecar = new LocalVisionTestFixtures.FakeSidecar((path, request) -> {

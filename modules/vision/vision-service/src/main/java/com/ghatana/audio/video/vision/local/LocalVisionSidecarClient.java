@@ -181,6 +181,11 @@ public final class LocalVisionSidecarClient {
         body.put("tasks", tasks);
         body.put("maxNewTokens", maxNewTokens);
         JsonNode response = post("/v1/analyze", body);
+        if (response == null || !response.path("results").isObject()
+                || response.path("imageSize").path("width").asInt() <= 0
+                || response.path("imageSize").path("height").asInt() <= 0) {
+            throw new SidecarRejectedException(502, "MALFORMED_RESPONSE");
+        }
         Map<String, Object> results = JSON.convertValue(response.get("results"),
                 new tools.jackson.core.type.TypeReference<LinkedHashMap<String, Object>>() { });
         return new AnalyzeResponse(results, response.path("imageSize").path("width").asInt(),

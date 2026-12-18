@@ -147,7 +147,7 @@ public final class LocalVisionEngine {
         Map<String, Object> out = base("IMAGE_ANALYSIS", admission, imageSha256, response.width(), response.height());
         Map<String, Object> results = new LinkedHashMap<>();
         if (ordered.contains("caption")) {
-            results.put("caption", clean(String.valueOf(response.results().get("caption"))));
+            results.put("caption", clean(requireText(response.results().get("caption"))));
         }
         if (ordered.contains("detect")) {
             results.put("objects", detections(response.results().get("detect")));
@@ -296,19 +296,28 @@ public final class LocalVisionEngine {
         return text.replace("</s>", "").replace("<s>", "").replace("<pad>", "").strip();
     }
 
-    @SuppressWarnings("unchecked")
+    private static String requireText(Object value) {
+        if (!(value instanceof String text)) {
+            throw new LocalVisionSidecarClient.SidecarRejectedException(502, "MALFORMED_RESPONSE");
+        }
+        return text;
+    }
+
     private static List<Map<String, Object>> detections(Object raw) {
         List<Map<String, Object>> out = new ArrayList<>();
-        if (!(raw instanceof Map<?, ?> map)) return out;
-        List<Object> boxes = (List<Object>) map.get("bboxes");
-        List<Object> labels = (List<Object>) map.get("labels");
-        if (boxes == null || labels == null) return out;
-        for (int i = 0; i < Math.min(Math.min(boxes.size(), labels.size()), 200); i++) {
-            List<Object> b = (List<Object>) boxes.get(i);
+        if (!(raw instanceof Map<?, ?> map) || !(map.get("bboxes") instanceof List<?> boxes)
+                || !(map.get("labels") instanceof List<?> labels) || boxes.size() != labels.size()) {
+            throw new LocalVisionSidecarClient.SidecarRejectedException(502, "MALFORMED_RESPONSE");
+        }
+        for (int i = 0; i < Math.min(boxes.size(), 200); i++) {
+            if (!(boxes.get(i) instanceof List<?> b) || b.size() != 4
+                    || b.stream().anyMatch(n -> !(n instanceof Number number) || !Double.isFinite(number.doubleValue()))) {
+                throw new LocalVisionSidecarClient.SidecarRejectedException(502, "MALFORMED_RESPONSE");
+            }
             double x1 = ((Number) b.get(0)).doubleValue(), y1 = ((Number) b.get(1)).doubleValue();
             double x2 = ((Number) b.get(2)).doubleValue(), y2 = ((Number) b.get(3)).doubleValue();
             Map<String, Object> entry = new LinkedHashMap<>();
-            entry.put("label", clean(String.valueOf(labels.get(i))));
+            entry.put("label", clean(requireText(labels.get(i))));
             Map<String, Object> box = new LinkedHashMap<>();
             box.put("x", round(x1));
             box.put("y", round(y1));
