@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/** Model-predicted phonetic timing. Viseme IDs follow the published IPA table where symbols match exactly. */
+/** Model-predicted phonetic timing. Composite token approximations are explicitly marked. */
 final class MediaDevDubPhoneticTiming {
     private static final String MAPPING_SOURCE =
             "https://learn.microsoft.com/en-us/azure/ai-services/speech-service/how-to-speech-synthesis-viseme";
@@ -35,6 +35,11 @@ final class MediaDevDubPhoneticTiming {
             Map.entry("ɣ", 20), Map.entry("j", 6), Map.entry("k", 20), Map.entry("l", 14), Map.entry("ʎ", 14),
             Map.entry("m", 21), Map.entry("n", 19), Map.entry("ɲ", 19), Map.entry("p", 21), Map.entry("ɾ", 19),
             Map.entry("r", 13), Map.entry("s", 15), Map.entry("θ", 19), Map.entry("w", 7), Map.entry("x", 12));
+
+    // Misaki's Spanish eSpeak adapter encodes e^ɪ as Kokoro's single token A.
+    // Its duration cannot be divided into independently predicted phonemes.
+    // Use the published Spanish /e/ onset pose for the whole token and mark it as an approximation.
+    private static final Map<String, Integer> SPANISH_COMPOSITE_ONSETS = Map.of("A", 4);
 
     private MediaDevDubPhoneticTiming() { }
 
@@ -105,6 +110,10 @@ final class MediaDevDubPhoneticTiming {
                         item.put("startTick", offset + startTick);
                         item.put("endTickExclusive", offset + endTick);
                         Integer viseme = visemes.get(symbol);
+                        if (viseme == null && spanish) {
+                            viseme = SPANISH_COMPOSITE_ONSETS.get(symbol);
+                            if (viseme != null) item.put("visemeBasis", "KOKORO_COMPOSITE_ONSET_APPROXIMATION");
+                        }
                         if (viseme != null) { item.put("visemeId", viseme); mapped++; }
                         spans.add(item);
                     }
@@ -122,7 +131,8 @@ final class MediaDevDubPhoneticTiming {
         result.put("translatedTranscript", transcriptRef);
         result.put("trackSha256", trackSha256);
         result.put("segments", List.copyOf(segments));
-        result.put("note", "Model predictions and exact IPA matches only. Unmapped symbols have no viseme ID. "
+        result.put("note", "Model predictions and exact IPA matches, with explicitly marked composite onset approximations. "
+                + "Unmapped symbols have no viseme ID. "
                 + "Tempo-adjusted boundaries use estimated acoustic correspondence. "
                 + "No observed visual lip synchronization is established.");
         return result;

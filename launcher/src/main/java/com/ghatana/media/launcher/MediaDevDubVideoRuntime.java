@@ -195,9 +195,11 @@ final class MediaDevDubVideoRuntime {
                     request.requestId(), Files.readAllBytes(output),
                     "video/mp4", "mp4", animate ? "dub-animated-video" : "dub-video", purpose, lineage, authorize);
         } catch (IOException failure) {
+            Map<String, Object> details = failure instanceof MediaDevDubFaceRenderer.PoseValidationException pose
+                    ? Map.of("stage", stage, "reason", pose.reason()) : Map.of("stage", stage);
             throw new MediaDevSpeechRuntime.SpeechRefusedException(422, "DUB_VIDEO_MUX_UNAVAILABLE",
                     "the bounded protected mux or independent readback could not complete; nothing was registered",
-                    Map.of("stage", stage));
+                    details);
         } finally {
             if (work != null) try (var files = Files.walk(work)) {
                 files.sorted(Comparator.reverseOrder()).forEach(path -> path.toFile().delete());

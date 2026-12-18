@@ -76,4 +76,22 @@ class MediaDevDubPhoneticTimingTest {
         assertThat(unsupported.containsKey("mappingSource")).isFalse();
         assertThat(((Map<?, ?>) ((List<?>) unsupported.get("segments")).getFirst()).get("status")).isEqualTo("UNMAPPED");
     }
+
+    @Test
+    void marksKokoroSpanishCompositeOnsetWithoutMappingUnknownSymbols() throws Exception {
+        short[] samples = new short[2400];
+        var placed = MediaDevDubTiming.fit(new MediaDevDubTiming.Segment("s", 0, 200, samples), null);
+        var timing = new KokoroPhonemeTiming(MediaDevProjectRenderRuntime.sha256Hex("hola".getBytes(StandardCharsets.UTF_8)),
+                MediaDevProjectRenderRuntime.sha256Hex(MediaDevDubTiming.encodeWav(samples)), List.of(
+                        new KokoroPhonemeTiming.Span("A", 0, 1200), new KokoroPhonemeTiming.Span("ʝ", 1200, 2400)));
+        var view = MediaDevDubPhoneticTiming.view(List.of(placed),
+                List.of(new MediaDevDubbingRuntime.Synthesized(samples, "weights", timing)), List.of(TEXT),
+                Map.of(), "track", "es");
+        var segment = (Map<?, ?>) ((List<?>) view.get("segments")).getFirst();
+        var spans = (List<?>) segment.get("spans");
+        var composite = (Map<?, ?>) spans.getFirst();
+        assertThat(composite.get("visemeId")).isEqualTo(4);
+        assertThat(composite.get("visemeBasis")).isEqualTo("KOKORO_COMPOSITE_ONSET_APPROXIMATION");
+        assertThat(((Map<?, ?>) spans.get(1)).containsKey("visemeId")).isFalse();
+    }
 }

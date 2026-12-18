@@ -24,37 +24,56 @@ final class MediaDevDubFaceRenderer {
 
     private MediaDevDubFaceRenderer() { }
 
+    /** Fixed categories only. Never include transcript text or phoneme content in errors. */
+    static final class PoseValidationException extends IOException {
+        private final String reason;
+        PoseValidationException(String reason) {
+            super("predicted pose validation failed: " + reason);
+            this.reason = reason;
+        }
+        String reason() { return reason; }
+    }
+
+    private static PoseValidationException poseInvalid(String reason) { return new PoseValidationException(reason); }
+
     /** No guessed timings for tempo-adjusted segments or unknown phonemes. */
     static int[] poses(JsonNode timing, String dubSha) throws IOException {
         JsonNode clock = timing.path("sourceClock"), phonetic = timing.path("phoneticTiming");
-        if (!"es".equals(timing.path("targetLanguage").asString())
-                || clock.path("sampleRate").asInt() != RATE || clock.path("sampleFrames").asInt() != SAMPLES
-                || !SOURCE_PCM_SHA.equals(clock.path("source").path("sha256").asString())
-                || !"KOKORO_PREDICTED_TOKEN_DURATIONS".equals(phonetic.path("basis").asString())
-                || phonetic.path("ticksPerSecond").asInt() != RATE
-                || !dubSha.equals(phonetic.path("trackSha256").asString())) throw invalid();
+        if (!"es".equals(timing.path("targetLanguage").asString())) throw poseInvalid("TARGET_LANGUAGE");
+        if (clock.path("sampleRate").asInt() != RATE || clock.path("sampleFrames").asInt() != SAMPLES
+                || !SOURCE_PCM_SHA.equals(clock.path("source").path("sha256").asString())) throw poseInvalid("SOURCE_CLOCK");
+        if (!"KOKORO_PREDICTED_TOKEN_DURATIONS".equals(phonetic.path("basis").asString())
+                || phonetic.path("ticksPerSecond").asInt() != RATE) throw poseInvalid("TIMING_BASIS");
+        if (!dubSha.equals(phonetic.path("trackSha256").asString())) throw poseInvalid("TRACK_BINDING");
         JsonNode segments = phonetic.path("segments");
-        if (!segments.isArray() || segments.isEmpty() || segments.size() > 64) throw invalid();
+        if (!segments.isArray() || segments.isEmpty() || segments.size() > 64) throw poseInvalid("SEGMENTS");
         int[] result = new int[FRAMES];
         long last = 0;
         for (JsonNode segment : segments) {
             String status = segment.path("status").asString();
-            if (!"MAPPED".equals(status) && !"PARTIALLY_MAPPED".equals(status)) throw invalid();
+            if (!"MAPPED".equals(status) && !"PARTIALLY_MAPPED".equals(status)) {
+                throw poseInvalid(switch (status == null ? "" : status) {
+                    case "TIMING_UNAVAILABLE" -> "TIMING_UNAVAILABLE";
+                    case "TEMPO_MAPPING_UNAVAILABLE" -> "TEMPO_MAPPING_UNAVAILABLE";
+                    case "UNMAPPED" -> "UNMAPPED_SEGMENT";
+                    default -> "SEGMENT_STATUS";
+                });
+            }
             JsonNode spans = segment.path("spans");
-            if (!spans.isArray() || spans.isEmpty() || spans.size() > 256) throw invalid();
+            if (!spans.isArray() || spans.isEmpty() || spans.size() > 256) throw poseInvalid("SPANS");
             for (JsonNode span : spans) {
-                if (!span.path("startTick").isIntegralNumber() || !span.path("endTickExclusive").isIntegralNumber()) throw invalid();
+                if (!span.path("startTick").isIntegralNumber() || !span.path("endTickExclusive").isIntegralNumber()) throw poseInvalid("SPAN_CLOCK");
                 long start = span.path("startTick").asLong(), end = span.path("endTickExclusive").asLong();
-                if (start < last || end <= start || end > SAMPLES) throw invalid();
+                if (start < last || end <= start || end > SAMPLES) throw poseInvalid("SPAN_CLOCK");
                 int pose;
                 if (span.path("visemeId").isIntegralNumber()) {
                     pose = span.path("visemeId").asInt();
-                    if (!POSES.contains(pose)) throw invalid();
+                    if (!POSES.contains(pose)) throw poseInvalid("UNSUPPORTED_VISEME");
                 } else {
                     String symbol = span.path("symbol").asString("");
                     // IPA stress marks are suprasegmental annotations, with no independent mouth pose.
                     if (symbol.isEmpty() || !symbol.codePoints().allMatch(c -> Character.isWhitespace(c)
-                            || ".,!?:;¡¿…'\\\"-ˈˌ".indexOf(c) >= 0)) throw invalid();
+                            || ".,!?:;¡¿…'\\\"-ˈˌ".indexOf(c) >= 0)) throw poseInvalid("UNMAPPED_SYMBOL");
                     pose = 0;
                 }
                 for (int frame = 0; frame < FRAMES; frame++) {

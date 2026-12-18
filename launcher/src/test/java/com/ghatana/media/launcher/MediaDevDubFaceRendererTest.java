@@ -63,8 +63,12 @@ class MediaDevDubFaceRendererTest {
         var document = timing(SHA, List.of(span("ˈ", 0, 1200, null), span("o", 1200, 2400, 8),
                 span("ˌ", 2400, 3600, null)), "PARTIALLY_MAPPED");
         assertArrayEquals(new int[] {0, 8, 0}, java.util.Arrays.copyOf(MediaDevDubFaceRenderer.poses(document, SHA), 3));
-        assertThrows(java.io.IOException.class, () -> MediaDevDubFaceRenderer.poses(
+        var failure = assertThrows(MediaDevDubFaceRenderer.PoseValidationException.class, () -> MediaDevDubFaceRenderer.poses(
                 timing(SHA, List.of(span("ɬ", 0, 1200, null)), "PARTIALLY_MAPPED"), SHA));
+        assertEquals("UNMAPPED_SYMBOL", failure.reason());
+        var tempo = assertThrows(MediaDevDubFaceRenderer.PoseValidationException.class, () -> MediaDevDubFaceRenderer.poses(
+                timing(SHA, List.of(), "TEMPO_MAPPING_UNAVAILABLE"), SHA));
+        assertEquals("TEMPO_MAPPING_UNAVAILABLE", tempo.reason());
     }
 
     @Test void rejectsMissingOrWrongDecodedMouthFrames() throws Exception {
