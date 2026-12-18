@@ -25,6 +25,11 @@ class MonitoringConfigTest(unittest.TestCase):
             "media_provider_quality_measured_value",
         ):
             self.assertIsNotNone(allowed.fullmatch(name), name)
+        for family in ("transcode_admission", "source_authorization"):
+            for suffix in ("bucket", "count", "sum"):
+                self.assertIsNotNone(allowed.fullmatch(f"media_{family}_duration_seconds_{suffix}"))
+            for suffix in ("raw_request", "duration_seconds_max", "duration_seconds_count_by_principal"):
+                self.assertIsNone(allowed.fullmatch(f"media_{family}_{suffix}"))
         for name in ("process_open_fds", "jvm_memory_used_bytes", "media_provider_raw_payload",
                      "media_provider_quality_raw_transcript", "http_server_requests_seconds_count"):
             self.assertIsNone(allowed.fullmatch(name), name)

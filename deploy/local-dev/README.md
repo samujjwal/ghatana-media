@@ -499,8 +499,10 @@ database and Compose target before attaching the pinned Prometheus scraper to
 the existing launcher network. It starts a separate monitoring project with
 loopback-only API ports. Use `monitor status` to rediscover the URLs after a
 restart and `monitor down` to stop monitoring without deleting retained data.
-Prometheus keeps up to 48 hours or 256 MB of local series. Alertmanager exposes
-local alert state by default.
+Prometheus keeps up to 48 hours or 256 MB of local series. The scrape includes
+the stage histograms for transcode admission and, when instrumented, source
+authorization. A stage count of zero gives no latency evidence. Alertmanager
+exposes local alert state by default.
 
 Only with operator authorization, provision a private `paging` directory (0700)
 in the selected state directory. Its non-root owner supplies `url` (HTTPS

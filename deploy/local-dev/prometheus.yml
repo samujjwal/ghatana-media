@@ -18,5 +18,5 @@ scrape_configs:
       - targets: ["media:8090"]
     metric_relabel_configs:
       - source_labels: [__name__]
-        regex: 'media_((runtime|workflow|capture|lifecycle|dev_output|dev_provider|postgresql_pool)_.*|provider_(profile_(readiness|checked_at_seconds|observation_conflict)|quality_(observation_timestamp_seconds|measured_value)))'
+        regex: 'media_((runtime|workflow|capture|lifecycle|dev_output|dev_provider|postgresql_pool)_.*|(transcode_admission|source_authorization)_duration_seconds_(bucket|count|sum)|provider_(profile_(readiness|checked_at_seconds|observation_conflict)|quality_(observation_timestamp_seconds|measured_value)))'
         action: keep
