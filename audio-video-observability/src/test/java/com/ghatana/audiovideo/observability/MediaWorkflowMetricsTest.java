@@ -1165,6 +1165,59 @@ class MediaWorkflowMetricsTest {
     }
 
     @Test
+    void failedPollFencesLateSuccessEvenWhenNoProfileWasPreviouslyPublished() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        MediaWorkflowMetrics metrics = new MediaWorkflowMetrics(registry, "stt");
+        Instant older = Instant.parse("2026-10-30T12:00:00Z");
+        Instant failed = older.plusSeconds(5);
+        Instant recovered = failed.plusSeconds(1);
+        var oldProfile = new MediaWorkflowMetrics.ProviderProfileObservation("provider", "v1", "profile",
+                "revision", MediaWorkflowMetrics.ProviderReadiness.HEALTHY, older, older);
+        var oldQuality = new MediaWorkflowMetrics.ProviderQualitySeriesSample(
+                "eng", "wer", 0.2, older, "reference_only");
+
+        metrics.markProviderProfileObservationUnknown("provider", failed);
+        assertThat(metrics.recordProviderProfile(MediaWorkflowMetrics.Modality.STT, oldProfile)).isFalse();
+        assertThat(metrics.recordProviderQualitySeries(MediaWorkflowMetrics.Modality.STT, "provider", "v1",
+                "revision", older, java.util.List.of(oldQuality))).isFalse();
+        assertThat(registry.find("media.provider.profile.readiness").gauge()).isNull();
+        assertThat(registry.find("media.provider.quality.measured_value").gauge()).isNull();
+
+        var currentProfile = new MediaWorkflowMetrics.ProviderProfileObservation("provider", "v1", "profile",
+                "revision", MediaWorkflowMetrics.ProviderReadiness.HEALTHY, recovered, recovered);
+        var currentQuality = new MediaWorkflowMetrics.ProviderQualitySeriesSample(
+                "eng", "wer", 0.1, recovered, "reference_only");
+        assertThat(metrics.recordProviderProfile(MediaWorkflowMetrics.Modality.STT, currentProfile)).isTrue();
+        assertThat(metrics.recordProviderQualitySeries(MediaWorkflowMetrics.Modality.STT, "provider", "v1",
+                "revision", recovered, java.util.List.of(currentQuality))).isTrue();
+        assertThat(registry.get("media.provider.profile.readiness").gauge().value()).isEqualTo(1.0);
+        assertThat(registry.get("media.provider.quality.measured_value").gauge().value()).isEqualTo(0.1);
+
+        // A later failure also fences equal-time and older successes for existing series.
+        metrics.markProviderProfileObservationUnknown("provider", recovered);
+        assertThat(metrics.recordProviderProfile(MediaWorkflowMetrics.Modality.STT, currentProfile)).isFalse();
+        assertThat(metrics.recordProviderQualitySeries(MediaWorkflowMetrics.Modality.STT, "provider", "v1",
+                "revision", recovered, java.util.List.of(currentQuality))).isFalse();
+        assertThat(registry.get("media.provider.profile.readiness").gauge().value()).isNaN();
+        assertThat(registry.get("media.provider.quality.measured_value").gauge().value()).isNaN();
+    }
+
+    @Test
+    void providerFailureWatermarksRemainBoundedWithoutForgettingOverflow() {
+        var metrics = new MediaWorkflowMetrics(new SimpleMeterRegistry(), "stt");
+        Instant failed = Instant.parse("2026-10-30T12:00:00Z");
+        for (int i = 0; i <= 64; i++) metrics.markProviderProfileObservationUnknown("provider-" + i, failed);
+        var old = new MediaWorkflowMetrics.ProviderProfileObservation("provider-64", "v1", "profile",
+                "revision", MediaWorkflowMetrics.ProviderReadiness.HEALTHY, failed.minusSeconds(1), null);
+        assertThat(metrics.recordProviderProfile(MediaWorkflowMetrics.Modality.STT, old)).isFalse();
+        assertThat(metrics.recordProviderQualitySeries(MediaWorkflowMetrics.Modality.STT, "provider-64", "v1",
+                "revision", failed, java.util.List.of())).isFalse();
+        var newer = new MediaWorkflowMetrics.ProviderProfileObservation("provider-64", "v1", "profile",
+                "revision", MediaWorkflowMetrics.ProviderReadiness.HEALTHY, failed.plusSeconds(1), null);
+        assertThat(metrics.recordProviderProfile(MediaWorkflowMetrics.Modality.STT, newer)).isTrue();
+    }
+
+    @Test
     void emptyQualityRefreshGroupsAndMetricIdentitiesAreBounded() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         MediaWorkflowMetrics metrics = new MediaWorkflowMetrics(registry, "stt");

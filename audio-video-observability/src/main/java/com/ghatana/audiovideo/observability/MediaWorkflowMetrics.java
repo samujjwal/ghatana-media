@@ -240,6 +240,10 @@ public final class MediaWorkflowMetrics {
     private final ConcurrentMap<ProviderProfileKey, ProviderProfileGauges> providerProfiles =
             new ConcurrentHashMap<>();
     private final Object providerProfileLock = new Object();
+    // Poll failures also fence out older successes that finish later, including the
+    // first observation for a profile. Bound provider IDs independently of gauges.
+    private final ConcurrentMap<String, Instant> providerUnknownAt = new ConcurrentHashMap<>();
+    private final AtomicReference<Instant> overflowProviderUnknownAt = new AtomicReference<>();
     private final ConcurrentMap<ProviderQualityKey, AtomicReference<Double>> providerQualitySeries =
             new ConcurrentHashMap<>();
     private final ConcurrentMap<ProviderQualityGroupKey, ProviderQualityRefresh> providerQualityRefreshes =
@@ -548,6 +552,10 @@ public final class MediaWorkflowMetrics {
                 observation.providerVersion(), observation.modelProfile(), observation.modelRevision());
         ProviderProfileGauges gauges;
         synchronized (providerProfileLock) {
+            if (!newerThanProviderUnknown(observation.providerId(), observation.checkedAt())) {
+                recordRejectedObservation("media.provider.profile.observation.rejected");
+                return false;
+            }
             gauges = providerProfiles.get(key);
             if (gauges == null) {
                 if (providerProfiles.size() >= MAX_PROVIDER_PROFILES) {
@@ -567,6 +575,10 @@ public final class MediaWorkflowMetrics {
             }
         }
         synchronized (gauges) {
+            if (!newerThanProviderUnknown(observation.providerId(), observation.checkedAt())) {
+                recordRejectedObservation("media.provider.profile.observation.rejected");
+                return false;
+            }
             ProviderProfileObservation latest = gauges.latestObservation;
             if (latest != null && observation.checkedAt().isBefore(latest.checkedAt())) {
                 recordRejectedObservation("media.provider.profile.observation.rejected");
@@ -607,7 +619,20 @@ public final class MediaWorkflowMetrics {
      */
     public void markProviderProfileObservationUnknown(String providerId, Instant observedAt) {
         if (providerId == null || observedAt == null) return;
+        try {
+            metricIdentity(providerId, "providerId");
+        } catch (IllegalArgumentException invalidIdentity) {
+            return;
+        }
         synchronized (providerProfileLock) {
+            if (providerUnknownAt.containsKey(providerId) || providerUnknownAt.size() < MAX_PROVIDER_PROFILES) {
+                providerUnknownAt.merge(providerId, observedAt, (a, b) -> a.isAfter(b) ? a : b);
+            } else {
+                // When the bounded watermark map is full, conservatively fence old
+                // observations for every provider rather than forget a failed poll.
+                overflowProviderUnknownAt.accumulateAndGet(observedAt,
+                        (a, b) -> a == null || b.isAfter(a) ? b : a);
+            }
             providerProfiles.forEach((key, gauges) -> {
                 if (key.providerId().equals(providerId)) {
                     synchronized (gauges) {
@@ -630,6 +655,13 @@ public final class MediaWorkflowMetrics {
                 if (refresh == null || !refresh.checkedAt().isAfter(observedAt)) value.set(Double.NaN);
             });
         }
+    }
+
+    private boolean newerThanProviderUnknown(String providerId, Instant checkedAt) {
+        Instant providerFence = providerUnknownAt.get(providerId);
+        Instant overflowFence = overflowProviderUnknownAt.get();
+        return (providerFence == null || checkedAt.isAfter(providerFence))
+                && (overflowFence == null || checkedAt.isAfter(overflowFence));
     }
 
     private void registerProviderGauges(ProviderProfileKey key, ProviderProfileGauges gauges) {
@@ -752,6 +784,10 @@ public final class MediaWorkflowMetrics {
         ProviderQualityGroupKey group = new ProviderQualityGroupKey(
                 modality, providerId, providerVersion, modelRevision);
         synchronized (providerQualityLock) {
+            if (!newerThanProviderUnknown(providerId, checkedAt)) {
+                recordRejectedQualitySeries();
+                return false;
+            }
             ProviderQualityRefresh previous = providerQualityRefreshes.get(group);
             if (previous != null && checkedAt.isBefore(previous.checkedAt())) {
                 recordRejectedQualitySeries();
