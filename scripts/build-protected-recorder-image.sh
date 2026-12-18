@@ -47,7 +47,7 @@ cd "$build/ffmpeg-8.1.3"
   --extra-cflags=-fno-pie --extra-ldflags="-static -no-pie" --disable-everything \
   --enable-ffmpeg --enable-ffprobe --enable-avcodec --enable-avformat --enable-avfilter --enable-avutil \
   --enable-swresample --enable-swscale --enable-protocol=file,pipe --enable-demuxer=mov,wav,webvtt,rawvideo \
-  --enable-muxer=mov,mp4,hash,pcm_s16le,webvtt --enable-decoder=h264,mpeg4,rawvideo,aac,alac,pcm_s16le,pcm_s24le,movtext,webvtt \
+  --enable-muxer=mov,mp4,hash,pcm_s16le,webvtt,rawvideo --enable-decoder=h264,mpeg4,rawvideo,aac,alac,pcm_s16le,pcm_s24le,movtext,webvtt \
   --enable-encoder=alac,pcm_s16le,movtext,rawvideo,webvtt,mpeg4 --enable-parser=h264,mpeg4video,aac \
   --enable-filter=anull,aresample,aformat,format,null,scale,overlay --enable-bsf=h264_mp4toannexb,aac_adtstoasc >"$work/configure.log" 2>&1
 make -j8 ffmpeg ffprobe >"$work/build.log" 2>&1
