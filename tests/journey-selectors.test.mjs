@@ -46,6 +46,23 @@ test('J-01 selects only its exact historical OIDC first-use and timeline methods
   assert.equal(manifest.journeys.find((journey) => journey.id === 'J-01').selectorCount, 2);
 });
 
+test('J-14 and J-15 select simulation methods without unrelated creative suites', () => {
+  const { errors, selectors, journeys } = check(manifest);
+  assert.deepEqual(errors, []);
+  const simulation = 'com.ghatana.media.integration.MediaDevSimulationIT'
+    + '.realLauncherSolvesAgainstAnalyticTruthAbstainsWhenUntrustworthyAndSurvivesTheFaultSuite';
+  assert.deepEqual(selectors.get('J-14'), [
+    'com.ghatana.media.integration.MediaDevExplorerSimulationLiveIT'
+      + '.explorerAuthorsSolvesVerifiesPlotAndVideoInChromiumAndShowsTypedRefusalsAndAbstentions',
+    simulation,
+    'com.ghatana.media.integration.MediaStudioCreativeOutputsLiveIT'
+      + '.studioSimulatesAndReadsVerifiedArtifactForAuthorizedWorkspace',
+  ]);
+  assert.deepEqual(selectors.get('J-15'), [simulation]);
+  assert.equal(journeys.get('J-14').needsLocalModel, false);
+  assert.equal(journeys.get('J-15').needsChromium, false);
+});
+
 test('duplicate exact journey methods cannot be routed to Gradle', () => {
   const changed = clone(manifest);
   const journey = changed.journeys.find(({ id }) => id === 'J-01');

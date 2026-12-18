@@ -1157,18 +1157,14 @@
       "taskId": "media.dev.outcome-scientific-simulation",
       "taskState": "VERIFIED",
       "runnable": true,
-      "selectorCount": 7,
+      "selectorCount": 3,
       "classes": [
-        "com.ghatana.media.integration.MediaDevAnimationIT",
-        "com.ghatana.media.integration.MediaDevExplorerRegionEditLiveIT",
         "com.ghatana.media.integration.MediaDevExplorerSimulationLiveIT",
-        "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
-        "com.ghatana.media.integration.MediaDevRegionEditIT",
         "com.ghatana.media.integration.MediaDevSimulationIT",
         "com.ghatana.media.integration.MediaStudioCreativeOutputsLiveIT"
       ],
-      "cpuOnly": false,
-      "needsLocalModel": true,
+      "cpuOnly": true,
+      "needsLocalModel": false,
       "needsChromium": true,
       "needsNode": true,
       "needsFfmpeg": true,
@@ -1180,25 +1176,35 @@
         "ScientificSimulationCurrentnessIntegrationTest",
         "ValidatedSimulationPassIntegrationTest"
       ],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevExplorerSimulationLiveIT",
+          "method": "explorerAuthorsSolvesVerifiesPlotAndVideoInChromiumAndShowsTypedRefusalsAndAbstentions"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaDevSimulationIT",
+          "method": "realLauncherSolvesAgainstAnalyticTruthAbstainsWhenUntrustworthyAndSurvivesTheFaultSuite"
+        },
+        {
+          "class": "com.ghatana.media.integration.MediaStudioCreativeOutputsLiveIT",
+          "method": "studioSimulatesAndReadsVerifiedArtifactForAuthorizedWorkspace"
+        }
+      ]
     },
     {
       "id": "J-15",
       "taskId": "media.dev.outcome-validated-simulation-pass",
       "taskState": "VERIFIED",
       "runnable": true,
-      "selectorCount": 5,
+      "selectorCount": 1,
       "classes": [
-        "com.ghatana.media.integration.MediaDevAnimationIT",
-        "com.ghatana.media.integration.MediaDevExplorerRegionEditLiveIT",
-        "com.ghatana.media.integration.MediaDevQualityOptimizationIT",
-        "com.ghatana.media.integration.MediaDevRegionEditIT",
         "com.ghatana.media.integration.MediaDevSimulationIT"
       ],
-      "cpuOnly": false,
-      "needsLocalModel": true,
-      "needsChromium": true,
-      "needsNode": true,
+      "cpuOnly": true,
+      "needsLocalModel": false,
+      "needsChromium": false,
+      "needsNode": false,
       "needsFfmpeg": true,
       "faultKinds": [
         "denial"
@@ -1208,7 +1214,13 @@
         "SimulationSemanticValidatorTest",
         "ValidatedSimulationPassIntegrationTest"
       ],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.integration.MediaDevSimulationIT",
+          "method": "realLauncherSolvesAgainstAnalyticTruthAbstainsWhenUntrustworthyAndSurvivesTheFaultSuite"
+        }
+      ]
     },
     {
       "id": "J-16",
