@@ -7,6 +7,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { assertStudioKeyboardAction } from "./studio-keyboard-check.mjs";
+import { captureStudioCanvas } from "./studio-canvas-capture.mjs";
 import { comparePngBuffers } from "../../media-experience-explorer/test/png-visual-diff.mjs";
 
 const required = (name) => {
@@ -117,7 +118,7 @@ try {
   const canvas = panel.getByRole("img", { name: "Approximate preview of frame 47" });
   await canvas.waitFor();
   await page.evaluate(async () => { await document.fonts.ready; });
-  const screenshot = await canvas.screenshot({ animations: "disabled", caret: "hide" });
+  const screenshot = await captureStudioCanvas(page, canvas);
   const baseline = new URL("./visual-baselines/animation-preview-frame-47.png", import.meta.url);
   assert.ok(!process.env.MEDIA_STUDIO_UPDATE_J12_VISUAL_BASELINE, "Baseline updates are disabled during verification");
   const expected = await readFile(baseline);
