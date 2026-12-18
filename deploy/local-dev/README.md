@@ -635,6 +635,21 @@ and an explicit `--purpose`, `--region local` and
 and purpose pairs for the authenticated source owner. It cannot establish
 consent or grant a source owner identity.
 
+For a sealed MP4, the same staging command accepts a descriptor with
+`kind` set to `VIDEO` and `clockEpoch` set to the exact registered
+artifact's `sourceClockId`. Supply the absolute resolved FFprobe executable
+as the fifth argument.
+
+```sh
+node scripts/media-dev-capture-index.mjs descriptor.json registered.mp4 client-public-cert.pem new-staging-directory /usr/bin/ffprobe
+```
+
+The tool probes a private snapshot of the pinned bytes and records each
+decoded frame's native presentation time, packet range, key-frame flag and
+digest. The serving runtime independently verifies the complete native clock
+and current source rights. Nonzero-origin, unordered or unverifiable video
+is refused. The staged index does not grant rights or establish consent.
+
 ### Private signed-ACK receiver
 
 For an isolated, bound local target, provision and start the private receiver

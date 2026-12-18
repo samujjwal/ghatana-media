@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { captureIndex, stageCaptureIndex } from './media-dev-capture-index.mjs';
+import { captureIndex, stageCaptureIndex, videoCaptureIndex } from './media-dev-capture-index.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 function wav(samples) {
@@ -45,6 +45,30 @@ test('rejects altered bytes, noncanonical clocks and invalid selectors', () => {
   assert.throws(() => captureIndex(changed, descriptor(changed), peer));
   const truncated = bytes.subarray(0, 45); truncated.writeUInt32LE(truncated.length - 8, 4);
   assert.throws(() => captureIndex(truncated, descriptor(truncated), peer));
+});
+
+test('projects exact native video ranges and refuses mismatched clocks or packet order', () => {
+  const bytes = Buffer.from('0123456789abcdef'), sha = digest(bytes);
+  const input = { ...descriptor(bytes), kind: 'VIDEO', clockEpoch: `container-clock:${sha.slice(0, 16)}:${'a'.repeat(16)}` };
+  const description = { format: { start_time: '0.000000', duration: '0.080000' },
+    streams: [{ codec_type: 'video', start_pts: 0, time_base: '1/12800' }] };
+  const frames = [{ pts: 0, pkt_pos: '2', pkt_size: '4', key_frame: 1 },
+    { pts: 512, pkt_pos: '6', pkt_size: '4', key_frame: 0 }];
+  const source = videoCaptureIndex(bytes, input, 'b'.repeat(64), description, frames).sources[0];
+  assert.equal(source.kind, 'VIDEO');
+  assert.deepEqual(source.frames, [
+    { offset: 2, length: 4, sha256: digest(bytes.subarray(2, 6)), transportMillis: 0,
+      video: { ticks: 0, numerator: 1, denominator: 12800, keyFrame: true } },
+    { offset: 6, length: 4, sha256: digest(bytes.subarray(6, 10)), transportMillis: 40,
+      video: { ticks: 512, numerator: 1, denominator: 12800, keyFrame: false } },
+  ]);
+  assert.throws(() => videoCaptureIndex(bytes, { ...input, clockEpoch: 'container-clock:0000000000000000:aaaaaaaaaaaaaaaa' },
+    'b'.repeat(64), description, frames));
+  assert.throws(() => videoCaptureIndex(bytes, input, 'b'.repeat(64), description, [...frames].reverse()));
+  assert.throws(() => videoCaptureIndex(bytes, input, 'b'.repeat(64), description,
+    [frames[0], { ...frames[1], pkt_pos: '4' }]));
+  assert.throws(() => videoCaptureIndex(bytes, input, 'b'.repeat(64),
+    { ...description, streams: [{ ...description.streams[0], start_pts: 1 }] }, frames));
 });
 
 test('stages a private new directory using only a public certificate', async () => {

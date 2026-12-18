@@ -347,6 +347,52 @@ class MediaCaptureSourceIndexTest {
                 digest, ffprobe)).isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test void stagedVideoIndexLoadsAgainstTheRealNativeClock() throws Exception {
+        Path ffmpeg = Path.of(System.getenv().getOrDefault("MEDIA_DEV_RENDER_FFMPEG", "/usr/bin/ffmpeg"));
+        Path ffprobe = Path.of(System.getenv().getOrDefault("MEDIA_DEV_RENDER_FFPROBE", "/usr/bin/ffprobe"));
+        Assumptions.assumeTrue(Files.isExecutable(ffmpeg) && Files.isExecutable(ffprobe));
+        Path resolvedFfmpeg = ffmpeg.toRealPath(), resolvedFfprobe = ffprobe.toRealPath();
+        try {
+            run("node", "--version");
+        } catch (java.io.IOException unavailable) {
+            Assumptions.assumeTrue(false, "Node is required for the deployment staging tool");
+            return;
+        }
+        Path root = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        while (root != null && !Files.isRegularFile(root.resolve("scripts/media-dev-capture-index.mjs"))) root = root.getParent();
+        assertThat(root).isNotNull();
+        Path video = directory.resolve("native.mp4");
+        run(resolvedFfmpeg.toString(), "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=25",
+                "-frames:v", "3", "-c:v", "mpeg4", "-bf", "0", "-y", video.toString());
+        String digest = hash(Files.readAllBytes(video));
+        var clock = MediaDevGroundedClock.parse(run(resolvedFfprobe.toString(), "-v", "error", "-of", "json", "-show_entries",
+                "format=start_time,duration:stream=index,codec_type,start_time,start_pts,time_base,width,height,sample_rate",
+                video.toString()), digest);
+        var json = tools.jackson.databind.json.JsonMapper.builder().build();
+        Path descriptor = directory.resolve("descriptor.json");
+        Files.writeString(descriptor, json.writeValueAsString(Map.of("tenant", "tenant", "principal", "principal",
+                "workspace", "workspace", "purpose", "capture", "source", "artifact", "version", "version",
+                "fileSha256", digest, "kind", "VIDEO", "clockEpoch", clock.clockId())));
+        Path staged = directory.resolve("staged");
+        run("node", root.resolve("scripts/media-dev-capture-index.mjs").toString(), descriptor.toString(), video.toString(),
+                root.resolve("libs/common/src/test/resources/tls/rotation-a-cert.pem").toString(),
+                staged.toString(), resolvedFfprobe.toString());
+        String index = Files.readString(staged.resolve("index.json")).replace(
+                "/run/media/capture-source/" + digest + ".mp4", staged.resolve(digest + ".mp4").toString());
+        Path hostIndex = Files.writeString(staged.resolve("host-index.json"), index);
+        var runtime = mock(MediaRuntime.class);
+        var rights = mock(com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver.class);
+        var sourceRights = mock(MediaSourceRightsAdministration.class);
+        assertThat(MediaCaptureSourceIndex.load(hostIndex, hash(Files.readAllBytes(hostIndex)), runtime, rights,
+                sourceRights, resolvedFfprobe)).isNotNull();
+        String wrongClock = clock.clockId().substring(0, clock.clockId().length() - 1)
+                + (clock.clockId().endsWith("0") ? "1" : "0");
+        Files.writeString(hostIndex, index.replace(clock.clockId(), wrongClock));
+        String wrongPin = hash(Files.readAllBytes(hostIndex));
+        assertThatThrownBy(() -> MediaCaptureSourceIndex.load(hostIndex, wrongPin, runtime, rights, sourceRights, resolvedFfprobe))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("native container clock");
+    }
+
     private void verifyVideoDisclosure(Path file, String digest, List<CaptureGrpcProvider.Segment> segments,
             MediaCaptureVideoClock clock, Path ffprobe) throws Exception {
         var frames = segments.stream().map(s -> Map.of("offset", s.offset(), "length", s.length(),
