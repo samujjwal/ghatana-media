@@ -30,6 +30,9 @@ def main():
         missing = [name for name in required if not os.environ.get(name, "").strip()]
         if missing:
             parser.error("J16 requires explicit protected recorder and speech inputs: " + ", ".join(missing))
+        if (os.environ.get("MEDIA_DEV_J16_LOCAL_OIDC") != "true"
+                and not os.environ.get("MEDIA_DEV_LICENSE_SOURCE_CATALOG_FILE", "").strip()):
+            parser.error("J16 requires the local OIDC fixture or an explicit license source catalog")
     repo = Path(__file__).resolve().parents[2]
     shared = args.shared_root.resolve()
     source = shared / "models/kokoro-82m"
