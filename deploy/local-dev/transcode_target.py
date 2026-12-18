@@ -5,6 +5,7 @@ import base64
 import datetime as dt
 import ctypes
 import ctypes.util
+import fcntl
 import hashlib
 import io
 import json
@@ -13,6 +14,7 @@ import pathlib
 import re
 import secrets
 import struct
+import stat
 import os
 import tempfile
 import time
@@ -161,6 +163,62 @@ def request_json(url, data, headers=None):
         raise stack.StackError("local workload token request failed") from exc
 
 
+def _transcode_membership(state, shared, target, purpose, binding, scopes):
+    """Replay or renew only the exact target-bound workload grant."""
+    path = state / ("secrets/transcode-" + purpose + "-membership.json")
+    lock_path = path.with_suffix(".lock")
+    expected = {"action": "grant", "tenantId": "media-local", "workspaceId": binding["workspaceId"],
+                "principalId": binding["principal"], "scopes": list(scopes)}
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    with os.fdopen(fd, "rb+") as lock:
+        metadata = os.fstat(lock.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o077:
+            raise stack.StackError("destination membership lock is unsafe")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        now = dt.datetime.now(dt.timezone.utc)
+        if path.exists():
+            membership = stack._load_json(path)
+            if (set(membership) != set(expected) | {"expectedRevision", "requestId", "expiresAt"}
+                    or any(membership.get(k) != v for k, v in expected.items())):
+                raise stack.StackError("destination membership binding changed")
+            try:
+                request_id = uuid.UUID(membership["requestId"])
+                expiry = dt.datetime.fromisoformat(membership["expiresAt"].replace("Z", "+00:00"))
+                revision = membership["expectedRevision"]
+            except (ValueError, AttributeError, TypeError, KeyError) as exc:
+                raise stack.StackError("destination membership request is malformed") from exc
+            if (request_id.version != 4 or str(request_id) != membership["requestId"]
+                    or expiry.tzinfo is None or expiry - now > dt.timedelta(days=1, minutes=1)
+                    or not isinstance(revision, str) or not re.fullmatch(r"0|[1-9][0-9]{0,19}", revision)
+                    or int(revision) >= 18_446_744_073_709_551_615):
+                raise stack.StackError("destination membership request is malformed")
+        else:
+            membership = {**expected, "expectedRevision": "0", "requestId": str(uuid.uuid4()),
+                          "expiresAt": (now + dt.timedelta(days=1)).isoformat()}
+            expiry = now + dt.timedelta(days=1)
+            stack._write_private(path, json.dumps(membership, sort_keys=True) + "\n", 0o400, exclusive=True)
+
+        readback = stack._apply_membership_grant(state, shared, membership, target)
+        if expiry > now:
+            return
+        # Preserve the exact previous request before writing its successor. The
+        # administrator's readback supplies the revision and checks the target.
+        revision = readback["membershipRevision"]
+        if int(revision) >= 18_446_744_073_709_551_615:
+            raise stack.StackError("destination membership revision cannot be renewed")
+        history = path.with_name(path.stem + "-revision-" + revision + path.suffix)
+        if history.exists():
+            if stack._load_json(history) != membership:
+                raise stack.StackError("destination membership history changed")
+        else:
+            stack._write_private(history, json.dumps(membership, sort_keys=True) + "\n", 0o400, exclusive=True)
+        renewed = {**expected, "expectedRevision": revision, "requestId": str(uuid.uuid4()),
+                   "expiresAt": (now + dt.timedelta(days=1)).isoformat()}
+        stack._write_private(path, json.dumps(renewed, sort_keys=True) + "\n", 0o400)
+        stack._apply_membership_grant(state, shared, renewed, target)
+
+
 def destination_identity(state, shared, *, source=False, cancel=False):
     """Provision a distinct, narrowly scoped workload through the existing authorities."""
     target = stack._load_json(state / "target.json")
@@ -242,18 +300,7 @@ def destination_identity(state, shared, *, source=False, cancel=False):
         status, _ = stack._api_json("POST", roles_endpoint, token, [role])
         if status not in (200, 204):
             raise stack.StackError("destination role assignment failed")
-    membership_path = state / ("secrets/transcode-" + purpose + "-membership.json")
-    expected_membership = {"action": "grant", "tenantId": "media-local", "workspaceId": binding["workspaceId"],
-                           "principalId": principal, "expectedRevision": "0", "scopes": list(scopes_required)}
-    if membership_path.exists():
-        membership = stack._load_json(membership_path)
-        if any(membership.get(k) != v for k, v in expected_membership.items()):
-            raise stack.StackError("destination membership binding changed")
-    else:
-        membership = {**expected_membership, "requestId": str(uuid.uuid4()),
-                      "expiresAt": (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=1)).isoformat()}
-        stack._write_private(membership_path, json.dumps(membership, sort_keys=True) + "\n", 0o400, exclusive=True)
-    stack._apply_membership_grant(state, shared, membership, target)
+    _transcode_membership(state, shared, target, purpose, binding, scopes_required)
     fields = {"grant_type": "client_credentials", "client_id": client_name, "client_secret": secret}
     response = request_json(f"{stack.KEYCLOAK_ORIGIN}/realms/ghatana-media/protocol/openid-connect/token", fields,
                             {"Content-Type": "application/x-www-form-urlencoded"})

@@ -1,4 +1,5 @@
 import pathlib
+import datetime as dt
 import base64
 import hashlib
 import shutil
@@ -12,6 +13,50 @@ import transcode_reconciliation_policy as reconciliation
 
 
 class TranscodeTargetTest(unittest.TestCase):
+    def test_membership_renews_only_exact_expired_grant_and_preserves_history(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp)
+            (state / "secrets").mkdir()
+            binding = {"workspaceId": "workspace", "principal": "principal"}
+            calls = []
+
+            def grant(_state, _shared, request, _target):
+                calls.append(request.copy())
+                return {"membershipRevision": str(int(request["expectedRevision"]) + 1)}
+
+            with patch.object(target.stack, "_apply_membership_grant", side_effect=grant):
+                target._transcode_membership(state, state, {}, "submitter", binding, ("scope",))
+                path = state / "secrets/transcode-submitter-membership.json"
+                original = target.stack._load_json(path)
+                expired = {**original, "expiresAt": (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=1)).isoformat()}
+                target.stack._write_private(path, target.canonical(expired), 0o400)
+                target._transcode_membership(state, state, {}, "submitter", binding, ("scope",))
+                renewed = target.stack._load_json(path)
+                target._transcode_membership(state, state, {}, "submitter", binding, ("scope",))
+            self.assertEqual([r["expectedRevision"] for r in calls], ["0", "0", "1", "1"])
+            self.assertEqual(target.stack._load_json(path.with_name(path.stem + "-revision-1.json")), expired)
+            self.assertNotEqual(original["requestId"], renewed["requestId"])
+            for key in ("action", "tenantId", "workspaceId", "principalId", "scopes"):
+                self.assertEqual(original[key], renewed[key])
+
+    def test_membership_rejects_changed_binding_and_unverified_renewal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = pathlib.Path(temp)
+            (state / "secrets").mkdir()
+            binding = {"workspaceId": "workspace", "principal": "principal"}
+            with patch.object(target.stack, "_apply_membership_grant", return_value={"membershipRevision": "1"}):
+                target._transcode_membership(state, state, {}, "destination", binding, ("scope",))
+            path = state / "secrets/transcode-destination-membership.json"
+            expired = {**target.stack._load_json(path), "expiresAt": "2020-01-01T00:00:00Z"}
+            target.stack._write_private(path, target.canonical(expired), 0o400)
+            with patch.object(target.stack, "_apply_membership_grant", side_effect=target.stack.StackError("denied")) as grant:
+                with self.assertRaises(target.stack.StackError):
+                    target._transcode_membership(state, state, {}, "destination", {**binding, "principal": "other"}, ("scope",))
+                grant.assert_not_called()
+                with self.assertRaisesRegex(target.stack.StackError, "denied"):
+                    target._transcode_membership(state, state, {}, "destination", binding, ("scope",))
+            self.assertEqual(target.stack._load_json(path), expired)
+
     def test_j24_rejects_j20_receipt_from_a_different_request(self):
         with tempfile.TemporaryDirectory() as temp:
             state = pathlib.Path(temp)
