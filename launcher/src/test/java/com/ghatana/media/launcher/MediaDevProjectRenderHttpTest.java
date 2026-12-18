@@ -617,6 +617,8 @@ class MediaDevProjectRenderHttpTest {
             HttpResponse<String> response = send(base, "POST", "/dev/v1/projects/" + projectId + "/renders", body, PRINCIPAL, RENDER_PERMISSIONS);
             assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
             first = read(response.body());
+            assertThat(object(first.get("lineage"))).containsEntry("format", "mp4")
+                    .containsEntry("framesPerSecond", 10);
         } finally {
             server.stop(0);
             runtime.close();

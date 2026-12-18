@@ -585,7 +585,6 @@ public final class MediaDevProjectRenderRuntime {
 
         if (storyboard != null) requireCurrentStoryboardHead(context, projectId, storyboard);
         Map<String, Object> lineage = baseLineage(projectId, revision, timeline, request);
-        lineage.put("framesPerSecond", fps);
         lineage.put("frameCount", frameCount);
         lineage.put("sources", sources);
         lineage.put("format", "gif");
@@ -841,6 +840,7 @@ public final class MediaDevProjectRenderRuntime {
         lineage.put("requestId", request.requestId());
         lineage.put("width", request.width());
         lineage.put("height", request.height());
+        lineage.put("framesPerSecond", request.framesPerSecond());
         return lineage;
     }
 
