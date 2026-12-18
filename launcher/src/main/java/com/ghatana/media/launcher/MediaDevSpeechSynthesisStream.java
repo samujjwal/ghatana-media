@@ -115,6 +115,9 @@ final class MediaDevSpeechSynthesisStream {
         sink.emit(Map.of("event", "final", "scope", "DEV_ONLY", "artifactId", artifact.artifactId(),
                 "artifactVersionId", artifact.versionId(), "sha256", artifact.sha256(),
                 "sampleRate", pcm.sampleRate(), "sampleCount", pcm.samples().length, "replayed", output.replayed()));
+        // A transport write can block while authority is revoked. Do not acknowledge
+        // successful completion if the authority changed during the final write.
+        current.run();
     }
 
     private static MediaDevSpeechRuntime.SpeechRefusedException unavailable() {

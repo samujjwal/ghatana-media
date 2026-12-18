@@ -117,6 +117,19 @@ class MediaDevSpeechSynthesisStreamTest {
         assertThat(events).hasSize(2).allSatisfy(event -> assertThat(event).containsEntry("event", "audio"));
     }
 
+    @Test void revocationDuringFinalWriteDoesNotCompleteSuccessfully() throws Exception {
+        var stream = prepare(false, false);
+        var events = new ArrayList<Map<String, Object>>();
+        assertThatThrownBy(() -> stream.deliver(event -> {
+            events.add(event);
+            if ("final".equals(event.get("event"))) allowed.set(false);
+        })).isInstanceOfSatisfying(MediaDevSpeechRuntime.SpeechRefusedException.class,
+                failure -> assertThat(failure.code()).isEqualTo("REVOKED"));
+        // The final write already happened, but its completion cannot be acknowledged.
+        assertThat(events).hasSize(3);
+        assertThat(events.getLast()).containsEntry("event", "final");
+    }
+
     @Test void readAdmissionIsReleasedBeforeAudioIsDelivered() throws Exception {
         var admission = new MediaDevSpeechReadAdmission(1, java.time.Duration.ofMillis(100));
         var events = new ArrayList<Map<String, Object>>();
