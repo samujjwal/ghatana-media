@@ -135,6 +135,14 @@ final class MediaDevDubFaceRenderer {
                 "-movflags", "+faststart", "-f", "mp4", "-y", output.toString()));
         MediaDevDubVideoMuxer.run(command, work, authorize, output, MediaDevDubVideoMuxer.MAX_OUTPUT_BYTES, 1024);
         MediaDevDubVideoMuxer.requireSameTimeline(timeline, MediaDevDubVideoMuxer.timeline(ffprobe, output, work, authorize));
+        // Decode the actual output. A successful overlay command alone does not prove that
+        // the intended mouth shapes reached the corresponding presentation frames.
+        byte[] mouthPixels = MediaDevDubVideoMuxer.run(List.of(ffmpeg.toString(), "-nostdin", "-v", "error",
+                "-protocol_whitelist", "file,pipe", "-f", "mov", "-i", output.toString(), "-map", "0:v:0",
+                "-vf", "format=rgb24,crop=64:40:288:198", "-fps_mode", "passthrough", "-frames:v",
+                Integer.toString(FRAMES + 1), "-f", "rawvideo", "-"), work, authorize, null, 0,
+                (FRAMES + 1) * 64 * 40 * 3);
+        requireMouthReadback(mouthPixels, poses);
         Path originalAudio = work.resolve("face-original.pcm"), outputAudio = work.resolve("face-output.pcm");
         MediaDevDubVideoMuxer.decodeAudio(ffmpeg, baseline, "mov", originalAudio, work, authorize);
         MediaDevDubVideoMuxer.decodeAudio(ffmpeg, output, "mov", outputAudio, work, authorize);
@@ -145,8 +153,55 @@ final class MediaDevDubFaceRenderer {
         if (!MediaDevWebVtt.parse(Files.readAllBytes(originalCaptions))
                 .equals(MediaDevWebVtt.parse(Files.readAllBytes(outputCaptions)))) throw invalid();
         return Map.of("videoTimelineReadback", "MATCHED", "audioReadback", "MATCHED", "captionReadback", "MATCHED",
+                "authoredMouthPixelReadback", "MATCHED",
                 "frameCount", FRAMES, "framesPerSecond", FPS, "poseBasis", "KOKORO_PREDICTED_TOKEN_DURATIONS",
                 "visualSyncQualification", "NOT_ESTABLISHED");
+    }
+
+    /** Check decoded mouth masks with a one-pixel allowance for video compression. */
+    static void requireMouthReadback(byte[] rgb, int[] poses) throws IOException {
+        final int width = 64, height = 40, frameBytes = width * height * 3;
+        if (poses.length != FRAMES || rgb.length != FRAMES * frameBytes) throw invalid();
+        Map<Integer, boolean[]> masks = new java.util.HashMap<>();
+        for (int frame = 0; frame < FRAMES; frame++) {
+            boolean[] expected = masks.computeIfAbsent(poses[frame], pose -> {
+                BufferedImage patch = patch(pose);
+                boolean[] mask = new boolean[width * height];
+                for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+                    int pixel = patch.getRGB(x, y);
+                    mask[y * width + x] = dark((pixel >> 16) & 255, (pixel >> 8) & 255, pixel & 255);
+                }
+                return mask;
+            });
+            boolean[] actual = new boolean[width * height];
+            for (int i = 0; i < actual.length; i++) {
+                int offset = frame * frameBytes + i * 3;
+                actual[i] = dark(rgb[offset] & 255, rgb[offset + 1] & 255, rgb[offset + 2] & 255);
+            }
+            if (!coversMouth(expected, actual, width, height) || !coversMouth(actual, expected, width, height)) {
+                throw new IOException("decoded authored mouth differs at frame " + frame);
+            }
+        }
+    }
+
+    private static boolean dark(int r, int g, int b) { return r < 120 && g < 100 && b < 100; }
+
+    private static boolean coversMouth(boolean[] from, boolean[] to, int width, int height) {
+        int total = 0, matched = 0;
+        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+            if (!from[y * width + x]) continue;
+            total++;
+            boolean found = false;
+            for (int dy = -1; dy <= 1 && !found; dy++) for (int dx = -1; dx <= 1; dx++) {
+                int nx = x + dx, ny = y + dy;
+                if (nx >= 0 && nx < width && ny >= 0 && ny < height && to[ny * width + nx]) {
+                    found = true;
+                    break;
+                }
+            }
+            if (found) matched++;
+        }
+        return total > 0 && matched * 100 >= total * 70;
     }
 
     private static void captions(Path ffmpeg, Path input, Path output, Path work, Runnable authorize) throws IOException {

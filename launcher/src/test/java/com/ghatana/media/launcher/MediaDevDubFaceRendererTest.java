@@ -60,6 +60,27 @@ class MediaDevDubFaceRendererTest {
         assertThrows(IllegalArgumentException.class, () -> MediaDevDubFaceRenderer.patch(99));
     }
 
+    @Test void rejectsMissingOrWrongDecodedMouthFrames() throws Exception {
+        int[] poses = new int[130];
+        java.util.Arrays.fill(poses, 2);
+        var patch = MediaDevDubFaceRenderer.patch(2);
+        byte[] rgb = new byte[130 * 64 * 40 * 3];
+        for (int frame = 0, offset = 0; frame < 130; frame++) {
+            for (int y = 0; y < 40; y++) for (int x = 0; x < 64; x++) {
+                int pixel = patch.getRGB(x, y);
+                rgb[offset++] = (byte) (pixel >> 16);
+                rgb[offset++] = (byte) (pixel >> 8);
+                rgb[offset++] = (byte) pixel;
+            }
+        }
+        MediaDevDubFaceRenderer.requireMouthReadback(rgb, poses);
+        assertThrows(java.io.IOException.class, () -> MediaDevDubFaceRenderer.requireMouthReadback(
+                java.util.Arrays.copyOf(rgb, rgb.length - 1), poses));
+        poses[17] = 21;
+        var failure = assertThrows(java.io.IOException.class, () -> MediaDevDubFaceRenderer.requireMouthReadback(rgb, poses));
+        assertTrue(failure.getMessage().contains("frame 17"));
+    }
+
     @Test void rendersPinnedFaceThroughRealFfmpegWithoutChangingAudioOrClock() throws Exception {
         Path ffmpeg = Path.of("/usr/bin/ffmpeg"), ffprobe = Path.of("/usr/bin/ffprobe");
         assumeTrue(Files.isExecutable(ffmpeg) && Files.isExecutable(ffprobe));
@@ -75,15 +96,21 @@ class MediaDevDubFaceRendererTest {
         Path baseline = work.resolve("baseline.mp4"), output = work.resolve("animated.mp4");
         MediaDevDubVideoMuxer.muxVerified(ffmpeg, ffprobe, face, audio, audio, captions, baseline, "0".repeat(64), () -> {});
         String sha = MediaDevProjectRenderRuntime.sha256Hex(Files.readAllBytes(audio));
-        var document = timing(sha, List.of(span("a", 0, 78000, 2), span("m", 78000, 156000, 21)), "MAPPED");
+        int[] poses = {2, 0, 4, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21};
+        var spans = new java.util.ArrayList<Map<String, Object>>();
+        for (int i = 0; i < poses.length; i++) {
+            spans.add(span("a", i * 9750L, (i + 1) * 9750L, poses[i]));
+        }
+        var document = timing(sha, spans, "MAPPED");
         var measured = MediaDevDubFaceRenderer.renderVerified(ffmpeg, ffprobe, face, baseline, audio, document,
                 output, () -> {}, "1".repeat(64));
         assertEquals("MATCHED", measured.get("audioReadback"));
         assertEquals("MATCHED", measured.get("captionReadback"));
         assertEquals("MATCHED", measured.get("videoTimelineReadback"));
+        assertEquals("MATCHED", measured.get("authoredMouthPixelReadback"));
         assertEquals("NOT_ESTABLISHED", measured.get("visualSyncQualification"));
         Path frame = work.resolve("decoded.png");
-        MediaDevDubVideoMuxer.run(List.of(ffmpeg.toString(), "-nostdin", "-v", "error", "-ss", "0.5", "-i",
+        MediaDevDubVideoMuxer.run(List.of(ffmpeg.toString(), "-nostdin", "-v", "error", "-ss", "0.1", "-i",
                 output.toString(), "-frames:v", "1", "-y", frame.toString()), work, () -> {}, frame, 1024 * 1024, 1024);
         var actual = ImageIO.read(frame.toFile());
         assertEquals(640, actual.getWidth());
