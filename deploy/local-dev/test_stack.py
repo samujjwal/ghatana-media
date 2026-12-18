@@ -339,6 +339,29 @@ class LocalStackTest(unittest.TestCase):
             stack.run_journey_batch(["J-10", "J-13"], state=state)
         self.assertEqual(env["MEDIA_J13_STUDIO_BROWSER"], "true")
 
+    def test_j24_builds_current_packed_client_once_before_running_selected_tests(self):
+        selectors = (("com.ghatana.media.integration.SampleIT", "selected"),)
+        for selection, expected in (("J-24", True), ("J-01,J-24", True), ("J-01", False)):
+            with (self.subTest(selection=selection),
+                  mock.patch.object(stack, "_gradle_lock", return_value=contextlib.nullcontext()),
+                  mock.patch.object(stack, "_run") as build,
+                  mock.patch.object(stack, "_execute_gradle",
+                                    side_effect=stack.StackError("stop after preparation")) as gradle):
+                with self.assertRaisesRegex(stack.StackError, "stop after preparation"):
+                    stack._execute_journey_selection(selection, selectors, {}, offline=True)
+                self.assertEqual(build.call_count, int(expected))
+                if expected:
+                    build.assert_called_once_with(["pnpm", "--filter", "@audio-video/client", "build"],
+                                                  cwd=stack.MEDIA_ROOT, timeout=300)
+                gradle.assert_called_once()
+
+        with (mock.patch.object(stack, "_gradle_lock", return_value=contextlib.nullcontext()),
+              mock.patch.object(stack, "_run", side_effect=stack.StackError("build failed")),
+              mock.patch.object(stack, "_execute_gradle") as gradle):
+            with self.assertRaisesRegex(stack.StackError, "build failed"):
+                stack._execute_journey_selection("J-24", selectors, {}, offline=True)
+            gradle.assert_not_called()
+
     def test_journey_batch_attributes_only_selected_fresh_cases(self):
         name = "com.ghatana.media.integration.SampleIT"
         with tempfile.TemporaryDirectory() as temp:

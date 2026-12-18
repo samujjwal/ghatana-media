@@ -5484,6 +5484,11 @@ def _execute_journey_selection(selection: str, selectors: tuple[tuple[str, str |
     gradle = _journey_selector_gradle_command(selectors, offline=offline)
     reports = {test_class: _journey_report_path(test_class) for test_class in class_methods}
     with _gradle_lock():
+        if "J-24" in selection.split(","):
+            # The installed CLI test packs ignored dist trees. Rebuild the
+            # client and its types first so fresh JUnit results cannot be
+            # attributed to stale package output. A batch builds them once.
+            _run(["pnpm", "--filter", "@audio-video/client", "build"], cwd=MEDIA_ROOT, timeout=300)
         previous_reports = {test_class: _report_signature(report) for test_class, report in reports.items()}
         started_ns = time.time_ns()
         result = _execute_gradle(gradle, MEDIA_ROOT, env, capture=True)
