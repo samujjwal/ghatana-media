@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateMediaClosureInputState } from './lib/media-closure-preflight.mjs';
+import { readProductDefinitionObligations } from './lib/media-product-definition-obligations.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const lifecycleRoot = path.resolve(process.env.MEDIA_LIFECYCLE_CONTRACT_ROOT ?? path.resolve(root, '../ghatana-lifecycle'));
@@ -13,7 +14,7 @@ const consumer = readJson('config/closure/consumer.json');
 const program = readJson(`${base}/phase-program.json`);
 const surface = readJson(`${base}/surface.json`);
 const binding = readJson(`${base}/phase-binding.json`);
-const obligations = readJson(`${base}/obligations.json`);
+const obligations = readProductDefinitionObligations(root);
 const pending = readJson(`${base}/pending-decisions.json`);
 
 const input = validateMediaClosureInputState({

@@ -1,19 +1,21 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { OBLIGATION_BASE, obligationShardPaths } from './lib/media-product-definition-obligations.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const check = process.argv.includes('--check');
-const lifecycleRevision = 'ad29929c4ef868b747304b0ada7621cbe984a12e';
+// The registry bytes first consumed at Lifecycle ad29929c4ef868b747304b0ada7621cbe984a12e (unchanged through 9e685279c).
+const extensionRegistrySha256 = '9875d2ba9cc3d5d16b7cccf3241cc335da511ed4eab5c9a06596e9b127301d95';
 const lifecycleRoot = path.resolve(process.env.MEDIA_LIFECYCLE_CONTRACT_ROOT ?? path.resolve(root, '../ghatana-lifecycle'));
 const extensionRegistryPath = 'config/closure/extensions/registry.json';
-const extensionRegistry = JSON.parse(readFileSync(path.join(lifecycleRoot, extensionRegistryPath), 'utf8'));
-assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: lifecycleRoot, encoding: 'utf8' }).trim(), lifecycleRevision,
-  'Lifecycle extension registry must come from the exact pinned source revision');
+const extensionRegistryText = readFileSync(path.join(lifecycleRoot, extensionRegistryPath), 'utf8');
+const extensionRegistry = JSON.parse(extensionRegistryText);
+assert.equal(createHash('sha256').update(extensionRegistryText).digest('hex'), extensionRegistrySha256,
+  'Lifecycle extension registry must match the pinned registry content');
 const read = (relative) => readFileSync(path.join(root, relative), 'utf8');
 const json = (relative) => JSON.parse(read(relative));
 const sourceRef = (ref, kind = 'file') => ({ schemaVersion: 'closure-source-ref', kind, ref });
@@ -42,12 +44,10 @@ const emptyPhases = () => Object.fromEntries(phaseIds.map((id) => [id, {}]));
 assert.equal(register.tasks.length, 103);
 assert.equal(register.surfaces.length, 56);
 assert.equal(register.journeys.length, 30);
-assert.deepEqual(register.tasks.reduce((counts, task) => ({ ...counts, [task.state]: (counts[task.state] ?? 0) + 1 }), {}), {
-  VERIFIED: 72,
-  OPEN: 30,
-  OPTIONAL_DEFERRED_NO_CORE_BLOCKER: 1,
-});
-assert.equal(topology.manifestCandidates.length, 28);
+// Task states change as feature work lands; the identity and vocabulary of the original register do not.
+const knownTaskStates = new Set(['VERIFIED', 'OPEN', 'OPTIONAL_DEFERRED_NO_CORE_BLOCKER']);
+for (const task of register.tasks) assert.ok(knownTaskStates.has(task.state), `${task.id} has unknown state ${task.state}`);
+assert.equal(topology.manifestCandidates.length, 39);
 assert.equal(topology.compositions.length, 7);
 assert.equal(topology.consumerCrosswalk.length, 21);
 
@@ -485,6 +485,13 @@ appendSource('phasePrograms', sourceRef('config/closure/media-build/phase-progra
 appendSource('phaseBindings', sourceRef('config/closure/media-build/phase-bindings.json'));
 consumer.sources.phasePolicies ??= [];
 appendSource('phasePolicies', sourceRef('config/closure/media-build/phase-policies.json'));
+// Product-definition obligations are sharded (conformance limits each source file to 4 MiB); keep them first, in shard order.
+const obligationShards = obligationShardPaths(root);
+assert.ok(obligationShards.length > 0, 'Product-definition obligation shards must exist');
+consumer.sources.obligations = [
+  ...obligationShards.map((shard) => sourceRef(shard)),
+  ...consumer.sources.obligations.filter((entry) => !entry.ref.startsWith(`${OBLIGATION_BASE}/`)),
+];
 appendSource('obligations', sourceRef('config/closure/media-build/obligations.json'));
 consumer.sources.cases ??= [];
 appendSource('cases', sourceRef('config/closure/media-build/cases.json'));

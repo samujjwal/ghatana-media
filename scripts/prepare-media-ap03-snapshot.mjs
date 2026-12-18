@@ -9,12 +9,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {obligationSourcePaths} from './lib/media-product-definition-obligations.mjs';
 const SOURCE=[
  'config/closure/consumer.json',
  'config/closure/media-product-definition/surface.json',
  'config/closure/media-product-definition/phase-program.json',
  'config/closure/media-product-definition/phase-binding.json',
- 'config/closure/media-product-definition/obligations.json',
  'config/closure/media-product-definition/l02-source-case-links.json',
  'config/closure/media-product-definition/l03-proof-route-candidates.json',
  'config/closure/media-product-definition/pending-decisions.json',
@@ -115,7 +115,9 @@ export function createSnapshotCandidate({root,archivePath,outputPath,check=false
  const r=fs.realpathSync(root);
  if(!relativeSafe(outputPath)||SOURCE.includes(outputPath))throw Error('SNAPSHOT_OUTPUT_PATH_INVALID');
  if(createArchive&&check)throw Error('ARCHIVE_CREATE_AND_CHECK_INCOMPATIBLE');
- const obligations=JSON.parse(readOwned(r,'config/closure/media-product-definition/obligations.json'));
+ const obligationFiles=obligationSourcePaths(r);
+ if(!obligationFiles.length)throw Error('OBLIGATION_SOURCE_REQUIRED');
+ const obligations=obligationFiles.flatMap(f=>{const rows=JSON.parse(readOwned(r,f));if(!Array.isArray(rows))throw Error('OBLIGATION_ARRAY_REQUIRED');return rows});
  if(!Array.isArray(obligations))throw Error('OBLIGATION_ARRAY_REQUIRED');
  const sourceRefs=obligations.map(o=>o?.extensions?.['media-source']?.sourceRef).filter(x=>typeof x==='string').map(x=>x.split('#')[0]);
  const caseLinks=JSON.parse(readOwned(r,'config/closure/media-product-definition/l02-source-case-links.json'));
@@ -126,7 +128,7 @@ export function createSnapshotCandidate({root,archivePath,outputPath,check=false
   if(x?.kind!=='file'||typeof x.ref!=='string')throw Error('UNEXPANDED_CONSUMER_SOURCE_SELECTOR');
   return x.ref;
  });
- const members=[...new Set([...SOURCE,...sourceRefs,...proofRefs,...consumerRefs])].sort((a,b)=>Buffer.compare(Buffer.from(a),Buffer.from(b)));
+ const members=[...new Set([...SOURCE,...obligationFiles,...sourceRefs,...proofRefs,...consumerRefs])].sort((a,b)=>Buffer.compare(Buffer.from(a),Buffer.from(b)));
  if(members.length>8191)throw Error('TRACKED_SNAPSHOT_MEMBER_LIMIT');
  const files=members.map(name=>{const bytes=readOwned(r,name);return {path:name,sha256:sha(bytes),size:bytes.length}});
  const headBefore=cmd(r,['rev-parse','HEAD']);

@@ -47,7 +47,37 @@
       {
         "schemaVersion": "closure-source-ref",
         "kind": "file",
-        "ref": "config/closure/media-product-definition/obligations.json"
+        "ref": "config/closure/media-product-definition/obligations/canonical-domain-data-01.json"
+      },
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-product-definition/obligations/canonical-domain-data-02.json"
+      },
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-product-definition/obligations/complete-product-experience-01.json"
+      },
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-product-definition/obligations/design-interface-system-01.json"
+      },
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-product-definition/obligations/product-truth-01.json"
+      },
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-product-definition/obligations/product-truth-02.json"
+      },
+      {
+        "schemaVersion": "closure-source-ref",
+        "kind": "file",
+        "ref": "config/closure/media-product-definition/obligations/product-truth-03.json"
       },
       {
         "schemaVersion": "closure-source-ref",

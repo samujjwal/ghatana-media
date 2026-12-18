@@ -3,6 +3,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { resolve, relative, isAbsolute, sep } from 'node:path';
 import crypto from 'node:crypto';
+import {obligationSourcePaths} from './lib/media-product-definition-obligations.mjs';
 const names=[
  ['PDP-0','media.product-truth.definition-acceptance'],
  ['PDP-1','media.canonical-domain-data.definition-acceptance'],
@@ -26,11 +27,17 @@ function read(root,path){
  const bytes=readFileSync(file);
  return {value:JSON.parse(bytes.toString('utf8')),digest:'sha256:'+crypto.createHash('sha256').update(bytes).digest('hex')};
 }
+// Obligations are sharded; the composite digest binds every shard path and byte digest in order.
+function readObligations(root){
+ const parts=obligationSourcePaths(root).map(p=>({path:p,...read(root,p)}));
+ if(!parts.length)throw Error('OBLIGATION_SOURCE_MISSING');
+ return {value:parts.flatMap(x=>x.value),digest:'sha256:'+crypto.createHash('sha256').update(parts.map(x=>x.path+'='+x.digest).join('\n')).digest('hex')};
+}
 const unique=a=>new Set(a).size===a.length;
 export function auditMediaClosure(root){
  const canonicalRoot=realpathSync(resolve(root));
  const issues=[],inputs={};const fail=(code,detail={})=>issues.push({code,detail});
- for(const [kind,path]of Object.entries(paths))try{inputs[kind]=read(canonicalRoot,path)}catch(e){fail('SOURCE_UNAVAILABLE',{kind,path,reason:String(e?.message||e)})}
+ for(const [kind,path]of Object.entries(paths))try{inputs[kind]=kind==='obligations'?readObligations(canonicalRoot):read(canonicalRoot,path)}catch(e){fail('SOURCE_UNAVAILABLE',{kind,path,reason:String(e?.message||e)})}
  const t=inputs.topology?.value||{},s=inputs.surface?.value||{},p=inputs.program?.value||{},b=inputs.binding?.value||{},c=inputs.consumer?.value||{},l=inputs.cases?.value||{},r=inputs.routes?.value||{},d=inputs.pending?.value||{};
  const physical=t.manifestCandidates||[],compositions=t.compositions||[],logical=t.consumerCrosswalk||[];
  const identities=[...physical,...compositions,...logical].map(x=>x.surfaceId),ids=new Set(identities);

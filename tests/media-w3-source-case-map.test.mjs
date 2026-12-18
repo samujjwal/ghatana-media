@@ -12,7 +12,7 @@ const root = path.resolve(new URL('..', import.meta.url).pathname);
 const parseYaml = createRequire(path.resolve(root, '../ghatana-tools/package.json'))('yaml').parse;
 const expected = buildMediaW3SourceCaseMap({ root, parseYaml });
 const persisted = JSON.parse(fs.readFileSync(path.join(root,
-  'config/closure/media-product-definition/w3-pdp0-source-case-map.json'), 'utf8'));
+  'docs/implementation/MEDIA-W3-PDP0-SOURCE-CASE-MAP.v1.json'), 'utf8'));
 const verify = (record) => validateMediaW3SourceCaseMap(record, { root, parseYaml, expected });
 
 test('W3 source case map preserves current campaign identities and PDP phase denominators', () => {

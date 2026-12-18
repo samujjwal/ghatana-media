@@ -3,25 +3,25 @@
   "authority": "Generated Track A roster reconciliation; not PDP status, Lifecycle admission, or closure authority.",
   "claimsBoundary": "All current topology identities are represented by the four phase matrices. Matrix rows project their source-owned applicability, status and currentness; this roster does not infer owner approval, phase acceptance, closure, or receipt.",
   "sourcePins": {
-    ".product-experience/surfaces/media-physical-topology.v1.json": "a1f524c498fcdbde61f48cc3b8bb589e8803a0007d7b82908d7da81ea9065c9d",
+    ".product-experience/surfaces/media-physical-topology.v1.json": "e90e9e42dcf5554ee32794f4a5f4f7ca405bd002ae27e45c168965f69d493143",
     "docs/implementation/verification/pdp-38/pdp0-surface-phase-status-matrix.json": "99f9e74020fb59ff5f0ff84d33dba291fe205cc943166932c04d5343f32df8d6",
     "docs/implementation/verification/pdp-38/pdp1-surface-phase-status-matrix.json": "6c63681cc97b07a4cbcc2e4a2c2908ee474fe25908469e81593f522d5b9d87c2",
     "docs/implementation/verification/pdp-38/pdp2-surface-phase-status-matrix.json": "3bd698f822d0d070d731f59e07865bf03c2ac59c5a351406e035d147cbed0d25",
     "docs/implementation/verification/pdp-38/pdp3-surface-phase-status-matrix.json": "e7c360e30427b52fb0f5a7e0bcdaf2b47cb23afed488d9983b47db3571b92eab"
   },
   "census": {
-    "physical": 28,
+    "physical": 38,
     "compositions": 7,
     "logical": 21,
-    "total": 56,
+    "total": 66,
     "matrixBound": 56,
-    "matrixDelta": 0,
+    "matrixDelta": 10,
     "byLifecycleState": {
       "ACTIVE": 39,
       "ARCHIVED": 1,
       "ROOT": 1,
       "SUBSUMED": 2,
-      "SUPPORT": 13
+      "SUPPORT": 23
     }
   },
   "matrixBoundIds": [
@@ -82,7 +82,88 @@
     "media.surface.production-studio",
     "media.surface.interactive-demo-player"
   ],
-  "delta": [],
+  "delta": [
+    {
+      "id": "media.physical.modules-production-animation",
+      "disposition": "MATRIX_EXTENSION_REQUIRED",
+      "lifecycleState": "SUPPORT",
+      "expectedTopologyDisposition": "SUPPORT_ONLY",
+      "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+      "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+    },
+    {
+      "id": "media.physical.modules-production-audio-mixing",
+      "disposition": "MATRIX_EXTENSION_REQUIRED",
+      "lifecycleState": "SUPPORT",
+      "expectedTopologyDisposition": "SUPPORT_ONLY",
+      "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+      "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+    },
+    {
+      "id": "media.physical.modules-production-delivery",
+      "disposition": "MATRIX_EXTENSION_REQUIRED",
+      "lifecycleState": "SUPPORT",
+      "expectedTopologyDisposition": "SUPPORT_ONLY",
+      "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+      "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+    },
+    {
+      "id": "media.physical.modules-production-dubbing",
+      "disposition": "MATRIX_EXTENSION_REQUIRED",
+      "lifecycleState": "SUPPORT",
+      "expectedTopologyDisposition": "SUPPORT_ONLY",
+      "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+      "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+    },
+    {
+      "id": "media.physical.modules-production-rendering",
+      "disposition": "MATRIX_EXTENSION_REQUIRED",
+      "lifecycleState": "SUPPORT",
+      "expectedTopologyDisposition": "SUPPORT_ONLY",
+      "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+      "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+    },
+    {
+      "id": "media.physical.modules-production-review",
+      "disposition": "MATRIX_EXTENSION_REQUIRED",
+      "lifecycleState": "SUPPORT",
+      "expectedTopologyDisposition": "SUPPORT_ONLY",
+      "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+      "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+    },
+    {
+      "id": "media.physical.modules-production-simulation",
+      "disposition": "MATRIX_EXTENSION_REQUIRED",
+      "lifecycleState": "SUPPORT",
+      "expectedTopologyDisposition": "SUPPORT_ONLY",
+      "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+      "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+    },
+    {
+      "id": "media.physical.modules-production-spatial",
+      "disposition": "MATRIX_EXTENSION_REQUIRED",
+      "lifecycleState": "SUPPORT",
+      "expectedTopologyDisposition": "SUPPORT_ONLY",
+      "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+      "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+    },
+    {
+      "id": "media.physical.modules-production-timeline",
+      "disposition": "MATRIX_EXTENSION_REQUIRED",
+      "lifecycleState": "SUPPORT",
+      "expectedTopologyDisposition": "SUPPORT_ONLY",
+      "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+      "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+    },
+    {
+      "id": "media.physical.providers-security-scanner",
+      "disposition": "MATRIX_EXTENSION_REQUIRED",
+      "lifecycleState": "SUPPORT",
+      "expectedTopologyDisposition": "SUPPORT_ONLY",
+      "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+      "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+    }
+  ],
   "roster": [
     {
       "id": "media.physical.adapters-agent-tools-media",
@@ -307,6 +388,136 @@
       "topologyDisposition": "PHYSICAL",
       "lifecycleState": "ACTIVE",
       "matrixBound": true
+    },
+    {
+      "id": "media.physical.modules-production-animation",
+      "type": "physical",
+      "sourcePath": "modules/production/animation",
+      "topologyDisposition": "SUPPORT_ONLY",
+      "lifecycleState": "SUPPORT",
+      "matrixBound": false,
+      "matrixDelta": {
+        "disposition": "MATRIX_EXTENSION_REQUIRED",
+        "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+        "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+      }
+    },
+    {
+      "id": "media.physical.modules-production-audio-mixing",
+      "type": "physical",
+      "sourcePath": "modules/production/audio-mixing",
+      "topologyDisposition": "SUPPORT_ONLY",
+      "lifecycleState": "SUPPORT",
+      "matrixBound": false,
+      "matrixDelta": {
+        "disposition": "MATRIX_EXTENSION_REQUIRED",
+        "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+        "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+      }
+    },
+    {
+      "id": "media.physical.modules-production-delivery",
+      "type": "physical",
+      "sourcePath": "modules/production/delivery",
+      "topologyDisposition": "SUPPORT_ONLY",
+      "lifecycleState": "SUPPORT",
+      "matrixBound": false,
+      "matrixDelta": {
+        "disposition": "MATRIX_EXTENSION_REQUIRED",
+        "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+        "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+      }
+    },
+    {
+      "id": "media.physical.modules-production-dubbing",
+      "type": "physical",
+      "sourcePath": "modules/production/dubbing",
+      "topologyDisposition": "SUPPORT_ONLY",
+      "lifecycleState": "SUPPORT",
+      "matrixBound": false,
+      "matrixDelta": {
+        "disposition": "MATRIX_EXTENSION_REQUIRED",
+        "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+        "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+      }
+    },
+    {
+      "id": "media.physical.modules-production-rendering",
+      "type": "physical",
+      "sourcePath": "modules/production/rendering",
+      "topologyDisposition": "SUPPORT_ONLY",
+      "lifecycleState": "SUPPORT",
+      "matrixBound": false,
+      "matrixDelta": {
+        "disposition": "MATRIX_EXTENSION_REQUIRED",
+        "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+        "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+      }
+    },
+    {
+      "id": "media.physical.modules-production-review",
+      "type": "physical",
+      "sourcePath": "modules/production/review",
+      "topologyDisposition": "SUPPORT_ONLY",
+      "lifecycleState": "SUPPORT",
+      "matrixBound": false,
+      "matrixDelta": {
+        "disposition": "MATRIX_EXTENSION_REQUIRED",
+        "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+        "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+      }
+    },
+    {
+      "id": "media.physical.modules-production-simulation",
+      "type": "physical",
+      "sourcePath": "modules/production/simulation",
+      "topologyDisposition": "SUPPORT_ONLY",
+      "lifecycleState": "SUPPORT",
+      "matrixBound": false,
+      "matrixDelta": {
+        "disposition": "MATRIX_EXTENSION_REQUIRED",
+        "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+        "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+      }
+    },
+    {
+      "id": "media.physical.modules-production-spatial",
+      "type": "physical",
+      "sourcePath": "modules/production/spatial",
+      "topologyDisposition": "SUPPORT_ONLY",
+      "lifecycleState": "SUPPORT",
+      "matrixBound": false,
+      "matrixDelta": {
+        "disposition": "MATRIX_EXTENSION_REQUIRED",
+        "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+        "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+      }
+    },
+    {
+      "id": "media.physical.modules-production-timeline",
+      "type": "physical",
+      "sourcePath": "modules/production/timeline",
+      "topologyDisposition": "SUPPORT_ONLY",
+      "lifecycleState": "SUPPORT",
+      "matrixBound": false,
+      "matrixDelta": {
+        "disposition": "MATRIX_EXTENSION_REQUIRED",
+        "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+        "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+      }
+    },
+    {
+      "id": "media.physical.providers-security-scanner",
+      "type": "physical",
+      "sourcePath": "providers/security-scanner",
+      "topologyDisposition": "SUPPORT_ONLY",
+      "lifecycleState": "SUPPORT",
+      "matrixBound": false,
+      "matrixDelta": {
+        "disposition": "MATRIX_EXTENSION_REQUIRED",
+        "rationale": "Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.",
+        "nextAction": "Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows."
+      }
     },
     {
       "id": "media.composition.repository-root",

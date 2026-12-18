@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { enumerateExpectedMediaObligations } from './media-obligation-denominator-audit.mjs';
 import { MEDIA_SOURCE_PDP_PHASES, readMediaSourcePhaseMapping } from './media-closure-phase-map.mjs';
+import { obligationSourcePaths, readProductDefinitionObligations } from './media-product-definition-obligations.mjs';
 
 const CLOSURE_BASE = 'config/closure/media-product-definition';
 const TOPOLOGY_REF = '.product-experience/surfaces/media-physical-topology.v1.json';
@@ -22,7 +23,7 @@ export function buildMediaW3SourceCaseMap({ root, parseYaml }) {
     return digestCache.get(relativePath);
   };
   const topology = readJson(TOPOLOGY_REF);
-  const obligations = readJson(`${CLOSURE_BASE}/obligations.json`);
+  const obligations = readProductDefinitionObligations(root);
   const linkProposal = readJson(`${CLOSURE_BASE}/l02-source-case-links.json`);
   const program = readJson(`${CLOSURE_BASE}/phase-program.json`);
   const matrices = Object.fromEntries(MEDIA_SOURCE_PDP_PHASES.map((phase) => [phase, readJson(MATRIX_REFS[phase])]));
@@ -60,7 +61,8 @@ export function buildMediaW3SourceCaseMap({ root, parseYaml }) {
   }).sort((left, right) => left.obligationId.localeCompare(right.obligationId));
 
   const p0Links = linkProposal.candidateLinks.filter((link) => link.obligationId.startsWith('media.pdp-0.'));
-  if (linkProposal.candidateLinks.length !== 65 || linkProposal.unmappedObligationIds.length !== 8620) {
+  // 8749 obligations = 8664 at the 2026-10-23 cut + 85 source records added since (see the source-input refresh); 44 are case-linked.
+  if (linkProposal.candidateLinks.length !== 65 || linkProposal.unmappedObligationIds.length !== 8705) {
     throw new Error('W3 incumbent L02 denominator changed; reconcile the current source case-link artifact first');
   }
   const p0LinkKeys = new Set(p0Links.map((link) => `${link.obligationId}\0${link.caseId}`));
@@ -253,7 +255,7 @@ export function buildMediaW3SourceCaseMap({ root, parseYaml }) {
     inputFingerprints: Object.fromEntries([
       TOPOLOGY_REF,
       `${CLOSURE_BASE}/phase-program.json`,
-      `${CLOSURE_BASE}/obligations.json`,
+      ...obligationSourcePaths(root),
       `${CLOSURE_BASE}/l02-source-case-links.json`,
       ...Object.values(MATRIX_REFS),
     ].map((ref) => [ref, digestFile(ref)])),

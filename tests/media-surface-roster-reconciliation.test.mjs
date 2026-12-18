@@ -18,16 +18,19 @@ test('current topology identities are all represented in the four phase matrices
   const result = reconcileMediaSurfaceRoster(load());
   assert.deepEqual(
     { physical: result.census.physical, compositions: result.census.compositions, logical: result.census.logical, total: result.census.total, matrixBound: result.census.matrixBound, matrixDelta: result.census.matrixDelta },
-    { physical: 28, compositions: 7, logical: 21, total: 56, matrixBound: 56, matrixDelta: 0 }
+    // 10 SUPPORT_ONLY candidates were added from source-classified support units; they have no phase-matrix rows yet, so they are declared deltas, not matrix-bound.
+    { physical: 38, compositions: 7, logical: 21, total: 66, matrixBound: 56, matrixDelta: 10 }
   );
-  assert.deepEqual(result.delta, []);
-  assert.deepEqual(Object.keys(DECLARED_MATRIX_DELTA), []);
+  assert.deepEqual(result.delta.map(({ id }) => id).sort(), Object.keys(DECLARED_MATRIX_DELTA).sort());
+  assert.equal(result.delta.length, 10);
+  assert(result.delta.every(row => row.disposition === 'MATRIX_EXTENSION_REQUIRED' && row.expectedTopologyDisposition === 'SUPPORT_ONLY'));
   assert.equal(result.roster.find(row => row.id === 'media.surface.desktop-archive').lifecycleState, 'ARCHIVED');
   assert.equal(result.roster.some(row => row.id === 'media.physical.adapters-ocr-compat'), false);
   assert.equal(result.roster.find(row => row.id === 'media.composition.repository-root').lifecycleState, 'ROOT');
   assert.equal(result.roster.find(row => row.id === 'media.physical.adapters-agent-tools-media').topologyDisposition, 'SUPPORT_ONLY');
   assert.equal(result.roster.find(row => row.id === 'media.physical.adapters-data-cloud-media').topologyDisposition, 'PHYSICAL');
-  assert(result.roster.every(row => row.matrixBound));
+  assert(result.roster.filter(row => !(row.id in DECLARED_MATRIX_DELTA)).every(row => row.matrixBound));
+  assert(result.roster.filter(row => row.id in DECLARED_MATRIX_DELTA).every(row => !row.matrixBound));
 });
 
 test('generated reconciliation record is current', () => {
@@ -45,6 +48,7 @@ test('rejects undeclared drift, stale declarations, ghosts, duplicates and incon
 
   const staleDeclaration = clone();
   assert.throws(() => reconcileMediaSurfaceRoster({ ...staleDeclaration, declaredDelta: {
+    ...DECLARED_MATRIX_DELTA,
     'media.physical.adapters-agent-tools-media': {
       disposition: 'MATRIX_EXTENSION_REQUIRED',
       lifecycleState: 'SUPPORT',

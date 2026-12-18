@@ -5,11 +5,30 @@ export const PHASE_IDS = ['PDP-0', 'PDP-1', 'PDP-2', 'PDP-3'];
 export const MATRIX_PATHS = [0, 1, 2, 3].map(i => `docs/implementation/verification/pdp-38/pdp${i}-surface-phase-status-matrix.json`);
 
 /**
- * No current topology identities are missing from the phase matrices. Keep the
- * declared-delta input as an extension point so a future topology-only identity
- * must still have an explicit owner disposition before reconciliation passes.
+ * Source-derived dispositions, awaiting owner review, for topology identities
+ * that are not rows of the four PDP phase matrices. Every delta must be
+ * declared here; an undeclared or stale declaration fails the reconciliation.
+ * These entries are not owner decisions and assert no PDP status: they record
+ * what the source classifies and what matrix extension is still required.
+ *
+ * The ten SUPPORT_ONLY candidates below (nine modules/production/* units and
+ * providers/security-scanner) are classified
+ * SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE by
+ * config/development/media-feature-surface-acceptance.v1.json components[].
+ * apps/media-studio has no topology row yet (see the topology checker).
  */
-export const DECLARED_MATRIX_DELTA = Object.freeze({});
+const SOURCE_CLASSIFIED_SUPPORT_UNITS = [
+  ...['animation', 'audio-mixing', 'delivery', 'dubbing', 'rendering', 'review', 'simulation', 'spatial', 'timeline']
+    .map(name => `media.physical.modules-production-${name}`),
+  'media.physical.providers-security-scanner'
+];
+export const DECLARED_MATRIX_DELTA = Object.freeze(Object.fromEntries(SOURCE_CLASSIFIED_SUPPORT_UNITS.map(id => [id, {
+  disposition: 'MATRIX_EXTENSION_REQUIRED',
+  lifecycleState: 'SUPPORT',
+  expectedTopologyDisposition: 'SUPPORT_ONLY',
+  rationale: 'Derived from source, pending owner review: config/development/media-feature-surface-acceptance.v1.json classifies this unit SUPPORT_IMPLEMENTATION_UNIT_NOT_CANONICAL_SURFACE; the topology row cites the build, register and PDP sources for every value. The phase matrices predate it and carry no row for it.',
+  nextAction: 'Owner review of the topology row and its unestablished cells (operation IDs, screen IDs, consumer surface mapping), then extend the pdp0..pdp3 surface-phase-status matrices through their generators; do not reopen existing rows.'
+}])));
 
 /**
  * Retired surface declarations: identities removed from topology together with

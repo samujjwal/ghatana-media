@@ -24,9 +24,15 @@ const sdkCapability = json('libs/audio-video-client/tool-capability-manifest.jso
 test('original product-definition consumer and source files are preserved', () => {
   assert.equal(consumer.consumerId, 'ghatana-media.product-definition');
   assert.equal(consumer.authority, originalConsumer.authority);
-  for (const key of ['surfaces', 'phasePrograms', 'phaseBindings', 'obligations']) {
+  for (const key of ['surfaces', 'phasePrograms', 'phaseBindings']) {
     assert.deepEqual(consumer.sources[key][0], originalConsumer.sources[key][0]);
   }
+  // The single obligations.json exceeded the 4 MiB conformance file limit; it is now deterministic phase shards, each listed in order.
+  const shardRefs = consumer.sources.obligations.map((entry) => entry.ref).filter((ref) => ref.startsWith('config/closure/media-product-definition/obligations/'));
+  assert.ok(shardRefs.length > 1);
+  assert.deepEqual(shardRefs, [...shardRefs].sort());
+  assert.ok(!consumer.sources.obligations.some((entry) => entry.ref === 'config/closure/media-product-definition/obligations.json'));
+  for (const ref of shardRefs) assert.ok(existsSync(path.join(root, ref)) && readFileSync(path.join(root, ref)).length < 4 * 1024 * 1024, ref);
   execFileSync('git', ['diff', '--quiet', 'HEAD', '--', 'config/closure/media-product-definition'], { cwd: root });
 });
 
@@ -76,7 +82,9 @@ test('all original tasks, states, acceptance and journeys reconcile without a se
   assert.equal(reconciliation.taskCount, 103);
   assert.equal(reconciliation.journeyCount, 30);
   assert.equal(reconciliation.surfaces.length, 56);
-  assert.deepEqual(reconciliation.stateCounts, { VERIFIED: 72, OPEN: 30, OPTIONAL_DEFERRED_NO_CORE_BLOCKER: 1 });
+  const registerCounts = register.tasks.reduce((counts, task) => ({ ...counts, [task.state]: (counts[task.state] ?? 0) + 1 }), {});
+  assert.deepEqual(reconciliation.stateCounts, registerCounts);
+  assert.ok(Object.keys(registerCounts).every((state) => ['VERIFIED', 'OPEN', 'OPTIONAL_DEFERRED_NO_CORE_BLOCKER'].includes(state)));
   assert.equal(new Set(reconciliation.tasks.map((task) => task.id)).size, 103);
   for (const original of register.tasks) {
     const projected = reconciliation.tasks.find((task) => task.id === original.id);

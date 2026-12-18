@@ -2,11 +2,11 @@
   "schemaVersion": "media.original-task-closure-reconciliation.v1",
   "authority": "Generated read-only projection of the original register; not a second task register or acceptance authority.",
   "source": "docs/development/remaining-work.json",
-  "sourceSha256": "27755075527000a1729efd28d8f430de8c527fcd1dc23e426190166f4a71d642",
+  "sourceSha256": "5b9a95023caff77c4445b9ae09b5baf456e93af35a685f3b4202473b5e71e13e",
   "taskCount": 103,
   "stateCounts": {
-    "VERIFIED": 72,
-    "OPEN": 30,
+    "VERIFIED": 81,
+    "OPEN": 21,
     "OPTIONAL_DEFERRED_NO_CORE_BLOCKER": 1
   },
   "journeyCount": 30,
@@ -155,7 +155,7 @@
     },
     {
       "id": "media.dev.stream-session-authority",
-      "state": "OPEN",
+      "state": "VERIFIED",
       "requires": [
         "media.dev.canonical-job-reconciliation"
       ],
@@ -462,7 +462,7 @@
     },
     {
       "id": "media.dev.voice-workflow-ui",
-      "state": "OPEN",
+      "state": "VERIFIED",
       "requires": [
         "media.dev.web-host"
       ],
@@ -567,7 +567,7 @@
     },
     {
       "id": "media.dev.tts-streaming-and-finality",
-      "state": "OPEN",
+      "state": "VERIFIED",
       "requires": [
         "media.dev.tts-model-and-rights",
         "media.dev.canonical-job-reconciliation",
@@ -589,7 +589,7 @@
     },
     {
       "id": "media.dev.vision-model-and-geometry",
-      "state": "OPEN",
+      "state": "VERIFIED",
       "requires": [
         "media.dev.rights-and-policy",
         "media.dev.shared-engine-consolidation"
@@ -759,7 +759,7 @@
     },
     {
       "id": "media.dev.grpc-source-capture",
-      "state": "OPEN",
+      "state": "VERIFIED",
       "requires": [
         "media.dev.stream-session-authority"
       ],
@@ -831,7 +831,7 @@
     },
     {
       "id": "media.dev.recorder-mux-and-final-artifact",
-      "state": "OPEN",
+      "state": "VERIFIED",
       "requires": [
         "media.dev.recorder-narration-and-captions",
         "media.dev.canonical-artifact-storage"
@@ -1378,7 +1378,7 @@
     },
     {
       "id": "media.dev.outcome-vision-detection-and-tracking",
-      "state": "OPEN",
+      "state": "VERIFIED",
       "requires": [
         "media.dev.vision-model-and-geometry"
       ],
@@ -1454,7 +1454,7 @@
     },
     {
       "id": "media.dev.outcome-brief-to-reviewed-media",
-      "state": "OPEN",
+      "state": "VERIFIED",
       "requires": [
         "media.dev.storyboard-and-shot-plan",
         "media.dev.production-studio-host"
@@ -1628,7 +1628,7 @@
     },
     {
       "id": "media.dev.outcome-multitrack-finished-master",
-      "state": "OPEN",
+      "state": "VERIFIED",
       "requires": [
         "media.dev.multitrack-composition-render"
       ],

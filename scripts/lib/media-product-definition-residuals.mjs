@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 const parseYaml=createRequire(new URL("../../../ghatana-tools/package.json",import.meta.url))("yaml").parse;
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { readProductDefinitionObligations } from "./media-product-definition-obligations.mjs";
 
 const projectionSources = [
   {
@@ -953,7 +954,7 @@ function designGateReport(root, diagnostics) {
 }
 
 function lifecycleReport(root, diagnostics) {
-  const obligations = readJson(root, "config/closure/media-product-definition/obligations.json");
+  const obligations = readProductDefinitionObligations(root);
   const pending = readJson(root, "config/closure/media-product-definition/pending-decisions.json");
   const consumer = readJson(root, "config/closure/consumer.json");
   if (!Array.isArray(obligations)) diagnostics.push("Lifecycle obligations are not a JSON array");
@@ -972,7 +973,7 @@ function lifecycleReport(root, diagnostics) {
   return {
     obligationCount: rows.length,
     totalProofRoutes: rows.length,
-    proofRouteSource: "config/closure/media-product-definition/obligations.json",
+    proofRouteSource: "config/closure/media-product-definition/obligations/",
     obligationsWithCaseIds: rows.filter((item) => (item.caseIds ?? []).length > 0).length,
     obligationsWithoutCaseIds: rows.filter((item) => (item.caseIds ?? []).length === 0).length,
     observerAssignments: rows.reduce((sum, item) => sum + (item.observerIds ?? []).length, 0),

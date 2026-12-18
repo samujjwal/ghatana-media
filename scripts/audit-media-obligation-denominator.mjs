@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { auditMediaObligationDenominator } from './lib/media-obligation-denominator-audit.mjs';
+import { readProductDefinitionObligations } from './lib/media-product-definition-obligations.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readJson = (relative) => JSON.parse(fs.readFileSync(path.join(root, relative), 'utf8'));
@@ -12,7 +13,7 @@ const { parse } = requireTools('yaml');
 const base = 'config/closure/media-product-definition';
 const report = auditMediaObligationDenominator({
   root,
-  obligations: readJson(`${base}/obligations.json`),
+  obligations: readProductDefinitionObligations(root),
   program: readJson(`${base}/phase-program.json`),
   binding: readJson(`${base}/phase-binding.json`),
   surface: readJson(`${base}/surface.json`),
