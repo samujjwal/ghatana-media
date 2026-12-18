@@ -1,0 +1,175 @@
+{
+  "schemaVersion": "ghatana.media.dino-independent-video-tracking.v1",
+  "scope": "LOCAL_EVALUATION_OF_ANNOTATED_STILL_DERIVATIVE_ONLY",
+  "passed": true,
+  "criterion": "ONE_STABLE_TRACK_IOU_GE_0_5_IN_AT_LEAST_3_OF_4_FRAMES",
+  "candidate": {
+    "configSha256": "e3221dfa04e97a77ed39fe7557d37b23b1983ef8e3668747fe7bd43f87bd1875",
+    "runtimeSha256": "17d6e450b088dae2593394a760303fcace61e5d3808b2e6e263bbe3d6dd63453",
+    "baseRuntimeSha256": "ace976f48dfcb18d572bfb39278e1c6d34c534bc4012c5855deffb20bd3f7766"
+  },
+  "baseConfigSha256": "ca042ddae92977b2c0af258459f40cf968c19d05ee654127578200fdf4bb7bb0",
+  "source": {
+    "imageId": "c8df8dacf9b9ba42",
+    "sha256": "e0e251b4c7f66c4399e5b93e7e9014654785622f3acd36adad953734515de3b1",
+    "manifestSha256": "be89ee2d704d636a0d2f2f89d162727e20308ed753b37a60e08c61473ca5b68a",
+    "licenseEvidenceSha256": "824543147b9f9a42c0aef6fd9670f16827ef35790a0e8bed73642b315d1a6f43",
+    "author": "Jeremy Seitz",
+    "originalPage": "https://www.flickr.com/photos/somebox/7416821482",
+    "license": "CC-BY-2.0",
+    "annotationSource": "Google LLC Open Images validation bounding boxes, CC-BY-4.0",
+    "label": "train"
+  },
+  "scriptSha256": "0dcfaa80ca850f998f0e8072e862deb48c7175795d1ae5dddb413450df34b59c",
+  "videoSha256": "bd6d70a7ff0a4ef48a9d4916e912dde70e0e560634c2ef578a5d1b8bc6fdb685",
+  "timeBase": "1/1000",
+  "pts": [
+    0,
+    40,
+    160,
+    240
+  ],
+  "goldPixelXyxy": [
+    [
+      [
+        12.0,
+        76.8750014,
+        572.0,
+        319.25
+      ]
+    ],
+    [
+      [
+        18.0,
+        78.8750014,
+        578.0,
+        321.25
+      ]
+    ],
+    [
+      [
+        24.0,
+        80.8750014,
+        584.0,
+        323.25
+      ]
+    ],
+    [
+      [
+        30.0,
+        82.8750014,
+        590.0,
+        325.25
+      ]
+    ]
+  ],
+  "predictions": [
+    [
+      {
+        "box": [
+          0.017026662826538086,
+          0.16141220728556316,
+          0.8954257965087891,
+          0.6670508066813151
+        ],
+        "score": 0.8967990279197693,
+        "label": "train",
+        "phrase": "train"
+      }
+    ],
+    [
+      {
+        "box": [
+          0.026773899793624878,
+          0.16679821014404297,
+          0.9042011260986328,
+          0.6706559499104817
+        ],
+        "score": 0.8734360933303833,
+        "label": "train",
+        "phrase": "train"
+      }
+    ],
+    [
+      {
+        "box": [
+          0.035377562046051025,
+          0.173944886525472,
+          0.9129562377929688,
+          0.6745623906453451
+        ],
+        "score": 0.8992328643798828,
+        "label": "train",
+        "phrase": "train"
+      }
+    ],
+    [
+      {
+        "box": [
+          0.04493802785873413,
+          0.1764127254486084,
+          0.9222771644592285,
+          0.6789723714192708
+        ],
+        "score": 0.9222903847694397,
+        "label": "train",
+        "phrase": "train"
+      }
+    ]
+  ],
+  "tracks": {
+    "T0001": [
+      {
+        "frame": 0,
+        "pts": 0,
+        "box": [
+          10.897064208984375,
+          77.47785949707031,
+          562.1754455566406,
+          242.70652770996094
+        ]
+      },
+      {
+        "frame": 1,
+        "pts": 40,
+        "box": [
+          17.135295867919922,
+          80.06314086914062,
+          561.5534248352051,
+          241.85171508789062
+        ]
+      },
+      {
+        "frame": 2,
+        "pts": 160,
+        "box": [
+          22.641639709472656,
+          83.49354553222656,
+          561.6503524780273,
+          240.29640197753906
+        ]
+      },
+      {
+        "frame": 3,
+        "pts": 240,
+        "box": [
+          28.760337829589844,
+          84.67810821533203,
+          561.4970474243164,
+          241.22863006591794
+        ]
+      }
+    ]
+  },
+  "matched": {
+    "track": "T0001",
+    "frames": [
+      0,
+      1,
+      2,
+      3
+    ]
+  },
+  "seconds": 42.152,
+  "peakRssKiB": 2622964
+}

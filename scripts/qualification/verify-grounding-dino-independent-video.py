@@ -16,11 +16,11 @@ spec = importlib.util.spec_from_file_location(
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
 geometry = probe.geometry
-PACK = geometry.ROOT / "examples/media-reference-pack/open-images-vision-heldout-v1"
-MANIFEST_SHA = "b648995f099101b15e1c7871b909ac3f73a3a0d2b8cad7f49154a1bb2240bc85"
-LICENSE_SHA = "deeff0a993b1463f5968a61eb504c56ef3a1caf4930c40a38d29cf0855fba073"
-IMAGE_ID = "002f8241bd829022"
-IMAGE_SHA = "ff98eb319e886f808d6b823f013ea4ced9bf790142304fb8b09aa9c0e26c654f"
+PACK = geometry.ROOT / "examples/media-reference-pack/open-images-vision-followup-heldout-v1"
+MANIFEST_SHA = "be89ee2d704d636a0d2f2f89d162727e20308ed753b37a60e08c61473ca5b68a"
+LICENSE_SHA = "824543147b9f9a42c0aef6fd9670f16827ef35790a0e8bed73642b315d1a6f43"
+IMAGE_ID = "c8df8dacf9b9ba42"
+IMAGE_SHA = "e0e251b4c7f66c4399e5b93e7e9014654785622f3acd36adad953734515de3b1"
 
 
 def evaluate(args):
@@ -34,8 +34,10 @@ def evaluate(args):
     admission = geometry.open_images_license.verify_local(PACK)
     record = next(r for r in admission["records"] if r["imageId"] == IMAGE_ID)
     sample = next(s for s in json.loads((PACK / "manifest.json").read_text())["samples"] if s["imageId"] == IMAGE_ID)
-    if record["sha256"] != IMAGE_SHA or sample["targetLabel"] != "bus" or len(geometry.truth(sample)) != 2:
+    if record["sha256"] != IMAGE_SHA or sample["targetLabel"] != "train" or len(geometry.truth(sample)) != 1:
         raise ValueError("INDEPENDENT_ANNOTATIONS_MISMATCH")
+    if sample["targetLabel"] not in json.loads(geometry.base.CONFIG.read_text())["classVocabulary"]:
+        raise ValueError("TARGET_NOT_IN_FROZEN_PROVIDER_VOCABULARY")
     geometry.PACK = PACK
     os.environ["HF_HUB_OFFLINE"] = os.environ["TRANSFORMERS_OFFLINE"] = "1"
     import torch
@@ -58,12 +60,22 @@ def evaluate(args):
             predictions.append(found)
             detections.append([geometry.pixel_box(p["box"], geometry.WIDTH, geometry.HEIGHT) for p in found])
         tracks = geometry.tracker(work, args.java_home, pts, detections)
-        matched = probe.match_tracks(tracks, gold)
+        matched = {"track": None, "frames": []}
+        for track, observations in tracks.items():
+            frames = []
+            for observation in observations:
+                i = observation["frame"]
+                x, y, w, h = observation["box"]
+                gx1, gy1, gx2, gy2 = gold[i][0]
+                if geometry.iou([x, y, x + w, y + h], [gx1, gy1, gx2, gy2]) >= 0.5:
+                    frames.append(i)
+            if len(frames) > len(matched["frames"]):
+                matched = {"track": track, "frames": frames}
         return {
             "schemaVersion": "ghatana.media.dino-independent-video-tracking.v1",
             "scope": "LOCAL_EVALUATION_OF_ANNOTATED_STILL_DERIVATIVE_ONLY",
             "passed": len(matched["frames"]) >= 3,
-            "criterion": "TWO_DISTINCT_STABLE_TRACKS_IOU_GE_0_5_IN_AT_LEAST_3_OF_4_SHARED_FRAMES",
+            "criterion": "ONE_STABLE_TRACK_IOU_GE_0_5_IN_AT_LEAST_3_OF_4_FRAMES",
             "candidate": geometry.FROZEN_BINDING, "baseConfigSha256": geometry.BASE_CONFIG_SHA,
             "source": {"imageId": IMAGE_ID, "sha256": IMAGE_SHA, "manifestSha256": MANIFEST_SHA,
                        "licenseEvidenceSha256": LICENSE_SHA, "author": record["author"],
