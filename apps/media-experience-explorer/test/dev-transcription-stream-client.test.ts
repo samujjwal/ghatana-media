@@ -30,6 +30,21 @@ const caption = () => ({
 const json = (body: unknown, status = 200): Response => Response.json(body, { status });
 
 describe("source-bound transcription stream", () => {
+  it("preserves bounded estimated word timings for a partial revision", async () => {
+    const progress = vi.fn();
+    const words = [{ text: "Hello", startMillis: 0, endMillis: 400 }, { text: "world", startMillis: 400, endMillis: 900 }];
+    await readTranscriptionEvents(ndjson([ack, { ...partial, text: "Hello world", wordTimingBasis: "WHISPER_WORD_SPLIT_SEGMENTS", words }, final]), progress);
+    expect(progress).toHaveBeenCalledWith({ event: "partial", sequence: 0, text: "Hello world", wordTimingBasis: "WHISPER_WORD_SPLIT_SEGMENTS", words });
+  });
+  it.each([
+    { wordTimingBasis: "WHISPER_WORD_SPLIT_SEGMENTS", words: [{ text: "a", startMillis: -1, endMillis: 1 }] },
+    { wordTimingBasis: "WHISPER_WORD_SPLIT_SEGMENTS", words: [{ text: "a", startMillis: 0, endMillis: 5001 }] },
+    { wordTimingBasis: "WHISPER_WORD_SPLIT_SEGMENTS", words: [{ text: "a", startMillis: 0, endMillis: 500 }, { text: "b", startMillis: 400, endMillis: 600 }] },
+    { wordTimingBasis: "UNAVAILABLE", words: [] },
+    { wordTimingBasis: "INVENTED", words: [] },
+  ])("rejects invalid word timing metadata", async (metadata) => {
+    await expect(readTranscriptionEvents(ndjson([ack, { ...partial, ...metadata }, final]), () => {})).rejects.toThrow();
+  });
   it("reads split UTF-8 frames and exposes progress before the final readback", async () => {
     const progress = vi.fn();
     const result = await readTranscriptionEvents(ndjson([ack, { ...partial, text: "नमस्ते" }, final]), progress);

@@ -43,6 +43,9 @@ public final class LocalWhisperCppRunner {
     public record Transcription(String text, List<Segment> segments, String language, String modelSha256,
                                 long elapsedMillis) { }
 
+    /** A transcript and, when the same decoder output supports it, estimated word boundaries. */
+    public record TimedTranscription(Transcription transcription, java.util.Optional<WhisperWordAlignment.Result> alignment) { }
+
     private final Config config;
     private final String executableSha256;
     private final Map<String, String> librarySha256;
@@ -163,6 +166,23 @@ public final class LocalWhisperCppRunner {
                                     BoundedProcessRunner.CancellationToken cancellation) throws LocalSpeechException {
         RunOutput result = runJson(wav, language, budget, cancellation, false);
         return parse(result.json(), language, result.elapsedMillis());
+    }
+
+    /** Use one word-split decoder invocation for both text and timing estimates. */
+    public TimedTranscription transcribeTimed(byte[] wav, String language, Duration budget,
+            BoundedProcessRunner.CancellationToken cancellation) throws LocalSpeechException {
+        if (wav == null || wav.length < 44 || wav.length > MAX_INPUT_BYTES || !isRiffWave(wav)) {
+            throw new LocalSpeechException(LocalSpeechException.Code.INVALID_INPUT, "input must be a bounded RIFF/WAVE file");
+        }
+        var pcm = PcmWav.decode(wav);
+        if (pcm.sampleRate() != 16_000) {
+            throw new LocalSpeechException(LocalSpeechException.Code.INVALID_INPUT, "timed transcription requires 16 kHz PCM");
+        }
+        RunOutput result = runJson(wav, language, budget, cancellation, true);
+        Transcription transcription = parse(result.json(), language, result.elapsedMillis());
+        var alignment = WhisperWordAlignment.parseWordSegments(result.json(), transcription.text(), pcm.samples().length,
+                wav, config.modelSha256(), executableSha256);
+        return new TimedTranscription(transcription, alignment);
     }
 
     /** Exact-word matching against Whisper's word-split segment estimates. Mismatches produce no alignment. */

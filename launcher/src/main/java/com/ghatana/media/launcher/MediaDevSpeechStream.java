@@ -252,13 +252,22 @@ final class MediaDevSpeechStream {
                     var result = runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "speech_stream_partial",
                             tenant, () -> {
                                 try {
-                                    return runner.transcribe(PcmWav.encode(new PcmWav.Pcm(samples, SAMPLE_RATE)),
+                                    return runner.transcribeTimed(PcmWav.encode(new PcmWav.Pcm(samples, SAMPLE_RATE)),
                                             request.language(), remaining, cancellation);
                                 } catch (LocalSpeechException failure) { throw unavailable(); }
                             });
                     remainingBudget(started);
                     if (!sourceCurrent()) throw new SpeechRefusedException(403, "RIGHTS_DECISION_STALE", "source authority changed");
-                    sink.emit(Map.of("event", "partial", "sequence", sequence, "text", result.text(), "scope", "DEV_ONLY"));
+                    var event = new java.util.LinkedHashMap<String, Object>();
+                    event.put("event", "partial");
+                    event.put("sequence", sequence);
+                    event.put("text", result.transcription().text());
+                    event.put("scope", "DEV_ONLY");
+                    var alignment = result.alignment().filter(value -> value.words().size() <= 1024);
+                    event.put("wordTimingBasis", alignment.map(value -> value.timingBasis()).orElse("UNAVAILABLE"));
+                    alignment.ifPresent(value -> event.put("words", value.words().stream().map(word -> Map.of(
+                            "text", word.text(), "startMillis", word.startMillis(), "endMillis", word.endMillis())).toList()));
+                    sink.emit(event);
                 } catch (MediaDevRenderAdmission.CapacityExhaustedException capacity) {
                     throw new SpeechRefusedException(429, "STREAM_BACKPRESSURE", "speech capacity is exhausted; resume the same stream");
                 }

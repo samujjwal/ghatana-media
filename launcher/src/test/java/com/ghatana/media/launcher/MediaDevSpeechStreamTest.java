@@ -111,6 +111,14 @@ class MediaDevSpeechStreamTest {
         when(install.stillCurrent()).thenReturn(true);
         when(runner.transcribe(any(), eq("en"), any(), any())).thenReturn(
                 new LocalWhisperCppRunner.Transcription("partial text", List.of(), "en", "a".repeat(64), 1));
+        when(runner.transcribeTimed(any(), eq("en"), any(), any())).thenReturn(
+                new LocalWhisperCppRunner.TimedTranscription(
+                        new LocalWhisperCppRunner.Transcription("partial text", List.of(), "en", "a".repeat(64), 1),
+                        Optional.of(new com.ghatana.stt.local.WhisperWordAlignment.Result("b".repeat(64),
+                                "c".repeat(64), "a".repeat(64), "d".repeat(64), List.of(
+                                new com.ghatana.stt.local.WhisperWordAlignment.Word("partial", 0, 400, 0.9),
+                                new com.ghatana.stt.local.WhisperWordAlignment.Word("text", 400, 800, 0.9)),
+                                "WHISPER_WORD_SPLIT_SEGMENTS"))));
         var output = new MediaDevSpeechRuntime.SpeechOutput(artifact, Map.of(), false);
         when(speech.transcribe(eq(context), eq(TENANT), eq(PRINCIPAL), eq(request), eq(false), any(Duration.class), any(BoundedProcessRunner.CancellationToken.class))).thenReturn(
                 new MediaDevSpeechRuntime.TranscriptionResult(output, output, "final text", 1));
@@ -135,6 +143,10 @@ class MediaDevSpeechStreamTest {
         assertThat(port.offers).isEqualTo(2);
         assertThat(events.stream().filter(e -> "ack".equals(e.get("event"))).count()).isEqualTo(2);
         assertThat(events).anySatisfy(e -> assertThat(e).containsEntry("event", "partial").containsEntry("text", "partial text"));
+        assertThat(events).anySatisfy(e -> assertThat(e).containsEntry("event", "partial")
+                .containsEntry("wordTimingBasis", "WHISPER_WORD_SPLIT_SEGMENTS")
+                .containsEntry("words", List.of(Map.of("text", "partial", "startMillis", 0L, "endMillis", 400L),
+                        Map.of("text", "text", "startMillis", 400L, "endMillis", 800L))));
         assertThat(events.getLast()).containsEntry("event", "final").containsEntry("text", "final text");
         verify(speech).transcribe(eq(context), eq(TENANT), eq(PRINCIPAL), eq(request), eq(false), any(Duration.class), any(BoundedProcessRunner.CancellationToken.class));
     }

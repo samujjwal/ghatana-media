@@ -52,8 +52,7 @@ public final class WhisperWordAlignment {
                 if (!offsets.path("from").isIntegralNumber() || !offsets.path("to").isIntegralNumber()
                         || !segment.path("text").isString() || !nodes.isArray() || nodes.isEmpty()) return Optional.empty();
                 long from = offsets.path("from").asLong(-1), to = offsets.path("to").asLong(-1);
-                if (from < lastEnd || to <= from || to > samples / 16L) return Optional.empty();
-                lastEnd = to;
+                if (from < lastEnd || to < from || to > samples / 16L) return Optional.empty();
                 StringBuilder text = new StringBuilder();
                 List<Token> tokens = new ArrayList<>();
                 for (JsonNode node : nodes) {
@@ -69,8 +68,13 @@ public final class WhisperWordAlignment {
                 }
                 String segmentText = segment.path("text").asString();
                 List<String> segmentWords = normalizedWords(segmentText);
-                // A leading silence segment may contain only special tokens.
-                if (segmentText.isBlank() && text.isEmpty() && tokens.isEmpty()) continue;
+                // whisper.cpp can emit a zero-duration leading special-token segment.
+                if (segmentText.isBlank() && text.isEmpty() && tokens.isEmpty()) {
+                    lastEnd = to;
+                    continue;
+                }
+                if (to <= from) return Optional.empty();
+                lastEnd = to;
                 if (segmentWords.size() != 1 || !segmentWords.equals(normalizedWords(text.toString()))) return Optional.empty();
                 Matcher word = WORD.matcher(text);
                 if (!word.find()) return Optional.empty();

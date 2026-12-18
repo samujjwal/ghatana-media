@@ -13,9 +13,17 @@ export interface TranscriptionStream {
   readonly connectionToken: string;
 }
 
+export interface TranscriptionWordTiming {
+  readonly text: string;
+  readonly startMillis: number;
+  readonly endMillis: number;
+}
+
 export type TranscriptionEvent =
   | { readonly event: "ack"; readonly sequence: number }
-  | { readonly event: "partial"; readonly sequence: number; readonly text: string }
+  | { readonly event: "partial"; readonly sequence: number; readonly text: string;
+      readonly wordTimingBasis?: "WHISPER_WORD_SPLIT_SEGMENTS" | "UNAVAILABLE";
+      readonly words?: readonly TranscriptionWordTiming[] }
   | { readonly event: "final"; readonly text: string; readonly transcriptArtifactId: string;
       readonly transcriptVersionId: string; readonly captionArtifactId: string; readonly captionVersionId: string };
 
@@ -28,6 +36,27 @@ const object = (value: unknown): Record<string, unknown> => {
 const validText = (value: unknown): value is string => typeof value === "string" && value.length <= 65_536;
 const validId = (value: unknown): value is string => typeof value === "string" && isOpaqueId(value);
 const validVersion = (value: unknown): value is string => typeof value === "string" && isOpaqueArtifactVersionId(value);
+
+function wordTimings(parsed: Record<string, unknown>, sequence: number): {
+  wordTimingBasis?: "WHISPER_WORD_SPLIT_SEGMENTS" | "UNAVAILABLE"; words?: readonly TranscriptionWordTiming[];
+} {
+  const basis = parsed.wordTimingBasis;
+  if (basis === undefined && parsed.words === undefined) return {};
+  if (basis === "UNAVAILABLE" && parsed.words === undefined) return { wordTimingBasis: basis };
+  if (basis !== "WHISPER_WORD_SPLIT_SEGMENTS" || !Array.isArray(parsed.words)
+      || parsed.words.length === 0 || parsed.words.length > 1024) throw invalid();
+  let previousEnd = 0;
+  const words = parsed.words.map((entry: unknown) => {
+    const { text, startMillis, endMillis } = object(entry);
+    if (typeof text !== "string" || !text.trim() || text.length > 256
+      || typeof startMillis !== "number" || !Number.isSafeInteger(startMillis) || startMillis < previousEnd
+      || typeof endMillis !== "number" || !Number.isSafeInteger(endMillis) || endMillis <= startMillis
+      || endMillis > (sequence + 1) * 5000) throw invalid();
+    previousEnd = endMillis;
+    return { text, startMillis, endMillis };
+  });
+  return { wordTimingBasis: basis, words };
+}
 
 /** Read bounded NDJSON incrementally. A terminal event is accepted only after its exact caption is read back. */
 export async function readTranscriptionEvents(response: Response, onEvent: (event: TranscriptionEvent) => void): Promise<Extract<TranscriptionEvent, {event: "final"}>> {
@@ -56,7 +85,7 @@ export async function readTranscriptionEvents(response: Response, onEvent: (even
       } else {
         if (sequence !== lastSequence || sequence <= lastPartial || !validText(parsed.text)) throw invalid();
         lastPartial = sequence;
-        onEvent({ event: "partial", sequence, text: parsed.text });
+        onEvent({ event: "partial", sequence, text: parsed.text, ...wordTimings(parsed, sequence) });
       }
     } else if (parsed.event === "final") {
       if (!validText(parsed.text) || !validId(parsed.transcriptArtifactId) || !validVersion(parsed.transcriptVersionId)

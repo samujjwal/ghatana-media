@@ -69,6 +69,52 @@ class LocalWhisperCppRunnerTest {
     }
 
     @Test
+    void timedTranscriptionUsesTheSameWordSplitOutputAndWithholdsUncertainTimes() throws Exception {
+        String words = """
+                {"transcription":[
+                  {"offsets":{"from":0,"to":300},"text":" Hello", "tokens":[{"id":100,"text":" Hello","p":0.9}]},
+                  {"offsets":{"from":300,"to":600},"text":" there.", "tokens":[{"id":101,"text":" there.","p":0.9}]}]}
+                """;
+        byte[] audio = LocalSpeechTestSupport.tinyWav16k();
+        var timed = runner(LocalSpeechTestSupport.fakeCli(dir, words, 0, ""))
+                .transcribeTimed(audio, "en", Duration.ofSeconds(10), BoundedProcessRunner.CancellationToken.NEVER);
+        assertThat(timed.transcription().text()).isEqualTo("Hello there.");
+        assertThat(timed.alignment()).isPresent();
+        assertThat(timed.alignment().orElseThrow().words()).extracting(WhisperWordAlignment.Word::startMillis)
+                .containsExactly(0L, 300L);
+        var uncertain = runner(LocalSpeechTestSupport.fakeCli(dir, words.replace("0.9", "0.2"), 0, ""))
+                .transcribeTimed(audio, "en", Duration.ofSeconds(10), BoundedProcessRunner.CancellationToken.NEVER);
+        assertThat(uncertain.transcription().text()).isEqualTo("Hello there.");
+        assertThat(uncertain.alignment()).isEmpty();
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "MEDIA_WHISPER_TIMED_TEST_CLI", matches = ".+")
+    void nativeTimedTranscriptionReportsOnlyBoundedObservedWords() throws Exception {
+        Path cli = Path.of(System.getenv("MEDIA_WHISPER_TIMED_TEST_CLI"));
+        Path model = Path.of(System.getenv("MEDIA_WHISPER_TIMED_TEST_MODEL"));
+        byte[] audio = PcmWav.toMono16k(Files.readAllBytes(Path.of(System.getenv("MEDIA_WHISPER_TIMED_TEST_WAV"))));
+        var nativeRunner = new LocalWhisperCppRunner(new LocalWhisperCppRunner.Config(cli, model,
+                LocalModelManifest.sha256(model), 2, Duration.ofSeconds(90)));
+        var result = nativeRunner.transcribeTimed(audio, "en", Duration.ofSeconds(90),
+                BoundedProcessRunner.CancellationToken.NEVER);
+        assertThat(result.transcription().text()).isNotBlank();
+        boolean expectAlignment = Boolean.parseBoolean(System.getenv().getOrDefault(
+                "MEDIA_WHISPER_TIMED_TEST_EXPECT_ALIGNMENT", "true"));
+        assertThat(result.alignment().isPresent()).isEqualTo(expectAlignment);
+        if (result.alignment().isEmpty()) return;
+        var words = result.alignment().orElseThrow().words();
+        assertThat(words).isNotEmpty();
+        long previous = 0;
+        long duration = PcmWav.decode(audio).samples().length / 16L;
+        for (var word : words) {
+            assertThat(word.startMillis()).isGreaterThanOrEqualTo(previous);
+            assertThat(word.endMillis()).isGreaterThan(word.startMillis()).isLessThanOrEqualTo(duration);
+            previous = word.endMillis();
+        }
+    }
+
+    @Test
     void nonZeroExitTimeoutCancellationAndGarbageOutputAreTypedFailures() throws Exception {
         byte[] wav = LocalSpeechTestSupport.tinyWav16k();
         assertThatThrownBy(() -> runner(LocalSpeechTestSupport.fakeCli(dir, GOOD, 3, "")).transcribe(

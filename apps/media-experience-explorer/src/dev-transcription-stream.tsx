@@ -1,6 +1,6 @@
 import React from "react";
 import { isOpaqueArtifactVersionId, isOpaqueId } from "@audio-video/ui/screens";
-import { createDevTranscriptionStreamClient, type TranscriptionEvent, type TranscriptionSource, type TranscriptionStream } from "./dev-transcription-stream-client";
+import { createDevTranscriptionStreamClient, type TranscriptionEvent, type TranscriptionSource, type TranscriptionStream, type TranscriptionWordTiming } from "./dev-transcription-stream-client";
 
 type Client = ReturnType<typeof createDevTranscriptionStreamClient>;
 type Session = { readonly source: TranscriptionSource; readonly stream: TranscriptionStream };
@@ -19,6 +19,7 @@ export function DevTranscriptionStream({ client, onCaptionReady }: {
   const [openUnconfirmed, setOpenUnconfirmed] = React.useState(false);
   const [status, setStatus] = React.useState("No stream opened.");
   const [partial, setPartial] = React.useState("");
+  const [words, setWords] = React.useState<readonly TranscriptionWordTiming[]>([]);
   const active = React.useRef<AbortController | null>(null);
   const mounted = React.useRef(true);
   React.useEffect(() => {
@@ -35,6 +36,7 @@ export function DevTranscriptionStream({ client, onCaptionReady }: {
     setBusy(true);
     setFinished(false);
     setPartial("");
+    setWords([]);
     let current = existing;
     try {
       if (!current) {
@@ -49,11 +51,12 @@ export function DevTranscriptionStream({ client, onCaptionReady }: {
       const receive = (event: TranscriptionEvent): void => {
         if (!mounted.current) return;
         if (event.event === "ack") setStatus(`Source frame ${event.sequence} acknowledged.`);
-        else if (event.event === "partial") setPartial(event.text);
+        else if (event.event === "partial") { setPartial(event.text); setWords(event.words ?? []); }
       };
       const result = await client.run(current.source, current.stream, receive, controller.signal);
       if (!mounted.current) return;
       setPartial(result.text);
+      setWords([]);
       setFinished(true);
       setStatus(`Exact caption ${result.captionArtifactId} verified by readback. It remains unreviewed.`);
       onCaptionReady(result.captionArtifactId);
@@ -71,7 +74,7 @@ export function DevTranscriptionStream({ client, onCaptionReady }: {
 
   function reset(): void {
     if (active.current) return;
-    setSession(null); setFinished(false); setOpenUnconfirmed(false); setPartial("");
+    setSession(null); setFinished(false); setOpenUnconfirmed(false); setPartial(""); setWords([]);
     setStatus("Local stream reference cleared. Clearing it does not cancel server work.");
   }
 
@@ -92,5 +95,8 @@ export function DevTranscriptionStream({ client, onCaptionReady }: {
     </form>
     <p role="status" aria-live="polite">{status}</p>
     {partial && <p aria-label={finished ? "Final transcript" : "Unreviewed partial transcript"}>{partial}</p>}
+    {words.length > 0 && !finished && <details><summary>Estimated partial word times</summary>
+      <ol>{words.map((word, index) => <li key={index}>{word.text} · {word.startMillis}–{word.endMillis} ms</li>)}</ol>
+    </details>}
   </section>;
 }

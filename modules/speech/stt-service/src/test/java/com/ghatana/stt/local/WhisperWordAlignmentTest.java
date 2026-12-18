@@ -7,6 +7,13 @@ import java.nio.charset.StandardCharsets;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class WhisperWordAlignmentTest {
+    @Test void wordSplitAcceptsOnlyEmptyZeroDurationSpecialSegments() {
+        byte[] valid = segments(segment("", 0, 0, token("[_BEG_]", 50365, 0, 0, 0.7)),
+                segment(" Hello", 0, 300, token(" Hello", 100, 0, 300, 0.9)));
+        assertThat(WhisperWordAlignment.parseWordSegments(valid, "Hello", 16_000, WAV, "m", "r")).isPresent();
+        byte[] invalid = segments(segment(" Hello", 0, 0, token(" Hello", 100, 0, 0, 0.9)));
+        assertThat(WhisperWordAlignment.parseWordSegments(invalid, "Hello", 16_000, WAV, "m", "r")).isEmpty();
+    }
     private static byte[] json(String tokens, String text) {
         return ("{\"transcription\":[{\"text\":\"" + text + "\",\"tokens\":[" + tokens + "]}]}")
                 .getBytes(StandardCharsets.UTF_8);
