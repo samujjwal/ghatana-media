@@ -232,33 +232,61 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
         return ffmpegDigest.matches() && ffprobeDigest.matches();
     }
 
-    /** Reuse a verified digest only on a read-only filesystem with a stable Unix file identity and change time. */
+    /** Reuse a verified digest only on a protected path with a stable Unix file identity and change time. */
     static final class PinnedDigest {
         @FunctionalInterface
-        interface ReadOnlyStore { boolean test(Path path) throws IOException; }
+        interface ReusePolicy { boolean test(Path path) throws IOException; }
 
         private record Identity(Object fileKey, long size, java.nio.file.attribute.FileTime modified,
                                 java.nio.file.attribute.FileTime changed) { }
 
         private final Path path;
         private final String expected;
-        private final ReadOnlyStore readOnlyStore;
+        private final ReusePolicy reusePolicy;
         private Identity verified;
 
         PinnedDigest(Path path, String expected) {
-            this(path, expected, file -> Files.getFileStore(file).isReadOnly());
+            this(path, expected, PinnedDigest::protectedPath);
         }
 
-        PinnedDigest(Path path, String expected, ReadOnlyStore readOnlyStore) {
+        /**
+         * A root-owned executable and every directory leading to it must be protected from
+         * writes by this process and by non-root users. Reject symlinks and unknown Unix
+         * attributes. The file identity and ctime are still checked on every reuse.
+         */
+        static boolean protectedPath(Path path) {
+            try {
+                var store = Files.getFileStore(path);
+                if (store.isReadOnly()) return true;
+                // Network filesystems may cache attributes beyond a revocation or replacement.
+                if (!Set.of("ext4", "xfs", "btrfs").contains(store.type())) return false;
+                Path absolute = path.toAbsolutePath();
+                if (!absolute.equals(absolute.normalize()) || !Files.isExecutable(absolute)) return false;
+                for (Path component = absolute; component != null; component = component.getParent()) {
+                    Map<String, Object> attributes = Files.readAttributes(component,
+                            "unix:uid,mode,isDirectory,isRegularFile", LinkOption.NOFOLLOW_LINKS);
+                    if (!(attributes.get("uid") instanceof Number uid) || uid.longValue() != 0
+                            || !(attributes.get("mode") instanceof Number mode) || (mode.intValue() & 0022) != 0
+                            || (component.equals(absolute) ? !Boolean.TRUE.equals(attributes.get("isRegularFile"))
+                                    : !Boolean.TRUE.equals(attributes.get("isDirectory")))
+                            || Files.isWritable(component)) return false;
+                }
+                return true;
+            } catch (IOException | UnsupportedOperationException | SecurityException unavailable) {
+                return false;
+            }
+        }
+
+        PinnedDigest(Path path, String expected, ReusePolicy reusePolicy) {
             this.path = path;
             this.expected = expected;
-            this.readOnlyStore = readOnlyStore;
+            this.reusePolicy = reusePolicy;
         }
 
         synchronized boolean matches() {
             try {
                 Identity before = identity();
-                boolean reusable = readOnlyStore.test(path);
+                boolean reusable = reusePolicy.test(path);
                 if (reusable && before.equals(verified)) return true;
                 String digest = "sha256:" + digestFile(path, before.size(), 512L << 20);
                 Identity after = identity();
@@ -266,7 +294,7 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
                     verified = null;
                     return false;
                 }
-                verified = reusable && readOnlyStore.test(path) ? after : null;
+                verified = reusable && reusePolicy.test(path) ? after : null;
                 return true;
             } catch (IOException | UnsupportedOperationException | IllegalArgumentException unavailable) {
                 verified = null;

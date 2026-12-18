@@ -103,6 +103,37 @@ class MediaDevFfmpegTranscodeProviderTest {
         assertThat(pin.matches()).isFalse();
     }
 
+    @Test
+    void codecReuseRequiresAProtectedPath() throws Exception {
+        Path codec = Files.writeString(spool.resolve("codec"), "encoder");
+        Path alias = Files.createSymbolicLink(spool.resolve("alias"), codec);
+        assertThat(MediaDevFfmpegTranscodeProvider.PinnedDigest.protectedPath(codec)).isFalse();
+        assertThat(MediaDevFfmpegTranscodeProvider.PinnedDigest.protectedPath(alias)).isFalse();
+    }
+
+    @Test
+    void rootOwnedSystemCodecCanReuseItsVerifiedPin() throws Exception {
+        Path codec = Path.of("/usr/bin/ffmpeg");
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.exists(codec), "requires a system codec");
+        var store = Files.getFileStore(codec);
+        org.junit.jupiter.api.Assumptions.assumeTrue(store.isReadOnly()
+                || Set.of("ext4", "xfs", "btrfs").contains(store.type()), "requires a supported local filesystem");
+        for (Path component = codec; component != null; component = component.getParent()) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(Files.exists(component)
+                    && !Files.isSymbolicLink(component) && !Files.isWritable(component),
+                    "requires a protected system codec path");
+            var attributes = Files.readAttributes(component, "unix:uid,mode");
+            org.junit.jupiter.api.Assumptions.assumeTrue(((Number) attributes.get("uid")).longValue() == 0
+                    && (((Number) attributes.get("mode")).intValue() & 0022) == 0,
+                    "requires a root-owned system codec path");
+        }
+        assertThat(MediaDevFfmpegTranscodeProvider.PinnedDigest.protectedPath(codec)).isTrue();
+        String digest = "sha256:" + sha(Files.readAllBytes(codec));
+        var pin = new MediaDevFfmpegTranscodeProvider.PinnedDigest(codec, digest);
+        assertThat(pin.matches()).isTrue();
+        assertThat(pin.matches()).isTrue();
+    }
+
     private MediaDevFfmpegTranscodeProvider provider() {
         return new MediaDevFfmpegTranscodeProvider(Path.of("/bin/true"), Path.of("/bin/true"), spool, null);
     }
