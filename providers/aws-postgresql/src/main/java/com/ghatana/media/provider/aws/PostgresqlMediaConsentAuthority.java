@@ -7,8 +7,6 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.Instant;
-import java.util.LinkedHashSet;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -74,8 +72,8 @@ public final class PostgresqlMediaConsentAuthority implements MediaConsentAuthor
                         governance.consentId(),
                         verifiedAt,
                         expiry,
-                        csv(result.getString("purposes_csv")),
-                        csv(result.getString("allowed_regions_csv")),
+                        PostgresqlMediaConsentAdministration.decodeStringSet(result.getString("purposes_csv")),
+                        PostgresqlMediaConsentAdministration.decodeStringSet(result.getString("allowed_regions_csv")),
                         result.getBoolean("external_processing_allowed"),
                         result.getBoolean("biometric_processing_allowed"));
             }
@@ -120,13 +118,4 @@ public final class PostgresqlMediaConsentAuthority implements MediaConsentAuthor
         return result.wasNull() ? null : value;
     }
 
-    private static Set<String> csv(String value) {
-        LinkedHashSet<String> values = new LinkedHashSet<>();
-        if (value == null) return Set.of();
-        for (String item : value.split(",")) {
-            String normalized = item.trim().toLowerCase(java.util.Locale.ROOT);
-            if (!normalized.isBlank()) values.add(normalized);
-        }
-        return Set.copyOf(values);
-    }
 }

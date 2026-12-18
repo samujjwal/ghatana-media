@@ -464,7 +464,7 @@ public final class PostgresqlMediaConsentAdministration implements MediaConsentA
         if (!state.configured()) throw new OwnerUnavailableException();
     }
 
-    private static Set<String> decodeStringSet(String value) {
+    static Set<String> decodeStringSet(String value) {
         LinkedHashSet<String> result = new LinkedHashSet<>();
         if (value == null || value.isBlank()) return Set.of();
         if (value.startsWith(SET_V2_PREFIX)) {

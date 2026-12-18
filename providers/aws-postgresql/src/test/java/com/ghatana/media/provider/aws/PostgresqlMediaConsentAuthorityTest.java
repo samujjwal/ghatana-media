@@ -125,6 +125,12 @@ class PostgresqlMediaConsentAuthorityTest {
                     .containsExactlyInAnyOrder("captioning,transcription", "voice");
             assertThat(delimiterGrant.record().allowedRegions())
                     .containsExactlyInAnyOrder("region,local", "region-2");
+            var verified = fixture.authority().verify("tenant-a", "principal-a",
+                    governance(delimiterGrant.record().consentId()), "speech_to_text");
+            assertThat(verified.allowedPurposes()).containsExactlyInAnyOrder("captioning,transcription", "voice");
+            assertThat(verified.allowedRegions()).containsExactlyInAnyOrder("region,local", "region-2");
+            assertThat(verified.permitsPurpose("transcription")).isFalse();
+            assertThat(verified.permitsRegion("local")).isFalse();
 
             var read = fixture.administration().inspect("tenant-a", "principal-a", granted.record().consentId());
             assertThat(read.value()).contains(granted.record());
