@@ -101,3 +101,122 @@ test("camera frames decode independently, advance on the presented timeline and 
     await browser.close();
   }
 });
+
+test("synthetic browser cameras switch and discard an in-flight frame on Media consent revocation", async () => {
+  const entry = fileURLToPath(new URL("../../../audio-video-client/src/browser-camera-host.ts", import.meta.url));
+  const result = await build({
+    configFile: false, logLevel: "error",
+    build: { write: false, lib: { entry, name: "MediaCapture", formats: ["iife"] } },
+  });
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_EXECUTABLE_PATH, headless: true,
+    args: ["--use-fake-device-for-media-stream=device-count=2"],
+  });
+  try {
+    const context = await browser.newContext({ permissions: ["camera"] });
+    await context.route("https://camera.test/**", route => route.fulfill({
+      contentType: "text/html", body: "<!doctype html>",
+    }));
+    const page = await context.newPage();
+    await page.goto("https://camera.test/");
+    await page.addScriptTag({ content: result[0].output[0].code });
+    const observed = await page.evaluate(async () => {
+      const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput");
+      if (devices.length < 2) throw new Error("two synthetic browser cameras are required");
+      const versions = new Map(devices.slice(0, 2).map((d, i) => [d.deviceId, `synthetic-camera-${i}@1`]));
+      const requests = devices.slice(0, 2).map((d, i) => ({
+        kind: "CAMERA", sourceIdentity: `camera:${d.deviceId}`, sourceVersionRef: versions.get(d.deviceId),
+        purposeRef: "test/record", exactRightsScope: `test/synthetic-camera-${i}`,
+        secretsRef: "test/session", frameClockRef: "test/host-clock",
+      }));
+      const streams = [];
+      const listeners = new Set();
+      let disposition = "GRANTED", epoch = 0, gate;
+      const armGate = () => {
+        let entered, release;
+        const reached = new Promise(resolve => { entered = resolve; });
+        const resume = new Promise(resolve => { release = resolve; });
+        gate = { count: 0, entered, resume };
+        return { reached, release };
+      };
+      const bounded = promise => {
+        let timer;
+        return Promise.race([promise, new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("frame consent checkpoint timed out")), 10000);
+        })]).finally(() => clearTimeout(timer));
+      };
+      const host = MediaCapture.createBrowserCameraCaptureHost({
+        // Instrument the real getUserMedia result to verify every opened track is stopped.
+        browser: { mediaDevices: { async getUserMedia(constraints) {
+          const stream = await navigator.mediaDevices.getUserMedia(constraints);
+          streams.push(stream);
+          return stream;
+        } } },
+        sourceVersionRef: id => versions.get(id),
+        presentationClock: r => ({ sourceClockRef: `clock/${r.sourceVersionRef}`,
+          sourceOriginRef: `origin/${r.sourceVersionRef}`, sourceStreamRef: `stream/${r.sourceVersionRef}` }),
+        frameClock: { nowEpochMillis: () => Date.now(), beginEpoch: () => `test-epoch-${++epoch}`,
+          readPtsNanos: () => BigInt(Math.round(performance.now() * 1000000)) },
+        consent: {
+          async checkFresh(r) {
+            // The second check is after a real JPEG frame was read, before publication.
+            if (gate && ++gate.count === 2) {
+              const current = gate; gate = undefined; current.entered(); await current.resume;
+            }
+            return { ...r, disposition, allowedSignals: ["VIDEO"], selectedSignals: ["VIDEO"],
+              syncPolicyRef: "sync-policy/independent-video:v1", codecProfileRef: "codec-profile/browser-jpeg:v1",
+              decisionRef: "test/synthetic-consent", checkedAtEpochMillis: Date.now(), expiresAtEpochMillis: Date.now() + 30000 };
+          },
+          subscribe(_r, listener) { listeners.add(listener); return () => listeners.delete(listener); },
+        },
+      });
+      const session = await host.adapter.openSession(requests[0]);
+      const outcome = promise => promise.then(() => "FRAME_RELEASED", error => error.code);
+      const observeFrame = async () => {
+        const frame = await session.nextFrame();
+        const image = await createImageBitmap(new Blob([frame.bytes], { type: "image/jpeg" }));
+        const value = { width: image.width, height: image.height, source: frame.sourceIdentity,
+          epoch: frame.epochRef, ticks: frame.sourcePresentationTime.presentationTicks };
+        image.close(); return value;
+      };
+      try {
+        const first = [await observeFrame(), await observeFrame()];
+        const switchingGate = armGate();
+        const oldRead = outcome(session.nextFrame());
+        await bounded(switchingGate.reached);
+        await session.switchDevice(requests[1]);
+        switchingGate.release();
+        const switchedRead = await oldRead;
+        const oldTracks = streams[0].getTracks().map(t => t.readyState);
+        const second = [await observeFrame(), await observeFrame()];
+        const revokeGate = armGate();
+        const revokedRead = outcome(session.nextFrame());
+        await bounded(revokeGate.reached);
+        disposition = "REVOKED";
+        for (const listener of [...listeners]) listener("REVOKED");
+        revokeGate.release();
+        const revoked = await revokedRead;
+        await session.close();
+        const allTracks = streams.flatMap(stream => stream.getTracks().map(t => t.readyState));
+        return { first, second, switchedRead, revoked, oldTracks, allTracks, requests, listeners: listeners.size };
+      } finally {
+        await session.close();
+      }
+    });
+    for (const [frames, request] of [[observed.first, observed.requests[0]], [observed.second, observed.requests[1]]]) {
+      assert.equal(frames.length, 2);
+      assert.ok(frames.every(f => f.width > 0 && f.height > 0 && f.source === request.sourceIdentity));
+      assert.equal(frames[0].epoch, frames[1].epoch);
+      assert.ok(BigInt(frames[1].ticks) > BigInt(frames[0].ticks));
+    }
+    assert.notEqual(observed.first[0].epoch, observed.second[0].epoch);
+    assert.notEqual(observed.first[0].source, observed.second[0].source);
+    assert.equal(observed.switchedRead, "DEVICE_SWITCHED");
+    assert.equal(observed.revoked, "CONSENT_REVOKED");
+    assert.deepEqual(observed.oldTracks, ["ended"]);
+    assert.deepEqual(observed.allTracks, ["ended", "ended"]);
+    assert.equal(observed.listeners, 0);
+  } finally {
+    await browser.close();
+  }
+});
