@@ -228,6 +228,9 @@ class MediaDevTranslatedDubbedVideoIT {
             JsonNode stt = live.ownerPost("/dev/v1/speech/transcriptions", Map.of("requestId", "animated-stt-" + live.run,
                     "artifactId", audio, "artifactVersionId", audioVersion, "language", "en"), 201);
             assertSelectedWhisper(stt);
+            // The animated v4 source retains the independently authored v2 speech.
+            String english = normalize(stt.path("text").asString());
+            assertThat(english).contains("bunny", "blender", "music").containsAnyOf("kenney", "kenny");
             JsonNode transcript = stt.path("transcript").path("artifact");
             JsonNode translated = live.ownerPost("/dev/v1/translations", translateBody("animated-tr-" + live.run,
                     transcript.path("artifactId").asString(), transcript.path("artifactVersionId").asString(), "en", "es"), 201);
@@ -246,6 +249,12 @@ class MediaDevTranslatedDubbedVideoIT {
             assertSelectedWhisper(recognized);
             List<String> translatedText = new ArrayList<>();
             for (JsonNode segment : translated.path("segments")) translatedText.add(segment.path("text").asString());
+            String spanish = normalize(String.join(" ", translatedText));
+            assertThat(spanish).contains("bunny", "blender").containsAnyOf("kenney", "kenny")
+                    .containsAnyOf("música", "musica");
+            double translationWer = wer(String.join(" ", REFERENCE_ES), String.join(" ", translatedText));
+            System.out.println("J16_ANIMATED_TRANSLATION_VS_REFERENCE_WER=" + translationWer
+                    + " (independent reference; paraphrases can change WER)");
             double wer = wer(String.join(" ", translatedText), recognized.path("text").asString());
             System.out.println("J16_ANIMATED_DUB_WER=" + wer);
             assertThat(wer).isLessThanOrEqualTo(DUB_WER_MAX);
