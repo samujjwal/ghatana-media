@@ -633,6 +633,55 @@ class MediaWorkloadDelegationAuthorityRestartIT {
                         assertThat(ffmpegSpoolAttemptCount(spool)).isEqualTo(1);
                         assertThat(ffmpegReceiptCount(spool)).isEqualTo(1);
 
+                        // Revoke membership after durable activation has begun, before the
+                        // provider effect marker. The worker must recheck at that boundary.
+                        var revokedDuringActivation = new java.util.concurrent.atomic.AtomicBoolean();
+                        MediaTranscodeProfileAuthority revokingProfile = new MediaTranscodeProfileAuthority() {
+                            @Override public boolean ready() { return profileAuthority.ready(); }
+                            @Override public Decision resolve(MediaTranscodeSubmissionSnapshot.Inputs inputs,
+                                    MediaSourceAuthorizationContracts.AuthenticatedPrincipal identity) {
+                                return profileAuthority.resolve(inputs, identity);
+                            }
+                            @Override public Decision revalidate(Decision expected,
+                                    MediaTranscodeSubmissionSnapshot.Inputs inputs,
+                                    MediaSourceAuthorizationContracts.AuthenticatedPrincipal identity) {
+                                if (revokedDuringActivation.compareAndSet(false, true)) {
+                                    Instant revokedAt = Instant.now();
+                                    try {
+                                        MediaSharedAuthGatewayFixture.insertMembershipRevision(
+                                                authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword(), tenant,
+                                                authenticated.principalId(), workspace, membershipRef, 2, "REVOKED",
+                                                revokedAt.minusSeconds(1), membershipExpiry, revokedAt, Set.of());
+                                    } catch (Exception failure) {
+                                        throw new IllegalStateException("test membership revocation failed", failure);
+                                    }
+                                }
+                                return profileAuthority.revalidate(expected, inputs, identity);
+                            }
+                        };
+                        String revokedRequestId = "transcode-revoked-at-effect-" + run;
+                        var revokedRequest = MediaCanonicalJobSubmitRequest.parseTranscode(JSON.writeValueAsBytes(
+                                canonicalTranscodeIntent(source, revokedRequestId)));
+                        var revokedStore = new PostgresqlMediaJobStore();
+                        var revokedRuntime = transcodeRuntime(config,
+                                catalogingRuntimeArtifactStore(
+                                        new LocalMediaRuntimeSupport.FileArtifactStore(artifactRoot), mediaJdbcUrl),
+                                revokedStore, ffmpegProvider(ffmpeg, ffprobe, spool, gate),
+                                revokingProfile, sourceAuthority, delegation, runtimeClock);
+                        try (revokedRuntime) {
+                            Map<String, Object> submitted = revokedRuntime.submitCanonicalTranscodeJob(
+                                    revokedRequest, authenticated, workspace, ownerBearer);
+                            assertCanonicalTranscodeOutcome(submitted, "REQUEST_ACKNOWLEDGED", revokedRequestId);
+                            ProcessingJob revokedJob = revokedStore.findByRequest(tenant, revokedRequestId).orElseThrow();
+                            ProcessingJob stopped = awaitJobStatus(revokedStore, tenant, revokedJob.jobId(),
+                                    Set.of(JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.OUTCOME_UNKNOWN),
+                                    Duration.ofSeconds(30));
+                            assertThat(revokedDuringActivation).isTrue();
+                            assertThat(stopped.status()).isNotEqualTo(JobStatus.COMPLETED);
+                            assertThat(transcodeEffectStartedCount(mediaJdbcUrl, tenant, stopped.jobId())).isZero();
+                            assertThat(ffmpegSpoolAttemptCount(spool)).isEqualTo(1);
+                        }
+
                         long completedOutboxCount = lifecycleOutboxCount(mediaJdbcUrl, tenant, accepted.jobId());
                         Map<String, Object> terminalReplay = restartedRuntime.submitCanonicalTranscodeJob(
                                 request, authenticated, workspace, ownerBearer);

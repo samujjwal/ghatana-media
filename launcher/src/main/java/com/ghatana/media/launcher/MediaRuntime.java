@@ -11701,7 +11701,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             return CompletableFuture.failedFuture(new CancellationException("transcode activation stopped before dispatch"));
         }
         try {
-            if (workloadDelegation != null) requireCurrentWorkloadDelegation(accepted, 1);
+            // Admission already verified the delegation. Activation only revalidates source/profile
+            // authority and commits the fenced reservation. startJob checks current workload
+            // delegation again before the provider effect marker, after this durable work.
             return startJob(accepted, request, providers, cancellation, evidence, authenticated, execution, source);
         } catch (RuntimeException failure) {
             if (!closed.get()) finalizeScheduledTranscodeCancellation(accepted);
