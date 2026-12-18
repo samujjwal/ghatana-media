@@ -11,6 +11,8 @@ x264_tar=$(realpath "$2")
 zimg_deb=$(realpath "$3")
 base=$4
 tag=$5
+jobs=${J16_BUILD_JOBS:-1}
+[[ $jobs =~ ^[1-8]$ ]] || { echo 'J16_BUILD_JOBS must be an integer from 1 through 8' >&2; exit 2; }
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]]
 [[ $base =~ ^sha256:[0-9a-f]{64}$ && $tag =~ ^media-j16-recorder:[a-zA-Z0-9_.-]+$ ]]
 for command in sha256sum gcc g++ make pkg-config dpkg-deb tar docker readelf findmnt; do
@@ -52,8 +54,8 @@ dpkg-deb -x "$zimg_deb" "$scratch/zimg"
 (
   cd "$scratch/x264"
   ./configure --prefix="$scratch/prefix" --enable-static --disable-cli --disable-asm --disable-opencl
-  nice -n 15 make -j1
-  make install
+  nice -n 15 make -j"$jobs"
+  nice -n 15 make install
 )
 cat > "$scratch/prefix/lib/pkgconfig/zimg.pc" <<EOF
 prefix=$scratch/zimg/usr
@@ -80,7 +82,7 @@ EOF
     --enable-encoder='libx264,aac,alac,pcm_s16le,movtext,webvtt,rawvideo,png' --enable-parser='h264,mpeg4video,aac' \
     --enable-filter='anull,aresample,aformat,format,null,scale,zscale,atrim,asetpts,atempo,concat,buffer,buffersink,abuffer,abuffersink,metadata,select,settb' \
     --enable-bsf='h264_mp4toannexb,aac_adtstoasc'
-  nice -n 15 make -j1
+  nice -n 15 make -j"$jobs"
   for binary in ffmpeg ffprobe; do
     readelf -l "$binary" > "$scratch/$binary.headers"
     if grep -Eq 'INTERP|DYNAMIC' "$scratch/$binary.headers"; then
@@ -90,8 +92,14 @@ EOF
   done
   ./ffmpeg -hide_banner -encoders > "$scratch/encoders"
   ./ffmpeg -hide_banner -filters > "$scratch/filters"
+  ./ffmpeg -hide_banner -muxers > "$scratch/muxers"
+  ./ffmpeg -hide_banner -demuxers > "$scratch/demuxers"
+  ./ffmpeg -hide_banner -decoders > "$scratch/decoders"
   for encoder in libx264 aac mov_text png; do grep -Eq "[[:space:]]$encoder[[:space:]]" "$scratch/encoders"; done
-  for filter in zscale atempo metadata select settb; do grep -Eq "[[:space:]]$filter[[:space:]]" "$scratch/filters"; done
+  for filter in zscale atempo metadata select settb scale format; do grep -Eq "[[:space:]]$filter[[:space:]]" "$scratch/filters"; done
+  for muxer in mp4 wav image2; do grep -Eq "[[:space:]]$muxer[[:space:]]" "$scratch/muxers"; done
+  for demuxer in mov concat image2; do grep -Eq "[[:space:]]$demuxer(,|[[:space:]])" "$scratch/demuxers"; done
+  for decoder in h264 png; do grep -Eq "[[:space:]]$decoder[[:space:]]" "$scratch/decoders"; done
   cp ffmpeg ffprobe "$scratch/context/"
   cp COPYING.GPLv2 "$scratch/context/FFMPEG-LICENSE.txt"
 )
