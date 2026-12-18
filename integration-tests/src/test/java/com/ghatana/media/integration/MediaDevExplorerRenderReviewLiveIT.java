@@ -69,6 +69,7 @@ class MediaDevExplorerRenderReviewLiveIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true"); // Test fixture requires core readiness.
             environment.put("MEDIA_DEV_REVIEW_ENABLED", "true");
             Path destinationDir = Files.createTempDirectory("media-dev-live-export-");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
