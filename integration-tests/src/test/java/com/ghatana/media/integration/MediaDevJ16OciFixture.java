@@ -152,6 +152,38 @@ final class MediaDevJ16OciFixture {
             }
             ProtectedRecorderToolchain.prove(Path.of(ENCODER), Path.of(PROBE),
                     System.getenv("J16_ENCODER_PIN"), System.getenv("J16_PROBE_PIN"));
+            proveTempo();
+        }
+
+        /** Exercise the exact WAV/atempo operation before loading the large models. */
+        private static void proveTempo() throws Exception {
+            Path work = Files.createTempDirectory("j16-tempo-probe-");
+            try {
+                Path input = work.resolve("input.wav"), output = work.resolve("output.wav"), log = work.resolve("ffmpeg.log");
+                int samples = 24_000;
+                var wav = java.nio.ByteBuffer.allocate(44 + samples * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                wav.put("RIFF".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(36 + samples * 2);
+                wav.put("WAVEfmt ".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(16);
+                wav.putShort((short) 1).putShort((short) 1).putInt(24_000).putInt(48_000);
+                wav.putShort((short) 2).putShort((short) 16);
+                wav.put("data".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(samples * 2);
+                for (int i = 0; i < samples; i++) wav.putShort((short) (8_000 * Math.sin(i * Math.PI / 24)));
+                Files.write(input, wav.array());
+                Process process = new ProcessBuilder(ENCODER, "-nostdin", "-v", "error", "-i", input.toString(),
+                        "-filter:a", "atempo=1.2000", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
+                        "-f", "wav", "-y", output.toString()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+                if (!process.waitFor(30, TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                    process.waitFor(10, TimeUnit.SECONDS);
+                    throw new IOException("J16 protected tempo probe timed out");
+                }
+                if (process.exitValue() != 0 || !Files.isRegularFile(output)
+                        || Files.size(output) <= 44 || Files.size(output) >= Files.size(input)) {
+                    throw new IOException("J16 protected recorder cannot produce tempo-adjusted WAV");
+                }
+            } finally {
+                MediaDevLiveFixtures.deleteTree(work);
+            }
         }
     }
 

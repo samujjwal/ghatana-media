@@ -250,7 +250,11 @@ try {
   const totals = await result.locator("[data-timing-totals]").textContent();
   assert.ok(totals.includes(`Track ${(dub.timing.totals.trackDurationMillis / 1000).toFixed(2)} s`), totals);
   assert.ok(totals.includes("voice ef_dora"), totals);
-  assert.ok((await result.locator("[data-lip-timing-note]").textContent()).includes("source speech window"), "the lip timing note is shown");
+  assert.equal(dub.timing.lipTiming.status, "PCM_ACTIVITY_ONLY");
+  assert.equal(dub.timing.lipTiming.ticksPerSecond, 24_000);
+  assert.ok(dub.timing.lipTiming.regions.length > 0, "measured PCM activity is present");
+  assert.equal(await result.locator("[data-lip-timing-note]").textContent(), dub.timing.lipTiming.note,
+    "the timing note matches the host's measured activity disclosure");
   assert.ok((await result.textContent()).includes("Disclose it as synthetic"), "synthetic speech disclosure is shown");
 
   // 5. The registered timing document participates in the playback gate.

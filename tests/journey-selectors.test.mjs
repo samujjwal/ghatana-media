@@ -46,6 +46,14 @@ test('J-01 selects only its exact historical OIDC first-use and timeline methods
   assert.equal(manifest.journeys.find((journey) => journey.id === 'J-01').selectorCount, 2);
 });
 
+test('J-05 selects the hosted DINO fault and browser journey without the legacy Florence suite', () => {
+  const { errors, selectors } = check(manifest);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(selectors.get('J-05'), [
+    'com.ghatana.media.launcher.MediaDevDinoTrackingLiveIT.licensedDevelopmentSourceTracksThroughAuthorizedHostedRoute',
+  ]);
+});
+
 test('J-14 and J-15 select simulation methods without unrelated creative suites', () => {
   const { errors, selectors, journeys } = check(manifest);
   assert.deepEqual(errors, []);

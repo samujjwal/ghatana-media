@@ -536,16 +536,6 @@
       "needsNode": true,
       "needsFfmpeg": true
     },
-    "com.ghatana.media.integration.MediaDevVisionTrackingLiveIT": {
-      "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVisionTrackingLiveIT.java",
-      "tagIntegration": true,
-      "disabled": false,
-      "hasTestMethod": true,
-      "needsLocalModel": true,
-      "needsChromium": true,
-      "needsNode": true,
-      "needsFfmpeg": true
-    },
     "com.ghatana.media.integration.MediaDevVoiceStreamingJourneyIT": {
       "file": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceStreamingJourneyIT.java",
       "tagIntegration": true,
@@ -859,7 +849,13 @@
       "faultKinds": [],
       "evidenceEmpty": false,
       "evidenceNamesNotInIntegrationTree": [],
-      "evidenceNamesExcluded": []
+      "evidenceNamesExcluded": [],
+      "testMethods": [
+        {
+          "class": "com.ghatana.media.launcher.MediaDevDinoTrackingLiveIT",
+          "method": "licensedDevelopmentSourceTracksThroughAuthorizedHostedRoute"
+        }
+      ]
     },
     {
       "id": "J-06",

@@ -110,8 +110,11 @@ class MediaDevExplorerDubbingLiveIT {
                 if (!"48g".equals(System.getenv("MEDIA_DEV_QWEN_MEMORY_LIMIT"))) {
                     throw new AssertionError("FP32 Qwen requires the explicit 48g development resource profile");
                 }
-                sidecarBuilder.command().addAll(List.of("--device", "cpu", "--qwen-address-space-gib", "48"));
-                sidecarBuilder.environment().putAll(Map.of("OMP_NUM_THREADS", "6", "MKL_NUM_THREADS", "6"));
+                // Match the J16 launcher fixture. A 48 GiB virtual-address ceiling
+                // can reject model mappings before the resident-memory budget is reached.
+                sidecarBuilder.command().addAll(List.of("--device", "cpu"));
+                sidecarBuilder.environment().putAll(Map.of("OMP_NUM_THREADS", "6", "MKL_NUM_THREADS", "6",
+                        "OPENBLAS_NUM_THREADS", "1"));
             }
             sidecar = sidecarBuilder.start();
             awaitSidecar(sidecar, sidecarPort, sidecarToken);
