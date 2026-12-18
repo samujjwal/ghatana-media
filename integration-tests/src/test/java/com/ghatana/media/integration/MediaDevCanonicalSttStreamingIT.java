@@ -1,6 +1,7 @@
 package com.ghatana.media.integration;
 
 import com.ghatana.stt.core.grpc.proto.STTServiceGrpc;
+import com.ghatana.media.runtime.MediaConsentAdministration;
 import com.google.protobuf.ByteString;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
@@ -47,7 +48,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 
-/** Real isolated DEV STT stream recovery over mTLS. The nonhuman session consent is a test fixture. */
+/** Real isolated DEV STT stream recovery over mTLS with a scoped nonhuman consent grant. */
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("integration")
 class MediaDevCanonicalSttStreamingIT {
@@ -57,6 +58,7 @@ class MediaDevCanonicalSttStreamingIT {
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
     private static final String SOURCE_SHA = "635b236f3eb05dbe1e5fcf81114df0d3c3388091bcf4ac68ec8183b4485bddef";
     private static final String CATALOG = "media-verified-generated-j03-stock-speech-v1";
+    private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
 
     private static String transportToken(String secret, String principal, String tenant) throws Exception {
         var jwt = new SignedJWT(new JWSHeader(JWSAlgorithm.HS256), new JWTClaimsSet.Builder()
@@ -116,6 +118,95 @@ class MediaDevCanonicalSttStreamingIT {
         }
     }
 
+    private static Map<String, String> sourcePolicy(String tenant, String principal, String artifact,
+            MediaDevLiveFixtures.StoredArtifact source, Path tiny) throws Exception {
+        String provenance;
+        long epoch;
+        try (var db = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var query = db.prepareStatement("""
+                     SELECT provenance_ref,revocation_epoch,source_kind,human_consent_disposition
+                     FROM media_source_records WHERE tenant_id=? AND principal_id=? AND artifact_id=?
+                       AND source_version=? AND source_sha256=? AND revoked_at IS NULL
+                     """)) {
+            query.setString(1, tenant); query.setString(2, principal); query.setString(3, artifact);
+            query.setString(4, source.versionId()); query.setString(5, source.sha256());
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).as("registered exact licensed source").isTrue();
+                provenance = row.getString(1); epoch = row.getLong(2);
+                assertThat(row.getString(3)).isEqualTo("LICENSED_NONHUMAN");
+                assertThat(row.getString(4)).isEqualTo("NOT_APPLICABLE_HUMAN_CONSENT");
+                assertThat(row.next()).isFalse();
+            }
+        }
+        var manifest = JSON.readTree(Files.readAllBytes(tiny.resolve("models/whisper-tiny-multilingual/manifest.json")));
+        return Map.ofEntries(Map.entry("actorPrincipalId", principal), Map.entry("operation", "SPEECH_TO_TEXT"),
+                Map.entry("policyTargetType", "MEDIA_SOURCE_ARTIFACT"), Map.entry("policyTargetId", artifact),
+                Map.entry("sourceVersion", source.versionId()), Map.entry("sourceSha256", source.sha256()),
+                Map.entry("purpose", "transcription"), Map.entry("processingRegion", "local"),
+                Map.entry("providerRetention", "NONE"), Map.entry("processingBoundary", "LOCAL"),
+                Map.entry("providerId", "whisper-cpp-local"),
+                Map.entry("providerVersion", manifest.path("runtime").path("version").asString()),
+                Map.entry("provenanceRef", provenance), Map.entry("revocationEpoch", Long.toString(epoch)),
+                Map.entry("consentDisposition", "NOT_APPLICABLE_HUMAN_CONSENT"));
+    }
+
+    private static void installStreamPolicy(Map<String, String> env, Path work, String tenant, String principal,
+            Map<String, String> source, String grantId, MediaConsentAdministration.ConsentRecord consent)
+            throws Exception {
+        var grant = Map.ofEntries(Map.entry("actorPrincipalId", principal),
+                Map.entry("operation", MediaConsentAdministration.GRANT_OPERATION),
+                Map.entry("policyTargetType", "MEDIA_CONSENT"), Map.entry("policyTargetId", "media.principal/" + principal),
+                Map.entry("permission", "media:consent:create"), Map.entry("requestId", grantId),
+                Map.entry("requestFingerprint", MediaConsentAdministration.grantFingerprint(
+                        Set.of("transcription"), Set.of("local"), false, false, null)),
+                Map.entry("purposeSet", "1:13:transcription"), Map.entry("regionSet", "1:5:local"),
+                Map.entry("externalProcessingAllowed", "false"), Map.entry("biometricProcessingAllowed", "false"),
+                Map.entry("expiresAt", "<never>"));
+        List<Map<String, Object>> rules = new java.util.ArrayList<>();
+        rules.add(policyRule(tenant, "source", "CALL_EXTERNAL", source));
+        rules.add(policyRule(tenant, "grant", "WRITE_IRREVERSIBLE", grant));
+        if (consent != null) {
+            String ref = MediaConsentAdministration.consentRef(consent);
+            var revoke = Map.ofEntries(Map.entry("actorPrincipalId", principal),
+                    Map.entry("operation", MediaConsentAdministration.REVOKE_OPERATION),
+                    Map.entry("policyTargetType", "MEDIA_CONSENT"), Map.entry("policyTargetId", ref),
+                    Map.entry("permission", "media:consent:revoke"),
+                    Map.entry("requestId", grantId.replace("stt-grant-", "stt-revoke-")),
+                    Map.entry("requestFingerprint", MediaConsentAdministration.revokeFingerprint(
+                            consent.consentId(), consent.version(), consent)),
+                    Map.entry("consentRef", ref), Map.entry("consentVersion", Long.toString(consent.version())),
+                    Map.entry("purposeSet", "1:13:transcription"), Map.entry("regionSet", "1:5:local"),
+                    Map.entry("externalProcessingAllowed", "false"), Map.entry("biometricProcessingAllowed", "false"),
+                    Map.entry("grantedAt", consent.grantedAt().toString()), Map.entry("expiresAt", "<never>"));
+            rules.add(policyRule(tenant, "revoke", "WRITE_IRREVERSIBLE", revoke));
+        }
+        Path snapshot = work.resolve("stt-stream-policy.json");
+        byte[] bytes = JSON.writeValueAsBytes(Map.of("schemaVersion", "media.policy-snapshot.v1",
+                "source", "isolated-stt-stream-fixture", "version", grantId + (consent == null ? "-grant" : "-revoke"),
+                "rules", rules));
+        Files.write(snapshot, bytes);
+        env.put("MEDIA_POLICY_SNAPSHOT_PATH", snapshot.toAbsolutePath().toString());
+        env.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(bytes));
+    }
+
+    private static Map<String, Object> policyRule(String tenant, String name, String action,
+            Map<String, String> conditions) {
+        return Map.of("id", "stt-stream-" + name, "name", "Isolated STT stream " + name, "priority", 1,
+                "applicableActionClasses", List.of(action), "applicableCriticalities", List.of("HIGH"),
+                "tenantScopes", List.of(tenant), "decision", "ALLOW", "conditions", conditions, "enabled", true);
+    }
+
+    private static void assertConsentAudit(String decisionId) throws Exception {
+        try (var db = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var query = db.prepareStatement("SELECT outcome FROM media_policy_decision_audit WHERE decision_id=?")) {
+            query.setString(1, decisionId);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getString(1)).isEqualTo("ALLOW");
+            }
+        }
+    }
+
     @Test
     void reconnectAndTerminalReplayUseExactCommittedFramesAndCurrentConsent() throws Exception {
         String tinyRoot = System.getenv("MEDIA_WHISPER_TINY_ROOT");
@@ -150,12 +241,11 @@ class MediaDevCanonicalSttStreamingIT {
                         "media.operation.transcription-submission.v1", "media.operation.stream-session.v1"))) {
             String token = auth.token(List.of("media:artifact:create", "media:artifact:write",
                     "media:artifact:read", "media:artifact:derive", "media:project:dev:read",
-                    "media:project:dev:write"), 900);
+                    "media:project:dev:write", "media:consent:create", "media:consent:revoke"), 900);
             try (var s3 = s3(LOCALSTACK)) {
                 s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
                 bucketCreated = true;
             }
-            installDescriptors(services);
             String classpath = services + java.io.File.pathSeparator + System.getProperty("media.child.classpath", "");
             assertThat(System.getProperty("media.child.classpath", "")).isNotBlank();
             var env = environment(POSTGRES, LOCALSTACK, bucket, port, schema);
@@ -170,7 +260,6 @@ class MediaDevCanonicalSttStreamingIT {
             env.put("MEDIA_DEV_SPEECH_TIMEOUT_SECONDS", "90");
             env.put("MEDIA_DEV_REQUEST_LEDGER", "postgresql");
             env.put("MEDIA_DEV_SPEECH_STREAM_ENABLED", "true");
-            env.put("MEDIA_DEV_SPEECH_STREAM_CONSENT_ID", "nonhuman-stt-test-" + run);
             env.put("MEDIA_CONSENT_AUTHORITY_ID", "postgresql-media-consent");
             env.put("MEDIA_LICENSE_SOURCE_CATALOG_FILE", root.resolve("config/development/verified-source-license-catalog.json").toString());
             env.put("MEDIA_LICENSE_EVIDENCE_ROOT", root.toString());
@@ -209,24 +298,33 @@ class MediaDevCanonicalSttStreamingIT {
             assertThat(rights.path("processingAdmissionByPurpose").path("transcription").path("verdict").asString())
                     .isEqualTo("ADMITTED");
             String attestation = rights.path("attestations").get(0).path("attestationId").asString();
+            stopLauncher(launcher);
+            var sourcePolicy = sourcePolicy(tenant, auth.principal(), sourceId, source, tiny);
+            String grantRequest = "stt-grant-" + run;
+            installStreamPolicy(env, work, tenant, auth.principal(), sourcePolicy, grantRequest, null);
+            builder.environment().putAll(env);
+            launcher = builder.start();
+            awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, token);
+            var granted = post(port, tenant, token, "/api/v1/consents", Map.of("requestId", grantRequest,
+                    "purposes", List.of("transcription"), "allowedRegions", List.of("local"),
+                    "externalProcessingAllowed", false, "biometricProcessingAllowed", false), 201);
+            assertConsentAudit(granted.path("authorityRef").asString());
+            var consentRecord = new MediaConsentAdministration.ConsentRecord(tenant,
+                    granted.path("consentId").asString(), auth.principal(), Set.of("transcription"), Set.of("local"),
+                    false, false, Instant.parse(granted.path("grantedAt").asString()), null, null,
+                    granted.path("version").asLong());
+            stopLauncher(launcher);
+            installStreamPolicy(env, work, tenant, auth.principal(), sourcePolicy, grantRequest, consentRecord);
+            env.put("MEDIA_DEV_SPEECH_STREAM_CONSENT_ID", consentRecord.consentId());
+            builder.environment().putAll(env);
+            launcher = builder.start();
+            awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, token);
             channel = Grpc.newChannelBuilderForAddress("localhost", grpcPort,
                     TlsChannelCredentials.newBuilder().trustManager(cert.toFile())
                             .keyManager(cert.toFile(), key.toFile()).build()).build();
             var client = stub(channel, transportToken(secret, auth.principal(), tenant), token);
-            String consent = "nonhuman-stt-test-" + run;
-            // Test-only machine principal and generated nonhuman audio. No human consent is asserted.
-            try (var db = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
-                 var insert = db.prepareStatement("""
-                     INSERT INTO media_consents (tenant_id,consent_id,principal_id,purposes_csv,allowed_regions_csv,
-                         external_processing_allowed,biometric_processing_allowed,granted_at,expires_at,revoked_at,version)
-                     VALUES (?,?,?,?,?,false,false,?,?,NULL,1)
-                     """)) {
-                insert.setString(1, tenant); insert.setString(2, consent); insert.setString(3, auth.principal());
-                insert.setString(4, "transcription"); insert.setString(5, "local");
-                insert.setLong(6, Instant.now().minusSeconds(1).toEpochMilli());
-                insert.setLong(7, Instant.now().plusSeconds(3600).toEpochMilli());
-                assertThat(insert.executeUpdate()).isEqualTo(1);
-            }
             var opened = post(port, tenant, token, "/dev/v1/speech/transcriptions/stream/open",
                     Map.of("artifactId", sourceId, "artifactVersionId", source.versionId(), "language", "en"), 201);
             String stream = opened.path("streamId").asString(), connection = opened.path("connectionToken").asString();
@@ -265,13 +363,13 @@ class MediaDevCanonicalSttStreamingIT {
             replay.requests.onNext(first); replay.requests.onNext(second); replay.requests.onCompleted();
             assertThat(replay.done.get(180, TimeUnit.SECONDS)).containsExactly(finalResult.getFirst());
             assertThat(streamOutcomes(tenant, stream)).isEqualTo(receipts);
-            try (var db = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
-                 var revoke = db.prepareStatement("UPDATE media_consents SET revoked_at=?,version=version+1 "
-                         + "WHERE tenant_id=? AND principal_id=? AND consent_id=?")) {
-                revoke.setLong(1, Instant.now().toEpochMilli()); revoke.setString(2, tenant);
-                revoke.setString(3, auth.principal()); revoke.setString(4, consent);
-                assertThat(revoke.executeUpdate()).isEqualTo(1);
-            }
+            var revoke = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/consents/"
+                            + consentRecord.consentId())).header("X-Tenant-Id", tenant)
+                    .header("Authorization", "Bearer " + token).header("If-Match", "\"1\"")
+                    .header("Idempotency-Key", "stt-revoke-" + run).DELETE().build();
+            var revokedConsent = HttpClient.newHttpClient().send(revoke, HttpResponse.BodyHandlers.ofString());
+            assertThat(revokedConsent.statusCode()).as(revokedConsent.body()).isEqualTo(200);
+            assertConsentAudit(JSON.readTree(revokedConsent.body()).path("authorityRef").asString());
             var revoked = new StreamCall(client);
             revoked.requests.onNext(first); revoked.requests.onCompleted();
             assertThatThrownBy(() -> revoked.done.get(30, TimeUnit.SECONDS))
