@@ -601,7 +601,7 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
                              String erasedArtifactVersionId, Instant erasedAt) { }
 
     /** All versions of one lineage with their review standing as seen by one principal. */
-    public record LineageReview(String lineageId, int headVersionNumber, HeadChange headChange,
+    public record LineageReview(String lineageId, Integer headVersionNumber, HeadChange headChange,
                                 List<VersionReview> versions) { }
 
     /** The lineage that holds the case's exact artifact version, as seen by the owner or an assigned reviewer. */
@@ -610,8 +610,10 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
         MediaDevIntakeRuntime lineage = lineages;
         ExactVersionRef subject = reviewCase.reviewSubjectRef();
         if (lineage == null || subject.kind() != SubjectKind.ARTIFACT_VERSION) return Optional.empty();
-        String owner = ownerOf(tenantId, principalId, reviewCase);
-        if (owner == null) return Optional.empty();
+        if (!tenantId.equals(reviewCase.tenantId())) throw new ReviewDeniedException();
+        Resolved resolved = resolve(new Actor(tenantId, principalId), reviewCase, false, null);
+        String owner = resolved.ownerPrincipalId();
+        if (!reviewCase.scopeRef().equals(scopeRef(tenantId, owner))) throw new ReviewDeniedException();
         var standing = lineage.standing(tenantId, owner, subject.objectId(), subject.versionId());
         return standing.map(found -> lineageReview(tenantId, principalId, owner, found.lineageId()));
     }
@@ -626,16 +628,11 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
                 : Optional.of(lineageReview(tenantId, ownerPrincipalId, ownerPrincipalId, lineageId));
     }
 
-    private String ownerOf(String tenantId, String principalId, ReviewCaseRef reviewCase) {
-        if (isOwner(tenantId, principalId, reviewCase)) return principalId;
-        return assignments(reviewCase).stream().filter(a -> a.reviewerPrincipalId().equals(principalId))
-                .map(ReviewAssignment::assignedByPrincipalId).findFirst().orElse(null);
-    }
-
     private LineageReview lineageReview(String tenantId, String viewer, String owner, String lineageId) {
         var all = lineages.versions(tenantId, owner, lineageId);
         int head = all.get(all.size() - 1).versionNumber();
-        HeadChange headChange = lineages.restoredByErasure(tenantId, owner, lineageId, all.get(all.size() - 1))
+        boolean viewerOwns = viewer.equals(owner);
+        HeadChange headChange = !viewerOwns ? null : lineages.restoredByErasure(tenantId, owner, lineageId, all.get(all.size() - 1))
                 .map(removal -> new HeadChange("ERASURE", removal.erasureId(), removal.versionNumber(),
                         removal.artifactId(), removal.artifactVersionId(), removal.erasedAt()))
                 .orElse(null);
@@ -647,8 +644,8 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
             boolean isHead = version.versionNumber() == head;
             boolean superseded = !isHead;
             Optional<ReviewCaseRef> registered = exactCase(tenantId, owner, subject);
-            boolean viewerOwns = viewer.equals(owner);
             if (registered.isEmpty()) {
+                if (!viewerOwns) continue;
                 out.add(new VersionReview(version.versionNumber(), version.artifactId(), version.artifactVersionId(),
                         isHead, superseded, viewerOwns ? "NOT_REVIEWED" : "NOT_ASSIGNED", viewerOwns ? caseId : null,
                         null, null, null, false, 0));
@@ -656,18 +653,15 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
             }
             ReviewCaseRef reviewCase = registered.get();
             boolean visible = viewerOwns || assignments(reviewCase).stream()
-                    .anyMatch(a -> a.reviewerPrincipalId().equals(viewer) && a.status() == AssignmentStatus.ACTIVE);
+                    .anyMatch(a -> a.tenantId().equals(tenantId) && a.reviewCaseId().equals(reviewCase.reviewCaseId())
+                            && a.reviewerPrincipalId().equals(viewer) && a.activeAt(clock.instant()));
             if (!visible) {
-                out.add(new VersionReview(version.versionNumber(), version.artifactId(), version.artifactVersionId(),
-                        isHead, superseded, "NOT_ASSIGNED", null, null, null, null, false, 0));
                 continue;
             }
             ReviewSnapshot snapshot;
             try {
                 snapshot = engine.inspect(new Actor(tenantId, viewer), reviewCase);
             } catch (ReviewAuthorityException | ReviewDeniedException expired) {
-                out.add(new VersionReview(version.versionNumber(), version.artifactId(), version.artifactVersionId(),
-                        isHead, superseded, "NOT_ASSIGNED", null, null, null, null, false, 0));
                 continue;
             }
             RecordObservation latest = null;
@@ -693,7 +687,8 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
                     decision.decision().name(), isAssignedAuthority(authority) ? parts[parts.length - 1] : null,
                     latest.record().actor().principalId(), accepted, comments));
         }
-        return new LineageReview(lineageId, head, headChange, out);
+        Integer visibleHead = viewerOwns || out.stream().anyMatch(VersionReview::head) ? head : null;
+        return new LineageReview(lineageId, visibleHead, headChange, out);
     }
 
     /** Cases (with their exact subject) in which this principal was assigned as reviewer; assignment status is theirs to read. */

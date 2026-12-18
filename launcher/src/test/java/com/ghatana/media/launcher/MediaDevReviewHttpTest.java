@@ -680,7 +680,8 @@ class MediaDevReviewHttpTest {
             assertThat(opened.statusCode()).as(opened.body()).isEqualTo(201);
             String caseId = (String) read(opened.body()).get("reviewCaseId");
             assign(caseId, OTHER, List.of("QUALITY"), EXPIRES, 0, "quality-assignment", 201);
-            assign(caseId, REVIEWER, List.of("APPROVAL"), EXPIRES, 0, "approval-assignment", 201);
+            String reviewerAssignment = (String) object(read(assign(caseId, REVIEWER, List.of("APPROVAL"), EXPIRES,
+                    0, "approval-assignment", 201).body()).get("assignment")).get("assignmentId");
 
             // The test worker objectively decodes the exact version returned by the review route.
             HttpResponse<byte[]> content = getBytes("/dev/v1/reviews/" + caseId + "/content", OTHER);
@@ -721,6 +722,29 @@ class MediaDevReviewHttpTest {
             assertThat(reviews.deliveryAdmission(TENANT, PRINCIPAL, second.artifactId(), second.versionId()).code())
                     .isEqualTo("REVIEW_REQUIRED");
             assertThat(decide(caseId, REVIEWER, "late-approval", 2, "APPROVAL").statusCode()).isEqualTo(409);
+
+            // A separate reviewer assignment on the new version must not expose that version to this reviewer.
+            var secondOpened = post("/dev/v1/reviews", JSON.writeValueAsString(Map.of("subject", Map.of(
+                    "kind", "ARTIFACT_VERSION", "artifactId", second.artifactId(), "artifactVersionId", second.versionId()))), PRINCIPAL);
+            assertThat(secondOpened.statusCode()).as(secondOpened.body()).isEqualTo(201);
+            String secondCase = (String) read(secondOpened.body()).get("reviewCaseId");
+            assign(secondCase, OTHER, List.of("QUALITY"), EXPIRES, 0, "second-quality-assignment", 201);
+            var reviewerHistory = get("/dev/v1/reviews/" + caseId + "/versions", REVIEWER);
+            assertThat(reviewerHistory.statusCode()).as(reviewerHistory.body()).isEqualTo(200);
+            var reviewerView = read(reviewerHistory.body());
+            assertThat(reviewerView.get("headVersionNumber")).isNull();
+            assertThat(reviewerView.get("headChange")).isNull();
+            assertThat(reviewerHistory.body()).contains(first.artifactId())
+                    .doesNotContain(second.artifactId(), second.versionId(), secondCase);
+            var ownerHistory = get("/dev/v1/reviews/" + caseId + "/versions", PRINCIPAL);
+            assertThat(ownerHistory.statusCode()).isEqualTo(200);
+            assertThat(ownerHistory.body()).contains(second.artifactId(), second.versionId());
+            var revoked = post("/dev/v1/reviews/" + caseId + "/assignments/" + reviewerAssignment + "/revoke",
+                    JSON.writeValueAsString(Map.of("requestId", "revoke-history", "expectedCaseRevision", 2)), PRINCIPAL);
+            assertThat(revoked.statusCode()).as(revoked.body()).isEqualTo(200);
+            var deniedHistory = get("/dev/v1/reviews/" + caseId + "/versions", REVIEWER);
+            assertThat(deniedHistory.statusCode()).isEqualTo(403);
+            assertThat(deniedHistory.body()).doesNotContain(first.artifactId(), second.artifactId());
         }
     }
 
