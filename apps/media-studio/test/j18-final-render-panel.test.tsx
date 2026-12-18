@@ -58,6 +58,20 @@ describe("J18 final render submission", () => {
     await ready();
     expect((h.prepare.mock.calls[0] as unknown[])?.[5]).toMatchObject({ creativeProfile: "generated" });
   });
+
+  it("requires a fresh creative profile selection for a different revision", async () => {
+    const h = setup();
+    const view = render(<J18FinalRenderPanel {...props} client={h.client} />);
+    fireEvent.change(screen.getByRole("combobox", { name: "Creative source profile" }), { target: { value: "generated" } });
+    view.rerender(<J18FinalRenderPanel {...props} client={h.client}
+      project={{ ...project, headRevisionId: "revision-2" }} revision={{ ...revision, revisionId: "revision-2" }} />);
+
+    expect((screen.getByRole("combobox", { name: "Creative source profile" }) as HTMLSelectElement).value).toBe("original");
+    fireEvent.click(screen.getByRole("button", { name: "Prepare final render" }));
+    expect(h.prepare).toHaveBeenCalledOnce();
+    expect((h.prepare.mock.calls[0] as unknown[])?.[1]).toBe("revision-2");
+    expect((h.prepare.mock.calls[0] as unknown[])?.[5]).not.toHaveProperty("creativeProfile");
+  });
   it("opens review only for the exact published artifact and rejects unrelated case readback", async () => {
     const h = setup();
     const subject = { kind: "ARTIFACT_VERSION", artifactId: "output-a", artifactVersionId: "version-a" };

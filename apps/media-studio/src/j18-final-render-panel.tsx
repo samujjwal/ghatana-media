@@ -93,6 +93,8 @@ export function J18FinalRenderPanel(props: J18FinalRenderPanelProps): React.Reac
     epoch.current += 1;
     active.current?.abort(); active.current = null; busy.current = false;
     setEntry(null);
+    // A creative profile choice belongs to the caller and exact revision that selected it.
+    setGeneratedCreative(false);
     return () => { epoch.current += 1; active.current?.abort(); active.current = null; busy.current = false; };
   }, [props.client, props.reviewPort, props.exportClient, props.accessToken, props.getAccessToken, props.tenantId, props.principalId,
     props.project.tenantId, props.project.projectId, props.project.workspaceId, props.project.ownerPrincipalId,
