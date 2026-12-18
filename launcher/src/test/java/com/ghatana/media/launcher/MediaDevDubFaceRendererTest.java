@@ -60,6 +60,14 @@ class MediaDevDubFaceRendererTest {
         assertThrows(IllegalArgumentException.class, () -> MediaDevDubFaceRenderer.patch(99));
     }
 
+    @Test void treatsIpaStressAsNeutralAndStillRejectsUnknownPhonemes() throws Exception {
+        var document = timing(SHA, List.of(span("ˈ", 0, 1200, null), span("o", 1200, 2400, 8),
+                span("ˌ", 2400, 3600, null)), "PARTIALLY_MAPPED");
+        assertArrayEquals(new int[] {0, 8, 0}, java.util.Arrays.copyOf(MediaDevDubFaceRenderer.poses(document, SHA), 3));
+        assertThrows(java.io.IOException.class, () -> MediaDevDubFaceRenderer.poses(
+                timing(SHA, List.of(span("ɬ", 0, 1200, null)), "PARTIALLY_MAPPED"), SHA));
+    }
+
     @Test void rejectsMissingOrWrongDecodedMouthFrames() throws Exception {
         int[] poses = new int[130];
         java.util.Arrays.fill(poses, 2);

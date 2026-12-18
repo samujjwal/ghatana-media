@@ -53,8 +53,9 @@ final class MediaDevDubFaceRenderer {
                     if (!POSES.contains(pose)) throw invalid();
                 } else {
                     String symbol = span.path("symbol").asString("");
+                    // IPA stress marks are suprasegmental annotations, with no independent mouth pose.
                     if (symbol.isEmpty() || !symbol.codePoints().allMatch(c -> Character.isWhitespace(c)
-                            || ".,!?:;¡¿…'\\\"-".indexOf(c) >= 0)) throw invalid();
+                            || ".,!?:;¡¿…'\\\"-ˈˌ".indexOf(c) >= 0)) throw invalid();
                     pose = 0;
                 }
                 for (int frame = 0; frame < FRAMES; frame++) {
