@@ -76,11 +76,11 @@ EOF
     --disable-shared --enable-static --enable-gpl --enable-libx264 --enable-libzimg --enable-zlib --pkg-config-flags=--static \
     --extra-cflags=-fno-pie --extra-ldflags='-static -no-pie' --disable-everything \
     --enable-ffmpeg --enable-ffprobe --enable-avcodec --enable-avformat --enable-avfilter --enable-avutil \
-    --enable-swresample --enable-swscale --enable-protocol='file,pipe' --enable-demuxer='mov,wav,webvtt,concat,image2' \
-    --enable-muxer='mov,mp4,hash,pcm_s16le,webvtt,wav,image2' \
+    --enable-swresample --enable-swscale --enable-protocol='file,pipe' --enable-demuxer='mov,wav,webvtt,concat,image2,rawvideo' \
+    --enable-muxer='mov,mp4,hash,pcm_s16le,webvtt,wav,image2,rawvideo' \
     --enable-decoder='h264,mpeg4,rawvideo,aac,alac,pcm_s16le,pcm_s24le,movtext,webvtt,png' \
-    --enable-encoder='libx264,aac,alac,pcm_s16le,movtext,webvtt,rawvideo,png' --enable-parser='h264,mpeg4video,aac' \
-    --enable-filter='anull,aresample,aformat,format,null,scale,zscale,atrim,asetpts,atempo,concat,buffer,buffersink,abuffer,abuffersink,metadata,select,settb' \
+    --enable-encoder='libx264,aac,alac,pcm_s16le,movtext,webvtt,rawvideo,png,mpeg4' --enable-parser='h264,mpeg4video,aac' \
+    --enable-filter='anull,aresample,aformat,format,null,scale,zscale,atrim,asetpts,atempo,concat,buffer,buffersink,abuffer,abuffersink,metadata,select,settb,overlay,crop' \
     --enable-bsf='h264_mp4toannexb,aac_adtstoasc'
   nice -n 15 make -j"$jobs"
   for binary in ffmpeg ffprobe; do
@@ -95,10 +95,10 @@ EOF
   ./ffmpeg -hide_banner -muxers > "$scratch/muxers"
   ./ffmpeg -hide_banner -demuxers > "$scratch/demuxers"
   ./ffmpeg -hide_banner -decoders > "$scratch/decoders"
-  for encoder in libx264 aac mov_text png; do grep -Eq "[[:space:]]$encoder[[:space:]]" "$scratch/encoders"; done
-  for filter in zscale atempo metadata select settb scale format; do grep -Eq "[[:space:]]$filter[[:space:]]" "$scratch/filters"; done
-  for muxer in mp4 wav image2; do grep -Eq "[[:space:]]$muxer[[:space:]]" "$scratch/muxers"; done
-  for demuxer in mov concat image2; do grep -Eq "[[:space:]]$demuxer(,|[[:space:]])" "$scratch/demuxers"; done
+  for encoder in libx264 aac mov_text png mpeg4 rawvideo alac webvtt; do grep -Eq "[[:space:]]$encoder[[:space:]]" "$scratch/encoders"; done
+  for filter in zscale atempo metadata select settb scale format overlay crop; do grep -Eq "[[:space:]]$filter[[:space:]]" "$scratch/filters"; done
+  for muxer in mp4 wav image2 rawvideo; do grep -Eq "[[:space:]]$muxer[[:space:]]" "$scratch/muxers"; done
+  for demuxer in mov concat image2 rawvideo; do grep -Eq "[[:space:]]$demuxer(,|[[:space:]])" "$scratch/demuxers"; done
   for decoder in h264 png; do grep -Eq "[[:space:]]$decoder[[:space:]]" "$scratch/decoders"; done
   cp ffmpeg ffprobe "$scratch/context/"
   cp COPYING.GPLv2 "$scratch/context/FFMPEG-LICENSE.txt"
