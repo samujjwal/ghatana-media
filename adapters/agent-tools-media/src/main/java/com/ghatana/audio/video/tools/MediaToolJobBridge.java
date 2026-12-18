@@ -445,12 +445,16 @@ public final class MediaToolJobBridge {
     private ProcessingJob awaitTerminalState(ProcessingJobRequest request, ProcessingJob accepted,
             AuthenticatedPrincipal authenticated)
             throws InterruptedException {
+        // A legacy record without a submission fingerprint cannot bind later observations.
+        if (!accepted.requestFingerprint().matches("(?:sha256:)?[a-f0-9]{64}")) return accepted;
         long deadline = System.nanoTime() + awaitTerminal.toNanos();
         ProcessingJob latest = accepted;
         while (!terminal(latest) && System.nanoTime() < deadline) {
             Thread.sleep(POLL_MILLIS);
             Optional<ProcessingJob> found = port.findByRequestId(authenticated, request.requestId());
-            if (found.isPresent() && matches(request, found.get())) latest = found.get();
+            if (found.isPresent() && matches(request, found.get())
+                    && accepted.jobId().equals(found.get().jobId())
+                    && accepted.requestFingerprint().equals(found.get().requestFingerprint())) latest = found.get();
         }
         return latest;
     }
@@ -461,7 +465,9 @@ public final class MediaToolJobBridge {
                 && request.principalId().equals(job.principalId())
                 && request.artifactId().equals(job.artifactId())
                 && request.jobType() == job.jobType()
-                && request.expectedArtifactVersion().equals(job.expectedArtifactVersion());
+                && request.expectedArtifactVersion().equals(job.expectedArtifactVersion())
+                && Objects.equals(request.canonicalTargetOperationRef(), job.canonicalTargetOperationRef())
+                && Objects.equals(request.canonicalTargetOperationVersion(), job.canonicalTargetOperationVersion());
     }
 
     static ToolExecutionResult observed(ToolExecutionEnvelope envelope, ProcessingJob job, Instant start) {

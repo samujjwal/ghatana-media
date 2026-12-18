@@ -143,7 +143,7 @@ final class MediaToolJobSubmissionTest extends EventloopTestBase {
     private static ProcessingJob job(ProcessingJobRequest r, JobStatus status, Map<String, Object> result, String failure) {
         return new ProcessingJob("job-1", r.requestId(), r.tenantId(), r.principalId(), r.artifactId(), r.jobType(),
                 status == JobStatus.ACCEPTED ? "" : "test-only-provider", status, Instant.now(), null, null,
-                result, failure, 1, r.expectedArtifactVersion(), "");
+                result, failure, 1, r.expectedArtifactVersion(), "sha256:" + "a".repeat(64));
     }
 
     private MediaToolExecutionBinder binder(TestLedger ledger, MediaToolJobBridge bridge) {
@@ -548,6 +548,54 @@ final class MediaToolJobSubmissionTest extends EventloopTestBase {
 
         assertThat(result.status()).isEqualTo(ToolExecutionStatus.OUTCOME_UNKNOWN);
         assertThat(result.sideEffectSummary()).containsEntry("reasonCode", "MEDIA_JOB_RUNNING");
+    }
+
+    @Test
+    void pollingCannotCompleteADifferentJobOrSubmissionFingerprint() {
+        Case c = cases().get(0);
+        String fingerprint = "sha256:" + "a".repeat(64);
+        for (boolean changeJobId : List.of(false, true)) {
+            MediaJobSubmissionPort port = new MediaJobSubmissionPort() {
+                private ProcessingJobRequest request;
+                @Override public ProcessingJob submit(ProcessingJobRequest submitted, AuthenticatedPrincipal actor) {
+                    request = submitted;
+                    return new ProcessingJob("job-1", submitted.requestId(), submitted.tenantId(),
+                            submitted.principalId(), submitted.artifactId(), submitted.jobType(), "provider",
+                            JobStatus.ACCEPTED, Instant.now(), null, null, Map.of(), "", 1,
+                            submitted.expectedArtifactVersion(), fingerprint);
+                }
+                @Override public Optional<ProcessingJob> findByRequestId(AuthenticatedPrincipal actor, String requestId) {
+                    return Optional.of(new ProcessingJob(changeJobId ? "job-2" : "job-1", request.requestId(),
+                            request.tenantId(), request.principalId(), request.artifactId(), request.jobType(), "provider",
+                            JobStatus.COMPLETED, Instant.now(), null, Instant.now(), Map.of("text", "wrong result"),
+                            "", 2, request.expectedArtifactVersion(), changeJobId ? fingerprint : "sha256:" + "b".repeat(64)));
+                }
+            };
+            MediaToolJobBridge bridge = new MediaToolJobBridge(port, "test", null, java.time.Duration.ofMillis(1));
+            var factory = new AudioVideoToolHandlerFactory(binder(new TestLedger(), bridge), bridge);
+            ToolExecutionResult result = run(factory, c, envelope(c, c.input()), principal());
+            assertThat(result.status()).isEqualTo(ToolExecutionStatus.OUTCOME_UNKNOWN);
+            assertThat(result.sideEffectSummary()).containsEntry("reasonCode", "MEDIA_JOB_ACCEPTED");
+        }
+    }
+
+    @Test
+    void pollingWithoutAnOriginalFingerprintRemainsUnknown() {
+        Case c = cases().get(0);
+        MediaJobSubmissionPort port = new MediaJobSubmissionPort() {
+            @Override public ProcessingJob submit(ProcessingJobRequest request, AuthenticatedPrincipal actor) {
+                return new ProcessingJob("job-1", request.requestId(), request.tenantId(), request.principalId(),
+                        request.artifactId(), request.jobType(), "provider", JobStatus.ACCEPTED, Instant.now(),
+                        null, null, Map.of(), "", 1, request.expectedArtifactVersion(), "");
+            }
+            @Override public Optional<ProcessingJob> findByRequestId(AuthenticatedPrincipal actor, String requestId) {
+                throw new AssertionError("An unbound submission must not be polled");
+            }
+        };
+        MediaToolJobBridge bridge = new MediaToolJobBridge(port, "test", null, java.time.Duration.ofMillis(1));
+        var factory = new AudioVideoToolHandlerFactory(binder(new TestLedger(), bridge), bridge);
+        assertThat(run(factory, c, envelope(c, c.input()), principal()).status())
+                .isEqualTo(ToolExecutionStatus.OUTCOME_UNKNOWN);
     }
 
     @Test
