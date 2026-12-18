@@ -23,6 +23,13 @@ def main():
     args = parser.parse_args()
     if sum((args.alignment_only, args.authorized_dub_only, args.render_only, args.j16_animated_only)) > 1:
         parser.error("select at most one focused test")
+    if args.j16_animated_only:
+        required = ("MEDIA_DEV_J16_RECORDER_IMAGE", "MEDIA_DEV_J16_RECORDER_FFMPEG_SHA256",
+                    "MEDIA_DEV_J16_RECORDER_FFPROBE_SHA256", "MEDIA_DEV_RENDER_FFMPEG",
+                    "MEDIA_DEV_RENDER_FFPROBE", "MEDIA_DEV_J16_WHISPER_SMALL_ROOT")
+        missing = [name for name in required if not os.environ.get(name, "").strip()]
+        if missing:
+            parser.error("J16 requires explicit protected recorder and speech inputs: " + ", ".join(missing))
     repo = Path(__file__).resolve().parents[2]
     shared = args.shared_root.resolve()
     source = shared / "models/kokoro-82m"
