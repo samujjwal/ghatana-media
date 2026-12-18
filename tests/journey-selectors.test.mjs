@@ -137,7 +137,7 @@ test('reference, rig and spatial journeys select their own exact cross-surface m
   assert.deepEqual(selectors.get('J-13'), [
     `${prefix}MediaDevExplorerRigLiveIT.explorerAuthorsRigRendersPlaysTheVerifiedMp4InChromiumAndShowsJointAnglesAndTypedRefusals`,
     `${prefix}MediaDevRigRenderIT.realLauncherRendersRigWithIndependentlyVerifiedKinematicsGlbAndPixelsAndSurvivesTheFaultSuite`,
-    `${prefix}MediaDevRigRenderIT.hostedStudioVerifiesExactJ13RigInWebGl`,
+    `${prefix}MediaDevRigRenderIT.hostedStudioVerifiesLicensedJ13RigInWebGl`,
   ]);
   assert.deepEqual(selectors.get('J-28'), [
     `${prefix}MediaDevSpatialInteractiveIT.exportsGenuineEquirectangularVideoWithExactSpatialMetadataAndRefusesEverythingElse`,

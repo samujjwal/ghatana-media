@@ -1126,6 +1126,7 @@
       "needsChromium": true,
       "needsNode": true,
       "needsFfmpeg": true,
+      "requiresVerifiedLicenseCatalog": true,
       "faultKinds": [
         "denial",
         "revocation",
@@ -1146,7 +1147,7 @@
         },
         {
           "class": "com.ghatana.media.integration.MediaDevRigRenderIT",
-          "method": "hostedStudioVerifiesExactJ13RigInWebGl",
+          "method": "hostedStudioVerifiesLicensedJ13RigInWebGl",
           "needsChromium": true
         }
       ]
