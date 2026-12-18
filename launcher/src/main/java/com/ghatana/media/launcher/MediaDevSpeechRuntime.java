@@ -813,14 +813,14 @@ public final class MediaDevSpeechRuntime {
                 // A miss performs owner-backed readback of both exact immutable versions before caching transcript
                 // bytes; the source receipt binds the cache entry to the actual source store object.
                 ByteArrayOutputStream sourceBytes = new ByteArrayOutputStream((int) Math.min(source.sizeBytes(), MAX_SOURCE_BYTES));
-                var sourceReceipt = runtime.copyArtifactContent(tenantId, principalId, source.artifactId(),
-                        source.version(), sourceBytes, MAX_SOURCE_BYTES).orElse(null);
+                var sourceReceipt = runtime.copyArtifactContent(tenantId, principalId, MediaArtifactVersionReference.from(source),
+                        sourceBytes, MAX_SOURCE_BYTES).orElse(null);
                 if (sourceReceipt == null || !sourceReceipt.sha256().equals(source.sha256())
                         || sourceReceipt.bytesCopied() != source.sizeBytes()) return AsyncOperation.success(Optional.empty());
                 ByteArrayOutputStream transcriptBytes = new ByteArrayOutputStream((int) Math.min(
                         transcript.sizeBytes(), MAX_SOURCE_BYTES));
-                var transcriptReceipt = runtime.copyArtifactContent(tenantId, principalId, transcript.artifactId(),
-                        transcript.version(), transcriptBytes, MAX_SOURCE_BYTES).orElse(null);
+                var transcriptReceipt = runtime.copyArtifactContent(tenantId, principalId, MediaArtifactVersionReference.from(transcript),
+                        transcriptBytes, MAX_SOURCE_BYTES).orElse(null);
                 if (transcriptReceipt == null || !transcriptReceipt.sha256().equals(transcript.sha256())
                         || transcriptReceipt.bytesCopied() != transcript.sizeBytes()) {
                     return AsyncOperation.success(Optional.empty());
@@ -836,7 +836,7 @@ public final class MediaDevSpeechRuntime {
 
     private byte[] readExactTranscript(String tenantId, String principalId, MediaArtifact transcript) throws IOException {
         ByteArrayOutputStream content = new ByteArrayOutputStream((int) Math.min(transcript.sizeBytes(), MAX_SOURCE_BYTES));
-        runtime.copyArtifactContent(tenantId, principalId, transcript.artifactId(), transcript.version(), content,
+        runtime.copyArtifactContent(tenantId, principalId, MediaArtifactVersionReference.from(transcript), content,
                 MAX_SOURCE_BYTES).orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_TRANSCRIBE));
         byte[] bytes = content.toByteArray();
         if (bytes.length != transcript.sizeBytes() || !transcript.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(bytes))) {
@@ -1005,7 +1005,7 @@ public final class MediaDevSpeechRuntime {
                                                      SpeechRightsGate.Decision rights) {
         ByteArrayOutputStream staged = new ByteArrayOutputStream((int) source.sizeBytes());
         try {
-            runtime.copyArtifactContent(tenantId, principalId, source.artifactId(), source.version(), staged,
+            runtime.copyArtifactContent(tenantId, principalId, MediaArtifactVersionReference.from(source), staged,
                     MAX_SOURCE_BYTES).orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
         } catch (IOException failure) {
             throw new IllegalStateException("source artifact content could not be read", failure);

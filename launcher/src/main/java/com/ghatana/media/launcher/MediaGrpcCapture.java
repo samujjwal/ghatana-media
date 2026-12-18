@@ -25,20 +25,33 @@ final class MediaGrpcCapture implements AutoCloseable {
     private final Source video;
     private final Source mixed;
 
-    private record Source(String ref, String version, String clock) {
+    record Source(String ref, String version, String clock, long sequenceStart) {
         static Source read(Map<String, String> env, String kind) {
             if (env.keySet().stream().noneMatch(key -> key.startsWith(PREFIX + kind))) return null;
             return new Source(required(env, kind + "SOURCE_REF"), required(env, kind + "SOURCE_VERSION"),
-                    required(env, kind + "CLOCK_EPOCH"));
+                    required(env, kind + "CLOCK_EPOCH"), MediaGrpcCapture.sequenceStart(env, kind));
         }
     }
 
-    private MediaGrpcCapture(CaptureGrpcClient client, Source audio, Source video, Source mixed, int audioBatchFrames) {
+    MediaGrpcCapture(CaptureGrpcClient client, Source audio, Source video, Source mixed, int audioBatchFrames) {
         this.client = client;
         this.audioBatchFrames = audioBatchFrames;
         this.audio = audio;
         this.video = video;
         this.mixed = mixed;
+    }
+
+    /** The gRPC frame adapters use signed int sequences, including the terminal offer. */
+    static long sequenceStart(Map<String, String> env, String kind) {
+        String value = env.getOrDefault(PREFIX + kind + "SEQUENCE_START", "0");
+        if (!value.matches("0|[1-9][0-9]{0,9}")) {
+            throw new IllegalArgumentException("Invalid capture source sequence start");
+        }
+        long sequence = Long.parseLong(value);
+        if (sequence > Integer.MAX_VALUE - 1L) {
+            throw new IllegalArgumentException("Invalid capture source sequence start");
+        }
+        return sequence;
     }
 
     static Optional<MediaGrpcCapture> compose(Map<String, String> env) {
@@ -133,7 +146,7 @@ final class MediaGrpcCapture implements AutoCloseable {
         var bound = new StreamSessionRequest(request.tenantId(), request.principalId(), request.correlationId(),
                 request.streamKind(), request.providerHint(), request.maximumBufferedBytes(), request.leaseDuration(),
                 metadata, request.governanceContext(), source.clock());
-        return new CanonicalStreamSessionOpenRequest(bound, source.ref(), 0);
+        return new CanonicalStreamSessionOpenRequest(bound, source.ref(), source.sequenceStart());
     }
 
     record BatchView(String disposition, int acknowledgedFrames, String lastSourceCursor) { }
@@ -233,6 +246,7 @@ final class MediaGrpcCapture implements AutoCloseable {
                 .orElseThrow(() -> new SecurityException("Capture session unavailable"));
         if (!matchesVersion(session, source.version())
                 || !source.ref().equals(session.sourceRef()) || !source.clock().equals(session.clockDomainRef())
+                || source.sequenceStart() != session.sequenceStart()
                 || session.sourceVersion() != null && !source.version().equals(session.sourceVersion())) {
             throw new SecurityException("Capture source does not match the canonical session");
         }

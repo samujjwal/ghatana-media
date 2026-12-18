@@ -127,13 +127,13 @@ class MediaSttTranscriptCommitFenceIT {
     void admittedAttemptAppendsTranscriptRevisionThroughTheFence() throws Exception {
         AtomicBoolean providerRan = new AtomicBoolean();
         Path root = Files.createTempDirectory("media-fence-allow-");
-        AutoCloseable installed = TestAwsStateInstall.install(environment());
+        AutoCloseable installed = install(environment());
         try (var artifactStore = new LocalMediaRuntimeSupport.FileArtifactStore(root);
              var jobStore = new PostgresqlMediaJobStore();
              var streamStore = new PostgresqlMediaStreamSessionStore();
              var consentAuthority = new PostgresqlMediaConsentAuthority();
              var authority = new PostgresqlMediaSourceAuthorizationAuthority(
-                     new FlippingPolicy(new AtomicBoolean()));
+                     new FlippingPolicy(new AtomicBoolean()), "policy-v1");
              var transcriptStore = new PostgresqlMediaTranscriptStore();
              var administration = new PostgresqlMediaSourceRightsAdministration();
              var runtime = runtime(root, artifactStore, jobStore, streamStore, consentAuthority,
@@ -143,7 +143,7 @@ class MediaSttTranscriptCommitFenceIT {
             administration.register(register(artifact), authenticated("tenant-a", "principal-a"));
 
             var accepted = runtime.submit(jobRequest(artifact, "allow"),
-                    authenticated("tenant-a", "principal-a"));
+                    authenticated("tenant-a", "principal-a"), "workspace-fence");
             var terminal = await(runtime, accepted.jobId());
             assertThat(terminal.status()).as("final job: %s", terminal)
                     .isEqualTo(JobStatus.COMPLETED);
@@ -164,7 +164,7 @@ class MediaSttTranscriptCommitFenceIT {
             // either its immutable version or its outbox event.
             var attempt = jobStore.findProcessingAttempt("tenant-a", accepted.jobId(), 1).orElseThrow();
             transcriptStore.appendFromSuccessfulAttempt(revision.draft(), 0, attempt.attemptNumber(),
-                    attempt.fencingToken(), attempt.requestFingerprint(), "tv-fence-1");
+                    attempt.fencingToken(), attempt.requestFingerprint(), "tv-fence-" + attempt.requestFingerprint());
             assertThat(transcriptStore.revisions(
                     "tenant-a", "principal-a", "transcript:" + accepted.jobId())).hasSize(1);
             assertThat(transcriptOutboxCount("tenant-a", accepted.jobId())).isEqualTo(1);
@@ -178,7 +178,7 @@ class MediaSttTranscriptCommitFenceIT {
         AtomicBoolean providerRan = new AtomicBoolean();
         AtomicInteger providerCalls = new AtomicInteger();
         Path root = Files.createTempDirectory("media-fence-success-restart-");
-        AutoCloseable installed = TestAwsStateInstall.install(environment());
+        AutoCloseable installed = install(environment());
         String jobId;
         ProcessingJobRequest request;
         MediaArtifact sourceArtifact;
@@ -188,7 +188,7 @@ class MediaSttTranscriptCommitFenceIT {
                  var streamStore = new PostgresqlMediaStreamSessionStore();
                  var consentAuthority = new PostgresqlMediaConsentAuthority();
                  var authority = new PostgresqlMediaSourceAuthorizationAuthority(
-                         new FlippingPolicy(new AtomicBoolean()));
+                         new FlippingPolicy(new AtomicBoolean()), "policy-v1");
                  var transcriptStore = new PostgresqlMediaTranscriptStore();
                  var administration = new PostgresqlMediaSourceRightsAdministration();
                  var runtime = runtime(root, artifactStore, jobStore, streamStore, consentAuthority,
@@ -199,7 +199,7 @@ class MediaSttTranscriptCommitFenceIT {
                 administration.register(register(sourceArtifact), authenticated("tenant-a", "principal-a"));
                 request = jobRequest(sourceArtifact, "success-restart");
 
-                var accepted = runtime.submit(request, authenticated("tenant-a", "principal-a"));
+                var accepted = runtime.submit(request, authenticated("tenant-a", "principal-a"), "workspace-fence");
                 jobId = accepted.jobId();
                 assertThat(await(runtime, jobId).status()).isEqualTo(JobStatus.COMPLETED);
                 var attempt = jobStore.findProcessingAttempt("tenant-a", jobId, 1).orElseThrow();
@@ -215,13 +215,14 @@ class MediaSttTranscriptCommitFenceIT {
             // request must remain terminal, its receipt-bound transcript and both outbox
             // effects must remain present, and replaying the original request with freshly
             // evaluated ALLOW evidence must return the original job without redispatch.
-            try (AutoCloseable reinstalled = TestAwsStateInstall.install(environment());
+            installed.close();
+            try (AutoCloseable reinstalled = install(environment());
                  var artifactStore = new LocalMediaRuntimeSupport.FileArtifactStore(root);
                  var jobStore = new PostgresqlMediaJobStore();
                  var streamStore = new PostgresqlMediaStreamSessionStore();
                  var consentAuthority = new PostgresqlMediaConsentAuthority();
                  var authority = new PostgresqlMediaSourceAuthorizationAuthority(
-                         new FlippingPolicy(new AtomicBoolean()));
+                         new FlippingPolicy(new AtomicBoolean()), "policy-v1");
                  var transcriptStore = new PostgresqlMediaTranscriptStore();
                  var runtime = runtime(root, artifactStore, jobStore, streamStore, consentAuthority,
                      authority, transcriptStore,
@@ -241,7 +242,7 @@ class MediaSttTranscriptCommitFenceIT {
 
                 assertThat(runtime.job("tenant-a", "principal-a", jobId).orElseThrow().status())
                         .isEqualTo(JobStatus.COMPLETED);
-                var replay = runtime.submit(request, authenticated("tenant-a", "principal-a"));
+                var replay = runtime.submit(request, authenticated("tenant-a", "principal-a"), "workspace-fence");
                 assertThat(replay.jobId()).isEqualTo(jobId);
                 assertThat(replay.status()).isEqualTo(JobStatus.COMPLETED);
                 assertThat(providerCalls).hasValue(1);
@@ -386,12 +387,12 @@ class MediaSttTranscriptCommitFenceIT {
             AtomicBoolean providerRan = new AtomicBoolean();
             AtomicInteger providerCalls = new AtomicInteger();
             Map<String, String> env = System.getenv();
-            AutoCloseable installed = TestAwsStateInstall.install(env);
+            AutoCloseable installed = install(env);
             try (var artifactStore = new LocalMediaRuntimeSupport.FileArtifactStore(root);
                  var jobStore = new PostgresqlMediaJobStore();
                  var streamStore = new PostgresqlMediaStreamSessionStore();
                  var consentAuthority = new PostgresqlMediaConsentAuthority();
-                 var authority = new PostgresqlMediaSourceAuthorizationAuthority(new FlippingPolicy(new AtomicBoolean()));
+                 var authority = new PostgresqlMediaSourceAuthorizationAuthority(new FlippingPolicy(new AtomicBoolean()), "policy-v1");
                  var transcriptStore = new PostgresqlMediaTranscriptStore();
                  var administration = new PostgresqlMediaSourceRightsAdministration();
                  var runtime = runtime(root, artifactStore, jobStore, streamStore, consentAuthority,
@@ -401,7 +402,7 @@ class MediaSttTranscriptCommitFenceIT {
                         env.get("MEDIA_POSTGRES_USER"), env.get("MEDIA_FENCE_DB_PASSWORD"));
                 administration.register(register(artifact), authenticated("tenant-a", "principal-a"));
                 var accepted = runtime.submit(jobRequest(artifact, "hard-restart"),
-                        authenticated("tenant-a", "principal-a"));
+                        authenticated("tenant-a", "principal-a"), "workspace-fence");
                 var terminal = await(runtime, accepted.jobId());
                 if (terminal.status() != JobStatus.COMPLETED || !providerRan.get() || providerCalls.get() != 1) {
                     throw new AssertionError("synthetic fixture STT did not commit exactly once");
@@ -419,7 +420,9 @@ class MediaSttTranscriptCommitFenceIT {
                 identity.setProperty("artifactVersion", artifact.version().value());
                 identity.setProperty("artifactSha256", artifact.sha256());
                 identity.setProperty("transcriptId", revision.draft().transcriptId());
-                identity.setProperty("transcriptVersionRef", "tv-fence-1");
+                identity.setProperty("transcriptVersionRef", transcriptStore.readAttemptBinding(
+                        artifact.tenantId(), artifact.principalId(), revision.draft().transcriptId(), 1)
+                        .transcriptVersionRef());
                 identity.setProperty("providerCalls", Integer.toString(providerCalls.get()));
                 writePropertiesAtomically(marker, identity, "fixture committed");
                 // Parent forcibly kills this runtime process after the durable marker is written.
@@ -436,12 +439,12 @@ class MediaSttTranscriptCommitFenceIT {
             AtomicBoolean providerRan = new AtomicBoolean();
             AtomicInteger providerCalls = new AtomicInteger();
             Map<String, String> env = System.getenv();
-            AutoCloseable installed = TestAwsStateInstall.install(env);
+            AutoCloseable installed = install(env);
             try (var artifactStore = new LocalMediaRuntimeSupport.FileArtifactStore(root);
                  var jobStore = new PostgresqlMediaJobStore();
                  var streamStore = new PostgresqlMediaStreamSessionStore();
                  var consentAuthority = new PostgresqlMediaConsentAuthority();
-                 var authority = new PostgresqlMediaSourceAuthorizationAuthority(new FlippingPolicy(new AtomicBoolean()));
+                 var authority = new PostgresqlMediaSourceAuthorizationAuthority(new FlippingPolicy(new AtomicBoolean()), "policy-v1");
                  var transcriptStore = new PostgresqlMediaTranscriptStore();
                  var runtime = runtime(root, artifactStore, jobStore, streamStore, consentAuthority,
                          authority, transcriptStore, List.of(fenceProviderWithCallCount(providerRan, providerCalls)))) {
@@ -528,13 +531,13 @@ class MediaSttTranscriptCommitFenceIT {
     void policyDenialAfterProviderSuccessDoesNotCommitCompletedJob() throws Exception {
         AtomicBoolean providerRan = new AtomicBoolean();
         Path root = Files.createTempDirectory("media-fence-deny-");
-        AutoCloseable installed = TestAwsStateInstall.install(environment());
+        AutoCloseable installed = install(environment());
         try (var artifactStore = new LocalMediaRuntimeSupport.FileArtifactStore(root);
              var jobStore = new PostgresqlMediaJobStore();
              var streamStore = new PostgresqlMediaStreamSessionStore();
              var consentAuthority = new PostgresqlMediaConsentAuthority();
              var authority = new PostgresqlMediaSourceAuthorizationAuthority(
-                     new FlippingPolicy(providerRan));
+                     new FlippingPolicy(providerRan), "policy-v1");
              var transcriptStore = new PostgresqlMediaTranscriptStore();
              var administration = new PostgresqlMediaSourceRightsAdministration();
              var runtime = runtime(root, artifactStore, jobStore, streamStore, consentAuthority,
@@ -544,7 +547,7 @@ class MediaSttTranscriptCommitFenceIT {
             administration.register(register(artifact), authenticated("tenant-a", "principal-a"));
 
             var accepted = runtime.submit(jobRequest(artifact, "deny"),
-                    authenticated("tenant-a", "principal-a"));
+                    authenticated("tenant-a", "principal-a"), "workspace-fence");
             awaitProviderRan(providerRan);
             var terminal = awaitStatus(runtime, accepted.jobId(), JobStatus.OUTCOME_UNKNOWN);
             // Denial at the fresh authorization boundary fails before the atomic transaction;
@@ -564,7 +567,7 @@ class MediaSttTranscriptCommitFenceIT {
         AtomicInteger providerCalls = new AtomicInteger();
         CountDownLatch allowProviderReturn = new CountDownLatch(1);
         Path root = Files.createTempDirectory("media-fence-atomic-rollback-");
-        try (AutoCloseable installed = TestAwsStateInstall.install(environment())) {
+        try (AutoCloseable installed = install(environment())) {
             ProcessingJobRequest request;
             String jobId;
             try (var artifactStore = new LocalMediaRuntimeSupport.FileArtifactStore(root);
@@ -572,7 +575,7 @@ class MediaSttTranscriptCommitFenceIT {
                  var streamStore = new PostgresqlMediaStreamSessionStore();
                  var consentAuthority = new PostgresqlMediaConsentAuthority();
                  var authority = new PostgresqlMediaSourceAuthorizationAuthority(
-                         new FlippingPolicy(new AtomicBoolean()));
+                         new FlippingPolicy(new AtomicBoolean()), "policy-v1");
                  var transcriptStore = new PostgresqlMediaTranscriptStore();
                  var administration = new PostgresqlMediaSourceRightsAdministration();
                  var runtime = runtime(root, artifactStore, jobStore, streamStore, consentAuthority,
@@ -583,7 +586,7 @@ class MediaSttTranscriptCommitFenceIT {
                 administration.register(register(artifact), authenticated("tenant-a", "principal-a"));
                 request = jobRequest(artifact, "atomic-rollback");
                 var accepted = runtime.submit(request,
-                        authenticated("tenant-a", "principal-a"));
+                        authenticated("tenant-a", "principal-a"), "workspace-fence");
                 jobId = accepted.jobId();
                 awaitProviderRan(providerRan);
 
@@ -615,13 +618,14 @@ class MediaSttTranscriptCommitFenceIT {
             // receipt, but the lifecycle outbox collision left its job OUTCOME_UNKNOWN and the
             // transaction produced no transcript. Replaying the exact request must preserve that
             // result without dispatching the fixture provider again.
-            try (AutoCloseable reinstalled = TestAwsStateInstall.install(environment());
+            installed.close();
+            try (AutoCloseable reinstalled = install(environment());
                  var artifactStore = new LocalMediaRuntimeSupport.FileArtifactStore(root);
                  var jobStore = new PostgresqlMediaJobStore();
                  var streamStore = new PostgresqlMediaStreamSessionStore();
                  var consentAuthority = new PostgresqlMediaConsentAuthority();
                  var authority = new PostgresqlMediaSourceAuthorizationAuthority(
-                         new FlippingPolicy(new AtomicBoolean()));
+                         new FlippingPolicy(new AtomicBoolean()), "policy-v1");
                  var transcriptStore = new PostgresqlMediaTranscriptStore();
                  var runtime = runtime(root, artifactStore, jobStore, streamStore, consentAuthority,
                          authority, transcriptStore,
@@ -636,7 +640,7 @@ class MediaSttTranscriptCommitFenceIT {
                 assertThat(transcriptStore.revisions(
                         "tenant-a", "principal-a", "transcript:" + jobId)).isEmpty();
 
-                var replay = runtime.submit(request, authenticated("tenant-a", "principal-a"));
+                var replay = runtime.submit(request, authenticated("tenant-a", "principal-a"), "workspace-fence");
                 assertThat(replay.jobId()).isEqualTo(jobId);
                 assertThat(replay.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
                 assertThat(providerCalls).hasValue(1);
@@ -649,7 +653,7 @@ class MediaSttTranscriptCommitFenceIT {
     void abandonedAttemptReconcilesToUnknownOnRestartAndLeavesNoTranscript() throws Exception {
         AtomicBoolean providerRan = new AtomicBoolean();
         Path root = Files.createTempDirectory("media-fence-kill-");
-        AutoCloseable installed = TestAwsStateInstall.install(environment());
+        AutoCloseable installed = install(environment());
         String jobId;
         try {
             try (var artifactStore = new LocalMediaRuntimeSupport.FileArtifactStore(root);
@@ -657,7 +661,7 @@ class MediaSttTranscriptCommitFenceIT {
                  var streamStore = new PostgresqlMediaStreamSessionStore();
                  var consentAuthority = new PostgresqlMediaConsentAuthority();
                  var authority = new PostgresqlMediaSourceAuthorizationAuthority(
-                         new FlippingPolicy(new AtomicBoolean()));
+                         new FlippingPolicy(new AtomicBoolean()), "policy-v1");
                  var transcriptStore = new PostgresqlMediaTranscriptStore();
                  var administration = new PostgresqlMediaSourceRightsAdministration();
                  var runtime = runtime(root, artifactStore, jobStore, streamStore,
@@ -668,7 +672,7 @@ class MediaSttTranscriptCommitFenceIT {
                 administration.register(register(artifact),
                         authenticated("tenant-a", "principal-a"));
                 var accepted = runtime.submit(jobRequest(artifact, "kill"),
-                        authenticated("tenant-a", "principal-a"));
+                        authenticated("tenant-a", "principal-a"), "workspace-fence");
                 jobId = accepted.jobId();
                 for (int i = 0; i < 240 && !providerRan.get(); i++) {
                     Thread.sleep(250);
@@ -682,13 +686,14 @@ class MediaSttTranscriptCommitFenceIT {
 
             // A fresh installation and runtime over the same durable state reconciles the
             // abandoned RUNNING row to OUTCOME_UNKNOWN and never produces a transcript.
-            try (AutoCloseable reinstalled = TestAwsStateInstall.install(environment());
+            installed.close();
+            try (AutoCloseable reinstalled = install(environment());
                  var artifactStoreB = new LocalMediaRuntimeSupport.FileArtifactStore(root);
                  var jobStoreB = new PostgresqlMediaJobStore();
                  var streamStoreB = new PostgresqlMediaStreamSessionStore();
                  var consentAuthorityB = new PostgresqlMediaConsentAuthority();
                  var authorityB = new PostgresqlMediaSourceAuthorizationAuthority(
-                         new FlippingPolicy(new AtomicBoolean()));
+                         new FlippingPolicy(new AtomicBoolean()), "policy-v1");
                  var transcriptStoreB = new PostgresqlMediaTranscriptStore();
                  var runtimeB = runtime(root, artifactStoreB, jobStoreB, streamStoreB,
                          consentAuthorityB, authorityB, transcriptStoreB, List.of())) {
@@ -707,15 +712,16 @@ class MediaSttTranscriptCommitFenceIT {
         AtomicBoolean providerRan = new AtomicBoolean();
         AtomicInteger providerCancelCalls = new AtomicInteger();
         Path root = Files.createTempDirectory("media-fence-cancel-");
-        AutoCloseable installed = TestAwsStateInstall.install(environment());
+        AutoCloseable installed = install(environment());
         String jobId;
+        long cancellationVersion;
         try {
             try (var artifactStore = new LocalMediaRuntimeSupport.FileArtifactStore(root);
                  var jobStore = new PostgresqlMediaJobStore();
                  var streamStore = new PostgresqlMediaStreamSessionStore();
                  var consentAuthority = new PostgresqlMediaConsentAuthority();
                  var authority = new PostgresqlMediaSourceAuthorizationAuthority(
-                         new FlippingPolicy(new AtomicBoolean()));
+                         new FlippingPolicy(new AtomicBoolean()), "policy-v1");
                  var transcriptStore = new PostgresqlMediaTranscriptStore();
                  var administration = new PostgresqlMediaSourceRightsAdministration();
                  var runtime = runtime(root, artifactStore, jobStore, streamStore,
@@ -727,14 +733,17 @@ class MediaSttTranscriptCommitFenceIT {
                 administration.register(register(artifact), authenticated("tenant-a", "principal-a"));
 
                 var accepted = runtime.submit(jobRequest(artifact, "cancel"),
-                        authenticated("tenant-a", "principal-a"));
+                        authenticated("tenant-a", "principal-a"), "workspace-fence");
                 jobId = accepted.jobId();
                 for (int i = 0; i < 240 && !providerRan.get(); i++) {
                     Thread.sleep(250);
                 }
                 assertThat(providerRan).as("provider attempt dispatched before cancel").isTrue();
 
-                var cancelled = runtime.cancel("tenant-a", "principal-a", jobId);
+                cancellationVersion = runtime.job("tenant-a", "principal-a", jobId).orElseThrow().version();
+                runtime.requestJobCancellation("tenant-a", "principal-a", jobId,
+                        "cancel-fence", cancellationVersion, "USER_REQUEST");
+                var cancelled = awaitStatus(runtime, jobId, JobStatus.CANCELLED);
                 assertThat(cancelled.status()).isEqualTo(JobStatus.CANCELLED);
                 assertThat(providerCancelCalls).hasValue(1);
                 assertThat(transcriptStore.revisions(
@@ -744,26 +753,29 @@ class MediaSttTranscriptCommitFenceIT {
             // The PostgreSQL row and outbox entry survive runtime/store close. Repeating
             // cancellation after restart is an idempotent terminal read and never calls a
             // provider again or creates a second cancellation event.
-            try (AutoCloseable reinstalled = TestAwsStateInstall.install(environment());
+            installed.close();
+            try (AutoCloseable reinstalled = install(environment());
                  var artifactStore = new LocalMediaRuntimeSupport.FileArtifactStore(root);
                  var jobStore = new PostgresqlMediaJobStore();
                  var streamStore = new PostgresqlMediaStreamSessionStore();
                  var consentAuthority = new PostgresqlMediaConsentAuthority();
                  var authority = new PostgresqlMediaSourceAuthorizationAuthority(
-                         new FlippingPolicy(new AtomicBoolean()));
+                         new FlippingPolicy(new AtomicBoolean()), "policy-v1");
                  var transcriptStore = new PostgresqlMediaTranscriptStore();
                  var runtime = runtime(root, artifactStore, jobStore, streamStore,
                          consentAuthority, authority, transcriptStore, List.of())) {
                 var persisted = runtime.job("tenant-a", "principal-a", jobId).orElseThrow();
                 assertThat(persisted.status()).isEqualTo(JobStatus.CANCELLED);
-                assertThat(runtime.cancel("tenant-a", "principal-a", jobId).status())
-                        .isEqualTo(JobStatus.CANCELLED);
+                var replay = runtime.requestJobCancellation("tenant-a", "principal-a", jobId,
+                        "cancel-fence", cancellationVersion, "USER_REQUEST");
+                assertThat(replay.replayed()).isTrue();
+                assertThat(replay.currentJobState()).isEqualTo("CANCELLED");
                 assertThat(providerCancelCalls).hasValue(1);
             }
             // A cancellation must be represented in the durable lifecycle outbox along
             // with its terminal state so downstream consumers can recover after restart.
             assertThat(outboxEventCount("tenant-a", "principal-a", jobId,
-                    "MEDIA_JOB_CANCELLED")).isEqualTo(1);
+                    "media.job.cancelled")).isEqualTo(1);
         } finally {
             installed.close();
         }
@@ -860,7 +872,7 @@ class MediaSttTranscriptCommitFenceIT {
                                                 "sourceArtifactVersionRef",
                                                 context.artifact().version().value(),
                                                 "requestFingerprint", fingerprint,
-                                                "transcriptVersionRef", "tv-fence-1",
+                                                "transcriptVersionRef", "tv-fence-" + fingerprint,
                                                 "glossaryDisposition", "NOT_REQUESTED",
                                                 "transcriptText", "fence transcript"))),
                         "a".repeat(64), Instant.now());
@@ -912,7 +924,7 @@ class MediaSttTranscriptCommitFenceIT {
                      """)) {
             statement.setString(1, "collision:" + accepted.jobId());
             statement.setString(2, accepted.tenantId());
-            statement.setString(3, "job");
+            statement.setString(3, "processing-job");
             statement.setString(4, accepted.jobId());
             statement.setLong(5, accepted.version() + 2);
             statement.setString(6, "media.job.completed");
@@ -967,7 +979,7 @@ class MediaSttTranscriptCommitFenceIT {
                 jdbcUrl, username, password);
              var statement = connection.prepareStatement("""
                      SELECT COUNT(*) FROM media_processing_lifecycle_outbox
-                      WHERE tenant_id=? AND aggregate_type='job' AND aggregate_id=?
+                      WHERE tenant_id=? AND aggregate_type='processing-job' AND aggregate_id=?
                         AND event_type='media.job.completed'
                      """)) {
             statement.setString(1, tenantId);
@@ -1025,7 +1037,15 @@ class MediaSttTranscriptCommitFenceIT {
             @Override public CompletableFuture<ProviderSubmission> processAttempt(
                     ProcessingContext context, ProviderAttemptContext attempt) {
                 ran.set(true);
-                return new CompletableFuture<>();
+                var pending = new CompletableFuture<ProviderSubmission>();
+                if (cancellationOutcome == CancellationOutcome.CONFIRMED) {
+                    // This fixture has no external effect. Return its exact no-effect receipt
+                    // after the durable cancellation request signals the provider.
+                    context.cancellation().onCancel(() -> pending.complete(new ProviderSubmission(
+                            AttemptFinality.NO_EFFECT_PROVEN, "op-fence-cancel", "receipt-fence-cancel",
+                            Map.of(), "a".repeat(64), Instant.now())));
+                }
+                return pending;
             }
             @Override public CancellationOutcome cancel(
                     String tenantId, String principalId, String correlationId, String jobId) {
@@ -1039,21 +1059,19 @@ class MediaSttTranscriptCommitFenceIT {
             String tenantId, String principalId, String jobId, String eventType) throws Exception {
         try (var connection = java.sql.DriverManager.getConnection(
                 POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
-             var statement = connection.prepareStatement(
-                     "SELECT payload_json FROM media_lifecycle_outbox "
-                             + "WHERE tenant_id=? AND subject_id=? AND event_type=?")) {
+             var statement = connection.prepareStatement("""
+                     SELECT COUNT(*) FROM media_processing_lifecycle_outbox o
+                       JOIN media_processing_jobs j ON j.tenant_id=o.tenant_id AND j.job_id=o.aggregate_id
+                      WHERE o.tenant_id=? AND j.principal_id=? AND o.aggregate_id=?
+                        AND o.aggregate_type='processing-job' AND o.event_type=?
+                     """)) {
             statement.setString(1, tenantId);
             statement.setString(2, principalId);
-            statement.setString(3, eventType);
+            statement.setString(3, jobId);
+            statement.setString(4, eventType);
             try (var result = statement.executeQuery()) {
-                int matches = 0;
-                var mapper = new tools.jackson.databind.ObjectMapper();
-                while (result.next()) {
-                    if (jobId.equals(mapper.readTree(result.getString(1)).path("jobId").asString())) {
-                        matches++;
-                    }
-                }
-                return matches;
+                result.next();
+                return result.getInt(1);
             }
         }
     }
@@ -1069,7 +1087,8 @@ class MediaSttTranscriptCommitFenceIT {
                         "sourceClockId", "fixture-clock",
                         "sourceClockMappingEvidenceRef", "fixture-clock-evidence",
                         "sourceClockTicksPerSecond", 1,
-                        "sourceDurationTicks", wav.length / 2)), "fence-upload-" + tag);
+                        "sourceDurationTicks", wav.length / 2)), "fence-upload-" + tag,
+                authenticated("tenant-a", "principal-a"), "fence-upload-origin-" + tag, "workspace-fence");
         runtime.appendChunk("tenant-a", "principal-a", upload.uploadId(), 0, wav);
         return runtime.completeUpload("tenant-a", "principal-a", upload.uploadId());
     }
@@ -1110,7 +1129,9 @@ class MediaSttTranscriptCommitFenceIT {
         for (int i = 0; i < 240; i++) {
             var job = runtime.job("tenant-a", "principal-a", jobId);
             if (job.isPresent() && (job.get().status() == JobStatus.COMPLETED
-                    || job.get().status() == JobStatus.FAILED)) {
+                    || job.get().status() == JobStatus.FAILED
+                    || job.get().status() == JobStatus.OUTCOME_UNKNOWN
+                    || job.get().status() == JobStatus.CANCELLED)) {
                 return job.get();
             }
             Thread.sleep(250);
@@ -1142,8 +1163,8 @@ class MediaSttTranscriptCommitFenceIT {
                      "INSERT INTO media_artifacts (tenant_id,artifact_id,principal_id,file_name,"
                              + "content_type,size_bytes,sha256,object_reference,classification,"
                              + "created_at,expires_at,metadata_json,scan_status,"
-                             + "scan_policy_version,scanner_id,scanned_at) "
-                             + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'CLEAN',?,?,?)")) {
+                             + "scan_policy_version,scanner_id,scanned_at,version_id,workspace_id) "
+                             + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'CLEAN',?,?,?,?,?)")) {
             statement.setString(1, artifact.tenantId());
             statement.setString(2, artifact.artifactId());
             statement.setString(3, artifact.principalId());
@@ -1162,8 +1183,19 @@ class MediaSttTranscriptCommitFenceIT {
             statement.setString(13, "fixture-scan-policy/v1");
             statement.setString(14, "fixture-scanner/v1");
             statement.setLong(15, Instant.now().toEpochMilli());
+            statement.setString(16, artifact.versionId());
+            statement.setString(17, "workspace-fence");
             statement.executeUpdate();
         }
+    }
+
+    /** Allows the initial fixture state to be closed before a fresh restart and again in cleanup. */
+    private static AutoCloseable install(Map<String, String> environment) {
+        AutoCloseable installed = TestAwsStateInstall.install(environment);
+        var closed = new AtomicBoolean();
+        return () -> {
+            if (closed.compareAndSet(false, true)) installed.close();
+        };
     }
 
     private static Map<String, String> environment() {

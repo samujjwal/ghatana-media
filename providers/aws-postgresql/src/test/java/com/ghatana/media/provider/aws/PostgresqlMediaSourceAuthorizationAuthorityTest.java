@@ -81,6 +81,36 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
     }
 
     @Test
+    void sourceAndConsentReadsReuseCheckoutsWithoutHoldingOneAcrossPolicy() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            String tenant = "tenant-checkout-reuse", principal = "principal-a", artifact = "artifact-a";
+            var actor = authenticated(tenant, principal);
+            var exact = request(tenant, principal, artifact);
+            fixture.administration().register(humanRegister(tenant, principal, artifact, "consent-a"), actor);
+            seedConsent(fixture.state(), tenant, "consent-a", principal, "transcription", "local",
+                    Instant.now().minusSeconds(10).toEpochMilli(),
+                    Instant.now().plusSeconds(300).toEpochMilli(), null, true, false);
+
+            var checkouts = new java.util.concurrent.atomic.AtomicInteger();
+            var observer = new com.ghatana.media.runtime.MediaConnectionPoolMetrics.Observer() {
+                @Override public void checkoutNanos(long nanos) { checkouts.incrementAndGet(); }
+                @Override public void usageMillis(long millis) { }
+                @Override public void timeout() { }
+            };
+            try (var binding = MediaAwsPostgresqlRuntimeState.bindExistingPoolMetrics(observer)) {
+                var resolved = fixture.authority().resolve(exact, actor);
+                assertThat(resolved.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+                assertThat(checkouts.getAndSet(0)).as("initial reads and locked issuance").isEqualTo(2);
+
+                var revalidated = fixture.authority().revalidate(exact, resolved.evidence(), actor);
+                assertThat(revalidated.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+                assertThat(revalidated.evidence()).isEqualTo(resolved.evidence());
+                assertThat(checkouts.get()).as("fresh reads before and after policy").isEqualTo(2);
+            }
+        }
+    }
+
+    @Test
     void concurrentIssuanceSharesSourceFenceAndRevocationStillWaits() throws Exception {
         try (Fixture fixture = openFixture(); Connection fence = fixture.state().connection()) {
             String tenant = "tenant-shared-issuance", principal = "principal-a", artifact = "artifact-a";

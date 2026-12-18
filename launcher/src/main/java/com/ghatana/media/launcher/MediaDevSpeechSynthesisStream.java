@@ -48,7 +48,7 @@ final class MediaDevSpeechSynthesisStream {
         }
         var bytes = new ByteArrayOutputStream((int) artifact.sizeBytes());
         try {
-            runtime.copyArtifactContent(tenant, principal, artifact.artifactId(), artifact.version(), bytes,
+            runtime.copyArtifactContent(tenant, principal, MediaArtifactVersionReference.from(artifact), bytes,
                     MediaDevSpeechRuntime.MAX_SOURCE_BYTES)
                     .orElseThrow(MediaDevSpeechSynthesisStream::unavailable);
             if (bytes.size() != artifact.sizeBytes()

@@ -155,18 +155,13 @@ public final class MediaDevCaptionRuntime {
                 .filter(MediaDevCaptionRuntime::isCaptionVersion);
         if (found.isEmpty()) return Optional.empty();
         MediaArtifact artifact = found.get();
-        if (KIND_CORRECTED.equals(artifact.metadata().get("kind"))) {
-            Map<String, Object> lineage = lineageOf(artifact);
-            Map<String, Object> source = map(lineage.get("source"));
-            if (source == null) throw invalidParent();
-            requireExactTranscript(tenantId, principalId, lineage, source);
-            requireExactParent(tenantId, principalId, lineage, source);
-            // Disclosure and ledger replay must both honor current source rights, including
-            // after restart. A persisted correction is not a current rights decision.
-            requireRights(tenantId, source);
-        }
+        Map<String, Object> lineage = lineageOf(artifact);
+        Map<String, Object> source = requireBoundLineage(tenantId, principalId, lineage);
+        // A persisted machine output or correction is not a current disclosure grant.
+        requireRights(tenantId, source, KIND_CORRECTED.equals(lineage.get("kind"))
+                ? "caption-correction" : "transcription");
         List<MediaDevWebVtt.Cue> cues = parse(readExact(tenantId, principalId, artifact));
-        return Optional.of(new CaptionVersion(artifact, lineageOf(artifact), cues, true));
+        return Optional.of(new CaptionVersion(artifact, lineage, cues, true));
     }
 
     /** Review use of the exact version, when the review lane is enabled. */
@@ -603,14 +598,14 @@ public final class MediaDevCaptionRuntime {
                 throw new MediaDevProjectRenderRuntime.RenderNotSupportedException("CAPTION_NOT_REVIEWED",
                         "the exact caption version has no current ACCEPT from an assigned reviewer");
             }
-            Map<String, Object> source = map(lineageOf(caption).get("source"));
-            if (source == null) {
-                throw new MediaDevProjectRenderRuntime.RenderNotSupportedException("CAPTION_NOT_REVIEWED",
-                        "the caption version has no recorded source audio to authorize against");
-            }
             try {
+                Map<String, Object> source = requireBoundLineage(tenantId, principalId, lineageOf(caption));
                 requireRights(tenantId, source);
             } catch (CaptionRefusedException refused) {
+                if (refused.code().startsWith("CAPTION_")) {
+                    throw new MediaDevProjectRenderRuntime.RenderNotSupportedException("CAPTION_NOT_REVIEWED",
+                            "the exact caption source or parent lineage is unavailable or inconsistent");
+                }
                 throw new MediaDevProjectRenderRuntime.RenderNotSupportedException("CAPTION_RIGHTS_NOT_ADMITTED",
                         "source rights no longer admit use of this caption version: " + refused.code());
             }
@@ -618,6 +613,22 @@ public final class MediaDevCaptionRuntime {
     }
 
     // ---- helpers ----
+
+    /** Verify the exact source and typed ancestry before disclosure or reviewed use. */
+    private Map<String, Object> requireBoundLineage(String tenantId, String principalId, Map<String, Object> lineage) {
+        Map<String, Object> source = map(lineage.get("source"));
+        if (source == null || !(source.get("artifactId") instanceof String id) || id.isBlank()
+                || !(source.get("artifactVersionId") instanceof String version) || version.isBlank()
+                || !(source.get("sha256") instanceof String digest) || !digest.matches("[0-9a-f]{64}")
+                || !(source.get("contentType") instanceof String contentType)) throw invalidParent();
+        MediaArtifact original = runtime.artifact(tenantId, principalId,
+                new MediaArtifactVersionReference(id, version)).orElseThrow(MediaDevCaptionRuntime::invalidParent);
+        if (!digest.equals(original.sha256()) || !contentType.equals(original.contentType())
+                || !contentType.toLowerCase(java.util.Locale.ROOT).startsWith("audio/")) throw invalidParent();
+        requireExactTranscript(tenantId, principalId, lineage, source);
+        if (KIND_CORRECTED.equals(lineage.get("kind"))) requireExactParent(tenantId, principalId, lineage, source);
+        return source;
+    }
 
     private MediaArtifact requireRevisionSource(MediaDevProjectRenderRuntime.RegistrationContext context,
             String tenantId, String principalId, Map<String, Object> source) {
@@ -629,11 +640,15 @@ public final class MediaDevCaptionRuntime {
     }
 
     private String requireRights(String tenantId, Map<String, Object> source) {
+        return requireRights(tenantId, source, "caption-correction");
+    }
+
+    private String requireRights(String tenantId, Map<String, Object> source, String purpose) {
         Resolution resolution;
         try {
             resolution = rights.resolve(new ResolutionRequest(tenantId, str(source.get("artifactId")),
                     str(source.get("artifactVersionId")), str(source.get("sha256")), Scope.PROCESSING,
-                    "caption-correction"));
+                    purpose));
         } catch (RuntimeException unavailable) {
             throw new CaptionRefusedException(422, "RIGHTS_AUTHORITY_UNAVAILABLE",
                     "source rights and consent could not be resolved for this correction");

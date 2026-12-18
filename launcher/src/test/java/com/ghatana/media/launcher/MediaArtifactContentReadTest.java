@@ -56,6 +56,16 @@ class MediaArtifactContentReadTest {
         assertThat(receipt.sha256()).isEqualTo(artifact.sha256());
         assertThat(receipt.bytesCopied()).isEqualTo(source.length);
 
+        var exact = com.ghatana.media.runtime.MediaArtifactVersionReference.from(artifact);
+        var exactBytes = new ByteArrayOutputStream();
+        assertThat(store.copyContent("tenant-a", "principal-a", exact, exactBytes, source.length))
+                .isPresent();
+        assertThat(exactBytes.toByteArray()).containsExactly(source);
+        var obsolete = new com.ghatana.media.runtime.MediaArtifactVersionReference(artifact.artifactId(), "av1_other");
+        var obsoleteBytes = new ByteArrayOutputStream();
+        assertThat(store.copyContent("tenant-a", "principal-a", obsolete, obsoleteBytes, source.length)).isEmpty();
+        assertThat(obsoleteBytes.size()).isZero();
+
         ByteArrayOutputStream wrongOwner = new ByteArrayOutputStream();
         assertThat(store.copyContent("tenant-a", "principal-b", artifact.artifactId(),
                 artifact.version(), wrongOwner, source.length)).isEmpty();
@@ -387,7 +397,9 @@ class MediaArtifactContentReadTest {
                         "", Map.of());
                 assertThatThrownBy(() -> runtime.submit(request, authenticated))
                         .isInstanceOf(MediaCapabilityNotAdmittedException.class)
-                        .hasMessageContaining("authoritative source rights resolver is unavailable");
+                        .hasMessageContaining(jobType == JobType.MULTIMODAL
+                                ? "multimodal operation spec is missing or malformed"
+                                : "authoritative source rights resolver is unavailable");
             }
 
             assertThat(providerCalls).hasValue(0);

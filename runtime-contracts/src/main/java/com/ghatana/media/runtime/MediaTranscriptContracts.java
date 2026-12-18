@@ -18,6 +18,42 @@ public final class MediaTranscriptContracts {
     /** Legacy constructor value; stores must reject it because no effective purpose was resolved. */
     public static final String UNRESOLVED_PROCESSING_PURPOSE = "__UNRESOLVED_PROCESSING_PURPOSE__";
 
+    /**
+     * Projects the provider's single measured whole-PCM span into a transcript segment.
+     * The semantic transcript response has its own closed schema. Clock observations
+     * are separately bound to the governed artifact and its current authorization.
+     */
+    public static List<TranscriptSegment> sourceClockSpan(
+            Map<String, Object> result, Map<String, Object> artifactMetadata,
+            String authorizedClockEvidence, String transcriptText) {
+        if (!result.containsKey("timedObservations")) return List.of();
+        var clock = MediaRuntimeContracts.MultimodalOperationSpec.declaredSourceClock(artifactMetadata)
+                .orElseThrow(() -> new IllegalArgumentException("Missing declared source clock"));
+        if (!clock.mappingEvidenceRef().equals(authorizedClockEvidence)
+                || !Boolean.TRUE.equals(result.get("timingAvailable"))
+                || !(result.get("timedObservations") instanceof List<?> observations)
+                || observations.size() != 1 || !(observations.getFirst() instanceof Map<?, ?> span)
+                || span.size() != 5 || !"transcript-span".equals(span.get("label"))
+                || !clock.clockId().equals(span.get("sourceClockId"))
+                || !Long.valueOf(clock.ticksPerSecond()).equals(integralTick(span.get("ticksPerSecond")))
+                || !Long.valueOf(0).equals(integralTick(span.get("startTick")))) {
+            throw new IllegalArgumentException("Source-clock span does not match authorized artifact");
+        }
+        Long end = integralTick(span.get("endTick"));
+        if (end == null || end <= 0 || end > clock.durationTicks()) {
+            throw new IllegalArgumentException("Source-clock span exceeds artifact duration");
+        }
+        return List.of(new TranscriptSegment("transcript-span", transcriptText, "PROVIDER",
+                TranscriptSegmentTiming.sourceTicks(0, end, clock.clockId(),
+                        clock.ticksPerSecond(), clock.durationTicks())));
+    }
+
+    private static Long integralTick(Object value) {
+        if (value instanceof Long number) return number;
+        if (value instanceof Integer number) return number.longValue();
+        return null;
+    }
+
     /** Per-segment timing tags; every tag is explicit — nothing is inferred or flattened. */
     public enum SegmentTimingTag { NOT_SUPPLIED, PROVIDER_TIME_UNQUALIFIED, SOURCE_TICKS }
 

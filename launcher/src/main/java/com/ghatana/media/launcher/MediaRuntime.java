@@ -2241,6 +2241,31 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
     }
 
+    /** Copies one exact opaque version after checking its owner and publication state. */
+    Optional<ArtifactContentReadReceipt> copyArtifactContent(
+            String tenantId, String principalId, MediaArtifactVersionReference reference,
+            java.io.OutputStream target, long maxBytes) throws java.io.IOException {
+        ensureOpen();
+        requirePrincipal(principalId);
+        Objects.requireNonNull(reference, "reference");
+        Objects.requireNonNull(target, "target");
+        if (maxBytes < 1) throw new IllegalArgumentException("maxBytes must be positive");
+        if (config.productionLike()) {
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "SOURCE_ARTIFACT",
+                    "authoritative source rights resolver is unavailable");
+        }
+        MediaArtifact exact = artifact(tenantId, principalId, reference).orElse(null);
+        if (exact == null) return Optional.empty();
+        beginArtifactCopy();
+        try {
+            return copyVerifiedArtifactContentRegistered(tenantId, principalId, exact.artifactId(), exact.version(),
+                    target, maxBytes, () -> { }, exact);
+        } finally {
+            endArtifactCopy();
+        }
+    }
+
     @Override
     public Optional<ArtifactContentReadReceipt> copyArtifactContent(
             String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
@@ -2387,6 +2412,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private Optional<ArtifactContentReadReceipt> copyVerifiedArtifactContentRegistered(
             String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
             java.io.OutputStream target, long maxBytes, Runnable beforeExposure) throws java.io.IOException {
+        return copyVerifiedArtifactContentRegistered(tenantId, principalId, artifactId, expectedVersion,
+                target, maxBytes, beforeExposure, (MediaArtifact) null);
+    }
+
+    private Optional<ArtifactContentReadReceipt> copyVerifiedArtifactContentRegistered(
+            String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
+            java.io.OutputStream target, long maxBytes, Runnable beforeExposure, MediaArtifact exact) throws java.io.IOException {
         long effectiveMaxBytes = Math.min(maxBytes, config.maximumArtifactBytes());
         java.nio.file.Path staging = privateStagingFile();
         try (java.nio.channels.FileChannel stagedFile = java.nio.channels.FileChannel.open(staging,
@@ -2395,14 +2427,16 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             Optional<ArtifactContentReadReceipt> copied;
             try (java.io.OutputStream bounded = new BoundedArtifactReadOutputStream(
                     new NonClosingOutputStream(java.nio.channels.Channels.newOutputStream(stagedFile)), effectiveMaxBytes)) {
-                copied = artifactStore.copyContent(tenantId, principalId, artifactId, expectedVersion,
-                        bounded, effectiveMaxBytes);
+                copied = exact == null
+                        ? artifactStore.copyContent(tenantId, principalId, artifactId, expectedVersion, bounded, effectiveMaxBytes)
+                        : artifactStore.copyContent(tenantId, principalId, MediaArtifactVersionReference.from(exact),
+                                bounded, effectiveMaxBytes);
             }
             if (copied.isEmpty()) return Optional.empty();
             ArtifactContentReadReceipt receipt = copied.orElseThrow();
             long stagedBytes = stagedFile.size();
             if (!receipt.version().equals(expectedVersion) || stagedBytes != receipt.bytesCopied()
-                    || stagedBytes > effectiveMaxBytes
+                    || stagedBytes > effectiveMaxBytes || exact != null && stagedBytes != exact.sizeBytes()
                     || !receipt.sha256().equals(expectedVersion.value().substring(7))
                     || !sha256File(stagedFile).equals(receipt.sha256())) {
                 throw new java.io.IOException("Media artifact content did not match its verified read receipt");
@@ -9337,7 +9371,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     }
 
     private static boolean cancellationTerminal(JobStatus status) {
-        return status == JobStatus.COMPLETED || status == JobStatus.FAILED || status == JobStatus.CANCELLED;
+        return status == JobStatus.COMPLETED || status == JobStatus.FAILED || status == JobStatus.CANCELLED
+                || status == JobStatus.OUTCOME_UNKNOWN;
     }
 
     private static ProcessingJob confirmedCancellation(ProcessingJob current, String providerOutcome) {
@@ -10954,6 +10989,15 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     /** The runtime's bounded-label metrics, shared by the DEV_ONLY provider catalog and outage counters. */
     MediaWorkflowMetrics workflowMetrics() {
         return workflowMetrics;
+    }
+
+    /** The same server-owned authority and clock used at the STT effect boundary. */
+    com.ghatana.media.runtime.MediaSttLanguageQualification.Registry sttLanguageQualifications() {
+        return sttLanguageQualifications;
+    }
+
+    Clock qualificationClock() {
+        return clock;
     }
 
     void recordHttpRequest() {
@@ -13031,8 +13075,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         String transcriptText = String.valueOf(transcript.get("transcriptText"));
         String transcriptVersionRef = String.valueOf(transcript.get("transcriptVersionRef"));
         List<com.ghatana.media.runtime.MediaTranscriptContracts.TranscriptSegment> segments =
-                com.ghatana.media.runtime.MediaTranscriptContracts.segmentsFromParameterValue(
-                        transcript.get("segments"));
+                transcript.containsKey("segments")
+                        ? com.ghatana.media.runtime.MediaTranscriptContracts.segmentsFromParameterValue(
+                                transcript.get("segments"))
+                        : com.ghatana.media.runtime.MediaTranscriptContracts.sourceClockSpan(
+                                submission.result(), artifact.metadata(),
+                                sourceAuthorization.sourceClockEvidenceRef(), transcriptText);
         MediaSpeechToTextAdmission.Request speech = speechRequest(request);
         String consentId = sourceAuthorization.consentDecisionId().isBlank()
                 ? "NOT_APPLICABLE_HUMAN_CONSENT" : sourceAuthorization.consentDecisionId();
@@ -13438,8 +13486,39 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         @Override
         public Optional<ProcessingJob> findJobByRequest(String requestId) {
             ensureOpen();
-            return jobStore.findByRequest(parent.tenantId(), requestId)
-                    .filter(job -> job.principalId().equals(parent.principalId()));
+            // This lookup is used after a possibly lost submission acknowledgement.
+            // A deterministic request id alone cannot distinguish a prior, conflicting
+            // submission with the same visible source. Reconstruct the exact declared
+            // request and compare its complete durable fingerprint before permitting
+            // the caller to cancel the observed job.
+            var spec = com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec.from(parent);
+            if (spec == null) return Optional.empty();
+            for (var child : spec.children()) {
+                String expectedId = com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec
+                        .childRequestId(parent.requestId(), child.childKey());
+                if (!expectedId.equals(requestId)) continue;
+                String base = parent.correlationId().isBlank() ? "mm" : parent.correlationId();
+                String correlation = base + ":" + child.childKey();
+                if (correlation.length() > 512) correlation = correlation.substring(0, 512);
+                var expected = new ProcessingJobRequest(expectedId, parent.tenantId(), parent.principalId(),
+                        correlation, child.artifactId(), child.artifactVersion(), child.jobType(), child.providerHint(),
+                        child.parameters(), parent.governanceContext());
+                var selected = requireChildProviderVersion(selectProcessingProviders(expected),
+                        child.providerVersion(), child.jobType());
+                var provider = selected.getFirst();
+                // This mirrors the provider-list binding in submit(). STT and
+                // governed vision admit only the selected provider.
+                if (child.jobType() == JobType.SPEECH_TO_TEXT || config.productionLike()
+                        || sourceAuthorizationAuthority != null
+                        || provider.processingBoundary() == ProcessingBoundary.EXTERNAL) {
+                    selected = List.of(provider);
+                }
+                var descriptors = selected.stream().map(candidate -> new ProviderDescriptor(candidate.providerId(),
+                        candidate.providerVersion(), candidate.modelVersion(child.jobType()))).toList();
+                return jobStore.findByRequest(parent.tenantId(), requestId)
+                        .filter(job -> matchesExactMultimodalChildSubmission(expected, descriptors, job));
+            }
+            return Optional.empty();
         }
 
         @Override
@@ -13557,6 +13636,19 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return terminal(stored.status())
                 ? CancellationOutcome.UNSUPPORTED
                 : CancellationOutcome.REQUESTED_UNCONFIRMED;
+    }
+
+    static boolean matchesExactMultimodalChildSubmission(ProcessingJobRequest request,
+            List<ProviderDescriptor> providers, ProcessingJob job) {
+        return request != null && job != null && providers != null && !providers.isEmpty()
+                && request.requestId().equals(job.requestId())
+                && request.tenantId().equals(job.tenantId())
+                && request.principalId().equals(job.principalId())
+                && request.artifactId().equals(job.artifactId())
+                && request.expectedArtifactVersion().equals(job.expectedArtifactVersion())
+                && request.jobType() == job.jobType()
+                && providers.getFirst().providerId().equals(job.providerId())
+                && MediaJobRequestFingerprint.compute(request, providers).equals(job.requestFingerprint());
     }
 
     /**

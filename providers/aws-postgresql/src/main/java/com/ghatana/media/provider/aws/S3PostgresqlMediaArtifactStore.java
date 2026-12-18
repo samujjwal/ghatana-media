@@ -21,7 +21,6 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.UploadCompletionResult;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactCompletionResult;
 import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaLifecycleEventIntent;
-import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRecorderCreditRegistration;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.AuthoredTextKind;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Graph;
@@ -2180,6 +2179,50 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
 
     @Override
     public Optional<ArtifactContentReadReceipt> copyContent(
+            String tenantId, String principalId, MediaArtifactVersionReference reference,
+            OutputStream target, long maxBytes) throws IOException {
+        ensureOpen();
+        require(tenantId, "tenantId");
+        require(principalId, "principalId");
+        java.util.Objects.requireNonNull(reference, "reference");
+        java.util.Objects.requireNonNull(target, "target");
+        if (maxBytes < 1) throw new IllegalArgumentException("maxBytes must be positive");
+        // The same tenant fence protects exact-version bytes from concurrent retention erasure.
+        try (Connection fence = state.connection()) {
+            fence.setAutoCommit(false);
+            try {
+                MediaArtifact artifact;
+                MediaArtifactObjectOwnership.lockTenantRead(fence, tenantId);
+                try (PreparedStatement statement = fence.prepareStatement(
+                        "SELECT principal_id,version_id,file_name,content_type,size_bytes,sha256,object_reference,classification,"
+                                + "created_at,expires_at,metadata_json FROM media_artifacts "
+                                + "WHERE tenant_id=? AND artifact_id=? AND version_id=? AND expires_at>? "
+                                + "AND scan_status='CLEAN' " + FORMAT_ADMISSION_PREDICATE)) {
+                    statement.setString(1, tenantId);
+                    statement.setString(2, reference.artifactId());
+                    statement.setString(3, reference.versionId());
+                    statement.setLong(4, System.currentTimeMillis());
+                    try (ResultSet rows = statement.executeQuery()) {
+                        artifact = rows.next() ? readArtifact(tenantId, reference.artifactId(), rows) : null;
+                    }
+                }
+                var receipt = copyArtifactUnderTenantFence(artifact, principalId, target, maxBytes);
+                fence.commit();
+                return receipt;
+            } catch (IOException | RuntimeException failure) {
+                try { fence.rollback(); } catch (SQLException rollbackFailure) { failure.addSuppressed(rollbackFailure); }
+                throw failure;
+            } catch (SQLException failure) {
+                try { fence.rollback(); } catch (SQLException rollbackFailure) { failure.addSuppressed(rollbackFailure); }
+                throw new IOException("Unable to fence exact Media artifact content read against erasure", failure);
+            }
+        } catch (SQLException failure) {
+            throw new IOException("Unable to open exact Media artifact read fence", failure);
+        }
+    }
+
+    @Override
+    public Optional<ArtifactContentReadReceipt> copyContent(
             String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
             OutputStream target, long maxBytes) throws IOException {
         ensureOpen();
@@ -2258,6 +2301,11 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         if (maxBytes < 1) throw new IllegalArgumentException("maxBytes must be positive");
 
         MediaArtifact artifact = readVersionArtifact(fence, tenantId, artifactId, expectedVersion).orElse(null);
+        return copyArtifactUnderTenantFence(artifact, principalId, target, maxBytes);
+    }
+
+    private Optional<ArtifactContentReadReceipt> copyArtifactUnderTenantFence(
+            MediaArtifact artifact, String principalId, OutputStream target, long maxBytes) throws IOException {
         if (artifact == null || !artifact.principalId().equals(principalId)) return Optional.empty();
         if (artifact.sizeBytes() > maxBytes) {
             throw new IllegalArgumentException("MEDIA_ARTIFACT_READ_LIMIT: source exceeds the requested byte ceiling");
@@ -2310,7 +2358,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                     target.write(buffer, 0, read);
                 }
             }
-            return Optional.of(new ArtifactContentReadReceipt(expectedVersion, actualSha256, copied));
+            return Optional.of(new ArtifactContentReadReceipt(artifact.version(), actualSha256, copied));
         } finally {
             Files.deleteIfExists(staged);
         }

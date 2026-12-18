@@ -73,6 +73,19 @@ class MediaArtifactVersionTest {
     }
 
     @Test
+    void exactContentCopyWithoutStoreSupportFailsClosed() {
+        MediaArtifact current = artifact(DIGEST);
+        MediaArtifactStore store = new ArtifactOnlyStore(current);
+        var output = new java.io.ByteArrayOutputStream();
+        for (var reference : java.util.List.of(MediaArtifactVersionReference.from(current),
+                new MediaArtifactVersionReference(current.artifactId(), "av1_other"))) {
+            assertThatThrownBy(() -> store.copyContent("tenant-a", "principal-a", reference, output, 1024))
+                    .isInstanceOf(UnsupportedOperationException.class);
+            assertThat(output.size()).isZero();
+        }
+    }
+
+    @Test
     void exactOpaqueVersionReferenceLookupRejectsExpiredArtifactByDefault() {
         MediaArtifact expired = artifact(DIGEST, Instant.now().minusSeconds(1));
         MediaArtifactStore store = new ArtifactOnlyStore(expired);

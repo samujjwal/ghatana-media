@@ -381,12 +381,6 @@ public final class WhisperOnnxSttProvider implements MediaProcessingProvider {
             if (!timed.isEmpty()) {
                 submissionResult.put("timedObservations", timed);
                 submissionResult.put("timingAvailable", true);
-                Map<String, Object> segment = sourceTickSegment(
-                        text, audio.getSampleCount(), audio.sampleRate(),
-                        context.artifact().metadata());
-                if (segment != null) {
-                    transcriptResponse.put("segments", List.of(segment));
-                }
             }
             ProviderSubmission submission = new ProviderSubmission(
                     AttemptFinality.SUCCEEDED, operationId, receiptId,

@@ -224,6 +224,10 @@ final class MediaDevIssuerHeadlessAuthFixture implements AutoCloseable {
         environment.put("JAVA_TOOL_OPTIONS", authGateway.javaToolOptions());
     }
 
+    void addGatewayTrust(java.security.KeyStore destination) throws Exception {
+        authGateway.addTrustedCertificates(destination);
+    }
+
     void configureLicenseRegistrar(Map<String, String> environment, String registrarSubject, Path secretFile)
             throws Exception {
         if (registrarTokenEndpoint != null) throw new IllegalStateException("license registrar fixture already configured");

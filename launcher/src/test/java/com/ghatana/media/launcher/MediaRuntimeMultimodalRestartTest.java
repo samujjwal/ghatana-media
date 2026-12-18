@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
+import com.ghatana.media.runtime.MediaJobRequestFingerprint;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaChildJobDispatcher;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext;
@@ -42,6 +43,25 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** M5: multimodal admission gating and persisted restart-binding checks. */
 class MediaRuntimeMultimodalRestartTest {
+    @Test
+    void ambiguousChildLookupRequiresTheCompleteOriginalSubmission() {
+        var governance = com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext.compatibilityDefault();
+        String version = "sha256:" + "a".repeat(64);
+        var request = new ProcessingJobRequest("parent:stt", "tenant", "principal", "correlation:stt",
+                "source", version, JobType.SPEECH_TO_TEXT, "stt", Map.of("language", "en"), governance);
+        var rebound = new ProcessingJobRequest("parent:stt", "tenant", "principal", "correlation:stt",
+                "source", version, JobType.SPEECH_TO_TEXT, "stt", Map.of("language", "es"), governance);
+        var providers = List.of(new MediaJobRequestFingerprint.ProviderDescriptor("stt", "v1", "model-v1"));
+        Instant now = Instant.now();
+        var job = new ProcessingJob("child", request.requestId(), request.tenantId(), request.principalId(),
+                request.artifactId(), request.jobType(), "stt", JobStatus.RUNNING, now, now, null,
+                Map.of(), "", 1, version, MediaJobRequestFingerprint.compute(request, providers));
+
+        assertThat(MediaRuntime.matchesExactMultimodalChildSubmission(request, providers, job)).isTrue();
+        assertThat(MediaRuntime.matchesExactMultimodalChildSubmission(rebound, providers, job)).isFalse();
+        assertThat(MediaRuntime.matchesExactMultimodalChildSubmission(request,
+                List.of(new MediaJobRequestFingerprint.ProviderDescriptor("stt", "v2", "model-v1")), job)).isFalse();
+    }
 
     private static final String TARGET_CAPABILITY_REF = "media.multimodal.observe.source-grounded";
     private static final String TARGET_OPERATION_REF =

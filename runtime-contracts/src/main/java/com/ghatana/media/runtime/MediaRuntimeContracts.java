@@ -3810,6 +3810,12 @@ public final class MediaRuntimeContracts {
                 java.io.OutputStream target, long maxBytes) throws java.io.IOException {
             throw new UnsupportedOperationException("Verified artifact content reads are not supported by this store");
         }
+        /** Read the exact opaque version, including when multiple versions share a content digest. */
+        default Optional<ArtifactContentReadReceipt> copyContent(
+                String tenantId, String principalId, MediaArtifactVersionReference reference,
+                java.io.OutputStream target, long maxBytes) throws java.io.IOException {
+            throw new UnsupportedOperationException("Exact-version artifact content reads are not supported by this store");
+        }
         default Optional<ArtifactContentReadReceipt> copyContent(
                 String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
                 java.io.OutputStream target, long maxBytes, MediaOperationDeadline deadline) throws java.io.IOException {

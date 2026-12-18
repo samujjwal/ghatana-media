@@ -324,8 +324,20 @@ class MediaPostgresqlS3ArtifactErasureTreeTest {
              PostgresqlMediaPrivacyMaintenance maintenance = new PostgresqlMediaPrivacyMaintenance(environment)) {
             MediaArtifact expired = complete(store, tenant, principal, "read-race.wav", "read-race:" + runId);
 
+            var staleBytes = new ByteArrayOutputStream();
+            assertThat(store.copyContent(tenant, principal,
+                    new com.ghatana.media.runtime.MediaArtifactVersionReference(expired.artifactId(), "av1_missing"),
+                    staleBytes, expired.sizeBytes())).isEmpty();
+            assertThat(staleBytes.size()).isZero();
+            var foreignBytes = new ByteArrayOutputStream();
+            assertThat(store.copyContent(tenant, "another-principal",
+                    com.ghatana.media.runtime.MediaArtifactVersionReference.from(expired), foreignBytes,
+                    expired.sizeBytes())).isEmpty();
+            assertThat(foreignBytes.size()).isZero();
+
             Future<java.util.Optional<com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceipt>> read =
-                    executor.submit(() -> store.copyContent(tenant, principal, expired.artifactId(), expired.version(),
+                    executor.submit(() -> store.copyContent(tenant, principal,
+                            com.ghatana.media.runtime.MediaArtifactVersionReference.from(expired),
                             blockingTarget, expired.sizeBytes()));
             assertThat(stagedBytesReady.await(15, TimeUnit.SECONDS))
                     .as("reader reached publication after staging and digest verification").isTrue();

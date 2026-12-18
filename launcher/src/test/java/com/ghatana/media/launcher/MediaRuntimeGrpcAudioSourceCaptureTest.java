@@ -34,6 +34,30 @@ import org.junit.jupiter.api.Test;
 class MediaRuntimeGrpcAudioSourceCaptureTest {
 
     @Test
+    void configuredCaptureOpensAtTheExactIndexedSequenceStart() {
+        var env = Map.of("MEDIA_CAPTURE_GRPC_AUDIO_SOURCE_REF", "capture://device-7/session@v4",
+                "MEDIA_CAPTURE_GRPC_AUDIO_SOURCE_VERSION", "artifact-audio@v9",
+                "MEDIA_CAPTURE_GRPC_AUDIO_CLOCK_EPOCH", "device-clock-v2",
+                "MEDIA_CAPTURE_GRPC_AUDIO_SEQUENCE_START", "8");
+        var source = MediaGrpcCapture.Source.read(env, "AUDIO_");
+        var capture = new MediaGrpcCapture(null, source, null, null, 128);
+        var request = new StreamSessionRequest("tenant", "principal", "correlation", StreamKind.AUDIO,
+                "", 1024, Duration.ofMinutes(1), Map.of());
+        var opened = capture.openRequest(request);
+        assertThat(opened.sequenceStart()).isEqualTo(8);
+        assertThat(opened.sourceRef()).isEqualTo(source.ref());
+        assertThat(opened.sessionRequest().clockDomainRef()).isEqualTo(source.clock());
+        assertThat(MediaGrpcCapture.sequenceStart(Map.of(), "VIDEO_")).isZero();
+        for (String invalid : List.of("", "-1", "01", "2147483647", "not-a-number")) {
+            assertThatThrownBy(() -> MediaGrpcCapture.sequenceStart(
+                    Map.of("MEDIA_CAPTURE_GRPC_AUDIO_SEQUENCE_START", invalid), "AUDIO_"))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(MediaGrpcCapture.sequenceStart(
+                Map.of("MEDIA_CAPTURE_GRPC_VIDEO_SEQUENCE_START", "2147483646"), "VIDEO_")).isEqualTo(2147483646L);
+    }
+
+    @Test
     void audioPullFrameLimitIsBoundedByTheProtocolMaximum() {
         assertThat(MediaGrpcCapture.audioBatchFrames(Map.of())).isEqualTo(128);
         assertThat(MediaGrpcCapture.audioBatchFrames(Map.of("MEDIA_CAPTURE_GRPC_BATCH_FRAMES", "2"))).isEqualTo(2);
@@ -716,7 +740,7 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
                 "MEDIA_CAPTURE_GRPC_CLIENT_CERT", dir.resolve("client.pem").toString(),
                 "MEDIA_CAPTURE_GRPC_CLIENT_KEY", dir.resolve("client.key").toString(),
                 prefix + "SOURCE_REF", scope.getSource(), prefix + "SOURCE_VERSION", scope.getVersion(),
-                prefix + "CLOCK_EPOCH", scope.getClockEpoch()));
+                prefix + "CLOCK_EPOCH", scope.getClockEpoch(), prefix + "SEQUENCE_START", "8"));
     }
 
     private static CaptureGrpcClient connect(Path dir, int port, String identity) throws Exception {

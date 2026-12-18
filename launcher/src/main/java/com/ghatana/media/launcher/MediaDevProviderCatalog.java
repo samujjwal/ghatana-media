@@ -9,6 +9,8 @@ import com.ghatana.media.production.rendering.BoundedProcessRunner;
 import com.ghatana.media.runtime.localmodel.FileDigestCache;
 import com.ghatana.media.runtime.localmodel.LocalModelInstall;
 import com.ghatana.media.runtime.localmodel.LocalModelManifest;
+import com.ghatana.media.runtime.MediaSpeechToTextAdmission;
+import com.ghatana.media.runtime.MediaSttLanguageQualification;
 import com.ghatana.stt.provider.LocalWhisperCppSttProvider;
 import com.ghatana.tts.local.LocalKokoroSynthesizer;
 import com.ghatana.tts.local.LocalKokoroTtsProvider;
@@ -135,7 +137,8 @@ final class MediaDevProviderCatalog {
     /** One provider's cached result. */
     record Entry(LocalProvider provider, String kind, Observation observation, Instant checkedAt, long probeMillis) { }
 
-    private record Snapshot(Instant checkedAt, long takenNanos, List<Entry> entries) { }
+    private record Snapshot(Instant checkedAt, long takenNanos, List<Entry> entries,
+                            Instant qualificationExpiresAt) { }
 
     private final List<Probe> probes;
     private final Duration ttl;
@@ -185,7 +188,9 @@ final class MediaDevProviderCatalog {
     }
 
     private boolean expired(Snapshot value) {
-        return System.nanoTime() - value.takenNanos() >= ttl.toNanos();
+        return System.nanoTime() - value.takenNanos() >= ttl.toNanos()
+                || (value.qualificationExpiresAt() != null
+                    && !clock.instant().isBefore(value.qualificationExpiresAt()));
     }
 
     private Snapshot refresh() {
@@ -230,7 +235,11 @@ final class MediaDevProviderCatalog {
                         ? new Entry(entry.provider(), entry.kind(), Observation.of(State.UNAVAILABLE, "OBSERVATION_EXPIRED"),
                                 checkedAt, entry.probeMillis()) : entry);
             }
-            Snapshot fresh = new Snapshot(checkedAt, started, List.copyOf(entries));
+            Instant qualificationExpiresAt = entries.stream()
+                    .map(entry -> entry.observation().extras().get("qualityQualificationValidUntil"))
+                    .filter(String.class::isInstance).map(String.class::cast)
+                    .map(Instant::parse).min(Instant::compareTo).orElse(null);
+            Snapshot fresh = new Snapshot(checkedAt, started, List.copyOf(entries), qualificationExpiresAt);
             snapshot = fresh;
             refreshCount.incrementAndGet();
             for (Entry entry : entries) {
@@ -267,22 +276,27 @@ final class MediaDevProviderCatalog {
     }
 
     private Map<String, Object> render(Snapshot value) {
+        Instant now = clock.instant();
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("schema", SCHEMA);
         view.put("scope", "DEV_ONLY");
         view.put("checkedAt", value.checkedAt().toString());
-        view.put("cacheTtlSeconds", ttl.toSeconds());
+        // A cached language qualification must never outlive its earliest evidence expiry.
+        long effectiveTtl = value.qualificationExpiresAt() == null ? ttl.toSeconds()
+                : Math.max(0, Math.min(ttl.toSeconds(),
+                        Duration.between(value.checkedAt(), value.qualificationExpiresAt()).toSeconds()));
+        view.put("cacheTtlSeconds", effectiveTtl);
         view.put("productionEligible", false);
         view.put("fallbackPolicy", MediaDevOutage.FALLBACK_POLICY);
         view.put("note", "Observed readiness of local development providers; not a quality, rights, approval or "
                 + "production-eligibility claim. Readiness comes from manifest digest checks and live probes.");
         List<Map<String, Object>> providers = new ArrayList<>();
-        for (Entry entry : value.entries()) providers.add(renderEntry(entry));
+        for (Entry entry : value.entries()) providers.add(renderEntry(entry, now));
         view.put("providers", providers);
         return view;
     }
 
-    private Map<String, Object> renderEntry(Entry entry) {
+    private Map<String, Object> renderEntry(Entry entry, Instant now) {
         Observation o = entry.observation();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("providerId", entry.provider().label());
@@ -309,6 +323,13 @@ final class MediaDevProviderCatalog {
         out.put("device", device);
         if (detailed) {
             Map<String, Object> extras = new LinkedHashMap<>(o.extras());
+            if (extras.get("qualityQualificationValidUntil") instanceof String until
+                    && !now.isBefore(Instant.parse(until))) {
+                extras.put("qualityQualification", "NOT_QUALIFIED");
+                extras.put("qualifiedLanguageTags", List.of());
+                extras.put("autoLanguageQualified", false);
+                extras.remove("qualityQualificationValidUntil");
+            }
             if (!extras.isEmpty()) out.put("runtime", extras);
         }
         out.put("productionEligible", false);
@@ -348,7 +369,7 @@ final class MediaDevProviderCatalog {
         int concurrency = (int) seconds(environment, CONCURRENCY_ENV, Duration.ofSeconds(DEFAULT_CONCURRENCY), 1, 8)
                 .toSeconds();
         List<Probe> probes = List.of(
-                new WhisperProbe(stt, environment),
+                new WhisperProbe(stt, environment, runtime.sttLanguageQualifications(), runtime.qualificationClock()),
                 new KokoroProbe(tts, !runtime.config().productionLike() && "dev".equalsIgnoreCase(runtime.config().profile())),
                 new VisionProbe(LocalProvider.FLORENCE, "VISION", vision, false),
                 new VisionProbe(LocalProvider.QWEN, "MULTIMODAL_QA", vision, true),
@@ -423,11 +444,20 @@ final class MediaDevProviderCatalog {
     static final class WhisperProbe implements Probe {
         private final LocalWhisperCppSttProvider stt;
         private final Map<String, String> environment;
+        private final MediaSttLanguageQualification.Registry qualifications;
+        private final Clock clock;
         private volatile boolean everReady;
 
         WhisperProbe(LocalWhisperCppSttProvider stt, Map<String, String> environment) {
+            this(stt, environment, MediaSttLanguageQualification.Registry.empty(), Clock.systemUTC());
+        }
+
+        WhisperProbe(LocalWhisperCppSttProvider stt, Map<String, String> environment,
+                     MediaSttLanguageQualification.Registry qualifications, Clock clock) {
             this.stt = stt;
             this.environment = environment;
+            this.qualifications = Objects.requireNonNull(qualifications);
+            this.clock = Objects.requireNonNull(clock);
         }
 
         @Override public LocalProvider provider() { return LocalProvider.WHISPER; }
@@ -460,8 +490,15 @@ final class MediaDevProviderCatalog {
             }
             if (pin.version() != null) identity.extras.put("runtimeVersion", pin.version());
             identity.extras.put("artifactAdmission", stt.install().manifest().admission().scope());
-            stt.speechToTextProfile().ifPresent(profile ->
-                    identity.extras.put("qualityQualification", profile.qualification().name()));
+            var profile = stt.speechToTextProfile().orElse(null);
+            Qualification qualification = qualifiedLanguages(profile, stt.providerId(), stt.providerVersion(),
+                    qualifications, clock.instant());
+            identity.extras.put("qualityQualification", qualification.languages().isEmpty() ? "NOT_QUALIFIED" : "QUALIFIED");
+            identity.extras.put("qualifiedLanguageTags", List.copyOf(qualification.languages()));
+            identity.extras.put("autoLanguageQualified", qualification.autoQualified());
+            if (qualification.validUntil() != null) {
+                identity.extras.put("qualityQualificationValidUntil", qualification.validUntil().toString());
+            }
             identity.device = unreportedDevice("whisper-cli reports its compute device only while it runs inference");
             var runner = stt.runner();
             if (runner == null) return identity.build(State.UNAVAILABLE, "RUNTIME_NOT_READY", "");
@@ -487,6 +524,32 @@ final class MediaDevProviderCatalog {
                 return identity.build(State.UNAVAILABLE, "BINARY_NOT_EXECUTABLE", "");
             }
         }
+    }
+
+    /** Exact current admission facts, separate from installed model languages and artifact readiness. */
+    record Qualification(Set<String> languages, boolean autoQualified, Instant validUntil) { }
+
+    static Qualification qualifiedLanguages(MediaSpeechToTextAdmission.Profile profile, String providerId,
+            String providerVersion, MediaSttLanguageQualification.Registry registry, Instant now) {
+        if (profile == null || !profile.providerId().equals(providerId)
+                || !profile.providerVersion().equals(providerVersion)
+                || profile.qualification() != MediaSpeechToTextAdmission.ProfileQualification.QUALIFIED) {
+            return new Qualification(Set.of(), false, null);
+        }
+        Set<String> languages = new TreeSet<>();
+        Instant earliestExpiry = null;
+        for (String language : profile.supportedLanguageTags()) {
+            Instant latestExpiry = registry.entries().stream()
+                    .filter(entry -> new MediaSttLanguageQualification.Registry(List.of(entry)).admits(profile, language, now))
+                    .map(MediaSttLanguageQualification.Entry::validUntil).max(Instant::compareTo).orElse(null);
+            if (latestExpiry != null) {
+                languages.add(language);
+                if (earliestExpiry == null || latestExpiry.isBefore(earliestExpiry)) earliestExpiry = latestExpiry;
+            }
+        }
+        boolean auto = profile.autoDetectionQualified() && !languages.isEmpty()
+                && languages.size() == profile.supportedLanguageTags().size();
+        return new Qualification(Collections.unmodifiableSet(languages), auto, earliestExpiry);
     }
 
     /** Kokoro: manifest digests, the pinned worker script and the persistent worker's own authenticated health. */

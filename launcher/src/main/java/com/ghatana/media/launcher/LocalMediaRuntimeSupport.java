@@ -497,14 +497,29 @@ public final class LocalMediaRuntimeSupport {
         public Optional<ArtifactContentReadReceipt> copyContent(
                 String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
                 OutputStream target, long maxBytes) throws IOException {
-            ensureActive();
             java.util.Objects.requireNonNull(expectedVersion, "expectedVersion");
+            return copyContent(tenantId, principalId, artifactId, expectedVersion, null, target, maxBytes);
+        }
+
+        @Override
+        public Optional<ArtifactContentReadReceipt> copyContent(
+                String tenantId, String principalId, com.ghatana.media.runtime.MediaArtifactVersionReference reference,
+                OutputStream target, long maxBytes) throws IOException {
+            java.util.Objects.requireNonNull(reference, "reference");
+            return copyContent(tenantId, principalId, reference.artifactId(), null, reference.versionId(), target, maxBytes);
+        }
+
+        private Optional<ArtifactContentReadReceipt> copyContent(
+                String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion,
+                String expectedOpaqueVersion, OutputStream target, long maxBytes) throws IOException {
+            ensureActive();
             java.util.Objects.requireNonNull(target, "target");
             if (maxBytes < 1) throw new IllegalArgumentException("maxBytes must be positive");
             MediaArtifact artifact = artifacts.get(key(tenantId, artifactId));
             if (artifact == null || !artifact.expiresAt().isAfter(Instant.now())
                     || !artifact.principalId().equals(principalId)
-                    || !artifact.version().equals(expectedVersion)) {
+                    || expectedVersion != null && !artifact.version().equals(expectedVersion)
+                    || expectedOpaqueVersion != null && !artifact.versionId().equals(expectedOpaqueVersion)) {
                 return Optional.empty();
             }
             if (artifact.sizeBytes() > maxBytes) {
@@ -544,7 +559,7 @@ public final class LocalMediaRuntimeSupport {
                 failedClosed.set(true);
                 throw new IOException("Stored Media artifact bytes do not match their immutable version");
             }
-            return Optional.of(new ArtifactContentReadReceipt(expectedVersion, actualSha256, copied));
+            return Optional.of(new ArtifactContentReadReceipt(artifact.version(), actualSha256, copied));
         }
         @Override public boolean durable() { return false; }
         @Override public boolean productionEligible() { return false; }

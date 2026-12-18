@@ -210,6 +210,11 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
 
     public String javaToolOptions() { return tlsProxy.javaToolOptions(); }
 
+    /** Copies only the public test CA certificates into a combined child trust store. */
+    public void addTrustedCertificates(java.security.KeyStore destination) throws Exception {
+        tlsProxy.addTrustedCertificates(destination);
+    }
+
     /** Writes private JVM TLS options for a child launcher without exposing them through JAVA_TOOL_OPTIONS. */
     public Path writeJavaOptionsArgFile(Path destination) throws IOException {
         return tlsProxy.writeJavaOptionsArgFile(destination);
@@ -338,6 +343,15 @@ public final class MediaSharedAuthGatewayFixture implements AutoCloseable {
 
         private void start() { server.start(); }
         private String baseUrl() { return "https://127.0.0.1:" + server.getAddress().getPort(); }
+
+        private void addTrustedCertificates(java.security.KeyStore destination) throws Exception {
+            var source = java.security.KeyStore.getInstance("PKCS12");
+            try (var input = Files.newInputStream(trustStorePath)) { source.load(input, password.toCharArray()); }
+            for (String alias : java.util.Collections.list(source.aliases())) {
+                var certificate = source.getCertificate(alias);
+                if (certificate != null) destination.setCertificateEntry("auth-gateway-" + alias, certificate);
+            }
+        }
 
         private String javaToolOptions() {
             return "-Djavax.net.ssl.trustStore=" + trustStorePath

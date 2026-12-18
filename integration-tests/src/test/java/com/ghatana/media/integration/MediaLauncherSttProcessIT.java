@@ -36,6 +36,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -53,7 +54,50 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 @Tag("integration")
 class MediaLauncherSttProcessIT {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final String PRINCIPAL = MediaLauncherProcessFixtures.PRINCIPAL;
+    @org.junit.jupiter.api.io.TempDir
+    Path fixtureDirectory;
+    private MediaDevIssuerHeadlessAuthFixture auth;
+    private String principal;
+    private String fixtureToken;
+    private String timelineSchema;
+    private MediaTestS3TlsProxy s3TlsProxy;
+
+    @org.junit.jupiter.api.BeforeEach
+    void installIdentity() throws Exception {
+        String run = UUID.randomUUID().toString().replace("-", "");
+        timelineSchema = "media_dev_" + run;
+        try (var connection = java.sql.DriverManager.getConnection(
+                POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.createStatement()) {
+            statement.execute("CREATE SCHEMA \"" + timelineSchema + "\"");
+        }
+        auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, fixtureDirectory.resolve("shared-auth"),
+                run, TENANT, "launcher-stt-fixture");
+        principal = auth.principal();
+        fixtureToken = auth.token(List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+                "media:job:create", "media:job:read", "media:job:cancel", "media:provider:read", "media:caption-version:write",
+                "media:project:dev:read", "media:project:dev:write"), 840);
+        s3TlsProxy = new MediaTestS3TlsProxy(fixtureDirectory, LOCALSTACK.getEndpointOverride(S3), auth);
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void closeIdentity() throws Exception {
+        try {
+            if (s3TlsProxy != null) s3TlsProxy.close();
+        } finally {
+            try {
+                if (auth != null) auth.close();
+            } finally {
+                if (timelineSchema != null) {
+                    try (var connection = java.sql.DriverManager.getConnection(
+                            POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                         var statement = connection.createStatement()) {
+                        statement.execute("DROP SCHEMA IF EXISTS \"" + timelineSchema + "\" CASCADE");
+                    }
+                }
+            }
+        }
+    }
 
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
@@ -83,9 +127,11 @@ class MediaLauncherSttProcessIT {
             String baseClasspath = System.getProperty("media.child.classpath", "");
             assertThat(baseClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             installChildServiceDescriptors(serviceRoot);
+            installProcessPolicy(env, serviceRoot, null, null, null);
             environmentClasspath = serviceRoot + java.io.File.pathSeparator + baseClasspath;
             launcher = startLauncher(environmentClasspath, env, log);
             awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, fixtureToken);
 
             byte[] audio = syntheticWav((short) 1);
             String sha = sha256(audio);
@@ -96,9 +142,11 @@ class MediaLauncherSttProcessIT {
                     {"tenantId":"%s","principalId":"%s","fileName":"synthetic.wav",
                      "contentType":"audio/wav","expectedSizeBytes":%d,"expectedSha256":"%s",
                      "classification":"CONFIDENTIAL","retention":"P30D","metadata":{%s}}
-                    """.formatted(TENANT, PRINCIPAL, audio.length, sha, metadata);
-            JsonNode begun = JSON.readTree(send(port, TENANT, "POST", "/api/v1/artifacts/uploads",
-                    uploadBody, "application/json", "launcher-fixture-upload-" + run).body());
+                    """.formatted(TENANT, principal, audio.length, sha, metadata);
+            HttpResponse<String> begin = send(port, TENANT, "POST", "/api/v1/artifacts/uploads",
+                    uploadBody, "application/json", "launcher-fixture-upload-" + run);
+            assertThat(begin.statusCode()).as("begin upload HTTP status").isEqualTo(201);
+            JsonNode begun = JSON.readTree(begin.body());
             String uploadId = begun.path("uploadId").asText();
             assertThat(uploadId).isNotBlank();
             assertThat(sendBytes(port, TENANT, "PUT", "/api/v1/artifacts/uploads/" + uploadId + "/chunks/0",
@@ -120,8 +168,10 @@ class MediaLauncherSttProcessIT {
             String consentId = registerSyntheticRightsAndRevoke(env, artifactId, versionId, sha, run);
             env.put("MEDIA_FIXTURE_ARTIFACT_ID", artifactId);
             env.put("MEDIA_FIXTURE_SOURCE_VERSION", "sha256:" + sha);
+            installProcessPolicy(env, serviceRoot, artifactId, versionId, sha);
             launcher = startLauncher(environmentClasspath, env, log);
             awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, fixtureToken);
             HttpResponse<String> providers = send(port, TENANT, "GET", "/api/v1/providers",
                     "", "application/json", null);
             assertThat(providers.statusCode()).isEqualTo(200);
@@ -138,7 +188,7 @@ class MediaLauncherSttProcessIT {
                        "externalProcessingAllowed":false,"retentionPolicy":"short-lived-media",
                        "providerRetentionAllowed":false,"biometricProcessingAllowed":false,
                        "biometricProcessingBasis":"","biometricSensitivity":"NONE","automationRisk":"ASSISTIVE"}}
-                    """.formatted(run, TENANT, PRINCIPAL, run, artifactId, sha, PROVIDER_ID,
+                    """.formatted(run, TENANT, principal, run, artifactId, sha, PROVIDER_ID,
                     PROFILE_ID, PROFILE_DIGEST, consentId);
             HttpResponse<String> accepted = send(port, TENANT, "POST", "/api/v1/jobs", jobBody,
                     "application/json", null);
@@ -179,6 +229,7 @@ class MediaLauncherSttProcessIT {
 
             launcher = startLauncher(environmentClasspath, env, log);
             awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, fixtureToken);
             HttpResponse<String> readback = send(port, TENANT, "GET", "/api/v1/artifacts/" + artifactId,
                     "", "application/json", null);
             assertThat(readback.statusCode()).as(readback.body()).isEqualTo(200);
@@ -235,11 +286,8 @@ class MediaLauncherSttProcessIT {
             try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
             Map<String, String> env = environment(bucket, port);
             env.put("MEDIA_JOB_TIMEOUT_MS", "5000");
-            env.put("MEDIA_JWT_HMAC_SECRET_REFERENCE", "secret:env:MEDIA_LAUNCHER_TEST_JWT_SECRET");
-            env.put("MEDIA_JWT_ISSUER", "https://issuer.example");
-            env.put("MEDIA_JWT_AUDIENCE", "ghatana-runtime");
-            env.put("MEDIA_LAUNCHER_TEST_JWT_SECRET", "media-launcher-recovery-secret-0123456789");
             serviceRoot = Files.createTempDirectory("media-launcher-job-recovery-services-");
+            installProcessPolicy(env, serviceRoot, null, null, null);
             dispatchMarker = Files.createTempFile("media-launcher-provider-dispatch-", ".log");
             Files.deleteIfExists(dispatchMarker);
             env.put("MEDIA_FIXTURE_PROVIDER_DISPATCH_MARKER", dispatchMarker.toString());
@@ -252,10 +300,11 @@ class MediaLauncherSttProcessIT {
             installChildServiceDescriptors(serviceRoot, MediaLauncherProcessFixtures.BlockingTranscode.class,
                     MediaLauncherProcessFixtures.AvailableFallbackTranscode.class);
             environmentClasspath = serviceRoot + java.io.File.pathSeparator + baseClasspath;
-            String token = authenticatedJwt(PRINCIPAL, TENANT, env.get("MEDIA_LAUNCHER_TEST_JWT_SECRET"));
+            String token = fixtureToken;
 
             launcher = startLauncher(environmentClasspath, env, log);
             awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, fixtureToken);
 
             byte[] audio = syntheticWav((short) 2);
             String sha = sha256(audio);
@@ -266,10 +315,12 @@ class MediaLauncherSttProcessIT {
                     {"tenantId":"%s","principalId":"%s","fileName":"synthetic.wav",
                      "contentType":"audio/wav","expectedSizeBytes":%d,"expectedSha256":"%s",
                      "classification":"CONFIDENTIAL","retention":"P30D","metadata":{%s}}
-                    """.formatted(TENANT, PRINCIPAL, audio.length, sha, metadata);
-            JsonNode begun = JSON.readTree(sendAuthenticated(port, TENANT, token, "POST",
+                    """.formatted(TENANT, principal, audio.length, sha, metadata);
+            HttpResponse<String> begin = sendAuthenticated(port, TENANT, token, "POST",
                     "/api/v1/artifacts/uploads", uploadBody, "application/json",
-                    "launcher-recovery-upload-" + run).body());
+                    "launcher-recovery-upload-" + run);
+            assertThat(begin.statusCode()).as("begin upload HTTP status").isEqualTo(201);
+            JsonNode begun = JSON.readTree(begin.body());
             String uploadId = begun.path("uploadId").asText();
             assertThat(uploadId).isNotBlank();
             assertThat(sendAuthenticatedBytes(port, TENANT, token, "PUT",
@@ -284,8 +335,12 @@ class MediaLauncherSttProcessIT {
             stopLauncher(launcher);
             launcher = null;
 
+            String versionId = readOwnedArtifactVersion(artifactId, sha);
+            registerSyntheticRights(env, artifactId, versionId, sha, run);
+            installProcessPolicy(env, serviceRoot, artifactId, versionId, sha);
             launcher = startLauncher(environmentClasspath, env, log);
             awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, fixtureToken);
             HttpResponse<String> providers = send(port, TENANT, "GET",
                     "/api/v1/providers", "", "application/json", null);
             assertThat(providers.statusCode()).as(providers.body()).isEqualTo(200);
@@ -295,10 +350,17 @@ class MediaLauncherSttProcessIT {
             String jobBody = """
                     {"requestId":"%s","tenantId":"%s","principalId":"%s",
                      "correlationId":"launcher-recovery-corr-%s","artifactId":"%s",
-                     "expectedArtifactVersion":"sha256:%s","jobType":"TRANSCODE",
-                    "providerHint":"%s","parameters":{}}
-                    """.formatted(requestId, TENANT, PRINCIPAL, run, artifactId, sha,
-                    MediaLauncherProcessFixtures.BLOCKING_PROVIDER_ID);
+                     "expectedArtifactVersion":"sha256:%s","jobType":"SPEECH_TO_TEXT",
+                     "providerHint":"%s","parameters":{"profileId":"launcher-synthetic-profile",
+                       "profileVersion":"v1","profileConfigurationDigest":"%s",
+                       "languageIntent":{"mode":"EXPLICIT","languageTag":"en-US"}},
+                     "governanceContext":{"consentId":"","purpose":"transcription",
+                       "classification":"CONFIDENTIAL","residency":"local","allowedRegions":["local"],
+                       "externalProcessingAllowed":false,"retentionPolicy":"short-lived-media",
+                       "providerRetentionAllowed":false,"biometricProcessingAllowed":false,
+                       "biometricProcessingBasis":"","biometricSensitivity":"NONE","automationRisk":"ASSISTIVE"}}
+                    """.formatted(requestId, TENANT, principal, run, artifactId, sha,
+                    MediaLauncherProcessFixtures.BLOCKING_PROVIDER_ID, PROFILE_DIGEST);
             HttpResponse<String> accepted = sendAuthenticated(port, TENANT, token, "POST",
                     "/api/v1/jobs", jobBody, "application/json", null);
             assertThat(accepted.statusCode()).as(accepted.body()).isEqualTo(202);
@@ -326,6 +388,7 @@ class MediaLauncherSttProcessIT {
             // It reads the same durable RUNNING job and dispatch attempt without replaying it.
             launcher = startLauncher(environmentClasspath, env, log);
             awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, fixtureToken);
             HttpResponse<String> leaseProtectedRead = sendAuthenticated(port, TENANT, token, "GET",
                     "/api/v1/jobs/" + jobId, "", "application/json", null);
             assertThat(leaseProtectedRead.statusCode()).as(leaseProtectedRead.body()).isEqualTo(200);
@@ -346,6 +409,7 @@ class MediaLauncherSttProcessIT {
             awaitLeaseExpiry(TENANT, jobId);
             launcher = startLauncher(environmentClasspath, env, log);
             awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, fixtureToken);
             HttpResponse<String> recoveredRead = sendAuthenticated(port, TENANT, token, "GET",
                     "/api/v1/jobs/" + jobId, "", "application/json", null);
             assertThat(recoveredRead.statusCode()).as(recoveredRead.body()).isEqualTo(200);
@@ -367,6 +431,7 @@ class MediaLauncherSttProcessIT {
             assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
             launcher = startLauncher(environmentClasspath, env, log);
             awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, fixtureToken);
             HttpResponse<String> unknownAfterRestart = sendAuthenticated(port, TENANT, token, "GET",
                     "/api/v1/jobs/" + jobId, "", "application/json", null);
             assertThat(unknownAfterRestart.statusCode()).as(unknownAfterRestart.body()).isEqualTo(200);
@@ -382,13 +447,19 @@ class MediaLauncherSttProcessIT {
 
             // Cancellation is terminally idempotent here: it cannot turn an ambiguous
             // provider outcome into CANCELLED or create a second dispatch attempt.
+            String cancellationId = "launcher-cancel-" + run;
+            String cancellation = JSON.writeValueAsString(Map.of(
+                    "requestId", cancellationId, "expectedJobVersion",
+                    stillUnknownWithoutReconciliation.path("version").longValue(), "reason", "USER_REQUEST"));
             HttpResponse<String> cancelUnknown = sendAuthenticated(port, TENANT, token, "POST",
-                    "/api/v1/jobs/" + jobId + "/cancel", "", "application/json", null);
+                    "/api/v1/jobs/" + jobId + "/cancel", cancellation, "application/json", cancellationId);
             assertThat(cancelUnknown.statusCode()).as(cancelUnknown.body()).isEqualTo(200);
             JsonNode stillUnknown = JSON.readTree(cancelUnknown.body());
             assertThat(stillUnknown.path("jobId").asText()).isEqualTo(jobId);
-            assertThat(stillUnknown.path("status").asText()).isEqualTo("OUTCOME_UNKNOWN");
-            assertThat(stillUnknown.path("failureCode").asText()).isEqualTo("PROCESSING_OUTCOME_UNKNOWN");
+            assertThat(stillUnknown.path("state").asText()).isEqualTo("ALREADY_TERMINAL");
+            assertThat(stillUnknown.path("job").path("status").asText()).isEqualTo("OUTCOME_UNKNOWN");
+            assertThat(stillUnknown.path("job").path("failureCode").asText())
+                    .isEqualTo("PROCESSING_OUTCOME_UNKNOWN");
             assertThat(attemptCount(TENANT, jobId)).isEqualTo(1);
             assertThat(attemptState(TENANT, jobId)).isEqualTo("OUTCOME_UNKNOWN");
 
@@ -432,6 +503,7 @@ class MediaLauncherSttProcessIT {
             assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
             launcher = startLauncher(environmentClasspath, env, log);
             awaitReady(launcher, port, log);
+            auth.selectWorkspaceContext(port, fixtureToken);
             HttpResponse<String> afterSecondRestart = sendAuthenticated(port, TENANT, token, "GET",
                     "/api/v1/jobs/" + jobId, "", "application/json", null);
             assertThat(afterSecondRestart.statusCode()).as(afterSecondRestart.body()).isEqualTo(200);
@@ -473,14 +545,14 @@ class MediaLauncherSttProcessIT {
         }
     }
 
-    private static String readOwnedArtifactVersion(String artifactId, String sha) throws Exception {
+    private String readOwnedArtifactVersion(String artifactId, String sha) throws Exception {
         // The public artifact response deliberately omits the owner-issued version ID.
         try (var connection = java.sql.DriverManager.getConnection(
                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
              var query = connection.prepareStatement("SELECT version_id FROM media_artifacts "
                     + "WHERE tenant_id=? AND principal_id=? AND artifact_id=? AND sha256=?")) {
             query.setString(1, TENANT);
-            query.setString(2, PRINCIPAL);
+            query.setString(2, principal);
             query.setString(3, artifactId);
             query.setString(4, sha);
             try (var rows = query.executeQuery()) {
@@ -492,31 +564,90 @@ class MediaLauncherSttProcessIT {
         }
     }
 
-    private static String registerSyntheticRightsAndRevoke(Map<String, String> env, String artifactId,
+    /** Install an exact, isolated policy snapshot for the source used by this process test. */
+    private void installProcessPolicy(Map<String, String> env, Path root, String artifactId,
+            String versionId, String sha) throws Exception {
+        List<Map<String, Object>> rules = new java.util.ArrayList<>();
+        if (artifactId == null) {
+            rules.add(Map.of("id", "bootstrap-deny", "name", "Bootstrap deny", "priority", 1,
+                    "applicableActionClasses", List.of("CALL_EXTERNAL"),
+                    "applicableCriticalities", List.of("HIGH"), "tenantScopes", List.of(TENANT),
+                    "decision", "DENY", "conditions", Map.of(), "enabled", true));
+        } else {
+            for (String provider : List.of(PROVIDER_ID, MediaLauncherProcessFixtures.BLOCKING_PROVIDER_ID,
+                    MediaLauncherProcessFixtures.FALLBACK_PROVIDER_ID)) {
+                String providerVersion = provider.equals(MediaLauncherProcessFixtures.FALLBACK_PROVIDER_ID)
+                        ? "fixture-fallback-v1" : "fixture-v1";
+                rules.add(Map.of("id", "source-" + provider, "name", "Exact source " + provider, "priority", 1,
+                        "applicableActionClasses", List.of("CALL_EXTERNAL"),
+                        "applicableCriticalities", List.of("HIGH"), "tenantScopes", List.of(TENANT),
+                        "decision", "ALLOW", "conditions", Map.ofEntries(
+                                Map.entry("actorPrincipalId", principal),
+                                Map.entry("operation", "SPEECH_TO_TEXT"),
+                                Map.entry("policyTargetType", "MEDIA_SOURCE_ARTIFACT"),
+                                Map.entry("policyTargetId", artifactId),
+                                Map.entry("sourceVersion", versionId),
+                                Map.entry("sourceSha256", sha),
+                                Map.entry("purpose", "transcription"),
+                                Map.entry("processingRegion", "local"),
+                                Map.entry("providerRetention", "NONE"),
+                                Map.entry("providerId", provider),
+                                Map.entry("providerVersion", providerVersion),
+                                Map.entry("processingBoundary", "LOCAL"),
+                                Map.entry("consentDisposition", "NOT_APPLICABLE_HUMAN_CONSENT"),
+                                Map.entry("provenanceRef", "fixture:launcher-synthetic-nonhuman")),
+                        "enabled", true));
+            }
+        }
+        byte[] bytes = JSON.writeValueAsBytes(Map.of("schemaVersion", "media.policy-snapshot.v1",
+                "source", "test-fixture:launcher-stt", "version", "launcher-stt-fixture-v1", "rules", rules));
+        Path snapshot = root.resolve("stt-policy.json");
+        Files.write(snapshot, bytes);
+        env.put("MEDIA_POLICY_SNAPSHOT_PATH", snapshot.toAbsolutePath().toString());
+        env.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(bytes));
+    }
+
+    private void registerSyntheticRights(Map<String, String> env, String artifactId,
             String versionId, String sha, String run) throws Exception {
-        try (AutoCloseable installed = TestAwsStateInstall.install(env);
-             var consentAdmin = new PostgresqlMediaConsentAdministration();
+        try (AutoCloseable installed = TestAwsStateInstall.install(parentStateEnvironment(env));
              var rightsAdmin = new PostgresqlMediaSourceRightsAdministration()) {
-            var consent = consentAdmin.grant(new com.ghatana.media.runtime.MediaConsentAdministration.GrantRequest(
-                    TENANT, PRINCIPAL, "launcher-process-fixture-" + run,
-                    "launcher-process-fixture-trace-" + run, "fixture-policy-grant-" + run,
-                    Set.of("transcription"), Set.of("local"), false, false,
-                    Instant.now().plusSeconds(3600)));
-            var source = rightsAdmin.register(new MediaSourceRightsAdministration.RegisterRequest(
-                    TENANT, PRINCIPAL, artifactId, versionId, sha, PRINCIPAL,
+            rightsAdmin.register(new MediaSourceRightsAdministration.RegisterRequest(
+                    TENANT, principal, artifactId, versionId, sha, principal,
                     MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                     MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
                     "", Set.of("speech_to_text"), Set.of("transcription"), Set.of("local"),
                     Set.of(ProviderDataRetention.NONE), "fixture-clock-evidence",
                     "fixture:launcher-synthetic-nonhuman", Instant.now().plusSeconds(3600),
-                    "launcher-process-fixture-" + run),
+                    "launcher-process-fixture-" + run, auth.workspace()),
+                    new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(TENANT, principal, Instant.now()));
+        }
+    }
+
+    private String registerSyntheticRightsAndRevoke(Map<String, String> env, String artifactId,
+            String versionId, String sha, String run) throws Exception {
+        try (AutoCloseable installed = TestAwsStateInstall.install(parentStateEnvironment(env));
+             var consentAdmin = new PostgresqlMediaConsentAdministration();
+             var rightsAdmin = new PostgresqlMediaSourceRightsAdministration()) {
+            var consent = consentAdmin.grant(new com.ghatana.media.runtime.MediaConsentAdministration.GrantRequest(
+                    TENANT, principal, "launcher-process-fixture-" + run,
+                    "launcher-process-fixture-trace-" + run, "fixture-policy-grant-" + run,
+                    Set.of("transcription"), Set.of("local"), false, false,
+                    Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).plusSeconds(3600)));
+            var source = rightsAdmin.register(new MediaSourceRightsAdministration.RegisterRequest(
+                    TENANT, principal, artifactId, versionId, sha, principal,
+                    MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                    MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                    "", Set.of("speech_to_text"), Set.of("transcription"), Set.of("local"),
+                    Set.of(ProviderDataRetention.NONE), "fixture-clock-evidence",
+                    "fixture:launcher-synthetic-nonhuman", Instant.now().plusSeconds(3600),
+                    "launcher-process-fixture-" + run, auth.workspace()),
                     new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
-                            TENANT, PRINCIPAL, Instant.now()));
+                            TENANT, principal, Instant.now()));
             assertThat(source.sourceKind()).isEqualTo(MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN);
             assertThat(source.provenanceRef()).isEqualTo("fixture:launcher-synthetic-nonhuman");
             var revoked = rightsAdmin.revoke(TENANT, artifactId, versionId,
                     new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
-                            TENANT, PRINCIPAL, Instant.now()), "launcher-process-revocation-" + run)
+                            TENANT, principal, Instant.now()), "launcher-process-revocation-" + run)
                     .orElseThrow();
             assertThat(revoked.revoked()).isTrue();
             assertThat(revoked.revocationEpoch()).isEqualTo(source.revocationEpoch() + 1);
@@ -525,7 +656,7 @@ class MediaLauncherSttProcessIT {
     }
 
     private static EffectCounts effectCounts(Map<String, String> env) throws Exception {
-        try (AutoCloseable installed = TestAwsStateInstall.install(env);
+        try (AutoCloseable installed = TestAwsStateInstall.install(parentStateEnvironment(env));
              var connection = java.sql.DriverManager.getConnection(
                      POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())) {
             return new EffectCounts(count(connection, "media_processing_jobs"),
@@ -595,11 +726,23 @@ class MediaLauncherSttProcessIT {
     private record EffectCounts(long jobs, long attempts, long transcripts, long captions,
             long lifecycleOutbox, long sourceRightsDecisions) { }
 
-    private static Map<String, String> environment(String bucket, int port) {
+    private Map<String, String> environment(String bucket, int port) {
         Map<String, String> env = new HashMap<>();
         env.put("MEDIA_RUNTIME_ENABLED", "true");
-        env.put("MEDIA_RUNTIME_ENVIRONMENT", "test");
-        env.put("MEDIA_PROFILE", "local");
+        env.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
+        env.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
+        env.put("MEDIA_PROFILE", "dev");
+        auth.configure(env);
+        // Keep DEV timeline composition enabled while using the verified OIDC fixture for requests.
+        env.put("MEDIA_DEV_IDENTITY_ENABLED", "true");
+        env.put("MEDIA_OIDC_REQUIRED", "false");
+        env.put("MEDIA_DEV_JWT_HMAC_SECRET", UUID.randomUUID() + "-unused-test-dev-key");
+        env.put("MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true");
+        env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
+        env.put("MEDIA_PROJECT_TIMELINE_SCHEMA", timelineSchema);
+        env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_USER", POSTGRES.getUsername());
+        env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE", "secret:env:MEDIA_TIMELINE_DB_PASSWORD");
+        env.put("MEDIA_TIMELINE_DB_PASSWORD", POSTGRES.getPassword());
         env.put("MEDIA_HTTP_PORT", Integer.toString(port));
         env.put("MEDIA_LOCAL_PROVIDER_ENABLED", "true");
         env.put("MEDIA_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
@@ -609,7 +752,9 @@ class MediaLauncherSttProcessIT {
         env.put("MEDIA_POSTGRES_DRIVER", "org.postgresql.Driver");
         env.put("MEDIA_POSTGRES_POOL_SIZE", "4");
         env.put("MEDIA_S3_BUCKET", bucket);
-        env.put("MEDIA_S3_ENDPOINT", LOCALSTACK.getEndpointOverride(S3).toString());
+        env.put("MEDIA_S3_ENDPOINT", s3TlsProxy.endpoint());
+        env.put("MEDIA_FIXTURE_SIGNED_SCANNER", "true");
+        env.put("MEDIA_FIXTURE_S3_TRUSTSTORE", s3TlsProxy.trustStore().toAbsolutePath().toString());
         env.put("MEDIA_S3_REGION", LOCALSTACK.getRegion());
         env.put("MEDIA_S3_PATH_STYLE", "true");
         env.put("MEDIA_S3_REQUEST_CHECKSUM_CALCULATION", "WHEN_REQUIRED");
@@ -618,6 +763,13 @@ class MediaLauncherSttProcessIT {
         env.put("MEDIA_LAUNCHER_ACCESS", LOCALSTACK.getAccessKey());
         env.put("MEDIA_LAUNCHER_SECRET", LOCALSTACK.getSecretKey());
         return env;
+    }
+
+    /** Parent-side SQL administration uses the isolated LocalStack endpoint directly. */
+    private static Map<String, String> parentStateEnvironment(Map<String, String> childEnvironment) {
+        Map<String, String> parent = new HashMap<>(childEnvironment);
+        parent.put("MEDIA_S3_ENDPOINT", LOCALSTACK.getEndpointOverride(S3).toString());
+        return parent;
     }
 
     private static void installChildServiceDescriptors(Path root) throws Exception {
@@ -636,10 +788,16 @@ class MediaLauncherSttProcessIT {
 
     private static Process startLauncher(String classpath, Map<String, String> env, Path log) throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        ProcessBuilder builder = new ProcessBuilder(java, "-cp",
+        ProcessBuilder builder = new ProcessBuilder(java,
+                "-Djavax.net.ssl.trustStore=" + env.get("MEDIA_FIXTURE_S3_TRUSTSTORE"),
+                "-Djavax.net.ssl.trustStorePassword=" + MediaTestS3TlsProxy.PASSWORD,
+                "-Djavax.net.ssl.trustStoreType=PKCS12", "-cp",
                 MediaLauncherProcessFixtures.childClasspath(classpath),
                 "com.ghatana.media.integration.MediaLauncherProcessFixtures");
         builder.environment().putAll(env);
+        for (String option : List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")) {
+            builder.environment().remove(option);
+        }
         builder.redirectErrorStream(true);
         builder.redirectOutput(log.toFile());
         return builder.start();
@@ -689,15 +847,9 @@ class MediaLauncherSttProcessIT {
         }
     }
 
-    private static HttpResponse<String> send(int port, String tenant, String method, String path,
+    private HttpResponse<String> send(int port, String tenant, String method, String path,
             String body, String contentType, String idempotencyKey) throws Exception {
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(
-                        "http://127.0.0.1:" + port + path))
-                .header("X-Tenant-Id", tenant).header("Content-Type", contentType);
-        if (idempotencyKey != null) request.header("Idempotency-Key", idempotencyKey);
-        if ("POST".equals(method)) request.POST(HttpRequest.BodyPublishers.ofString(body));
-        else request.GET();
-        return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
+        return sendAuthenticated(port, tenant, fixtureToken, method, path, body, contentType, idempotencyKey);
     }
 
     private static HttpResponse<String> sendAuthenticated(int port, String tenant, String token,
@@ -715,12 +867,9 @@ class MediaLauncherSttProcessIT {
         return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
-    private static HttpResponse<String> sendBytes(int port, String tenant, String method,
+    private HttpResponse<String> sendBytes(int port, String tenant, String method,
             String path, byte[] body) throws Exception {
-        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
-                .header("X-Tenant-Id", tenant).header("Content-Type", "application/octet-stream")
-                .PUT(HttpRequest.BodyPublishers.ofByteArray(body)).build();
-        return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+        return sendAuthenticatedBytes(port, tenant, fixtureToken, method, path, body);
     }
 
     private static HttpResponse<String> sendAuthenticatedBytes(int port, String tenant, String token,

@@ -6,6 +6,7 @@ import com.ghatana.media.runtime.MediaLifecycleEventPublisher;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import org.junit.jupiter.api.Test;
 
@@ -22,6 +23,57 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class MediaRuntimeJobCancellationIntentTest {
+
+    @Test
+    void unknownOutcomeCancellationDoesNotWriteOrContactProvider(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) {
+        var backingStore = new LocalMediaRuntimeSupport.JobStore();
+        var writes = new AtomicInteger();
+        var cancellations = new AtomicInteger();
+        MediaJobStore jobStore = (MediaJobStore) Proxy.newProxyInstance(
+                MediaJobStore.class.getClassLoader(), new Class<?>[] {MediaJobStore.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().startsWith("update")) writes.incrementAndGet();
+                    try { return method.invoke(backingStore, arguments); }
+                    catch (InvocationTargetException failure) { throw failure.getCause(); }
+                });
+        var delegate = new LocalMediaRuntimeSupport.DiagnosticProcessor();
+        MediaProcessingProvider provider = (MediaProcessingProvider) Proxy.newProxyInstance(
+                MediaProcessingProvider.class.getClassLoader(), new Class<?>[] {MediaProcessingProvider.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("cancel")) cancellations.incrementAndGet();
+                    try { return method.invoke(delegate, arguments); }
+                    catch (InvocationTargetException failure) { throw failure.getCause(); }
+                });
+        var config = new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                Duration.ofSeconds(2), 1, "", "", false, false, root);
+        var runtime = new MediaRuntime(config, new LocalMediaRuntimeSupport.FileArtifactStore(root), jobStore,
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                MediaSemanticRedactionRuntime.disabled(config.jobTimeout()), new MediaLifecycleEventPublisher() {
+                    @Override public String publisherId() { return "test-no-publication"; }
+                    @Override public boolean ready() { return true; }
+                    @Override public boolean productionEligible() { return false; }
+                    @Override public void publish(com.ghatana.media.runtime.MediaLifecycleEvent event) {
+                        throw new AssertionError("Unknown cancellation must not publish");
+                    }
+                },
+                List.of(provider), List.of(), List.of());
+        ProcessingJob job = new ProcessingJob("job-unknown", "submit-unknown", "tenant-unknown", "principal-unknown",
+                "artifact-unknown", JobType.SPEECH_TO_TEXT, delegate.providerId(), JobStatus.OUTCOME_UNKNOWN,
+                Instant.now(), null, Instant.now(), Map.of(), "PROCESSING_OUTCOME_UNKNOWN", 3L, "", "a".repeat(64));
+        backingStore.create(job);
+        try {
+            var result = runtime.requestJobCancellation(job.tenantId(), job.principalId(), job.jobId(),
+                    "cancel-unknown", job.version(), "USER_REQUEST");
+            assertThat(result.state()).isEqualTo(MediaRuntime.JobCancellationState.ALREADY_TERMINAL);
+            assertThat(result.currentJobState()).isEqualTo("OUTCOME_UNKNOWN");
+            assertThat(result.job().failureCode()).isEqualTo("PROCESSING_OUTCOME_UNKNOWN");
+            assertThat(backingStore.find(job.tenantId(), job.jobId()).orElseThrow()).isEqualTo(job);
+            assertThat(writes).hasValue(0);
+            assertThat(cancellations).hasValue(0);
+        } finally {
+            runtime.close();
+        }
+    }
 
     @Test
     void cancellationRequestUsesNativeIntentAndReplayDoesNotPublishOrWriteAgain() throws Exception {

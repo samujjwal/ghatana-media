@@ -348,9 +348,6 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
         if (!timed.isEmpty()) {
             submission.put("timedObservations", timed);
             submission.put("timingAvailable", true);
-            Map<String, Object> segment = WhisperOnnxSttProvider.sourceTickSegment(
-                    text, audio.getSampleCount(), audio.sampleRate(), context.artifact().metadata());
-            if (segment != null) transcriptResponse.put("segments", List.of(segment));
         }
         context.cancellation().throwIfCancelled();
         return new ProviderSubmission(AttemptFinality.SUCCEEDED, operationId, receiptId, submission,

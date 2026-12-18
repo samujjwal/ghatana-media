@@ -13,6 +13,32 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MediaTranscriptContractsTest {
     @Test
+    void sourceClockSpanRequiresExactAuthorizedArtifactClockAndMeasuredBounds() {
+        var metadata = Map.<String, Object>of("sourceClockId", "clock-a",
+                "sourceClockMappingEvidenceRef", "evidence-a",
+                "sourceClockTicksPerSecond", 16_000, "sourceDurationTicks", 32_000);
+        var span = MediaRuntimeContracts.MultimodalOperationSpec.timedObservation(
+                "transcript-span", 0, 32_000, "clock-a", 16_000);
+        var result = Map.<String, Object>of("timingAvailable", true, "timedObservations", List.of(span));
+        var projected = MediaTranscriptContracts.sourceClockSpan(result, metadata, "evidence-a", "words");
+        assertThat(projected).hasSize(1);
+        assertThat(projected.getFirst().text()).isEqualTo("words");
+        assertThat(projected.getFirst().timing().sourceDurationTicks()).isEqualTo(32_000);
+        assertThatThrownBy(() -> MediaTranscriptContracts.sourceClockSpan(
+                result, metadata, "other-evidence", "words")).isInstanceOf(IllegalArgumentException.class);
+        var otherClock = MediaRuntimeContracts.MultimodalOperationSpec.timedObservation(
+                "transcript-span", 0, 32_000, "clock-b", 16_000);
+        var overlong = MediaRuntimeContracts.MultimodalOperationSpec.timedObservation(
+                "transcript-span", 0, 32_001, "clock-a", 16_000);
+        for (var invalid : List.of(otherClock, overlong)) {
+            assertThatThrownBy(() -> MediaTranscriptContracts.sourceClockSpan(
+                    Map.of("timingAvailable", true, "timedObservations", List.of(invalid)),
+                    metadata, "evidence-a", "words")).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(MediaTranscriptContracts.sourceClockSpan(Map.of(), metadata, "evidence-a", "words")).isEmpty();
+    }
+
+    @Test
     void transcriptPurposeBindingsRespectPersistedCharacterBounds() {
         var valid = transcriptDraft("urn:media:purpose:transcription", "transcription");
         assertThat(valid.purposeRef()).isEqualTo("urn:media:purpose:transcription");

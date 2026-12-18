@@ -12,6 +12,7 @@ import com.ghatana.media.launcher.MediaDevProviderCatalog.State;
 import com.ghatana.media.runtime.localmodel.LocalModelManifest;
 import com.ghatana.media.runtime.localmodel.LocalModelInstall;
 import com.ghatana.media.runtime.MediaSpeechToTextAdmission;
+import com.ghatana.media.runtime.MediaSttLanguageQualification;
 import com.ghatana.media.production.rendering.BoundedProcessRunner;
 import com.ghatana.stt.local.LocalWhisperCppRunner;
 import com.ghatana.stt.provider.LocalWhisperCppSttProvider;
@@ -71,6 +72,72 @@ class MediaDevProviderCatalogTest {
     private static MediaDevProviderCatalog catalog(List<Probe> probes, Duration ttl, int concurrency,
                                                    boolean productionLike, Duration deadline) {
         return new MediaDevProviderCatalog(probes, ttl, concurrency, productionLike, Clock.systemUTC(), deadline, null);
+    }
+
+    @Test
+    void languageQualificationRequiresCurrentExactProfileEvidence() {
+        var now = java.time.Instant.parse("2026-12-17T12:00:00Z");
+        var profile = new MediaSpeechToTextAdmission.Profile("whisper", "v1", "profile", "v2",
+                "sha256:" + "a".repeat(64), MediaSpeechToTextAdmission.ProfileQualification.QUALIFIED,
+                Set.of("en-US", "ne"), true, MediaSpeechToTextAdmission.TimingDisposition.SOURCE_CLOCK_BOUND,
+                "fixture:profile");
+        var en = new MediaSttLanguageQualification.Entry("en-US", MediaSttLanguageQualification.Status.QUALIFIED,
+                "profile", "v2", profile.configurationDigest(), "fixture:en", now.minusSeconds(5), now.plusSeconds(5));
+        var wrong = new MediaSttLanguageQualification.Entry("ne", MediaSttLanguageQualification.Status.QUALIFIED,
+                "profile", "wrong", profile.configurationDigest(), "fixture:wrong", now.minusSeconds(5), now.plusSeconds(5));
+        var registry = new MediaSttLanguageQualification.Registry(List.of(en, wrong));
+        var partial = MediaDevProviderCatalog.qualifiedLanguages(profile, "whisper", "v1", registry, now);
+        assertThat(partial.languages()).containsExactly("en-US");
+        assertThat(partial.autoQualified()).isFalse();
+        assertThat(partial.validUntil()).isEqualTo(now.plusSeconds(5));
+        assertThat(MediaDevProviderCatalog.qualifiedLanguages(profile, "whisper", "wrong", registry, now).languages())
+                .isEmpty();
+        assertThat(MediaDevProviderCatalog.qualifiedLanguages(profile, "whisper", "v1", registry, now.plusSeconds(5))
+                .languages()).isEmpty();
+        assertThat(MediaDevProviderCatalog.qualifiedLanguages(profile, "whisper", "v1", registry, now.minusSeconds(6))
+                .languages()).isEmpty();
+        var ne = new MediaSttLanguageQualification.Entry("ne", MediaSttLanguageQualification.Status.QUALIFIED,
+                "profile", "v2", profile.configurationDigest(), "fixture:ne", now.minusSeconds(5), now.plusSeconds(8));
+        var full = MediaDevProviderCatalog.qualifiedLanguages(profile, "whisper", "v1",
+                new MediaSttLanguageQualification.Registry(List.of(en, ne)), now);
+        assertThat(full.languages()).containsExactly("en-US", "ne");
+        assertThat(full.autoQualified()).isTrue();
+        assertThat(full.validUntil()).isEqualTo(now.plusSeconds(5));
+    }
+
+    @Test
+    void catalogRefreshesAtQualificationExpiryBeforeItsNormalTtl() {
+        var now = new AtomicReference<>(java.time.Instant.parse("2026-12-17T12:00:00Z"));
+        Clock clock = new Clock() {
+            @Override public java.time.ZoneId getZone() { return java.time.ZoneOffset.UTC; }
+            @Override public Clock withZone(java.time.ZoneId zone) { return this; }
+            @Override public java.time.Instant instant() { return now.get(); }
+        };
+        var expires = now.get().plusSeconds(2);
+        var calls = new AtomicInteger();
+        Probe probe = new Probe() {
+            @Override public LocalProvider provider() { return LocalProvider.WHISPER; }
+            @Override public String kind() { return "SPEECH_TO_TEXT"; }
+            @Override public Observation observe() {
+                calls.incrementAndGet();
+                var builder = new Observation.Builder();
+                boolean current = clock.instant().isBefore(expires);
+                builder.extras.put("qualityQualification", current ? "QUALIFIED" : "NOT_QUALIFIED");
+                builder.extras.put("qualifiedLanguageTags", current ? List.of("en-US") : List.of());
+                if (current) builder.extras.put("qualityQualificationValidUntil", expires.toString());
+                return builder.build(State.READY, "VERIFIED_AND_PROBED", "");
+            }
+        };
+        var catalog = new MediaDevProviderCatalog(List.of(probe), Duration.ofSeconds(30), 1, false,
+                clock, Duration.ofSeconds(5), null);
+        try {
+            assertThat(catalog.view()).containsEntry("cacheTtlSeconds", 2L);
+            now.set(expires);
+            assertThat(catalog.view()).containsEntry("cacheTtlSeconds", 30L);
+            assertThat(calls).hasValue(2);
+        } finally {
+            catalog.close();
+        }
     }
 
     @Test

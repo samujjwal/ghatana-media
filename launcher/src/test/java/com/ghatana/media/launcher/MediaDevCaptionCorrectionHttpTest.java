@@ -33,6 +33,8 @@ import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.runtime;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.send;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * DEV_ONLY caption correction over the real HTTP host, filter and artifact store with a programmable rights
@@ -62,7 +64,7 @@ class MediaDevCaptionCorrectionHttpTest {
             assertThat(request.artifactId()).isEqualTo(source.artifactId());
             assertThat(request.artifactVersion()).isEqualTo(source.versionId());
             assertThat(request.contentSha256()).isEqualTo(source.sha256());
-            assertThat(request.purpose()).isEqualTo("caption-correction");
+            assertThat(request.purpose()).isIn("caption-correction", "transcription");
             return switch (verdict.get()) {
                 case ADMITTED -> new Resolution(Verdict.ADMITTED, Set.of(), List.of("att-1"), resolverId());
                 case REVOKED -> new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), resolverId());
@@ -223,6 +225,48 @@ class MediaDevCaptionCorrectionHttpTest {
             assertThat(object(object(read(secondRead.body()).get("lineage")).get("parent")))
                     .containsEntry("artifactId", correctedId).containsEntry("artifactVersionId", corrected.versionId())
                     .containsEntry("sha256", corrected.sha256());
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
+    void machineReadbackAndReviewedUseRequireCurrentExactSourceAndParent() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-caption-source-binding-");
+        MediaRuntime runtime = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
+                MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
+        HttpServer server = server(runtime);
+        try {
+            MediaArtifact machine = machineCaption(runtime, MACHINE_VTT);
+            MediaDevReviewRuntime reviews = mock(MediaDevReviewRuntime.class);
+            when(reviews.artifactReviewStatus(TENANT, OWNER, machine.artifactId(), machine.versionId()))
+                    .thenReturn(new MediaDevReviewRuntime.SubjectReviewStatus("case-1", true, true, "ACCEPT", "CURRENT"));
+            MediaDevCaptionRuntime captions = MediaDevCaptionRuntime.compose(runtime, resolver, reviews);
+            assertThat(captions.reopen(TENANT, OWNER, machine.artifactId())).isPresent();
+            captions.captionUseGate().requireReviewed(TENANT, OWNER, machine);
+
+            Map<String, Object> broken = new LinkedHashMap<>(machine.metadata());
+            Map<String, Object> source = new LinkedHashMap<>(object(broken.get("source")));
+            source.put("sha256", "0".repeat(64));
+            broken.put("source", source);
+            MediaArtifact wrongSource = upload(runtime, "wrong-source.vtt", "text/vtt",
+                    MACHINE_VTT.replace("And so my fellow Americans", "Incorrect source fixture")
+                            .getBytes(StandardCharsets.UTF_8), broken);
+            when(reviews.artifactReviewStatus(TENANT, OWNER, wrongSource.artifactId(), wrongSource.versionId()))
+                    .thenReturn(new MediaDevReviewRuntime.SubjectReviewStatus("case-2", true, true, "ACCEPT", "CURRENT"));
+            assertCode(send(base(server), "GET", "/dev/v1/captions/" + wrongSource.artifactId(), null, OWNER, PERMISSIONS),
+                    422, "CAPTION_PARENT_MISMATCH");
+            assertThatThrownBy(() -> captions.captionUseGate().requireReviewed(TENANT, OWNER, wrongSource))
+                    .isInstanceOf(MediaDevProjectRenderRuntime.RenderNotSupportedException.class)
+                    .hasMessageContaining("source or parent lineage");
+
+            verdict.set(Verdict.REVOKED);
+            assertCode(send(base(server), "GET", "/dev/v1/captions/" + machine.artifactId(), null, OWNER, PERMISSIONS),
+                    403, "RIGHTS_DECISION_REVOKED");
+            assertThatThrownBy(() -> captions.captionUseGate().requireReviewed(TENANT, OWNER, machine))
+                    .isInstanceOf(MediaDevProjectRenderRuntime.RenderNotSupportedException.class)
+                    .hasMessageContaining("RIGHTS_DECISION_REVOKED");
         } finally {
             server.stop(0);
             runtime.close();

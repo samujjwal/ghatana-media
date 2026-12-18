@@ -62,6 +62,10 @@ public final class MediaLauncherProcessFixtures {
     }
 
     public static void main(String[] args) {
+        if ("true".equals(System.getenv("MEDIA_FIXTURE_SIGNED_SCANNER"))) {
+            Thread.currentThread().setContextClassLoader(
+                    MediaProcessSignedScanner.fixtureLoader(Thread.currentThread().getContextClassLoader()));
+        }
         com.ghatana.media.launcher.MediaLauncher.run(qualifications());
     }
 
@@ -422,9 +426,14 @@ public final class MediaLauncherProcessFixtures {
         @Override public String providerId() { return BLOCKING_PROVIDER_ID; }
         @Override public String providerVersion() { return "fixture-v1"; }
         @Override public String modelVersion(JobType type) { return "process-recovery-fixture-v1"; }
-        @Override public Set<JobType> capabilities() { return Set.of(JobType.TRANSCODE); }
+        @Override public Set<JobType> capabilities() { return Set.of(JobType.SPEECH_TO_TEXT); }
         @Override public Optional<MediaSpeechToTextAdmission.Profile> speechToTextProfile() {
-            return Optional.empty();
+            return Optional.of(new MediaSpeechToTextAdmission.Profile(
+                    providerId(), providerVersion(), PROFILE_ID, "v1", PROFILE_DIGEST,
+                    MediaSpeechToTextAdmission.ProfileQualification.QUALIFIED,
+                    Set.of("en-US"), false,
+                    MediaSpeechToTextAdmission.TimingDisposition.SOURCE_CLOCK_BOUND,
+                    "test-fixture-only"));
         }
         @Override public boolean ready() { return true; }
         @Override public boolean productionEligible() { return false; }
@@ -460,9 +469,14 @@ public final class MediaLauncherProcessFixtures {
         @Override public String providerId() { return FALLBACK_PROVIDER_ID; }
         @Override public String providerVersion() { return "fixture-fallback-v1"; }
         @Override public String modelVersion(JobType type) { return "fixture-fallback-v1"; }
-        @Override public Set<JobType> capabilities() { return Set.of(JobType.TRANSCODE); }
+        @Override public Set<JobType> capabilities() { return Set.of(JobType.SPEECH_TO_TEXT); }
         @Override public Optional<MediaSpeechToTextAdmission.Profile> speechToTextProfile() {
-            return Optional.empty();
+            return Optional.of(new MediaSpeechToTextAdmission.Profile(
+                    providerId(), providerVersion(), PROFILE_ID, "v1", PROFILE_DIGEST,
+                    MediaSpeechToTextAdmission.ProfileQualification.QUALIFIED,
+                    Set.of("en-US"), false,
+                    MediaSpeechToTextAdmission.TimingDisposition.SOURCE_CLOCK_BOUND,
+                    "test-fixture-only"));
         }
         @Override public boolean ready() { return true; }
         @Override public boolean productionEligible() { return false; }

@@ -87,9 +87,10 @@ class MediaDevSpeechStreamTest {
         when(runtime.artifact(TENANT, PRINCIPAL,
                 com.ghatana.media.runtime.MediaArtifactVersionReference.from(artifact))).thenReturn(Optional.of(artifact));
         when(runtime.artifact(TENANT, PRINCIPAL, "audio-1")).thenReturn(Optional.of(artifact));
-        when(runtime.copyArtifactContent(eq(TENANT), eq(PRINCIPAL), eq("audio-1"), eq(artifact.version()), any(), anyLong()))
+        when(runtime.copyArtifactContent(eq(TENANT), eq(PRINCIPAL),
+                eq(com.ghatana.media.runtime.MediaArtifactVersionReference.from(artifact)), any(), anyLong()))
                 .thenAnswer(call -> {
-                    ((java.io.OutputStream) call.getArgument(4)).write(wav);
+                    ((java.io.OutputStream) call.getArgument(3)).write(wav);
                     return Optional.of(new com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceipt(
                             artifact.version(), digest, wav.length));
                 });
@@ -306,11 +307,11 @@ class MediaDevSpeechStreamTest {
         byte[] changed = PcmWav.encode(new PcmWav.Pcm(new short[16_000 * 6], 16_000));
         changed[44] ^= 1;
         doAnswer(call -> {
-            ((java.io.OutputStream) call.getArgument(4)).write(changed);
+            ((java.io.OutputStream) call.getArgument(3)).write(changed);
             return Optional.of(new com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceipt(
                     source.version(), source.sha256(), changed.length));
-        }).when(runtime).copyArtifactContent(eq(TENANT), eq(PRINCIPAL), eq(source.artifactId()),
-                eq(source.version()), any(), anyLong());
+        }).when(runtime).copyArtifactContent(eq(TENANT), eq(PRINCIPAL),
+                eq(com.ghatana.media.runtime.MediaArtifactVersionReference.from(source)), any(), anyLong());
         when(context.tenantId()).thenReturn(TENANT);
         when(context.principalId()).thenReturn(PRINCIPAL);
         when(context.requestId()).thenReturn(request.requestId());

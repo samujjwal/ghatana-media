@@ -415,7 +415,8 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
                         || !validSemanticObservations(observations)
                         || !validGlossary(glossary)
                         || response == null
-                        || !validTranscriptResponse(response, draft.segments())
+                        || !validTranscriptResponse(response, response.get("segments") == null
+                                ? List.of() : draft.segments())
                         || !draft.sourceVersion().equals(text(response, "sourceArtifactVersionRef"))
                         || !requestFingerprint.equals(text(response, "requestFingerprint"))
                         || !transcriptVersionRef.equals(text(response, "transcriptVersionRef"))
@@ -432,6 +433,26 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
                     throw new IllegalStateException("Transcript request snapshot exceeds its persisted size bound");
                 }
                 JsonNode snapshot = state.mapper().readTree(sttSnapshotJson);
+                if (response.get("segments") == null) {
+                    // The semantic response is closed to additional properties. Independently
+                    // reconstruct any internal measured span from the durable provider result
+                    // and the exact authorized artifact, under the same transaction.
+                    List<MediaTranscriptContracts.TranscriptSegment> projected = List.of();
+                    if (root.get("timedObservations") != null) {
+                        if (!MediaRuntimeContracts.SttSubmissionSnapshot.AUTHORIZED_VERSION.equals(
+                                text(snapshot, "version"))) {
+                            throw new IllegalStateException("Source-clock span requires an authorized job snapshot");
+                        }
+                        Map<String, Object> metadata = sourceClockMetadata(connection, draft);
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> result = state.mapper().convertValue(root, Map.class);
+                        projected = MediaTranscriptContracts.sourceClockSpan(result, metadata,
+                                text(snapshot, "sourceClockEvidenceRef"), draft.text());
+                    }
+                    if (!projected.equals(draft.segments())) {
+                        throw new IllegalStateException("Transcript segments do not match the authorized provider span");
+                    }
+                }
                 String requestedGlossary = text(snapshot, "customGlossaryRef");
                 String disposition = text(glossary, "disposition");
                 String appliedGlossary = text(glossary, "exactGlossaryRef");
@@ -453,6 +474,30 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
                         requestFingerprint, draft.sourceVersion(), transcriptVersionRef, resultDigest);
             } catch (tools.jackson.core.JacksonException malformed) {
                 throw new IllegalStateException("Provider attempt result is malformed", malformed);
+            }
+        }
+    }
+
+    private Map<String, Object> sourceClockMetadata(Connection connection, TranscriptDraft draft)
+            throws SQLException {
+        try (PreparedStatement query = connection.prepareStatement("""
+                SELECT metadata_json FROM media_artifacts
+                 WHERE tenant_id=? AND principal_id=? AND artifact_id=? AND sha256=?
+                 FOR SHARE
+                """)) {
+            query.setString(1, draft.tenantId());
+            query.setString(2, draft.principalId());
+            query.setString(3, draft.sourceArtifactId());
+            query.setString(4, draft.sourceSha256());
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next()) throw new IllegalStateException("Exact source-clock artifact is unavailable");
+                JsonNode metadata = state.mapper().readTree(row.getString(1));
+                if (metadata == null || !metadata.isObject()) {
+                    throw new IllegalStateException("Source-clock artifact metadata is unavailable");
+                }
+                @SuppressWarnings("unchecked")
+                Map<String, Object> result = state.mapper().convertValue(metadata, Map.class);
+                return result;
             }
         }
     }
@@ -692,6 +737,7 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
     }
 
     private static String text(JsonNode node, String field) {
+        if (node == null) return null;
         JsonNode value = node.get(field);
         return value != null && value.isString() ? value.stringValue() : null;
     }
@@ -922,7 +968,8 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
             String tenantId, String principalId, String transcriptVersionRef) throws SQLException {
         List<TranscriptRevision> matches = new ArrayList<>();
         try (PreparedStatement query = connection.prepareStatement("""
-                SELECT r.*,a.result_json AS attempt_result_json,a.result_digest AS attempt_result_digest
+                SELECT r.*,a.result_json AS attempt_result_json,a.result_digest AS attempt_result_digest,
+                       j.stt_request_snapshot
                   FROM media_transcript_revisions r
                 JOIN media_transcript_attempt_bindings b
                   ON b.tenant_id=r.tenant_id AND b.transcript_id=r.transcript_id
@@ -930,6 +977,7 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
                 JOIN media_processing_attempts a
                   ON a.tenant_id=b.tenant_id AND a.job_id=b.job_id
                  AND a.attempt_number=b.attempt_number
+                JOIN media_processing_jobs j ON j.tenant_id=b.tenant_id AND j.job_id=b.job_id
                 WHERE b.tenant_id=? AND r.principal_id=? AND b.transcript_version_ref=?
                   AND r.job_id=b.job_id AND r.provider_id=b.provider_id
                   AND r.source_artifact_version=b.source_artifact_version_ref
@@ -945,8 +993,9 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
             try (ResultSet rows = query.executeQuery()) {
                 while (rows.next()) {
                     TranscriptRevision revision = read(rows);
-                    if (!matchesAttemptProjection(revision, rows.getString("attempt_result_json"),
-                            rows.getString("attempt_result_digest"), transcriptVersionRef)) {
+                    if (!matchesAttemptProjection(connection, revision, rows.getString("attempt_result_json"),
+                            rows.getString("attempt_result_digest"), transcriptVersionRef,
+                            rows.getString("stt_request_snapshot"))) {
                         return java.util.Optional.empty();
                     }
                     matches.add(revision);
@@ -957,8 +1006,8 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
     }
 
     /** Exact-version readback also verifies that durable transcript content still matches its attempt result. */
-    private boolean matchesAttemptProjection(TranscriptRevision revision, String resultJson,
-            String resultDigest, String transcriptVersionRef) {
+    private boolean matchesAttemptProjection(Connection connection, TranscriptRevision revision, String resultJson,
+            String resultDigest, String transcriptVersionRef, String snapshotJson) throws SQLException {
         if (resultJson == null || resultDigest == null || !resultDigest.matches("[0-9a-f]{64}")
                 || !resultDigest.equals(sha256(resultJson))) return false;
         try {
@@ -967,13 +1016,30 @@ public final class PostgresqlMediaTranscriptStore implements MediaTranscriptStor
             if (!validSemanticObservations(observations)) return false;
             JsonNode response = observations == null ? null : observations.get("transcriptResponse");
             String fingerprint = text(observations, "requestFingerprint");
-            return response != null && validTranscriptResponse(response, revision.draft().segments())
-                    && fingerprint != null && fingerprint.matches("[0-9a-f]{64}")
+            if (response == null) return false;
+            if (response.get("segments") == null) {
+                if (!validTranscriptResponse(response, List.of())) return false;
+                List<MediaTranscriptContracts.TranscriptSegment> projected = List.of();
+                if (root.get("timedObservations") != null) {
+                    JsonNode snapshot = snapshotJson == null ? null : state.mapper().readTree(snapshotJson);
+                    if (!MediaRuntimeContracts.SttSubmissionSnapshot.AUTHORIZED_VERSION.equals(
+                            text(snapshot, "version"))) return false;
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> result = state.mapper().convertValue(root, Map.class);
+                    projected = MediaTranscriptContracts.sourceClockSpan(result,
+                            sourceClockMetadata(connection, revision.draft()),
+                            text(snapshot, "sourceClockEvidenceRef"), revision.draft().text());
+                }
+                if (!projected.equals(revision.draft().segments())) return false;
+            } else if (!validTranscriptResponse(response, revision.draft().segments())) {
+                return false;
+            }
+            return fingerprint != null && fingerprint.matches("[0-9a-f]{64}")
                     && fingerprint.equals(text(response, "requestFingerprint"))
                     && transcriptVersionRef.equals(text(response, "transcriptVersionRef"))
                     && revision.draft().sourceVersion().equals(text(response, "sourceArtifactVersionRef"))
                     && revision.draft().text().equals(text(response, "transcriptText"));
-        } catch (tools.jackson.core.JacksonException malformed) {
+        } catch (tools.jackson.core.JacksonException | IllegalArgumentException | IllegalStateException malformed) {
             return false;
         }
     }

@@ -117,7 +117,7 @@ final class MediaDevSpeechStream {
                 "the source has no current rights evidence");
         var bytes = new ByteArrayOutputStream((int) source.sizeBytes());
         try {
-            runtime.copyArtifactContent(tenant, principal, source.artifactId(), source.version(), bytes,
+            runtime.copyArtifactContent(tenant, principal, MediaArtifactVersionReference.from(source), bytes,
                     MediaDevSpeechRuntime.MAX_SOURCE_BYTES)
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
         } catch (IOException failure) { throw new IllegalStateException("source readback failed", failure); }

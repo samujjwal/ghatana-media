@@ -51,11 +51,11 @@ class MediaDevSpeechSynthesisStreamTest {
                 com.ghatana.media.production.rendering.BoundedProcessRunner.CancellationToken.NEVER)).thenReturn(output);
         when(runtime.artifact("tenant", "owner", MediaArtifactVersionReference.from(artifact)))
                 .thenReturn(Optional.of(artifact));
-        when(runtime.copyArtifactContent(eq("tenant"), eq("owner"), eq("audio"), eq(artifact.version()),
+        when(runtime.copyArtifactContent(eq("tenant"), eq("owner"), eq(MediaArtifactVersionReference.from(artifact)),
                 any(), anyLong())).thenAnswer(call -> {
             byte[] content = wav.clone();
             if (corrupt) content[content.length - 1] ^= 1;
-            ((java.io.OutputStream) call.getArgument(4)).write(content);
+            ((java.io.OutputStream) call.getArgument(3)).write(content);
             return Optional.of(new com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceipt(
                     artifact.version(), digest, wav.length));
         });

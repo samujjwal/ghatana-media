@@ -130,13 +130,21 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             return decision(MediaSourceAuthorizationContracts.Status.DENIED);
         }
         try {
-            SourceRecord record = readRecord(request.tenantId(), request.artifactId(),
-                    request.sourceVersionId());
-            if (record == null) return decision(MediaSourceAuthorizationContracts.Status.DENIED);
-            MediaSourceAuthorizationContracts.Status scope = scopeStatus(record, request, Instant.now());
-            if (scope != MediaSourceAuthorizationContracts.Status.ALLOWED) return decision(scope);
-            MediaSourceAuthorizationContracts.Status consent = currentConsentStatus(record, request, Instant.now());
-            if (consent != MediaSourceAuthorizationContracts.Status.ALLOWED) return decision(consent);
+            SourceRecord record;
+            // Reuse one autocommit checkout for the initial reads. Release it before invoking
+            // Shared policy; issuance independently locks and rechecks the source and consent.
+            try (Connection connection = state.connection()) {
+                record = readRecord(connection, request.tenantId(), request.artifactId(),
+                        request.sourceVersionId(), false);
+                if (record == null) return decision(MediaSourceAuthorizationContracts.Status.DENIED);
+                MediaSourceAuthorizationContracts.Status scope = scopeStatus(record, request, Instant.now());
+                if (scope != MediaSourceAuthorizationContracts.Status.ALLOWED) return decision(scope);
+                MediaSourceAuthorizationContracts.Status consent = currentConsentStatus(
+                        connection, record, request, Instant.now(), false);
+                if (consent != MediaSourceAuthorizationContracts.Status.ALLOWED) return decision(consent);
+            } catch (SQLException failure) {
+                throw new IllegalStateException("Media source record read is unavailable", failure);
+            }
 
             PolicyCheck sourceCheck = evaluateAndRequireAllow(
                     request, record, authenticated, PolicyTarget.SOURCE_ARTIFACT);
@@ -286,26 +294,33 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
 
     private CurrentEvidence readCurrentEvidence(MediaSourceAuthorizationContracts.Request request,
                                                 MediaSourceAuthorizationContracts.Evidence expected) {
-        DecisionRow row = readDecisionForUpdate(request.tenantId(), expected.decisionId());
-        if (row == null) return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
-        SourceRecord source = readRecord(request.tenantId(), request.artifactId(), request.sourceVersionId());
-        if (source == null) return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
-        if (!row.matchesIssuedContext(request, expected) || !row.matchesSource(request, expected, source)) {
-            return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.DENIED);
+        // Keep the original autocommit statement ordering and decision lock. Each pass uses
+        // a new checkout, and neither pass holds a connection across Shared policy evaluation.
+        try (Connection connection = state.connection()) {
+            DecisionRow row = readDecisionForUpdate(connection, request.tenantId(), expected.decisionId());
+            if (row == null) return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+            SourceRecord source = readRecord(connection, request.tenantId(), request.artifactId(),
+                    request.sourceVersionId(), false);
+            if (source == null) return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+            if (!row.matchesIssuedContext(request, expected) || !row.matchesSource(request, expected, source)) {
+                return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.DENIED);
+            }
+            if (row.revokedAt() != null || source.revoked() || source.revocationEpoch() != row.revocationEpoch()) {
+                return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.REVOKED);
+            }
+            Instant now = Instant.now();
+            if (!row.expiresAt().isAfter(now) || source.expiredAt(now)) {
+                return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.STALE);
+            }
+            if (scopeStatus(source, request, now) != MediaSourceAuthorizationContracts.Status.ALLOWED) {
+                return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.DENIED);
+            }
+            var consent = currentConsentStatus(connection, source, request, now, false);
+            return consent == MediaSourceAuthorizationContracts.Status.ALLOWED
+                    ? new CurrentEvidence(consent, source, row) : new CurrentEvidence(consent);
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Media source-rights evidence read is unavailable", failure);
         }
-        if (row.revokedAt() != null || source.revoked() || source.revocationEpoch() != row.revocationEpoch()) {
-            return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.REVOKED);
-        }
-        Instant now = Instant.now();
-        if (!row.expiresAt().isAfter(now) || source.expiredAt(now)) {
-            return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.STALE);
-        }
-        if (scopeStatus(source, request, now) != MediaSourceAuthorizationContracts.Status.ALLOWED) {
-            return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.DENIED);
-        }
-        var consent = currentConsentStatus(source, request, now);
-        return consent == MediaSourceAuthorizationContracts.Status.ALLOWED
-                ? new CurrentEvidence(consent, source, row) : new CurrentEvidence(consent);
     }
 
     @Override
@@ -452,15 +467,6 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
     }
 
     /** Human/third-party source scope is checked against the live consent row, not its label. */
-    private MediaSourceAuthorizationContracts.Status currentConsentStatus(
-            SourceRecord record, MediaSourceAuthorizationContracts.Request request, Instant now) {
-        try (Connection connection = state.connection()) {
-            return currentConsentStatus(connection, record, request, now, false);
-        } catch (SQLException failure) {
-            throw new IllegalStateException("Current source consent lookup is unavailable", failure);
-        }
-    }
-
     private MediaSourceAuthorizationContracts.Status currentConsentStatus(
             Connection connection, SourceRecord record,
             MediaSourceAuthorizationContracts.Request request, Instant now, boolean lockForDecision) {
