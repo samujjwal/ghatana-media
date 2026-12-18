@@ -20,6 +20,23 @@ export function checkReceipt(receipt, sequence, cursor) {
   assert.ok(Number.isSafeInteger(receipt.sessionVersion) && receipt.sessionVersion > 0, 'Invalid receipt version');
 }
 
+export function checkCommittedReceipt(receipt, previous, sequence, cursor) {
+  checkReceipt(previous, sequence, cursor);
+  checkReceipt(receipt, sequence, cursor);
+  // The endpoint reports the current session version, which can advance on reconnect and capture.
+  assert.ok(receipt.sessionVersion >= previous.sessionVersion, 'Session version regressed');
+}
+
+export async function connectCheckpointed(state, persist, connect) {
+  assert.equal(state.pending, null, 'An ambiguous operation requires manual recovery');
+  state.pending = 'connect';
+  await persist(state);
+  const result = await connect();
+  state.pending = null;
+  await persist(state);
+  return result;
+}
+
 async function privateRead(file) {
   assert.equal(await realpath(file), file, 'Checkpoint path must be canonical');
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -121,7 +138,7 @@ async function run() {
     state.token = opened.connectionToken;
     state.pending = null;
     await save(checkpointFile, state);
-    await streamCall(state, '/connect', 'POST');
+    await connectCheckpointed(state, value => save(checkpointFile, value), () => streamCall(state, '/connect', 'POST'));
     await pull(state);
     assert.equal(state.receipts.length, 1);
     console.log(JSON.stringify({ outcome: 'CHECKPOINTED', sessionId: state.sessionId, frames: 1 }));
@@ -134,9 +151,21 @@ async function run() {
     assert.deepEqual(await receipt(state, 0), state.receipts[0], 'Committed receipt changed across restart');
     const before = await streamCall(state, '');
     assert.equal(before.lastSequence, 0);
-    const connected = await streamCall(state, '/connect', 'POST');
-    assert.ok(connected.reconnectCount > before.reconnectCount, 'Reconnect was not recorded');
+    await connectCheckpointed(state, value => save(checkpointFile, value), async () => {
+      const connected = await streamCall(state, '/connect', 'POST');
+      assert.ok(connected.reconnectCount > before.reconnectCount, 'Reconnect was not recorded');
+    });
     while (!state.terminal) await pull(state);
+    // Reconcile the complete committed interval before revoking disclosure authority.
+    for (let seq = 0; seq < state.receipts.length; seq++) {
+      checkCommittedReceipt(await receipt(state, seq), state.receipts[seq], seq, source.firstCursor + seq);
+    }
+    assert.equal(state.receipts.length, source.frames.length - 1, 'Committed interval is incomplete');
+    const terminal = await streamCall(state, '/terminal/' + source.frames.length + '/receipt');
+    for (const field of ['sequence', 'attemptId', 'frameOutcome', 'receiptSessionVersion', 'acknowledgementRevision']) {
+      assert.equal(terminal[field], state.terminal[field], 'Terminal receipt changed: ' + field);
+    }
+    assert.ok(terminal.currentSessionVersion >= state.terminal.currentSessionVersion, 'Session version regressed');
     state.pending = 'revoke';
     await save(checkpointFile, state);
     const revoked = await call('/api/v1/consents/' + encodeURIComponent(consentId), 'DELETE', undefined, 200,
