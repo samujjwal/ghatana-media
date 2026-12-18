@@ -16,6 +16,9 @@ let oidcTestToken = token;
 const videoId = requiredEnv("MEDIA_DEV_VISION_BROWSER_VIDEO_ID");
 const videoVersion = requiredEnv("MEDIA_DEV_VISION_BROWSER_VIDEO_VERSION");
 const videoSha256 = requiredEnv("MEDIA_DEV_VISION_BROWSER_VIDEO_SHA256");
+const annotatedDogGold = process.env.MEDIA_DEV_VISION_BROWSER_DOG_GOLD
+  ? JSON.parse(await readFile(process.env.MEDIA_DEV_VISION_BROWSER_DOG_GOLD, "utf8")) : null;
+if (annotatedDogGold) assert.equal(annotatedDogGold.length, 4);
 const proxyPort = positivePort(requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT"));
 const viteBinary = requiredEnv("MEDIA_DEV_VITE_BINARY");
 const playwrightModule = requiredEnv("MEDIA_DEV_PLAYWRIGHT_MODULE");
@@ -136,7 +139,8 @@ try {
     await page.goto(`${baseUrl}/dev-vision-tracks.html`);
     await signInWithConfiguredOidc(page);
     try {
-      await page.getByRole("heading", { name: /Video tracking · DEV_ONLY/u }).waitFor({ timeout: 120_000 });
+      await page.getByRole("heading", { name: /Video tracking · DEV_ONLY/u })
+        .waitFor({ timeout: annotatedDogGold ? 25_000 : 120_000 });
     } catch (error) {
       const connection = await page.locator("#connection-status").textContent().catch(() => "<unreadable>");
       throw new Error(`The tracking panel did not render. status=${JSON.stringify(connection)} pageErrors=${JSON.stringify(pageErrors)} consoleErrors=${JSON.stringify(consoleErrors)} api=${JSON.stringify(apiRequests.map(({ method, path }) => `${method} ${path}`))}`, { cause: error });
@@ -215,25 +219,26 @@ try {
   assert.match(outputSha, /^[0-9a-f]{64}$/u);
   assert.equal(await ddOf("Source artifact"), videoId);
   assert.equal(await ddOf("Source SHA-256"), videoSha256);
-  assert.match(await ddOf("Time base"), /^1\/\d+$/u);
+  assert.match(await ddOf("Time base"), annotatedDogGold ? /^1\/1000 \(variable frame rate\)$/u : /^1\/\d+$/u);
   const sampledFrames = Number(await ddOf("Sampled frames"));
-  assert.ok(sampledFrames >= 10, `sampled frames: ${sampledFrames}`);
+  assert.ok(annotatedDogGold ? sampledFrames === 4 : sampledFrames >= 10, `sampled frames: ${sampledFrames}`);
   const video = page.locator("video.vto-video");
   assert.match(await video.getAttribute("src"), /^blob:/u, "the source video is shown only from verified bytes (blob URL)");
   assert.equal(await video.getAttribute("aria-label"), `Source video ${videoId} with tracked object boxes`);
-  assert.ok((await result.textContent()).includes("Boxes are in source pixels (640x360)"));
+  assert.ok((await result.textContent()).includes(`Boxes are in source pixels (640x${annotatedDogGold ? 480 : 360})`));
   await video.evaluate((element) => element.readyState >= 1 ? undefined : new Promise((resolveLoad, rejectLoad) => {
     element.addEventListener("loadedmetadata", () => resolveLoad(), { once: true });
     element.addEventListener("error", () => rejectLoad(new Error(`video error ${element.error?.code}: ${element.error?.message}`)), { once: true });
     setTimeout(() => rejectLoad(new Error("video metadata did not load")), 20_000);
   }));
   const dimensions = await video.evaluate((element) => ({ w: element.videoWidth, h: element.videoHeight, d: element.duration }));
-  assert.deepEqual([dimensions.w, dimensions.h], [640, 360]);
-  assert.ok(dimensions.d > 2.8 && dimensions.d < 3.2, `duration ${dimensions.d}`);
+  assert.deepEqual([dimensions.w, dimensions.h], [640, annotatedDogGold ? 480 : 360]);
+  assert.ok(annotatedDogGold ? dimensions.d > 0.24 && dimensions.d < 0.5 : dimensions.d > 2.8 && dimensions.d < 3.2,
+    `duration ${dimensions.d}`);
 
   // ---- The overlay follows the playhead on exact source PTS and matches the video content ----
   const checks = [];
-  for (const second of [0.0, 0.6, 1.2, 1.8, 2.4]) {
+  for (const second of annotatedDogGold ? [0.0, 0.04, 0.16, 0.24] : [0.0, 0.6, 1.2, 1.8, 2.4]) {
     await seekPresented(second + 0.001);
     const state = await overlayState();
     assert.ok(state, "overlay must be present");
@@ -241,15 +246,23 @@ try {
       `overlay frame PTS ${state.ptsMicros} must govern playhead ${second}`);
     const t = state.ptsMicros / 1e6;
     assert.match(state.label, new RegExp(`^Tracked object boxes at ${t.toFixed(3)} s$`, "u"));
-    for (const [name, expected] of [["car", truth.car(t)], ["person", truth.person(t)]]) {
-      const best = state.boxes.map((b) => ({ b, score: iou(b.box, expected) })).sort((a, b) => b.score - a.score)[0];
-      assert.ok(best && best.score >= 0.7, `${name} box at PTS ${t}s must match ground truth ${JSON.stringify(expected)}; boxes ${JSON.stringify(state.boxes.map((b) => b.box))}`);
+    const expectedBoxes = annotatedDogGold
+      ? annotatedDogGold[Number(state.frameIndex)].map(([x1, y1, x2, y2]) => ["dog", [x1, y1, x2 - x1, y2 - y1]])
+      : [["car", truth.car(t)], ["person", truth.person(t)]];
+    const usedTracks = new Set();
+    for (const [name, expected] of expectedBoxes) {
+      const best = state.boxes.filter((b) => !annotatedDogGold || (b.label === name && !usedTracks.has(b.trackId)))
+        .map((b) => ({ b, score: iou(b.box, expected) })).sort((a, b) => b.score - a.score)[0];
+      assert.ok(best && best.score >= (annotatedDogGold ? 0.5 : 0.7), `${name} box at PTS ${t}s must match ground truth ${JSON.stringify(expected)}; boxes ${JSON.stringify(state.boxes.map((b) => b.box))}`);
+      usedTracks.add(best.b.trackId);
       // The rect really is on that object in the presented video frame (red car body / blue shirt).
       const cx = best.b.box[0] + best.b.box[2] / 2;
       const cy = best.b.box[1] + (name === "car" ? best.b.box[3] * 0.6 : best.b.box[3] * 0.4);
       const [r, g, b] = await videoPixel(cx, cy);
-      if (name === "car") assert.ok(r > 140 && g < 100 && b < 100, `car pixel at (${cx},${cy}) should be red, got ${[r, g, b]}`);
-      else assert.ok(b > 140 && r < 100, `person pixel at (${cx},${cy}) should be blue, got ${[r, g, b]}`);
+      if (!annotatedDogGold) {
+        if (name === "car") assert.ok(r > 140 && g < 100 && b < 100, `car pixel at (${cx},${cy}) should be red, got ${[r, g, b]}`);
+        else assert.ok(b > 140 && r < 100, `person pixel at (${cx},${cy}) should be blue, got ${[r, g, b]}`);
+      }
       // The drawn rectangle sits at the same relative place in the on-screen video as in the source raster.
       const videoRect = await video.boundingBox();
       const scale = videoRect.width / 640;
@@ -267,14 +280,14 @@ try {
   const list = page.getByRole("list", { name: "Tracks" });
   const itemCount = await list.getByRole("listitem").count();
   assert.ok(itemCount >= 2, `track list items: ${itemCount}`);
-  const personButton = list.getByRole("button", { name: /· person$/u }).first();
+  const personButton = list.getByRole("button", { name: annotatedDogGold ? /· dog$/u : /· person$/u }).first();
   await personButton.focus();
   await page.keyboard.press("Enter");
   assert.equal(await personButton.getAttribute("aria-pressed"), "true", "keyboard activation must select the track");
   assert.ok(await page.locator("svg.vto-overlay g.is-selected").count() >= 1);
   await page.keyboard.press("Enter");
   assert.equal(await personButton.getAttribute("aria-pressed"), "false");
-  const seekButton = list.getByRole("button", { name: /^Seek to the first observation of person/u }).first();
+  const seekButton = list.getByRole("button", { name: annotatedDogGold ? /^Seek to the first observation of dog/u : /^Seek to the first observation of person/u }).first();
   await seekButton.click();
   // The person is already present in the first sampled frame, so "seek to start" rewinds from 2.4 s to 0.001 s.
   await page.waitForFunction(() => document.querySelector("video.vto-video").currentTime < 0.05);
@@ -292,7 +305,8 @@ try {
   assert.equal(posts.length, 2);
   assert.equal(JSON.parse(posts[0].body).requestId, JSON.parse(posts[1].body).requestId, "replay must reuse the request identity");
 
-  const referenceState = await (async () => { await seekPresented(1.201); return overlayState(); })();
+  const referenceTime = annotatedDogGold ? 0.161 : 1.201;
+  const referenceState = await (async () => { await seekPresented(referenceTime); return overlayState(); })();
   process.stdout.write(`${JSON.stringify({ event: "created", outputId, outputSha, sampledFrames, checks })}\n`);
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const lines = input[Symbol.asyncIterator]();
@@ -330,7 +344,7 @@ try {
   assert.equal(await result.getAttribute("data-via"), "reopened");
   assert.equal(await ddOf("SHA-256"), outputSha);
   assert.equal(await ddOf("Source SHA-256"), videoSha256);
-  await seekPresented(1.201);
+  await seekPresented(referenceTime);
   const reopened = await overlayState();
   assert.deepEqual({ ...reopened, screen: undefined, boxes: reopened.boxes.map((b) => b.box) },
     { ...referenceState, screen: undefined, boxes: referenceState.boxes.map((b) => b.box) }, "the reopened tracks must draw the same boxes");

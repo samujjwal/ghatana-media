@@ -18,6 +18,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.util.concurrent.FutureTask;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.sun.net.httpserver.HttpServer;
@@ -74,6 +80,11 @@ class MediaDevDinoTrackingLiveIT {
                 assert sample["targetLabel"] == "dog"
                 from PIL import Image, ImageOps
                 video, transforms, (sw, sh) = g.video_fixture(work, sample, sys.argv[3], Image, ImageOps)
+                # The source probe uses B-frames and can report a container duration
+                # ending at the final PTS. Give Chromium a presentable final frame.
+                g.run([sys.argv[3], "-nostdin", "-v", "error", "-i", video, "-fps_mode", "vfr",
+                       "-c:v", "libx264", "-bf", "0", "-threads", "1", "-pix_fmt", "yuv420p",
+                       "-video_track_timescale", "1000", "-t", "0.28", "-y", work / "browser.mp4"])
                 gold = [[[x + b[0]*sw, y + b[1]*sh, x + b[2]*sw, y + b[3]*sh] for b in g.truth(sample)] for x, y in transforms]
                 (work / "gold.json").write_text(json.dumps(gold))
                 """;
@@ -84,10 +95,11 @@ class MediaDevDinoTrackingLiveIT {
                 .redirectErrorStream(true).redirectOutput(log.toFile()).start();
         assertThat(process.waitFor(60, TimeUnit.SECONDS)).isTrue();
         assertThat(process.exitValue()).as(Files.readString(log)).isZero();
-        byte[] video = Files.readAllBytes(work.resolve("translated.mp4"));
+        byte[] video = Files.readAllBytes(work.resolve("browser.mp4"));
         var gold = JsonMapper.builder().build().readTree(Files.readAllBytes(work.resolve("gold.json")));
         assertThat(gold.size()).isEqualTo(4);
         var sourceRef = new AtomicReference<MediaArtifact>();
+        var revoked = new AtomicBoolean(false);
         var resolver = new MediaRightsConsentContracts.RightsConsentResolver() {
             @Override public String resolverId() { return "licensed-dev-source-fixture"; }
             @Override public boolean ready() { return true; }
@@ -99,6 +111,8 @@ class MediaDevDinoTrackingLiveIT {
                         || r.scope() != MediaRightsConsentContracts.Scope.PROCESSING) {
                     return MediaRightsConsentContracts.Resolution.unavailable(resolverId());
                 }
+                if (revoked.get()) return new MediaRightsConsentContracts.Resolution(
+                        MediaRightsConsentContracts.Verdict.REVOKED, Set.of(), List.of(), resolverId());
                 return new MediaRightsConsentContracts.Resolution(MediaRightsConsentContracts.Verdict.ADMITTED, Set.of(),
                         List.of("test-only-licensed-dev-source"), resolverId());
             }
@@ -172,6 +186,8 @@ class MediaDevDinoTrackingLiveIT {
                 var denied = post(server, "/dev/v1/vision/tracks", PRINCIPAL, ALL, body);
                 assertThat(denied.statusCode()).as(new String(denied.body())).isEqualTo(503);
                 assertThat(new String(denied.body())).contains("RIGHTS_AUTHORITY_UNAVAILABLE");
+                sourceRef.set(source);
+                browserJourney(repo, work, server, runtime, resolver, env, sourceRef, revoked, source, video);
             } finally {
                 server.stop(0);
                 runtime.close();
@@ -187,11 +203,108 @@ class MediaDevDinoTrackingLiveIT {
             "media:artifact:read", "media:artifact:create");
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
+    private static void browserJourney(Path repo, Path work, HttpServer originalServer, MediaRuntime originalRuntime,
+            MediaRightsConsentContracts.RightsConsentResolver resolver, Map<String, String> visionEnv,
+            AtomicReference<MediaArtifact> sourceRef, AtomicBoolean revoked, MediaArtifact source, byte[] video)
+            throws Exception {
+        Path vite = repo.resolve("apps/media-experience-explorer/node_modules/vite/bin/vite.js");
+        Path playwright = repo.resolve("node_modules/playwright/index.mjs");
+        assertThat(Files.isRegularFile(vite)).as("installed Vite").isTrue();
+        assertThat(Files.isRegularFile(playwright)).as("installed Playwright").isTrue();
+        var context = get(originalServer, "/dev/v1/context", PRINCIPAL, ALL);
+        assertThat(context.statusCode()).as(new String(context.body())).isEqualTo(200);
+        assertThat(map(context)).containsEntry("scope", "DEV_ONLY");
+        String viteVersion = JSON.readTree(Files.readString(vite.toRealPath().getParent().getParent()
+                .resolve("package.json"))).path("version").asString();
+        Path log = work.resolve("browser.log");
+        int port = originalServer.getAddress().getPort();
+        ProcessBuilder builder = new ProcessBuilder("node",
+                repo.resolve("apps/media-experience-explorer/test/dev-vision-tracks-live-browser.mjs").toString());
+        builder.directory(repo.toFile());
+        builder.redirectError(log.toFile());
+        Map<String, String> environment = builder.environment();
+        environment.put("MEDIA_DEV_VISION_BROWSER_TOKEN", token(PRINCIPAL, ALL));
+        environment.put("MEDIA_DEV_VISION_BROWSER_VIDEO_ID", source.artifactId());
+        environment.put("MEDIA_DEV_VISION_BROWSER_VIDEO_VERSION", source.versionId());
+        environment.put("MEDIA_DEV_VISION_BROWSER_VIDEO_SHA256", sha256(video));
+        environment.put("MEDIA_DEV_VISION_BROWSER_DOG_GOLD", work.resolve("gold.json").toString());
+        environment.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));
+        environment.put("MEDIA_DEV_VITE_BINARY", vite.toString());
+        environment.put("MEDIA_DEV_VITE_VERSION", viteVersion);
+        environment.put("MEDIA_DEV_PLAYWRIGHT_MODULE", playwright.toString());
+        if (Files.isDirectory(Path.of("/tmp/ghatana-playwright-browsers"))) {
+            environment.putIfAbsent("PLAYWRIGHT_BROWSERS_PATH", "/tmp/ghatana-playwright-browsers");
+        }
+        Process browser = builder.start();
+        HttpServer reopenedServer = null;
+        MediaRuntime reopenedRuntime = null;
+        try (var output = new BufferedReader(new InputStreamReader(browser.getInputStream(), StandardCharsets.UTF_8));
+             var input = new BufferedWriter(new OutputStreamWriter(browser.getOutputStream(), StandardCharsets.UTF_8))) {
+            var created = browserEvent(output, log, "created", 180);
+            String outputId = created.path("outputId").asString();
+            String outputSha = created.path("outputSha").asString();
+            assertThat(outputId).isNotBlank().isNotEqualTo(source.artifactId());
+            assertThat(reopenedDocumentSha(originalRuntime, outputId)).isEqualTo(outputSha);
+            originalServer.stop(0);
+            originalRuntime.close();
+            reopenedRuntime = runtime(work.resolve("store"));
+            sourceRef.set(reopenedRuntime.artifact(TENANT, PRINCIPAL, source.artifactId()).orElseThrow());
+            reopenedServer = serverWith(reopenedRuntime, resolver, visionEnv, port);
+            input.write("host-restarted " + token(PRINCIPAL, ALL) + "\n");
+            input.flush();
+            var readback = browserEvent(output, log, "readback", 90);
+            assertThat(readback.path("outputId").asString()).isEqualTo(outputId);
+            assertThat(readback.path("outputSha").asString()).isEqualTo(outputSha);
+            assertThat(reopenedDocumentSha(reopenedRuntime, outputId)).isEqualTo(outputSha);
+            revoked.set(true);
+            input.write("rights-revoked\n");
+            input.flush();
+            browserEvent(output, log, "denied", 90);
+            assertThat(browser.waitFor(30, TimeUnit.SECONDS)).isTrue();
+            assertThat(browser.exitValue()).as(Files.readString(log)).isZero();
+        } finally {
+            browser.descendants().forEach(ProcessHandle::destroyForcibly);
+            if (browser.isAlive()) browser.destroyForcibly();
+            if (reopenedServer != null) reopenedServer.stop(0);
+            if (reopenedRuntime != null) reopenedRuntime.close();
+            revoked.set(false);
+        }
+    }
+
+    private static tools.jackson.databind.JsonNode browserEvent(BufferedReader reader, Path log, String expected,
+            int seconds) throws Exception {
+        var task = new FutureTask<String>(reader::readLine);
+        Thread thread = new Thread(task, "dino-browser-event");
+        thread.setDaemon(true);
+        thread.start();
+        String line = task.get(seconds, TimeUnit.SECONDS);
+        assertThat(line).as("browser event %s; log %s", expected, Files.readString(log)).isNotNull();
+        var event = JSON.readTree(line);
+        assertThat(event.path("event").asString()).as(Files.readString(log)).isEqualTo(expected);
+        return event;
+    }
+
+    private static String reopenedDocumentSha(MediaRuntime runtime, String id) throws Exception {
+        var artifact = runtime.artifact(TENANT, PRINCIPAL, id).orElseThrow();
+        var bytes = new java.io.ByteArrayOutputStream();
+        runtime.copyArtifactContent(TENANT, PRINCIPAL, id, artifact.version(), bytes, 8 << 20).orElseThrow();
+        return sha256(bytes.toByteArray());
+    }
+
     private static HttpServer serverWith(MediaRuntime runtime, MediaRightsConsentContracts.RightsConsentResolver resolver,
                                          Map<String, String> env) throws Exception {
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        return serverWith(runtime, resolver, env, 0);
+    }
+
+    private static HttpServer serverWith(MediaRuntime runtime, MediaRightsConsentContracts.RightsConsentResolver resolver,
+                                         Map<String, String> env, int port) throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
         var vision = MediaDevVisionRuntime.compose(runtime, env, resolver, MediaDevRequestLedger.inMemory(), null).orElseThrow();
-        var handler = new MediaHttpHandler(runtime, null, null, null, (MediaDevReviewRuntime) null)
+        // The browser's context endpoint uses the DEV workspace identity only.
+        // No project commands are exercised by this tracking fixture.
+        var projects = new MediaDevProjectTimelineRuntime(
+                org.mockito.Mockito.mock(com.ghatana.media.runtime.ManagedProjectTimelineStore.class));
+        var handler = new MediaHttpHandler(runtime, null, null, projects, (MediaDevReviewRuntime) null)
                 .withDevVision(vision, (exchange, tenantId, principalId, requestId, artifactId, versionId) -> {
                     var principal = MediaSecurityFilter.authenticatedPrincipal(exchange);
                     if (!tenantId.equals(principal.tenantId()) || !principalId.equals(principal.principalId()))
