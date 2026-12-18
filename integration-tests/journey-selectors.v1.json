@@ -752,7 +752,7 @@
         },
         {
           "class": "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
-          "method": "realAudioBecomesAnExactReviewedCaptionButRenderStaysBlockedWithoutWorkspaceSourceAuthority"
+          "method": "licensedAudioProducesVersionSpecificReviewButCannotAttachWithoutSourceAuthority"
         },
         {
           "class": "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
@@ -764,7 +764,7 @@
         },
         {
           "class": "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
-          "method": "killedWhisperWorkerIsReportedUnknownNeverSuccessAndTheRetryIsIdempotentByRequestId"
+          "method": "killedWhisperWorkerFencesTheRequestAndFreshSubmissionReplaysDurably"
         },
         {
           "class": "com.ghatana.media.integration.MediaDevExplorerCaptionCorrectionLiveIT",
@@ -1565,7 +1565,7 @@
         },
         {
           "class": "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
-          "method": "realAudioBecomesAnExactReviewedCaptionButRenderStaysBlockedWithoutWorkspaceSourceAuthority"
+          "method": "licensedAudioProducesVersionSpecificReviewButCannotAttachWithoutSourceAuthority"
         },
         {
           "class": "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
@@ -1577,7 +1577,7 @@
         },
         {
           "class": "com.ghatana.media.integration.MediaDevCaptionJourneyIT",
-          "method": "killedWhisperWorkerIsReportedUnknownNeverSuccessAndTheRetryIsIdempotentByRequestId"
+          "method": "killedWhisperWorkerFencesTheRequestAndFreshSubmissionReplaysDurably"
         },
         {
           "class": "com.ghatana.media.integration.MediaDevVoiceSynthesisJourneyIT",
