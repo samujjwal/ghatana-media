@@ -596,7 +596,28 @@ describe("concrete browser camera host", () => {
   it("attempts all stream tracks when exact-source startup cleanup encounters a stop failure", async () => {
     const h = setup("granted", { deviceId: "different-device", trackStopFailure: true, secondTrack: true });
     await expectCode(h.adapter.openSession(request), "DEVICE_UNAVAILABLE");
+    await expect(h.port.open(request, new AbortController().signal)).rejects.toThrow("already in use");
+    expect(h.counts().opens).toBe(1);
     expect(h.counts().stops).toBe(2);
+  });
+
+  it("keeps the camera reserved after failed cleanup during muted startup", async () => {
+    const h = setup("granted", { initiallyMuted: true, trackStopFailure: true });
+    await expectCode(h.adapter.openSession(request), "DEVICE_UNAVAILABLE");
+    await expect(h.port.open(request, new AbortController().signal)).rejects.toThrow("already in use");
+    expect(h.counts()).toEqual({ opens: 1, stops: 1, reads: 0, draws: 0 });
+  });
+
+  it("tries video tracks on late cancellation and fences incomplete enumeration", async () => {
+    const h = setup("granted", { pendingOpen: true, getTracksFailure: true });
+    const controller = new AbortController();
+    const opening = h.port.open(request, controller.signal);
+    await h.deviceOpenStarted;
+    controller.abort();
+    h.resolveOpen();
+    await expect(opening).rejects.toMatchObject({ name: "AbortError" });
+    await expect(h.port.open(request, new AbortController().signal)).rejects.toThrow("already in use");
+    expect(h.counts()).toEqual({ opens: 1, stops: 1, reads: 0, draws: 0 });
   });
 
   it("stops every opened track when the post-open source revision lookup throws", async () => {
@@ -604,6 +625,9 @@ describe("concrete browser camera host", () => {
     await expectCode(h.adapter.openSession(request), "DEVICE_UNAVAILABLE");
     expect(h.counts().stops).toBe(2);
     expect(h.details().plays).toBe(0);
+    const next = await h.port.open(request, new AbortController().signal);
+    await next.stopTracks();
+    expect(h.counts()).toMatchObject({ opens: 2, stops: 4 });
   });
 
   it("stops the known video track when stream track enumeration fails during close", async () => {

@@ -138,10 +138,16 @@ function awaitHostStartup<T>(operation: Promise<T>, signal: AbortSignal): Promis
   });
 }
 
-function stopAllStreamTracks(stream: Pick<MediaStream, "getTracks">, knownTrack?: MediaStreamTrack): boolean {
+function stopAllStreamTracks(stream: MediaStream, knownTrack?: MediaStreamTrack): boolean {
   let failed = false;
   let tracks: readonly MediaStreamTrack[] = [];
-  try { tracks = stream.getTracks(); } catch { failed = true; }
+  try { tracks = stream.getTracks(); } catch {
+    // Cancellation can win before a track has been selected. Still release
+    // every track we can identify, but do not certify complete cleanup.
+    failed = true;
+    try { tracks = stream.getVideoTracks(); } catch { /* also try audio */ }
+    try { tracks = [...tracks, ...stream.getAudioTracks()]; } catch { /* best effort */ }
+  }
   if (knownTrack && !tracks.includes(knownTrack)) tracks = [...tracks, knownTrack];
   const attempted = new Set<MediaStreamTrack>();
   for (const item of tracks) {
@@ -174,6 +180,7 @@ export function createBrowserCameraMediaDevicePort(
   let trackObservationKnown = true;
   let selectionGeneration = 0;
   let selectionOwned = false;
+  let tracksMayBeLive = false;
 
   const readSelectedTrackObservation = (): BrowserCameraIndicatorTrackObservation => {
     if (!trackObservationKnown) return { status: "unknown" };
@@ -265,14 +272,19 @@ export function createBrowserCameraMediaDevicePort(
       if (options.presentationClock && !suppliedClock) throw new Error("camera presentation clock unavailable");
       const presentationClock = suppliedClock && Object.freeze({ ...suppliedClock });
       const stream = await media.getUserMedia({ audio: false, video: { deviceId: { exact: deviceId } } });
+      tracksMayBeLive = true;
+      let track: MediaStreamTrack | undefined;
+      const releaseTracks = () => {
+        tracksMayBeLive = stopAllStreamTracks(stream, track);
+        return tracksMayBeLive;
+      };
       // getUserMedia cannot be cancelled reliably. If cancellation wins while
       // the browser prompt/device startup is pending, release the late stream
       // before touching DOM media elements or exposing the device.
       if (signal.aborted) {
-        stopAllStreamTracks(stream);
+        releaseTracks();
         throw new DOMException("aborted", "AbortError");
       }
-      let track: MediaStreamTrack | undefined;
       let boundDeviceId: string | undefined;
       let boundWidth: number | undefined;
       let boundHeight: number | undefined;
@@ -285,11 +297,11 @@ export function createBrowserCameraMediaDevicePort(
         boundHeight = settings?.height;
         openedSourceVersion = options.sourceVersionRef(deviceId);
       } catch (error) {
-        stopAllStreamTracks(stream, track);
+        releaseTracks();
         throw error;
       }
       if (!track || boundDeviceId !== deviceId || openedSourceVersion !== request.sourceVersionRef) {
-        stopAllStreamTracks(stream, track);
+        releaseTracks();
         throw new Error("browser did not bind the exact requested camera source revision");
       }
       let video: HTMLVideoElement;
@@ -307,7 +319,7 @@ export function createBrowserCameraMediaDevicePort(
         video.playsInline = true;
         video.srcObject = stream;
       } catch (error) {
-        stopAllStreamTracks(stream, track);
+        releaseTracks();
         throw error;
       }
       const ended = new AbortController();
@@ -326,7 +338,7 @@ export function createBrowserCameraMediaDevicePort(
           // throws (for example, a detached or host-managed media element).
           try { video.pause(); } catch { recordCleanupFailure(); }
           try { video.srcObject = null; } catch { recordCleanupFailure(); }
-          if (stopAllStreamTracks(stream, track)) recordCleanupFailure();
+          if (releaseTracks()) recordCleanupFailure();
         }
         if (cleanupFailure) throw cleanupFailure;
       };
@@ -478,7 +490,9 @@ export function createBrowserCameraMediaDevicePort(
           },
         };
       } catch (error) {
-        selectionOwned = false;
+        // A failed startup can leave the camera live even though no device
+        // was returned. Keep the same exclusion as a failed explicit close.
+        selectionOwned = tracksMayBeLive;
         throw error;
       }
     },
