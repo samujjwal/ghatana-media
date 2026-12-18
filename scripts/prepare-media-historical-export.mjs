@@ -40,6 +40,34 @@ function gitBlobSha(buffer) {
   return createHash("sha1").update(`blob ${buffer.length}\0`).update(buffer).digest("hex");
 }
 
+function pinnedIdentity(item) {
+  const path = safeRelativePath(item?.path);
+  if (!/^[a-f0-9]{40}$/u.test(item.gitBlobSha ?? "") || !/^[a-f0-9]{64}$/u.test(item.sha256 ?? "") ||
+      !Number.isSafeInteger(item.bytes) || item.bytes < 0) throw new Error(`invalid pinned identity: ${path}`);
+  return { path, bytes: item.bytes, sha256: item.sha256, gitBlobSha: item.gitBlobSha };
+}
+
+async function readPreservation(path) {
+  const pin = JSON.parse(await readFile(path, "utf8"));
+  if (pin.schemaVersion !== "media.historical-content-preservation.v1" ||
+      !/^[a-f0-9]{40}$/u.test(pin.sourceCommit ?? "") || !/^[a-f0-9]{40}$/u.test(pin.sourceTree ?? "") ||
+      !Number.isSafeInteger(pin.total) || pin.total < 0 || !Array.isArray(pin.artifacts) || pin.artifacts.length !== pin.total) {
+    throw new Error("preservation document has no complete pinned source inventory");
+  }
+  const identities = new Map();
+  let bytes = 0;
+  for (const item of pin.artifacts) {
+    const identity = pinnedIdentity(item);
+    if (identities.has(identity.path)) throw new Error(`duplicate pinned path: ${identity.path}`);
+    identities.set(identity.path, identity);
+    bytes += identity.bytes;
+  }
+  if (!Number.isSafeInteger(pin.bytes) || !Number.isSafeInteger(bytes) || bytes !== pin.bytes) {
+    throw new Error("preservation document byte total does not match pinned inventory");
+  }
+  return { pin, identities };
+}
+
 async function streamGitBlob(repo, blob, destination, expectedBytes) {
   const file = await open(destination, "wx");
   const child = spawn("git", ["cat-file", "blob", blob], { cwd: repo, stdio: ["ignore", "pipe", "pipe"] });
@@ -80,11 +108,7 @@ async function gitEntry(repo, commit, path) {
 }
 
 export async function exportPinned({ repo, destination, preservation }) {
-  const pin = JSON.parse(await readFile(preservation, "utf8"));
-  if (!/^[a-f0-9]{40}$/u.test(pin.sourceCommit ?? "") || typeof pin.sourceTree !== "string" ||
-      !Number.isSafeInteger(pin.total) || pin.total < 0 || !Array.isArray(pin.artifacts) || pin.artifacts.length !== pin.total) {
-    throw new Error("preservation document has no complete pinned source inventory");
-  }
+  const { pin } = await readPreservation(preservation);
   const root = resolve(destination); await mkdir(root, { recursive: true });
   const rootReal = await realpath(root);
   const objects = [], paths = new Set();
@@ -109,12 +133,24 @@ export async function exportPinned({ repo, destination, preservation }) {
   return manifest;
 }
 
-export async function verifyCopy({ destination, manifestPath }) {
+export async function verifyCopy({ destination, manifestPath, preservation = resolve(DEFAULT_PRESERVATION) }) {
   const root = await realpath(destination);
+  // A restored manifest is untrusted. Compare it with the separately retained source pins.
+  const { pin, identities } = await readPreservation(preservation);
   const manifest = JSON.parse(await readFile(manifestPath ?? resolve(root, MANIFEST_NAME), "utf8"));
   if (manifest.schemaVersion !== "media.historical-export-manifest/v1" || !Array.isArray(manifest.objects)) throw new Error("unsupported export manifest");
+  if (manifest.sourceCommit !== pin.sourceCommit || manifest.sourceTree !== pin.sourceTree || manifest.objects.length !== identities.size) {
+    throw new Error("export manifest does not match pinned source inventory");
+  }
+  const seen = new Set();
   for (const item of manifest.objects) {
-    const rel = safeRelativePath(item.path), target = await ensureContained(root, rel);
+    const actual = pinnedIdentity(item), expected = identities.get(actual.path);
+    if (!expected || seen.has(actual.path) || actual.bytes !== expected.bytes || actual.sha256 !== expected.sha256 ||
+        actual.gitBlobSha !== expected.gitBlobSha) throw new Error(`export manifest differs from pinned identity: ${actual.path}`);
+    seen.add(actual.path);
+  }
+  for (const item of manifest.objects) {
+    const rel = item.path, target = await ensureContained(root, rel);
     const st = await lstat(target);
     if (st.isSymbolicLink() || !st.isFile()) throw new Error(`copy is not a regular file: ${rel}`);
     const hash = createHash("sha256"), sha1 = createHash("sha1");
@@ -135,7 +171,8 @@ async function main(argv) {
     const result = await exportPinned({ repo, destination: options.destination, preservation: resolve(repo, options.preservation ?? DEFAULT_PRESERVATION) });
     console.log(`Prepared ${result.objects.length} blobs (${result.sourceCommit})`);
   } else if (mode === "verify-copy") {
-    const result = await verifyCopy({ destination: options.destination, manifestPath: options.manifest && resolve(options.manifest) });
+    const result = await verifyCopy({ destination: options.destination, manifestPath: options.manifest && resolve(options.manifest),
+      preservation: resolve(repo, options.preservation ?? DEFAULT_PRESERVATION) });
     console.log(`Verified ${result.verified} copied blobs (${result.sourceCommit})`);
   } else throw new Error("usage: prepare-media-historical-export.mjs export|verify-copy --destination DIR [--repo DIR] [--preservation FILE]");
 }
