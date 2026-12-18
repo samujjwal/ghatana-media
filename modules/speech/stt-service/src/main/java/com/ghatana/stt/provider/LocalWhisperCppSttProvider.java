@@ -343,8 +343,11 @@ public final class LocalWhisperCppSttProvider implements MediaProcessingProvider
         }
         submission.put("cues", List.copyOf(cues));
         submission.put("modelSha256", result.modelSha256());
-        List<Map<String, Object>> timed = WhisperOnnxSttProvider.sourceTickObservations(
-                audio.getSampleCount(), audio.sampleRate(), context.artifact().metadata());
+        // Extracted audio has no independently verified container-to-PCM offset.
+        // Only an original WAV can use its owner-authorized PCM clock directly.
+        List<Map<String, Object>> timed = isRiffWave(source)
+                ? WhisperOnnxSttProvider.sourceTickObservations(audio.getSampleCount(), audio.sampleRate(), context)
+                : List.of();
         if (!timed.isEmpty()) {
             submission.put("timedObservations", timed);
             submission.put("timingAvailable", true);

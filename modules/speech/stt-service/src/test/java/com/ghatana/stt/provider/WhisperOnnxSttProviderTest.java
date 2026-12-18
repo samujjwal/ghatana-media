@@ -44,6 +44,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Source-tick emission coverage for the Whisper provider result path. The pinned
@@ -476,6 +477,49 @@ class WhisperOnnxSttProviderTest {
                 .containsEntry("endTick", 48_000L)
                 .containsEntry("sourceClockId", "src-clock")
                 .containsEntry("ticksPerSecond", 48_000L);
+    }
+
+    @Test
+    void sourceClockEpochIsPreservedAndMalformedEpochsAreOmitted() {
+        var metadata = new java.util.HashMap<>(clockMetadata(48_000, 96_000));
+        metadata.put("sourceClockEpochOffsetTicks", 123L);
+        assertThat(WhisperOnnxSttProvider.sourceTickObservations(16_000, 16_000, metadata))
+                .singleElement().satisfies(span -> assertThat(span)
+                        .containsEntry("startTick", 123L).containsEntry("endTick", 48_123L));
+        for (Object invalid : List.of(-1, new java.math.BigDecimal("0.5"),
+                new java.math.BigInteger("9223372036854775808"), Long.MAX_VALUE)) {
+            metadata.put("sourceClockEpochOffsetTicks", invalid);
+            assertThat(WhisperOnnxSttProvider.sourceTickObservations(16_000, 16_000, metadata)).isEmpty();
+        }
+    }
+
+    @Test
+    void clockEmissionRequiresCurrentExactSourceAuthorization() {
+        var metadata = clockMetadata(16_000, 16_000);
+        var artifact = new MediaArtifact("tenant", "principal", "artifact", "source.wav", "audio/wav",
+                1, "a".repeat(64), "object://source", "INTERNAL", Instant.now(),
+                Instant.now().plusSeconds(60), metadata);
+        var request = new ProcessingJobRequest("request", "tenant", "principal", "correlation", "artifact",
+                artifact.version().value(), JobType.SPEECH_TO_TEXT, "whisper-provider", Map.of());
+        var evidence = mock(com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Evidence.class);
+        when(evidence.currentAt(any())).thenReturn(true);
+        when(evidence.tenantId()).thenReturn(artifact.tenantId());
+        when(evidence.principalId()).thenReturn(artifact.principalId());
+        when(evidence.artifactId()).thenReturn(artifact.artifactId());
+        when(evidence.sourceVersionId()).thenReturn(artifact.versionId());
+        when(evidence.sourceVersion()).thenReturn(artifact.version());
+        when(evidence.sourceSha256()).thenReturn(artifact.sha256());
+        when(evidence.sourceClockEvidenceRef()).thenReturn("mapping-evidence");
+        var context = new ProcessingContext(request, artifact, new Cancellation(), null, null, evidence);
+        assertThat(WhisperOnnxSttProvider.sourceTickObservations(16_000, 16_000, context)).hasSize(1);
+        when(evidence.sourceClockEvidenceRef()).thenReturn("different-evidence");
+        assertThat(WhisperOnnxSttProvider.sourceTickObservations(16_000, 16_000, context)).isEmpty();
+        when(evidence.sourceClockEvidenceRef()).thenReturn("mapping-evidence");
+        when(evidence.sourceVersionId()).thenReturn("different-version");
+        assertThat(WhisperOnnxSttProvider.sourceTickObservations(16_000, 16_000, context)).isEmpty();
+        when(evidence.sourceVersionId()).thenReturn(artifact.versionId());
+        when(evidence.currentAt(any())).thenReturn(false);
+        assertThat(WhisperOnnxSttProvider.sourceTickObservations(16_000, 16_000, context)).isEmpty();
     }
 
     @Test

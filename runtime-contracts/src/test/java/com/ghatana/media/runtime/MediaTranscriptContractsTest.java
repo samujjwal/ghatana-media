@@ -39,6 +39,27 @@ class MediaTranscriptContractsTest {
     }
 
     @Test
+    void sourceClockSpanNormalizesAnAuthorizedNonzeroEpoch() {
+        var metadata = Map.<String, Object>of("sourceClockId", "clock-a",
+                "sourceClockMappingEvidenceRef", "evidence-a", "sourceClockTicksPerSecond", 16_000,
+                "sourceDurationTicks", 32_000, "sourceClockEpochOffsetTicks", 100);
+        var span = MediaRuntimeContracts.MultimodalOperationSpec.timedObservation(
+                "transcript-span", 100, 32_100, "clock-a", 16_000);
+        var result = Map.<String, Object>of("timingAvailable", true, "timedObservations", List.of(span));
+        var timing = MediaTranscriptContracts.sourceClockSpan(result, metadata, "evidence-a", "words")
+                .getFirst().timing();
+        assertThat(timing.start()).isZero();
+        assertThat(timing.end()).isEqualTo(32_000);
+        var wrongEpoch = new java.util.HashMap<>(metadata);
+        wrongEpoch.put("sourceClockEpochOffsetTicks", 101);
+        assertThatThrownBy(() -> MediaTranscriptContracts.sourceClockSpan(result, wrongEpoch, "evidence-a", "words"))
+                .isInstanceOf(IllegalArgumentException.class);
+        wrongEpoch.put("sourceClockEpochOffsetTicks", new java.math.BigDecimal("100.5"));
+        assertThatThrownBy(() -> MediaTranscriptContracts.sourceClockSpan(result, wrongEpoch, "evidence-a", "words"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void transcriptPurposeBindingsRespectPersistedCharacterBounds() {
         var valid = transcriptDraft("urn:media:purpose:transcription", "transcription");
         assertThat(valid.purposeRef()).isEqualTo("urn:media:purpose:transcription");

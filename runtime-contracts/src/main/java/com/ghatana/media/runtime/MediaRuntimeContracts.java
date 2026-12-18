@@ -1556,6 +1556,14 @@ public final class MediaRuntimeContracts {
             }
         }
 
+        /** Exact, nonnegative source epoch, with zero as the legacy default. */
+        public static java.util.OptionalLong declaredSourceClockEpoch(Map<String, Object> metadata) {
+            if (metadata == null) return java.util.OptionalLong.empty();
+            if (!metadata.containsKey("sourceClockEpochOffsetTicks")) return java.util.OptionalLong.of(0);
+            Long epoch = integralTicks(metadata.get("sourceClockEpochOffsetTicks"));
+            return epoch == null || epoch < 0 ? java.util.OptionalLong.empty() : java.util.OptionalLong.of(epoch);
+        }
+
         /**
          * Exact rational conversion of a measured media extent into source ticks:
          * {@code measuredExtent * sourceTicksPerSecond / measuredUnitsPerSecond}.

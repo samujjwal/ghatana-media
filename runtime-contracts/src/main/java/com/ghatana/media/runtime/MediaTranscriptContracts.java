@@ -29,22 +29,23 @@ public final class MediaTranscriptContracts {
         if (!result.containsKey("timedObservations")) return List.of();
         var clock = MediaRuntimeContracts.MultimodalOperationSpec.declaredSourceClock(artifactMetadata)
                 .orElseThrow(() -> new IllegalArgumentException("Missing declared source clock"));
-        if (!clock.mappingEvidenceRef().equals(authorizedClockEvidence)
+        var epoch = MediaRuntimeContracts.MultimodalOperationSpec.declaredSourceClockEpoch(artifactMetadata);
+        if (epoch.isEmpty() || !clock.mappingEvidenceRef().equals(authorizedClockEvidence)
                 || !Boolean.TRUE.equals(result.get("timingAvailable"))
                 || !(result.get("timedObservations") instanceof List<?> observations)
                 || observations.size() != 1 || !(observations.getFirst() instanceof Map<?, ?> span)
                 || span.size() != 5 || !"transcript-span".equals(span.get("label"))
                 || !clock.clockId().equals(span.get("sourceClockId"))
                 || !Long.valueOf(clock.ticksPerSecond()).equals(integralTick(span.get("ticksPerSecond")))
-                || !Long.valueOf(0).equals(integralTick(span.get("startTick")))) {
+                || !Long.valueOf(epoch.getAsLong()).equals(integralTick(span.get("startTick")))) {
             throw new IllegalArgumentException("Source-clock span does not match authorized artifact");
         }
         Long end = integralTick(span.get("endTick"));
-        if (end == null || end <= 0 || end > clock.durationTicks()) {
+        if (end == null || end <= epoch.getAsLong() || end - epoch.getAsLong() > clock.durationTicks()) {
             throw new IllegalArgumentException("Source-clock span exceeds artifact duration");
         }
         return List.of(new TranscriptSegment("transcript-span", transcriptText, "PROVIDER",
-                TranscriptSegmentTiming.sourceTicks(0, end, clock.clockId(),
+                TranscriptSegmentTiming.sourceTicks(0, end - epoch.getAsLong(), clock.clockId(),
                         clock.ticksPerSecond(), clock.durationTicks())));
     }
 

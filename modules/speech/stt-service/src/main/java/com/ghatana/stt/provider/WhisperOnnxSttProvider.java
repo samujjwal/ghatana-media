@@ -377,7 +377,7 @@ public final class WhisperOnnxSttProvider implements MediaProcessingProvider {
             submissionResult.put("language", language == null ? "und" : language.toLanguageTag());
             submissionResult.put("semanticObservations", observations);
             List<Map<String, Object>> timed = sourceTickObservations(
-                    audio.getSampleCount(), audio.sampleRate(), context.artifact().metadata());
+                    audio.getSampleCount(), audio.sampleRate(), context);
             if (!timed.isEmpty()) {
                 submissionResult.put("timedObservations", timed);
                 submissionResult.put("timingAvailable", true);
@@ -439,6 +439,25 @@ public final class WhisperOnnxSttProvider implements MediaProcessingProvider {
      * qualified intra-stream word timings, so the single observation describes the
      * whole decoded span rather than fabricated segment times.
      */
+    /** Only an exact current source decision can bind a decoded PCM extent to a clock. */
+    static List<Map<String, Object>> sourceTickObservations(
+            long decodedSamples, int decodedSampleRate, ProcessingContext context) {
+        var evidence = context.sourceAuthorization();
+        var artifact = context.artifact();
+        var clock = MultimodalOperationSpec.declaredSourceClock(artifact.metadata());
+        if (evidence == null || clock.isEmpty() || !evidence.currentAt(java.time.Clock.systemUTC())
+                || !evidence.tenantId().equals(artifact.tenantId())
+                || !evidence.principalId().equals(artifact.principalId())
+                || !evidence.artifactId().equals(artifact.artifactId())
+                || !evidence.sourceVersionId().equals(artifact.versionId())
+                || !evidence.sourceVersion().equals(artifact.version())
+                || !evidence.sourceSha256().equals(artifact.sha256())
+                || !evidence.sourceClockEvidenceRef().equals(clock.orElseThrow().mappingEvidenceRef())) {
+            return List.of();
+        }
+        return sourceTickObservations(decodedSamples, decodedSampleRate, artifact.metadata());
+    }
+
     static List<Map<String, Object>> sourceTickObservations(
             long decodedSamples, int decodedSampleRate, Map<String, Object> artifactMetadata) {
         var declared = MultimodalOperationSpec.declaredSourceClock(artifactMetadata);
@@ -446,9 +465,15 @@ public final class WhisperOnnxSttProvider implements MediaProcessingProvider {
         var clock = declared.orElseThrow();
         Long end = MultimodalOperationSpec.mapExtentToSourceTicks(
                 decodedSamples, decodedSampleRate, clock.ticksPerSecond());
-        if (end == null || end <= 0 || end > clock.durationTicks()) return List.of();
-        return List.of(MultimodalOperationSpec.timedObservation(
-                "transcript-span", 0, end, clock.clockId(), clock.ticksPerSecond()));
+        var epoch = MultimodalOperationSpec.declaredSourceClockEpoch(artifactMetadata);
+        if (end == null || end <= 0 || end > clock.durationTicks() || epoch.isEmpty()) return List.of();
+        try {
+            long start = epoch.getAsLong();
+            return List.of(MultimodalOperationSpec.timedObservation(
+                    "transcript-span", start, Math.addExact(start, end), clock.clockId(), clock.ticksPerSecond()));
+        } catch (ArithmeticException overflow) {
+            return List.of();
+        }
     }
 
     /**
