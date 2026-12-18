@@ -238,10 +238,15 @@ class MediaDevCanonicalSttStreamingIT {
         boolean passed = false;
         try (var auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, services.resolve("shared-auth"),
                 run, tenant, "stt-unary-owner-" + run, Set.of("media.operation.artifact.derive.v1",
-                        "media.operation.transcription-submission.v1", "media.operation.stream-session.v1"))) {
-            String token = auth.token(List.of("media:artifact:create", "media:artifact:write",
+                        "media.operation.transcription-submission.v1", "media.operation.stream-session.v1",
+                        "media.operation.caption-draft-write.v1", "media.operation.caption-version-write.v1"))) {
+            String reviewerSubject = "stt-stream-reviewer-" + run;
+            String reviewer = auth.addMember(tenant, reviewerSubject, Set.of()).principal();
+            var permissions = List.of("media:artifact:create", "media:artifact:write",
                     "media:artifact:read", "media:artifact:derive", "media:project:dev:read",
-                    "media:project:dev:write", "media:consent:create", "media:consent:revoke"), 900);
+                    "media:project:dev:write", "media:consent:create", "media:consent:revoke");
+            String token = auth.token(permissions, 900);
+            String reviewerToken = auth.tokenForTenant(tenant, reviewerSubject, permissions, 900);
             try (var s3 = s3(LOCALSTACK)) {
                 s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
                 bucketCreated = true;
@@ -251,6 +256,7 @@ class MediaDevCanonicalSttStreamingIT {
             var env = environment(POSTGRES, LOCALSTACK, bucket, port, schema);
             env.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             env.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+            env.put("MEDIA_DEV_REVIEW_ENABLED", "true");
             env.put("MEDIA_RIGHTS_AUTHORITY", "postgresql");
             env.put("MEDIA_SOURCE_AUTHORIZATION_AUTHORITY_ID", "postgresql-media-source-authorization");
             env.put("MEDIA_WHISPER_MODEL_ROOT", tiny.toString());
@@ -362,6 +368,60 @@ class MediaDevCanonicalSttStreamingIT {
             var replay = new StreamCall(client);
             replay.requests.onNext(first); replay.requests.onNext(second); replay.requests.onCompleted();
             assertThat(replay.done.get(180, TimeUnit.SECONDS)).containsExactly(finalResult.getFirst());
+            assertThat(streamOutcomes(tenant, stream)).isEqualTo(receipts);
+
+            // Read the exact registered outputs from this stream's finalization ledger. The replay-only
+            // endpoint cannot create another transcription, even if the ledger entry is absent.
+            String identity = String.join("\u0000", tenant, auth.principal(), stream,
+                    "artifact:" + sourceId + "@" + source.versionId());
+            String finalRequestId = "stt-stream-" + sha256(identity.getBytes(StandardCharsets.UTF_8));
+            var finalRequest = Map.of("requestId", finalRequestId, "artifactId", sourceId,
+                    "artifactVersionId", source.versionId(), "language", "en");
+            var registered = post(port, tenant, token, "/dev/v1/speech/transcriptions/replay", finalRequest, 200);
+            assertThat(registered.path("replayed").asBoolean()).isTrue();
+            assertThat(registered.path("text").asString()).isEqualTo(finalResult.getFirst().getText());
+            String machineId = registered.path("captions").path("artifact").path("artifactId").asString();
+            String machineVersion = registered.path("captions").path("artifact").path("artifactVersionId").asString();
+            var machine = get(port, tenant, token, "/dev/v1/captions/" + machineId, 200);
+            var lineage = machine.path("lineage");
+            assertThat(lineage.path("source").path("artifactVersionId").asString()).isEqualTo(source.versionId());
+            assertThat(lineage.path("source").path("sha256").asString()).isEqualTo(source.sha256());
+            assertThat(lineage.path("transcript").path("artifactVersionId").asString())
+                    .isEqualTo(registered.path("transcript").path("artifact").path("artifactVersionId").asString());
+            assertThat(lineage.path("language").asString()).isEqualTo("en");
+            assertThat(machine.path("review").path("acceptedByAssignedReviewer").asBoolean()).isFalse();
+            var clock = lineage.path("sourceClockEvidence");
+            assertThat(clock.path("source").path("artifactVersionId").asString()).isEqualTo(source.versionId());
+            assertThat(clock.path("ticksPerSecond").asLong()).isEqualTo(24_000);
+            assertThat(clock.path("durationTicks").asLong()).isEqualTo(144_000);
+            String reference = JSON.readTree(Files.readAllBytes(root.resolve(
+                    "examples/media-reference-pack/j03-generated-stock-v1/manifest.json")))
+                    .path("referenceText").asString();
+            String corrected = reference.equals(finalResult.getFirst().getText()) ? reference + " Thank you." : reference;
+            var correction = Map.of("requestId", "stream-caption-" + run, "baseArtifactId", machineId,
+                    "expectedVersionId", machineVersion, "correctedText", corrected);
+            var revised = post(port, tenant, token, "/dev/v1/captions/transcript-revisions", correction, 201);
+            String captionId = revised.path("captionId").asString();
+            String captionVersion = revised.path("artifact").path("artifactVersionId").asString();
+            var openedReview = post(port, tenant, token, "/dev/v1/reviews", Map.of("subject", Map.of(
+                    "kind", "ARTIFACT_VERSION", "artifactId", captionId, "artifactVersionId", captionVersion)), 201);
+            String reviewCase = openedReview.path("reviewCaseId").asString();
+            post(port, tenant, token, "/dev/v1/reviews/" + reviewCase + "/assignments", Map.of(
+                    "requestId", "stream-review-assign-" + run, "expectedCaseRevision", 0,
+                    "reviewerPrincipalId", reviewer, "scopes", List.of("QUALITY"),
+                    "expiresAt", Instant.now().plusSeconds(600).toString()), 201);
+            var decision = post(port, tenant, reviewerToken, "/dev/v1/reviews/" + reviewCase + "/decisions", Map.of(
+                    "requestId", "stream-review-" + run, "expectedCaseRevision", 0, "decision", "ACCEPT",
+                    "reason", "Isolated DEV reviewer decision for this exact caption version", "scope", "QUALITY",
+                    "confirmed", true), 201);
+            assertThat(decision.path("establishesApproval").asBoolean()).isFalse();
+            var reread = get(port, tenant, token, "/dev/v1/captions/" + captionId, 200);
+            assertThat(reread.path("lineage").path("parent").path("artifactVersionId").asString()).isEqualTo(machineVersion);
+            assertThat(reread.path("lineage").path("sourceClockEvidence")).isEqualTo(clock);
+            assertThat(reread.path("cues").get(0).path("text").asString()).isEqualTo(corrected);
+            assertThat(reread.path("review").path("acceptedByAssignedReviewer").asBoolean()).isTrue();
+            assertThat(get(port, tenant, token, "/dev/v1/reviews/" + reviewCase, 200)
+                    .path("reviewState").path("humanReviewApproval").asBoolean()).isFalse();
             assertThat(streamOutcomes(tenant, stream)).isEqualTo(receipts);
             var revoke = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/consents/"
                             + consentRecord.consentId())).header("X-Tenant-Id", tenant)
