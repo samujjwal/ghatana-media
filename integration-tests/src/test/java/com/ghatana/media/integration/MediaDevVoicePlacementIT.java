@@ -48,7 +48,7 @@ class MediaDevVoicePlacementIT {
         try (var auth = new MediaDevIssuerHeadlessAuthFixture(POSTGRES, host.services().resolve("shared-auth"), run,
                 host.tenant(), "voice-ui-owner-" + run, Set.of("media.operation.synthesis.v1",
                         "media.operation-slice.create-project.v1", "media.operation.project-timeline.write.v1",
-                        "media.operation.project-timeline.read.v1"))) {
+                        "media.operation.project-timeline.read.v1", "media.operation.artifact.derive.v1"))) {
             var env = host.environment();
             auth.configure(env);
             env.put("MEDIA_DEV_SOURCE_RIGHTS_OPERATOR_PERMISSION", "media:source-rights:dev:provision");
@@ -117,7 +117,11 @@ class MediaDevVoicePlacementIT {
                 String placedRevision = placed.path("revisionId").asString();
                 assertThat(placedRevision).isNotEqualTo(head);
                 assertThat(browser.waitFor(60, TimeUnit.SECONDS)).isTrue();
-                assertThat(browser.exitValue()).as("hosted voice browser; log=" + host.log()).isZero();
+                if (browser.exitValue() != 0) {
+                    var diagnostics = Files.readAllLines(host.log()).stream()
+                            .filter(line -> line.startsWith("VOICE_BROWSER_CHECKPOINT ")).toList();
+                    throw new AssertionError("Hosted voice browser failed: " + diagnostics);
+                }
                 stopLauncher(launcher);
                 launcher = startLauncher(host.classpath(), env, host.log());
                 awaitReady(launcher, host.port(), host.log());

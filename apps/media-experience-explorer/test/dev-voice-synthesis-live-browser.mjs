@@ -338,6 +338,36 @@ try {
     assert.equal(clips[0].source.artifactId, first.artifact.artifactId);
     assert.equal(clips[0].source.artifactVersionId, first.artifact.artifactVersionId);
     process.stdout.write(`${JSON.stringify({ phase: "placement-verified", projectId, revisionId })}\n`);
+    checkpoint = "verified-voice-mixer-handoff";
+    const writesBeforeMixer = apiRequests.filter((request) => request.method === "POST").length;
+    await page.getByRole("button", { name: "Open verified clip in mixer" }).press("Enter");
+    await page.getByRole("heading", { name: "Stems, foley and master", level: 2 }).waitFor({ timeout: 30_000 });
+    const stemPlacement = page.locator('[data-placement-index="0"]');
+    assert.equal(await stemPlacement.locator("#master-placement-0-artifact").inputValue(), first.artifact.artifactId);
+    assert.equal(await stemPlacement.locator("#master-placement-0-version").inputValue(), first.artifact.artifactVersionId);
+    assert.equal(await stemPlacement.getByLabel("Convert mono 24 kHz PCM to 48 kHz before mixing").isChecked(), true);
+    const muteStem = stemPlacement.getByLabel("Mute stem 1 in next master");
+    await muteStem.press("Space");
+    assert.equal(await muteStem.isChecked(), true);
+    await muteStem.press("Space");
+    assert.equal(await muteStem.isChecked(), false);
+    await stemPlacement.getByLabel("Gain (dB, -60 to 12)").fill("-8");
+    await stemPlacement.getByLabel("Pan (-1 left to 1 right)").fill("0.25");
+    await stemPlacement.getByLabel("Start (samples at 48 kHz)").fill("4800");
+    assert.equal(apiRequests.filter((request) => request.method === "POST").length, writesBeforeMixer,
+      "opening and editing the verified voice stem does not submit a mix");
+    const mixResponse = page.waitForResponse((response) => response.request().method() === "POST"
+      && new URL(response.url()).pathname === "/dev/v1/masters", { timeout: 120_000 });
+    await page.getByRole("button", { name: "Mix and master", exact: true }).press("Enter");
+    const mixed = await mixResponse;
+    const master = await mixed.json();
+    assert.equal(mixed.status(), 403, JSON.stringify(master));
+    assert.equal(master.error?.code, "RIGHTS_NOT_ADMITTED", "timeline permission does not grant mixing rights");
+    assert.equal(master.error?.details?.path, "$.stems[0].artifactId");
+    await page.locator('[data-failure-code="RIGHTS_NOT_ADMITTED"]').waitFor({ timeout: 15_000 });
+    assert.equal(await page.locator("[data-master-result]").count(), 0, "denied mix produces no result");
+    await page.getByRole("button", { name: "Close mixer" }).click();
+    await page.getByRole("heading", { name: "Stems, foley and master", level: 2 }).waitFor({ state: "detached" });
   } else {
   checkpoint = "timeline-denial";
   // 5. The readiness-only fixture has no exact-version source-use authority: attachment must fail closed.
@@ -494,7 +524,10 @@ try {
   assert.deepEqual(pageErrors, [], `browser page errors: ${JSON.stringify(pageErrors)}`);
   const expectedAuthorityErrors = consoleErrors.filter((message) => /503 \(Service Unavailable\)/u.test(message));
   assert.equal(expectedAuthorityErrors.length, 2, "both timeline attempts receive the expected source-authority 503");
-  assert.deepEqual(consoleErrors.filter((message) => !/503 \(Service Unavailable\)/u.test(message)), [],
+  const expectedMixerDenials = consoleErrors.filter((message) => /403 \(Forbidden\)/u.test(message));
+  assert.equal(expectedMixerDenials.length, process.env.MEDIA_DEV_VOICE_BROWSER_AUTHORIZED === "true" ? 1 : 0,
+    "only the authorized-placement fixture attempts the rights-denied mix");
+  assert.deepEqual(consoleErrors.filter((message) => !/503 \(Service Unavailable\)|403 \(Forbidden\)/u.test(message)), [],
     `no unexpected browser console errors: ${JSON.stringify(consoleErrors)}`);
   const synthBodies = apiRequests.filter((entry) => entry.method === "POST" && entry.path === "/dev/v1/speech/syntheses").map((entry) => JSON.parse(entry.body));
   assert.equal(synthBodies.length, 3);
@@ -644,7 +677,8 @@ try {
 } catch (error) {
   if (process.env.MEDIA_DEV_VOICE_BROWSER_SAFE_DIAGNOSTICS === "true") {
     const kind = ["AssertionError", "TimeoutError"].includes(error?.name) ? error.name : "Error";
-    console.error(`VOICE_BROWSER_CHECKPOINT ${checkpoint} ${kind}`);
+    const line = /dev-voice-synthesis-live-browser\.mjs:(\d+):\d+/u.exec(String(error?.stack))?.[1] ?? "unknown";
+    console.error(`VOICE_BROWSER_CHECKPOINT ${checkpoint} ${kind} line=${line}`);
     process.exitCode = 1;
   } else {
     throw error;
