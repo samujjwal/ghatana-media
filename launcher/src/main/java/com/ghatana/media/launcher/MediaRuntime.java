@@ -9256,6 +9256,19 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         result.put("cancellationRequest", Map.copyOf(request));
         ProcessingJob reserved = copyJobWithResult(current, result);
         try {
+            if (noDispatchProven && current.jobType() == JobType.TRANSCODE
+                    && MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(current.canonicalTargetOperationRef())
+                    && Long.valueOf(MediaTranscodeSubmissionSnapshot.OPERATION_VERSION)
+                            .equals(current.canonicalTargetOperationVersion())
+                    && jobStore.supportsAtomicReservedTranscodeCancellation()) {
+                ProcessingJob cancelled = confirmedCancellation(reserved, "NO_DISPATCH_PROVEN");
+                cancelled = jobStore.cancelReservedTranscode(current, reserved, cancelled,
+                        cancellationRequestIntent(reserved), lifecycleEvent(reserved, cancelled, "INTERNAL"));
+                JobControl control = activeJobs.get(jobId);
+                if (control != null) control.cancellation().cancel(persistedParentCancellationContext(cancelled));
+                return cancellationResponse(cancelled, requestId, JobCancellationState.ALREADY_TERMINAL,
+                        false, requestedAt);
+            }
             reserved = jobStore.supportsAtomicCancellationRequestLifecycleIntent()
                     ? jobStore.updateWithCancellationRequestIntent(
                             current, reserved, cancellationRequestIntent(reserved))

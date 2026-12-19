@@ -27,6 +27,52 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MediaRuntimeJobCancellationIntentTest {
 
     @Test
+    void typedUnstartedCancellationUsesOneAtomicStoreOperation(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) {
+        var backing = new LocalMediaRuntimeSupport.JobStore();
+        var calls = new AtomicInteger();
+        MediaJobStore store = (MediaJobStore) Proxy.newProxyInstance(
+                MediaJobStore.class.getClassLoader(), new Class<?>[] {MediaJobStore.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("durable") || method.getName().equals("supportsAtomicReservedTranscodeCancellation"))
+                        return true;
+                    if (method.getName().equals("cancelReservedTranscode")) {
+                        calls.incrementAndGet();
+                        var expected = (ProcessingJob) args[0];
+                        var requested = (ProcessingJob) args[1];
+                        var cancelled = (ProcessingJob) args[2];
+                        assertThat(((MediaLifecycleEventIntent) args[3]).eventType()).isEqualTo("media.job.cancel_requested");
+                        assertThat(((MediaLifecycleEvent) args[4]).eventType()).isEqualTo("media.job.cancelled");
+                        backing.update(expected, requested);
+                        return backing.update(requested, cancelled);
+                    }
+                    if (method.getName().equals("updateWithCancellationRequestIntent") || method.getName().equals("reconcileExpired"))
+                        throw new AssertionError("atomic cancellation must use the combined store operation");
+                    try { return method.invoke(backing, args); }
+                    catch (InvocationTargetException failure) { throw failure.getCause(); }
+                });
+        var config = new MediaRuntimeConfig(true, "local", 8093, 1024, 64, 1024,
+                Duration.ofSeconds(2), 1, "", "", true, false, root);
+        var runtime = new MediaRuntime(config, new LocalMediaRuntimeSupport.FileArtifactStore(root), store,
+                new LocalMediaRuntimeSupport.StreamStore(), null, MediaSemanticRedactionRuntime.disabled(config.jobTimeout()),
+                MediaLifecyclePublisher.disabled(), List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()),
+                List.of(), List.of());
+        var job = new ProcessingJob("job-atomic", "submit-atomic", "tenant", "principal", "source", JobType.TRANSCODE,
+                "provider", JobStatus.ACCEPTED, Instant.now(), null, null, Map.of(), "", 1,
+                "sha256:" + "b".repeat(64), "a".repeat(64), MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                MediaTranscodeSubmissionSnapshot.OPERATION_VERSION);
+        backing.create(job);
+        try {
+            var first = runtime.requestJobCancellation("tenant", "principal", "job-atomic", "cancel-atomic", 1, "USER_REQUEST");
+            assertThat(first.currentJobState()).isEqualTo("CANCELLED");
+            assertThat(first.replayed()).isFalse();
+            assertThat(((Map<?, ?>) first.job().result().get("cancellationRequest")).get("providerOutcome"))
+                    .isEqualTo("NO_DISPATCH_PROVEN");
+            assertThat(runtime.requestJobCancellation("tenant", "principal", "job-atomic", "cancel-atomic", 1,
+                    "USER_REQUEST").replayed()).isTrue();
+            assertThat(calls).hasValue(1);
+        } finally { runtime.close(); }
+    }
+
+    @Test
     void sameCancellationRetriesUnmarkedTranscodeFinalization(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) {
         var backingStore = new LocalMediaRuntimeSupport.JobStore();
         var finalizations = new AtomicInteger();

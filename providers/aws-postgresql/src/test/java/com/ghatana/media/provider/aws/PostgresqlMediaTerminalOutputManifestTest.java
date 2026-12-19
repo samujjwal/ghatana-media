@@ -1738,6 +1738,117 @@ class PostgresqlMediaTerminalOutputManifestTest {
                 job.canonicalTargetOperationRef(), job.canonicalTargetOperationVersion());
     }
 
+    @Test
+    void atomicallyCancelsUnstartedTranscodeWithBothLifecycleRecords() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("atomic-cancel", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            String tenant = "tenant-" + suffix, principal = "principal-" + suffix;
+            String artifact = "source-" + suffix, sourceSha = sha256("source:" + suffix);
+            String version = insertArtifact(tenant, principal, artifact, sourceSha, bucket);
+            ProcessingJob proposed = typedTranscodeJob("job-" + suffix, "request-" + suffix,
+                    tenant, principal, artifact, sourceSha, Instant.now());
+            var snapshot = transcodeSnapshot(proposed, version, "private-destination@v1");
+            var reservation = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                    "sha256:" + FINGERPRINT, 1000, 2000, 1, 0, List.of("approval-observation:test"));
+            store.createTranscodeJob(proposed, FINGERPRINT, snapshot, reservation, acceptedEventFor(proposed),
+                    workspaceForTenant(tenant));
+            ProcessingJob accepted = store.find(tenant, proposed.jobId()).orElseThrow();
+            String cancelId = "cancel-" + suffix;
+            ProcessingJob requested = cancellationReservation(accepted, cancelId);
+            var intent = cancellationIntent(requested, cancelId, cancellationRequestEventId(requested, cancelId));
+            ProcessingJob cancelled = terminal(requested, JobStatus.CANCELLED,
+                    Map.of("cancellationRequest", confirmedCancellation(requested, "NO_DISPATCH_PROVEN")), "CANCELLED");
+            ProcessingJob failed = terminal(requested, JobStatus.FAILED, Map.of("providerOutcome", "NO_EFFECT_PROVEN"),
+                    "TRANSCODE_NOT_DISPATCHED");
+            assertThatThrownBy(() -> store.cancelReservedTranscode(accepted, requested, failed, intent,
+                    terminalEvent(failed, "media.job.failed"))).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> store.cancelReservedTranscode(accepted, requested, cancelled, intent,
+                    terminalEvent(cancelled, "media.job.failed"))).isInstanceOf(IllegalArgumentException.class);
+            var initialAttempt = store.findProcessingAttempt(tenant, accepted.jobId(), 1).orElseThrow();
+            var terminalEvent = terminalEvent(cancelled, "media.job.cancelled");
+            var duplicateEvent = new MediaLifecycleEvent(acceptedEventFor(accepted).eventId(),
+                    terminalEvent.eventType(), terminalEvent.tenantId(), terminalEvent.principalId(),
+                    terminalEvent.correlationId(), terminalEvent.causationId(), terminalEvent.aggregateType(),
+                    terminalEvent.aggregateId(), terminalEvent.aggregateVersion(), terminalEvent.classification(),
+                    terminalEvent.occurredAt(), terminalEvent.attributes());
+            // A terminal outbox conflict occurs after the request and attempt writes.
+            assertThatThrownBy(() -> store.cancelReservedTranscode(accepted, requested, cancelled, intent, duplicateEvent))
+                    .isInstanceOf(IllegalStateException.class).hasRootCauseInstanceOf(SQLException.class);
+            assertThat(store.find(tenant, accepted.jobId())).contains(accepted);
+            assertThat(store.findProcessingAttempt(tenant, accepted.jobId(), 1)).contains(initialAttempt);
+            assertThat(countNativeTerminalEvents(tenant, accepted.jobId())).isZero();
+            assertThat(store.find(tenant, accepted.jobId()).orElseThrow().status()).isEqualTo(JobStatus.ACCEPTED);
+            assertThat(store.cancelReservedTranscode(accepted, requested, cancelled, intent,
+                    terminalEvent(cancelled, "media.job.cancelled")).status()).isEqualTo(JobStatus.CANCELLED);
+            assertThat(store.find(tenant, accepted.jobId()).orElseThrow().version()).isEqualTo(cancelled.version());
+            assertThat(store.findProcessingAttempt(tenant, accepted.jobId(), 1)).hasValueSatisfying(attempt -> {
+                assertThat(attempt.finality()).isEqualTo(AttemptFinality.NO_EFFECT_PROVEN);
+                assertThat(attempt.providerOperationId()).isEmpty();
+            });
+            assertThat(readEvent(tenant, accepted.jobId(), "media.job.cancel_requested"))
+                    .containsEntry("eventId", cancellationRequestEventId(requested, cancelId));
+            assertThat(readEvent(tenant, accepted.jobId(), "media.job.cancelled")).isNotEmpty();
+            assertThatThrownBy(() -> store.cancelReservedTranscode(accepted, requested, cancelled, intent,
+                    terminalEvent(cancelled, "media.job.cancelled"))).isInstanceOf(MediaJobStoreConflictException.class);
+        }
+    }
+
+    @Test
+    void atomicCancellationAndActivationCannotBothWin() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("cancel-activation-race", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore();
+             var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            String tenant = "tenant-" + suffix, principal = "principal-" + suffix;
+            String artifact = "source-" + suffix, sourceSha = sha256("source:" + suffix);
+            String version = insertArtifact(tenant, principal, artifact, sourceSha, bucket);
+            for (int index = 0; index < 6; index++) {
+                ProcessingJob proposed = typedTranscodeJob("job-" + suffix + "-" + index,
+                        "request-" + suffix + "-" + index, tenant, principal, artifact, sourceSha, Instant.now());
+                var snapshot = transcodeSnapshot(proposed, version, "private-destination@v1");
+                var reservation = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                        "sha256:" + FINGERPRINT, 1000, 2000, 1, 0, List.of("approval-observation:test"));
+                store.createTranscodeJob(proposed, FINGERPRINT, snapshot, reservation, acceptedEventFor(proposed),
+                        workspaceForTenant(tenant));
+                ProcessingJob accepted = store.find(tenant, proposed.jobId()).orElseThrow();
+                String cancelId = "cancel-" + suffix + "-" + index;
+                ProcessingJob requested = cancellationReservation(accepted, cancelId);
+                var intent = cancellationIntent(requested, cancelId, cancellationRequestEventId(requested, cancelId));
+                ProcessingJob cancelled = terminal(requested, JobStatus.CANCELLED,
+                        Map.of("cancellationRequest", confirmedCancellation(requested, "NO_DISPATCH_PROVEN")), "CANCELLED");
+                var barrier = new CyclicBarrier(2);
+                var cancel = workers.submit(() -> {
+                    barrier.await(10, TimeUnit.SECONDS);
+                    try {
+                        store.cancelReservedTranscode(accepted, requested, cancelled, intent,
+                                terminalEvent(cancelled, "media.job.cancelled"));
+                        return true;
+                    } catch (MediaJobStoreConflictException lost) { return false; }
+                });
+                var activate = workers.submit(() -> {
+                    barrier.await(10, TimeUnit.SECONDS);
+                    try {
+                        store.activateTranscodeReservation(accepted, snapshot, reservation,
+                                transcodeDispatchAuthority(accepted, 1, "race"), "worker-" + cancelId,
+                                Instant.now().plusSeconds(60));
+                        return true;
+                    } catch (MediaJobStoreConflictException lost) { return false; }
+                });
+                boolean cancelledWon = cancel.get(20, TimeUnit.SECONDS);
+                boolean activatedWon = activate.get(20, TimeUnit.SECONDS);
+                assertThat(cancelledWon ^ activatedWon).isTrue();
+                assertThat(store.find(tenant, accepted.jobId()).orElseThrow().status())
+                        .isEqualTo(cancelledWon ? JobStatus.CANCELLED : JobStatus.RUNNING);
+                assertThat(countNativeTerminalEvents(tenant, accepted.jobId())).isEqualTo(cancelledWon ? 1 : 0);
+            }
+        }
+    }
+
     private void verifyUnstartedReservedTranscodeCancellation(boolean delegated) throws Exception {
         String suffix = UUID.randomUUID().toString().replace("-", "");
         String bucket = bucket("reconcile-reserved", suffix);

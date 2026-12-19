@@ -534,6 +534,35 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         return updateInternal(expected, updated, event);
     }
 
+    @Override public boolean supportsAtomicReservedTranscodeCancellation() { return true; }
+
+    @Override
+    public ProcessingJob cancelReservedTranscode(ProcessingJob expected, ProcessingJob requested,
+            ProcessingJob cancelled, MediaLifecycleEventIntent intent, MediaLifecycleEvent event) {
+        validateUpdate(expected, requested);
+        requireMutableTransition(expected, requested);
+        if (expected.status() != JobStatus.ACCEPTED || requested.status() != JobStatus.ACCEPTED
+                || cancelled.status() != JobStatus.CANCELLED
+                || expected.jobType() != JobType.TRANSCODE
+                || !MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(expected.canonicalTargetOperationRef())
+                || !Long.valueOf(MediaTranscodeSubmissionSnapshot.OPERATION_VERSION)
+                        .equals(expected.canonicalTargetOperationVersion())
+                || !sameTranscodeIdentity(expected, requested)
+                || !Objects.equals(expected.completedAt(), requested.completedAt())
+                || !Objects.equals(expected.failureCode(), requested.failureCode())
+                || expected.result().containsKey("cancellationRequest") || !hasNoDispatchCancellationRequest(requested)) {
+            throw new IllegalArgumentException("reserved transcode cancellation request is invalid");
+        }
+        Map<String, Object> originalResult = new java.util.LinkedHashMap<>(requested.result());
+        originalResult.remove("cancellationRequest");
+        if (!originalResult.equals(expected.result()) || intent == null
+                || !Long.valueOf(expected.version()).equals(cancellationRequest(requested).get("expectedJobVersion"))) {
+            throw new IllegalArgumentException("reserved transcode cancellation request differs from its job");
+        }
+        validateCancellationRequestIntent(requested, intent);
+        return commitUnmarkedTranscode(requested, cancelled, event, null, null, null, null, expected, intent);
+    }
+
     @Override
     public ProcessingJob failUnclaimedJob(ProcessingJob expected, ProcessingJob failed) {
         if (expected.status() != JobStatus.ACCEPTED || failed.status() != JobStatus.FAILED) {
@@ -1548,19 +1577,24 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
 
     private ReservedTranscodeJob lockReservedTranscodeJob(Connection connection, ProcessingJob expected)
             throws SQLException {
+        ReservedTranscodeJob locked = readLockedTranscodeJob(connection, expected.tenantId(), expected.jobId());
+        if (!expected.equals(locked.job())) throw new MediaJobStoreConflictException("Transcode reservation job changed");
+        if (locked.job().status() != JobStatus.ACCEPTED && locked.job().status() != JobStatus.RUNNING)
+            throw new IllegalStateException("Transcode reservation job is not active");
+        return locked;
+    }
+
+    private ReservedTranscodeJob readLockedTranscodeJob(Connection connection, String tenantId, String jobId)
+            throws SQLException {
         try (PreparedStatement query = connection.prepareStatement("""
                 SELECT *, request_fingerprint AS job_fingerprint FROM media_processing_jobs
                 WHERE tenant_id=? AND job_id=? FOR UPDATE
                 """)) {
-            query.setString(1, expected.tenantId());
-            query.setString(2, expected.jobId());
+            query.setString(1, tenantId);
+            query.setString(2, jobId);
             try (ResultSet result = query.executeQuery()) {
                 if (!result.next()) throw new IllegalStateException("Transcode reservation job is unavailable");
-                ProcessingJob actual = read(expected.tenantId(), expected.jobId(), result);
-                if (!expected.equals(actual) || actual.status() != JobStatus.ACCEPTED
-                        && actual.status() != JobStatus.RUNNING) {
-                    throw new IllegalStateException("Transcode reservation job changed");
-                }
+                ProcessingJob actual = read(tenantId, jobId, result);
                 return new ReservedTranscodeJob(actual, result.getLong("lease_token"),
                         result.getString("lease_owner"), nullableLongValue(result, "lease_expires_at"),
                         result.getString("transcode_submission_snapshot"));
@@ -4888,6 +4922,13 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     private ProcessingJob commitUnmarkedTranscode(ProcessingJob expected, ProcessingJob terminal,
             MediaLifecycleEvent event, JobLease lease, MediaTranscodeSubmissionSnapshot snapshot,
             ReservationFacts reservation, ProcessingAttempt expiredAttempt) {
+        return commitUnmarkedTranscode(expected, terminal, event, lease, snapshot, reservation, expiredAttempt, null, null);
+    }
+
+    private ProcessingJob commitUnmarkedTranscode(ProcessingJob expected, ProcessingJob terminal,
+            MediaLifecycleEvent event, JobLease lease, MediaTranscodeSubmissionSnapshot snapshot,
+            ReservationFacts reservation, ProcessingAttempt expiredAttempt,
+            ProcessingJob beforeCancellation, MediaLifecycleEventIntent cancellationIntent) {
         ensureOpen();
         validateUpdate(expected, terminal);
         boolean cancelled = terminal.status() == JobStatus.CANCELLED;
@@ -4903,6 +4944,32 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         try (Connection connection = state.connection()) {
             connection.setAutoCommit(false);
             try {
+                if (beforeCancellation != null) {
+                    ReservedTranscodeJob original = lockReservedTranscodeJob(connection, beforeCancellation);
+                    if (original.leaseOwner() != null || original.leaseExpiresAt() != null
+                            || original.fence() != FIRST_TRANSCODE_RESERVATION_FENCE) {
+                        throw new MediaJobStoreConflictException("reserved transcode acquired a lease");
+                    }
+                    ProcessingJob requested = sanitizeForPersistence(expected);
+                    try (PreparedStatement update = connection.prepareStatement("""
+                            UPDATE media_processing_jobs SET result_json=?, version=?
+                             WHERE tenant_id=? AND job_id=? AND version=? AND status='ACCEPTED'
+                               AND lease_owner IS NULL AND lease_expires_at IS NULL AND lease_token=?
+                            """)) {
+                        update.setString(1, json(requested.result()));
+                        update.setLong(2, requested.version());
+                        update.setString(3, beforeCancellation.tenantId());
+                        update.setString(4, beforeCancellation.jobId());
+                        update.setLong(5, beforeCancellation.version());
+                        update.setLong(6, original.fence());
+                        if (update.executeUpdate() != 1) throw new MediaJobStoreConflictException("reserved transcode changed");
+                    }
+                    PostgresqlMediaLifecycleOutboxWriter.insertIntent(connection, state.mapper(),
+                            cancellationIntent.withOccurredAt(currentDatabaseTime(connection)), state.lifecycleIdentifierRedactor());
+                    // JSON numeric values are normalized by the database mapper on readback.
+                    // This row is already locked and was updated by this transaction.
+                    expected = readLockedTranscodeJob(connection, expected.tenantId(), expected.jobId()).job();
+                }
                 // Lock in activation order. Never infer no effect from an expired lease or a missing receipt.
                 ReservedTranscodeJob locked = lockReservedTranscodeJob(connection, expected);
                 if (expiredAttempt != null) {

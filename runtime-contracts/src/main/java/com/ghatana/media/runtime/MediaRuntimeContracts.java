@@ -4147,6 +4147,13 @@ public final class MediaRuntimeContracts {
         }
         /** Whether this store atomically persists the cancellation-request intent with the job revision. */
         default boolean supportsAtomicCancellationRequestLifecycleIntent() { return false; }
+        /** Whether an unstarted typed transcode can record its cancellation and proof atomically. */
+        default boolean supportsAtomicReservedTranscodeCancellation() { return false; }
+        /** Persist the request intent, sole unmarked attempt proof and terminal event under one fence. */
+        default ProcessingJob cancelReservedTranscode(ProcessingJob expected, ProcessingJob requested,
+                ProcessingJob cancelled, MediaLifecycleEventIntent requestIntent, MediaLifecycleEvent terminalEvent) {
+            throw new UnsupportedOperationException("Atomic reserved transcode cancellation is not supported");
+        }
         /** Update a worker-owned job only while the supplied lease fence is current and unexpired. */
         ProcessingJob update(JobLease lease, ProcessingJob expected, ProcessingJob updated);
         Optional<ProcessingJob> find(String tenantId, String jobId);
