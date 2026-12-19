@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -24,15 +25,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MediaRuntimeRunningTranscodeCancellationTest {
     @Test
     void typedTranscodeSignalsAfterPersistenceAndBeforeProviderCanFinish(@TempDir Path root) throws Exception {
-        checkOrdering(root, true);
+        checkOrdering(root, true, 0);
     }
 
     @Test
     void genericJobsRetainProviderFirstOrdering(@TempDir Path root) throws Exception {
-        checkOrdering(root, false);
+        checkOrdering(root, false, 0);
     }
 
-    private static void checkOrdering(Path root, boolean typed) throws Exception {
+    @Test
+    void terminalReadbackWinsOverProviderReturnOrException(@TempDir Path root) throws Exception {
+        checkOrdering(root.resolve("return"), true, 1);
+        checkOrdering(root.resolve("exception"), true, 2);
+    }
+
+    private static void checkOrdering(Path root, boolean typed, int completionMode) throws Exception {
+        java.nio.file.Files.createDirectories(root);
         var store = new LocalMediaRuntimeSupport.JobStore();
         var cancellation = new Cancellation();
         var events = new ArrayList<String>();
@@ -47,6 +55,23 @@ class MediaRuntimeRunningTranscodeCancellationTest {
                     if (method.getName().equals("providerId")) return "provider";
                     if (method.getName().equals("cancel")) {
                         events.add(cancellation.cancelled() ? "provider-signalled" : "provider-unsignalled");
+                        if (completionMode != 0) {
+                            // Simulate the worker committing its terminal result while cancel returns.
+                            var current = store.find("tenant", "job").orElseThrow();
+                            var result = new HashMap<String, Object>(current.result());
+                            @SuppressWarnings("unchecked")
+                            var request = new HashMap<>((Map<String, Object>) result.get("cancellationRequest"));
+                            request.put("state", "CANCELLED");
+                            request.put("providerOutcome", "NO_EFFECT_PROVEN");
+                            result.put("cancellationRequest", Map.copyOf(request));
+                            store.update(current, new ProcessingJob(current.jobId(), current.requestId(), current.tenantId(),
+                                    current.principalId(), current.artifactId(), current.jobType(), current.providerId(),
+                                    JobStatus.CANCELLED, current.createdAt(), current.startedAt(), Instant.now(), result,
+                                    "CANCELLED", current.version() + 1, current.expectedArtifactVersion(),
+                                    current.requestFingerprint(), current.canonicalTargetOperationRef(),
+                                    current.canonicalTargetOperationVersion()));
+                            if (completionMode == 2) throw new IllegalStateException("provider response lost");
+                        }
                         return CancellationOutcome.CONFIRMED;
                     }
                     return method.invoke(delegate, args);
@@ -77,8 +102,9 @@ class MediaRuntimeRunningTranscodeCancellationTest {
             assertThat(events).containsExactlyElementsOf(typed
                     ? List.of("signal-persisted", "provider-signalled")
                     : List.of("provider-unsignalled", "signal-persisted"));
-            assertThat(response.state()).isEqualTo(MediaRuntime.JobCancellationState.CANCEL_REQUESTED);
-            assertThat(response.currentJobState()).isEqualTo("RUNNING");
+            assertThat(response.state()).isEqualTo(completionMode == 0
+                    ? MediaRuntime.JobCancellationState.CANCEL_REQUESTED : MediaRuntime.JobCancellationState.ALREADY_TERMINAL);
+            assertThat(response.currentJobState()).isEqualTo(completionMode == 0 ? "RUNNING" : "CANCELLED");
         } finally {
             active.remove(job.jobId());
             runtime.close();
