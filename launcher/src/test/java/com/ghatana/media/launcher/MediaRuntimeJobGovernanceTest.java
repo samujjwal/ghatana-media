@@ -79,7 +79,13 @@ class MediaRuntimeJobGovernanceTest {
                         now.plusSeconds(300), Map.of()),
                 new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact("tenant-a", "principal-a", "artifact-a",
                         "version-a", "clip.wav", "audio/wav", 5, "a".repeat(64), "object-a", "CONFIDENTIAL", now,
-                        now.minusSeconds(1), Map.of()));
+                        now.minusSeconds(1), Map.of()),
+                new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact("other-tenant", "principal-a", "artifact-a",
+                        "version-a", "clip.wav", "audio/wav", 5, "a".repeat(64), "object-a", "CONFIDENTIAL", now,
+                        now.plusSeconds(300), Map.of()),
+                new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact("tenant-a", "principal-a", "other-artifact",
+                        "version-a", "clip.wav", "audio/wav", 5, "a".repeat(64), "object-a", "CONFIDENTIAL", now,
+                        now.plusSeconds(300), Map.of()));
         try (var runtime = new MediaRuntime(new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
                 Duration.ofSeconds(2), 2, "", "", true, false, root), store, new LocalMediaRuntimeSupport.JobStore(),
                 new LocalMediaRuntimeSupport.StreamStore(), null, MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)),
@@ -87,6 +93,12 @@ class MediaRuntimeJobGovernanceTest {
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(), authority, null,
                 java.time.Clock.systemUTC())) {
             org.mockito.Mockito.when(store.artifact("tenant-a", reference)).thenReturn(java.util.Optional.of(source));
+            org.mockito.Mockito.clearInvocations(store);
+            var readback = runtime.currentSourceAuthorization(job, source, provider, evidence, principal);
+            assertThat(readback.source()).isSameAs(source);
+            assertThat(readback.evidence()).isEqualTo(evidence);
+            org.mockito.Mockito.verify(store, org.mockito.Mockito.times(1)).artifact("tenant-a", reference);
+            org.mockito.Mockito.verifyNoMoreInteractions(store);
             assertThat(runtime.requireCurrentSourceAuthorization(job, source, provider, evidence, principal)).isEqualTo(evidence);
             for (var current : changed) {
                 org.mockito.Mockito.when(store.artifact("tenant-a", reference)).thenReturn(java.util.Optional.of(current));

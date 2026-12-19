@@ -7154,10 +7154,21 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             MediaProcessingProvider provider,
             MediaSourceAuthorizationContracts.Evidence expectedEvidence,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        return currentSourceAuthorization(request, artifact, provider, expectedEvidence, authenticated).evidence();
+    }
+
+    record SourceAuthorizationReadback(MediaArtifact source, MediaSourceAuthorizationContracts.Evidence evidence) { }
+
+    SourceAuthorizationReadback currentSourceAuthorization(
+            ProcessingJobRequest request, MediaArtifact artifact, MediaProcessingProvider provider,
+            MediaSourceAuthorizationContracts.Evidence expectedEvidence,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
         if (!WAVE2_SOURCE_RIGHTS_JOB_TYPES.contains(request.jobType())
                 && provider.processingBoundary() != ProcessingBoundary.EXTERNAL
                 && !config.productionLike()
-                && !(request.jobType() == JobType.TRANSCODE && expectedEvidence != null)) return null;
+                && !(request.jobType() == JobType.TRANSCODE && expectedEvidence != null)) {
+            return new SourceAuthorizationReadback(artifact, null);
+        }
         String operation = request.jobType().name();
         // Local diagnostic jobs retain their development behavior. Every external provider
         // effect and every production modality must carry evidence through this boundary.
@@ -7165,7 +7176,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 && provider.processingBoundary() != ProcessingBoundary.EXTERNAL
                 && request.jobType()
                         != com.ghatana.media.runtime.MediaRuntimeContracts.JobType.SPEECH_TO_TEXT
-                && sourceAuthorizationAuthority == null) return null;
+                && sourceAuthorizationAuthority == null) return new SourceAuthorizationReadback(artifact, null);
         if (expectedEvidence == null || sourceAuthorizationAuthority == null) {
             throw new MediaCapabilityNotAdmittedException(
                     MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, operation,
@@ -7179,6 +7190,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         "source rights authority is not currently eligible");
             }
             MediaArtifact current = artifactStore.artifact(request.tenantId(), MediaArtifactVersionReference.from(artifact))
+                    .filter(value -> value.tenantId().equals(request.tenantId()))
+                    .filter(value -> value.artifactId().equals(artifact.artifactId()))
                     .filter(value -> value.principalId().equals(request.principalId()))
                     .filter(value -> value.versionId().equals(artifact.versionId()))
                     .filter(value -> value.sha256().equals(artifact.sha256()))
@@ -7222,7 +7235,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, operation,
                         "source-bound consent is missing, stale, or revoked");
             }
-            return refreshed.evidence();
+            return new SourceAuthorizationReadback(current, refreshed.evidence());
         } catch (MediaCapabilityNotAdmittedException denied) {
             throw denied;
         } catch (RuntimeException unavailable) {
@@ -11957,21 +11970,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         if (cancellation.cancelled() || jobBudget.expired() || closed.get()) {
             throw new CancellationException("transcode stopped before effect authorization");
         }
-        Future<TranscodeSourceAuthority> sourceCheck;
+        Future<SourceAuthorizationReadback> sourceCheck;
         long deadline = System.nanoTime() + Math.min(SOURCE_RIGHTS_CHECK_BUDGET.toNanos(),
                 Math.max(0, jobBudget.remainingNanos()));
         try {
             sourceCheck = sourceRightsExecutor().submit(() -> {
-                MediaArtifact currentSource = artifactStore.artifact(request.tenantId(), source.artifactId(), source.version())
-                        .filter(value -> value.principalId().equals(request.principalId()))
-                        .filter(value -> value.versionId().equals(source.versionId()))
-                        .filter(value -> value.sha256().equals(source.sha256()))
-                        .filter(value -> value.expiresAt().isAfter(checkedAt))
-                        .orElseThrow(() -> new MediaCapabilityNotAdmittedException(
-                                MediaCapabilityNotAdmittedException.Reason.SOURCE_VERSION_STALE, "TRANSCODE_SOURCE"));
-                Evidence rights = Objects.requireNonNull(requireCurrentSourceAuthorization(
-                        request, currentSource, provider, execution.sourceRights(), authenticated));
-                return new TranscodeSourceAuthority(currentSource, rights);
+                // Authorization already reads and checks the exact opaque source version.
+                // Reuse that same readback for expiry and rights instead of querying it twice.
+                SourceAuthorizationReadback readback = currentSourceAuthorization(
+                        request, source, provider, execution.sourceRights(), authenticated);
+                Objects.requireNonNull(readback.evidence());
+                return readback;
             });
         } catch (RejectedExecutionException saturated) {
             throw new SourceRightsCheckUnavailableException("source-rights check executor is unavailable", saturated);
@@ -11987,7 +11996,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
                         "TRANSCODE_PROFILE", "current profile and destination approval changed or expired at effect boundary");
             }
-            TranscodeSourceAuthority sourceAuthority;
+            SourceAuthorizationReadback sourceAuthority;
             while (true) {
                 if (cancellation.cancelled() || closed.get() || jobBudget.expired()) {
                     throw new CancellationException("transcode stopped during effect authorization");
@@ -12002,7 +12011,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     if (System.nanoTime() >= deadline) throw polling;
                 }
             }
-            Evidence rights = sourceAuthority.rights();
+            Evidence rights = sourceAuthority.evidence();
             Instant validUntil = min(currentProfile.validUntil(), rights.expiresAt(), sourceAuthority.source().expiresAt());
             if (delegation != null) {
                 Instant delegationFreshUntil = delegation.checkedAt().plus(MediaJobWorkloadDelegation.MAX_RECHECK_AGE)
@@ -12031,7 +12040,6 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
     }
 
-    private record TranscodeSourceAuthority(MediaArtifact source, Evidence rights) { }
 
     private void finalizeUnmarkedTranscode(
             ActivatedTranscode activated, CanonicalTranscodeExecution execution, ProcessingJob latest) {
