@@ -55,6 +55,12 @@ public final class WhisperOnnxEngine implements SttEngine {
     private static final String REFERENCE_ENCODER_SHA256 = "2af4a414ca47aa30f61246017e5fe82b0a8d229281d1255ba666a2a7f6b84d19";
     private static final long REFERENCE_DECODER_BYTES = 30_719_241L;
     private static final String REFERENCE_DECODER_SHA256 = "25e807a962b6349356d0ea5d0dfe530b7e5bf0e2a484aeca0359d03143faddd3";
+    // Reproducible Linux x86_64 export from export_whisper_tiny_onnx.py.
+    // These pins identify a review candidate, with no quality or admission claim.
+    private static final long REVIEW_ENCODER_BYTES = 11_715_857L;
+    private static final String REVIEW_ENCODER_SHA256 = "8e47967eacf660916c8fd52c7915701eb3df80035eeb7e702eeff46f2e42c045";
+    private static final long REVIEW_DECODER_BYTES = 110_841_215L;
+    private static final String REVIEW_DECODER_SHA256 = "a213ad8817f340fd6601d725b525f4cc75680caeb70140c9e926a1564e80cbf9";
     private static final int MAX_GENERATED_TOKENS = 444;
     private static final Duration DEFAULT_TRANSCRIPTION_TIMEOUT = Duration.ofSeconds(30);
     private static final boolean DEBUG_DECODER_TOKENS =
@@ -77,6 +83,7 @@ public final class WhisperOnnxEngine implements SttEngine {
     private final OrtSession decoderSession;
     private final float[][] pinnedMelFilters;
     private final boolean splitWhisperProfile;
+    private final boolean reviewFullSequenceProfile;
     private final WhisperTokenizer tokenizer;
     private final Semaphore concurrencyLimiter;
     private final ExecutorService executor;
@@ -150,7 +157,19 @@ public final class WhisperOnnxEngine implements SttEngine {
     }
 
     public WhisperOnnxEngine(SttConfig config, AudioVideoLibrary.LibraryState libraryState) throws ModelLoadingError {
+        this(config, libraryState, false);
+    }
+
+    /** Package-local review entrypoint. Production composition cannot select this profile. */
+    static WhisperOnnxEngine openReviewFullSequence(
+            SttConfig config, AudioVideoLibrary.LibraryState libraryState) throws ModelLoadingError {
+        return new WhisperOnnxEngine(config, libraryState, true);
+    }
+
+    private WhisperOnnxEngine(SttConfig config, AudioVideoLibrary.LibraryState libraryState,
+            boolean reviewFullSequenceProfile) throws ModelLoadingError {
         this.config = config;
+        this.reviewFullSequenceProfile = reviewFullSequenceProfile;
         this.state = new AtomicReference<>(EngineStatus.State.INITIALIZING);
         this.concurrencyLimiter = new Semaphore(config.maxConcurrentRequests());
         this.executor = Executors.newVirtualThreadPerTaskExecutor();
@@ -173,7 +192,22 @@ public final class WhisperOnnxEngine implements SttEngine {
 
                 boolean pinnedReference = config.modelPath() != null && config.modelPath().getFileName() != null
                         && REFERENCE_ENCODER.equals(config.modelPath().getFileName().toString());
-                if (pinnedReference) {
+                if (reviewFullSequenceProfile) {
+                    if (config.modelPath() == null || config.modelPath().toAbsolutePath().getParent() == null) {
+                        throw new ModelLoadingError("Review encoder path is required");
+                    }
+                    Path profileDirectory = config.modelPath().toAbsolutePath().getParent();
+                    Path decoderPath = profileDirectory.resolve("decoder.onnx");
+                    verifyPinnedAsset(config.modelPath(), REVIEW_ENCODER_BYTES, REVIEW_ENCODER_SHA256, "review encoder");
+                    verifyPinnedAsset(decoderPath, REVIEW_DECODER_BYTES, REVIEW_DECODER_SHA256, "review decoder");
+                    this.tokenizer = WhisperTokenizer.loadPinnedTiktoken(profileDirectory.resolve("multilingual.tiktoken"));
+                    this.pinnedMelFilters = WhisperMelFilterBank.load(profileDirectory.resolve("mel_filters.npz"));
+                    this.encoderSession = environment.createSession(config.modelPath().toString(), options);
+                    this.decoderSession = environment.createSession(decoderPath.toString(), options);
+                    this.session = null;
+                    this.splitWhisperProfile = true;
+                    verifyReviewSessionContract();
+                } else if (pinnedReference) {
                     this.tokenizer = WhisperTokenizer.loadPinnedTiktoken(
                             config.modelPath().toAbsolutePath().getParent().resolve("multilingual.tiktoken"));
                     Path profileDirectory = config.modelPath().toAbsolutePath().getParent();
@@ -820,6 +854,25 @@ public final class WhisperOnnxEngine implements SttEngine {
         return values;
     }
 
+    private void verifyReviewSessionContract() throws OrtException {
+        if (!encoderSession.getInputNames().equals(Set.of("mel"))
+                || !encoderSession.getOutputNames().equals(Set.of("encoded"))
+                || !decoderSession.getInputNames().equals(Set.of("tokens", "encoded"))
+                || !decoderSession.getOutputNames().equals(Set.of("logits"))) {
+            throw new ModelLoadingError("Review Whisper graphs have an unexpected interface");
+        }
+        verifyTensorContract(encoderSession.getInputInfo(), "mel", OnnxJavaType.FLOAT,
+                new long[]{1, N_MELS, N_SAMPLES / HOP_LENGTH});
+        verifyTensorContract(encoderSession.getOutputInfo(), "encoded", OnnxJavaType.FLOAT,
+                new long[]{1, 1_500, 384});
+        verifyTensorContract(decoderSession.getInputInfo(), "tokens", OnnxJavaType.INT64,
+                new long[]{1, -1});
+        verifyTensorContract(decoderSession.getInputInfo(), "encoded", OnnxJavaType.FLOAT,
+                new long[]{1, 1_500, 384});
+        verifyTensorContract(decoderSession.getOutputInfo(), "logits", OnnxJavaType.FLOAT,
+                new long[]{1, -1, 51_865});
+    }
+
     private void verifySplitSessionContract() throws OrtException {
         if (!encoderSession.getInputNames().contains("input_features")
                 || !encoderSession.getOutputNames().contains("last_hidden_state")
@@ -1133,9 +1186,14 @@ public final class WhisperOnnxEngine implements SttEngine {
                 new long[]{1L, N_MELS, frames});
         try {
             checkActive(control, cancellation);
-            try (OrtSession.Result encoded = encoderSession.run(Map.of("input_features", features), runOptions)) {
+            String encoderInputName = reviewFullSequenceProfile ? "mel" : "input_features";
+            String encoderOutputName = reviewFullSequenceProfile ? "encoded" : "last_hidden_state";
+            try (OrtSession.Result encoded = encoderSession.run(Map.of(encoderInputName, features), runOptions)) {
                 checkActive(control, cancellation);
-                OnnxTensor hiddenStates = findTensor(encoded, "last_hidden_state");
+                OnnxTensor hiddenStates = findTensor(encoded, encoderOutputName);
+                if (reviewFullSequenceProfile) {
+                    return runReviewFullSequence(hiddenStates, options, runOptions, control, cancellation);
+                }
                 long[] decoderIds = WhisperTokenizer.transcriptionPrompt(options.language());
                 long[] generated = new long[MAX_GENERATED_TOKENS];
                 int generatedCount = 0;
@@ -1234,6 +1292,35 @@ public final class WhisperOnnxEngine implements SttEngine {
         } finally {
             features.close();
         }
+    }
+
+    private String runReviewFullSequence(OnnxTensor hiddenStates, TranscriptionOptions options,
+            OrtSession.RunOptions runOptions, InvocationControl control, CancellationSignal cancellation)
+            throws OrtException {
+        long[] tokens = WhisperTokenizer.transcriptionPrompt(options.language());
+        long[] generated = new long[MAX_GENERATED_TOKENS];
+        int generatedCount = 0;
+        double sumLogProbability = 0.0d;
+        double noSpeechProbability = Double.NaN;
+        for (int step = 0; step < MAX_GENERATED_TOKENS; step++) {
+            checkActive(control, cancellation);
+            try (OnnxTensor tokenTensor = OnnxTensor.createTensor(environment, LongBuffer.wrap(tokens),
+                    new long[]{1L, tokens.length});
+                 OrtSession.Result result = decoderSession.run(
+                         Map.of("tokens", tokenTensor, "encoded", hiddenStates), runOptions)) {
+                checkActive(control, cancellation);
+                DecoderStep decoded = selectDecoderStep(findTensor(result, "logits"), step == 0);
+                if (step == 0) noSpeechProbability = decoded.noSpeechProbability();
+                sumLogProbability += decoded.logProbability();
+                if (decoded.tokenId() == WhisperTokenizer.endOfTextToken()) {
+                    return finishDecodedTranscript(generated, generatedCount, sumLogProbability, noSpeechProbability);
+                }
+                generated[generatedCount++] = decoded.tokenId();
+                tokens = Arrays.copyOf(tokens, tokens.length + 1);
+                tokens[tokens.length - 1] = decoded.tokenId();
+            }
+        }
+        throw incompleteTranscriptAtTokenLimit();
     }
 
     private static OnnxTensor findTensor(OrtSession.Result result, String name) throws OrtException {
