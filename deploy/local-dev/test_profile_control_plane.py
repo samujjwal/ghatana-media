@@ -6,6 +6,7 @@ import json
 import hashlib
 import re
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -22,6 +23,47 @@ class Journal:
 
 
 class CapacityProfileTest(unittest.TestCase):
+    def test_preflight_reports_independent_failures_without_mutating(self):
+        with ExitStack() as patches:
+            def mock(obj, name, **kwargs):
+                return patches.enter_context(patch.object(obj, name, **kwargs))
+
+            mock(profile.stack, "_check_execution_target")
+            mock(profile.stack, "_load_json", side_effect=[
+                {"reusedImages": [], "targetBindingRef": "binding"},
+                {"targetBindingRef": "binding", "tenantId": "media-local", "sha256": "a" * 64}])
+            mock(profile, "require_isolated_target")
+            mock(profile, "require_host_capacity")
+            mock(profile.stack, "_verify_installed_dispatch", return_value={"media": "container"})
+            mock(profile, "require_policy_snapshot", side_effect=profile.stack.StackError("missing policy"))
+            mock(profile.stack, "_env_values", return_value={})
+            mock(profile.stack, "_source_rights_allowlist_configuration", return_value=None)
+            mock(profile, "require_installed_hold")
+            mock(profile, "pool_snapshot", return_value=("process", {}))
+            installed_policy = mock(profile, "require_installed_policy")
+            mock(profile, "require_idle")
+            mock(profile, "require_current_profile", side_effect=profile.stack.StackError("no approval"))
+            write = mock(profile.stack, "_write_private", side_effect=AssertionError("preflight wrote"))
+            provision = mock(profile, "provision", side_effect=AssertionError("preflight provisioned"))
+            result = profile.preflight(Path("/target"), Path("/shared"))
+            self.assertFalse(result["preliminaryChecksPassed"])
+            self.assertFalse(result["qualified"])
+            self.assertEqual(result["checks"]["ownerPolicy"], "FAIL")
+            self.assertEqual(result["checks"]["currentProfileApproval"], "FAIL")
+            self.assertEqual(result["checks"]["installedPolicy"], "NOT_CHECKED")
+            self.assertEqual(result["checks"]["idleJobs"], "PASS")
+            installed_policy.assert_not_called()
+            write.assert_not_called()
+            provision.assert_not_called()
+
+    def test_preflight_stops_at_unbound_target(self):
+        with (patch.object(profile.stack, "_check_execution_target", side_effect=profile.stack.StackError("wrong target")),
+              patch.object(profile.stack, "_verify_installed_dispatch") as installed):
+            result = profile.preflight(Path("/target"), Path("/shared"))
+        self.assertEqual(result["checks"], {"targetBinding": "FAIL"})
+        self.assertFalse(result["preliminaryChecksPassed"])
+        installed.assert_not_called()
+
     def test_replacement_rebinds_private_receiver_and_model_peers_before_readiness(self):
         calls = []
         def run(cmd, **kwargs):

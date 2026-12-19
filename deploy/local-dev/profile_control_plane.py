@@ -1689,6 +1689,68 @@ def require_installed_policy(state, container, policy):
         raise stack.StackError("capacity deployment policy readback differs")
 
 
+def require_source_binding(state, target):
+    facts = stack._load_json(state / "transcode-source.json")
+    if (facts.get("targetBindingRef") != target["targetBindingRef"] or facts.get("tenantId") != "media-local"
+            or not re.fullmatch(r"[0-9a-f]{64}", facts.get("sha256", ""))):
+        raise stack.StackError("exact bound transcode source required")
+    return facts
+
+
+def preflight(state, shared):
+    """Inspect the read-only prerequisites for a full run without provisioning or dispatching."""
+    checks = {}
+
+    def check(name, operation):
+        try:
+            value = operation()
+            checks[name] = "PASS"
+            return value
+        except (stack.StackError, OSError, ValueError, KeyError, TypeError):
+            checks[name] = "FAIL"
+            return None
+
+    def require_value(value, message):
+        if value is None or value is False:
+            raise stack.StackError(message)
+        return value
+
+    def binding():
+        stack._check_execution_target(state, shared)
+        target = stack._load_json(state / "target.json")
+        require_isolated_target(target)
+        return target
+
+    target = check("targetBinding", binding)
+    if target is None:
+        return {"checks": checks, "preliminaryChecksPassed": False, "qualified": False}
+    check("hostResourcesAndImages", lambda: require_host_capacity(target["reusedImages"]))
+    installed = check("installedDispatch", lambda: stack._verify_installed_dispatch(state, shared))
+    policy = check("ownerPolicy", lambda: require_policy_snapshot(state))
+    facts = check("sourceBinding", lambda: require_source_binding(state, target))
+    # The allowlist is needed for source-rights provisioning, not for every existing grant.
+    check("sourceRightsProvisioningAllowlist", lambda: require_value(
+        stack._source_rights_allowlist_configuration(stack._env_values(state), target), "allowlist not configured"))
+    if installed:
+        check("installedHold", lambda: require_installed_hold(installed["media"], state))
+        check("poolTelemetry", lambda: require_value(pool_snapshot(installed["media"]), "telemetry unavailable"))
+        if policy:
+            check("installedPolicy", lambda: require_installed_policy(state, installed["media"], policy))
+        else:
+            checks["installedPolicy"] = "NOT_CHECKED"
+        check("idleJobs", lambda: require_idle(state, shared, target))
+        if facts:
+            check("currentProfileApproval", lambda: require_current_profile(state, shared, target, facts))
+        else:
+            checks["currentProfileApproval"] = "NOT_CHECKED"
+    else:
+        for name in ("installedHold", "poolTelemetry", "installedPolicy", "idleJobs", "currentProfileApproval"):
+            checks[name] = "NOT_CHECKED"
+    required = {name: status for name, status in checks.items() if name != "sourceRightsProvisioningAllowlist"}
+    return {"checks": checks, "preliminaryChecksPassed": all(status == "PASS" for status in required.values()),
+            "qualified": False}
+
+
 def execute(state, shared):
     stack._check_execution_target(state, shared)
     target = stack._load_json(state / "target.json")
@@ -1703,10 +1765,7 @@ def execute(state, shared):
     # The in-tier snapshots below still bind deltas to each new container.
     if pool_snapshot(installed["media"]) is None:
         raise stack.StackError("required PostgreSQL pool telemetry unavailable on the installed launcher")
-    facts = stack._load_json(state / "transcode-source.json")
-    if (facts.get("targetBindingRef") != target["targetBindingRef"] or facts.get("tenantId") != "media-local"
-            or not re.fullmatch(r"[0-9a-f]{64}", facts.get("sha256", ""))):
-        raise stack.StackError("exact bound transcode source required")
+    facts = require_source_binding(state, target)
     require_current_profile(state, shared, target, facts)
     spool = state / "transcode-spool"
     if (spool.is_symlink() or not spool.is_dir() or spool.stat().st_uid != os.getuid()
@@ -2238,6 +2297,7 @@ def main():
     parser.add_argument("--shared-root", type=Path, default=stack.MEDIA_ROOT.parent / "ghatana-shared")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
+    mode.add_argument("--preflight", action="store_true", help="inspect live prerequisites without changing the target")
     mode.add_argument("--check-host", action="store_true", help="check Docker resource floor and local images without provisioning")
     mode.add_argument("--measure-status", action="store_true", help="measure status reads on a recovered target")
     mode.add_argument("--inspect-journal", action="store_true", help="read unresolved original identities without mutation")
@@ -2263,6 +2323,12 @@ def main():
         except stack.StackError as error:
             parser.exit(1, f"{error}\n")
         print(json.dumps(report, sort_keys=True))
+        return
+    if args.preflight:
+        report = preflight(args.state_dir.resolve(), args.shared_root.resolve())
+        print(json.dumps(report, sort_keys=True))
+        if not report["preliminaryChecksPassed"]:
+            raise SystemExit(1)
         return
     if args.measure_status:
         print(json.dumps(measure_status(args.state_dir.resolve(), args.shared_root.resolve()), sort_keys=True))

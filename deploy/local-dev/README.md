@@ -541,6 +541,12 @@ execution.
 
 For the isolated, pinned transcode target, inspect the full control-plane schedule with
 `python3 deploy/local-dev/profile_control_plane.py --state-dir "$MEDIA_LOCAL_DEV_HOME" --check`.
+Use `--preflight` with the same state directory to inspect the live target binding,
+installed hold, telemetry, owner policy, source binding and current profile approval
+without changing roles, containers or jobs. It exits nonzero when a required
+preliminary check fails. The source-rights allowlist check concerns provisioning
+and is informational when rights already exist. Preflight does not verify current
+source admission or establish qualification.
 Before provisioning a fresh target, run
 `python3 deploy/local-dev/profile_control_plane.py --check-host --images "$MEDIA_IMAGE_ID" "$AUTH_IMAGE_ID"`.
 This read-only check requires the fixed profile's CPU and memory floor and both exact
