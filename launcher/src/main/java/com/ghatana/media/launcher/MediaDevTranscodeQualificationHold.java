@@ -52,8 +52,8 @@ final class MediaDevTranscodeQualificationHold {
         Path marker = directory.resolve("qualification-" + attempt.jobId());
         try {
             String evidence = attempt.jobId() + "\n" + attempt.requestId() + "\n" + sourceDigest + "\n";
-            Files.writeString(marker, evidence, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-        } catch (IOException failure) {
+            publishMarker(marker, evidence);
+        } catch (IOException | RuntimeException failure) {
             permits.release();
             throw new IllegalStateException("qualification hold marker unavailable", failure);
         }
@@ -69,5 +69,24 @@ final class MediaDevTranscodeQualificationHold {
             permits.release();
         });
         return new Held(result, cancel);
+    }
+
+    /** Publish complete evidence without replacing an existing marker. */
+    private void publishMarker(Path marker, String evidence) throws IOException {
+        Path temporary = Files.createTempFile(directory, ".qualification-", ".tmp");
+        try {
+            Files.writeString(temporary, evidence, StandardCharsets.UTF_8, StandardOpenOption.TRUNCATE_EXISTING);
+            // A hard link makes the complete file visible atomically and fails if the
+            // destination already exists. Both paths are on the same filesystem.
+            Files.createLink(marker, temporary);
+        } finally {
+            // A cleanup failure must not turn a successfully published marker into
+            // a failed admission and release its still-owned permit.
+            try { Files.deleteIfExists(temporary); }
+            catch (IOException cleanup) {
+                System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
+                        "Could not remove a temporary qualification marker", cleanup);
+            }
+        }
     }
 }
