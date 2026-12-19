@@ -555,7 +555,6 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
 
     @Test
     void concurrentMutualTlsVideoCapturesKeepIndependentNativeCheckpoints(@TempDir Path dir) throws Exception {
-        issueTestIdentities(dir);
         var file = dir.resolve("frame.jpg");
         var image = new java.awt.image.BufferedImage(16, 8, java.awt.image.BufferedImage.TYPE_INT_RGB);
         assertThat(javax.imageio.ImageIO.write(image, "jpeg", file.toFile())).isTrue();
@@ -564,9 +563,62 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
         var timing = VideoTiming.newBuilder().setTicks(3003).setNumerator(1).setDenominator(90000)
                 .setKeyFrame(true).build();
         var nextTiming = timing.toBuilder().setTicks(6006).build();
+        verifyConcurrentVideo(dir, file, List.of(segment(0, payload, timing),
+                segment(payload.length, payload, nextTiming)), "device-clock-v2");
+    }
+
+    @Test
+    void concurrentMutualTlsVideoReconnectUsesVerifiedContainerClock(@TempDir Path dir) throws Exception {
+        Path ffmpeg = Path.of(System.getenv().getOrDefault("MEDIA_DEV_RENDER_FFMPEG", "/usr/bin/ffmpeg"));
+        Path ffprobe = Path.of(System.getenv().getOrDefault("MEDIA_DEV_RENDER_FFPROBE", "/usr/bin/ffprobe"));
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.isExecutable(ffmpeg) && Files.isExecutable(ffprobe));
+        var file = dir.resolve("native.mp4");
+        var encode = new ProcessBuilder(ffmpeg.toString(), "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                "testsrc2=size=64x64:rate=25", "-frames:v", "3", "-c:v", "mpeg4", "-bf", "0", "-y", file.toString())
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        if (!encode.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) {
+            encode.destroyForcibly();
+            throw new AssertionError("native video fixture encoding timed out");
+        }
+        assertThat(encode.exitValue()).isZero();
+        byte[] bytes = Files.readAllBytes(file);
+        String digest = MediaDevProjectRenderRuntime.sha256Hex(bytes);
+        var clock = MediaDevGroundedClock.parse(MediaCaptureVideoClock.probe(ffprobe, file, List.of("-show_entries",
+                "format=start_time,duration:stream=index,codec_type,start_time,start_pts,time_base,width,height,sample_rate"),
+                256 * 1024), digest);
+        var frames = tools.jackson.databind.json.JsonMapper.builder().build().readTree(MediaCaptureVideoClock.probe(
+                ffprobe, file, List.of("-select_streams", "v:0", "-show_frames", "-show_entries",
+                        "frame=pts,pkt_pos,pkt_size,key_frame:frame_side_data="), 4 * 1024 * 1024)).path("frames");
+        var segments = new java.util.ArrayList<CaptureGrpcProvider.Segment>();
+        for (var frame : frames) {
+            long pts = Long.parseLong(frame.path("pts").asString());
+            int offset = Integer.parseInt(frame.path("pkt_pos").asString());
+            int length = Integer.parseInt(frame.path("pkt_size").asString());
+            var timing = VideoTiming.newBuilder().setTicks(pts).setNumerator(clock.video().timebaseNum())
+                    .setDenominator(clock.video().timebaseDen()).setKeyFrame(frame.path("key_frame").asInt() == 1).build();
+            segments.add(segment(offset, java.util.Arrays.copyOfRange(bytes, offset, offset + length), timing));
+        }
+        // Native transport milliseconds follow the container clock, including a zero origin.
+        for (int i = 0; i < segments.size(); i++) {
+            var frame = segments.get(i);
+            long millis = frame.video().getTicks() * frame.video().getNumerator() * 1000 / frame.video().getDenominator();
+            segments.set(i, new CaptureGrpcProvider.Segment(frame.offset(), frame.length(), frame.sha256(), millis, frame.video()));
+        }
+        var scope = Scope.newBuilder().setKind(Scope.Kind.VIDEO).setClockEpoch(clock.clockId()).setSequenceStart(8).build();
+        var verified = MediaCaptureVideoClock.verify(new CaptureGrpcProvider.Source(scope, 100, file, segments, true), digest, ffprobe);
+        assertThat(verified.clockId()).isEqualTo(clock.clockId());
+        assertThat(segments).hasSize(3);
+        verifyConcurrentVideo(dir, file, segments, verified.clockId());
+    }
+
+    private static void verifyConcurrentVideo(Path dir, Path file, List<CaptureGrpcProvider.Segment> frames,
+            String clock) throws Exception {
+        issueTestIdentities(dir);
+        var first = frames.get(0).video();
+        var second = frames.get(1).video();
         var provider = new LocalAudioProvider();
         var sources = new java.util.concurrent.ConcurrentHashMap<Scope, CaptureGrpcProvider.Access>();
-        try (var runtime = runtime(dir, provider)) {
+        try (var runtime = runtime(dir, provider, null, 64 * 1024)) {
             var server = CaptureGrpcProvider.start(0, dir.resolve("client.pem"), dir.resolve("server.pem"),
                     dir.resolve("server.key"), runtime, (peer, requested) -> sources.getOrDefault(requested,
                             new CaptureGrpcProvider.Access(Decision.Status.DENIED, null)));
@@ -577,12 +629,11 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
                     var reconnectNanos = new java.util.concurrent.ConcurrentLinkedQueue<Long>();
                     for (int i = 0; i < count; i++) {
                         long cursor = 100L + i;
-                        var registration = openCanonical(runtime, provider, StreamKind.VIDEO);
+                        var registration = openCanonical(runtime, provider, StreamKind.VIDEO, clock);
                         var session = registration.session().sessionId();
-                        var scope = scope(session, Scope.Kind.VIDEO);
+                        var scope = scope(session, Scope.Kind.VIDEO).toBuilder().setClockEpoch(clock).build();
                         sources.put(scope, new CaptureGrpcProvider.Access(Decision.Status.AUTHORIZED,
-                                new CaptureGrpcProvider.Source(scope, cursor, file, List.of(segment(0, payload, timing),
-                                        segment(payload.length, payload, nextTiming)), false)));
+                                new CaptureGrpcProvider.Source(scope, cursor, file, frames, false)));
                         tasks.add(workers.submit(() -> {
                             try (var client = CaptureGrpcClient.connect("127.0.0.1", server.getPort(),
                                     dir.resolve("server.pem"), dir.resolve("client.pem"), dir.resolve("client.key"),
@@ -594,8 +645,8 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
                                 assertThat(result.disposition()).as(result.toString())
                                         .isEqualTo(GrpcVideoSourceCapture.Disposition.ACCEPTED);
                                 var committed = runtime.stream(scope.getTenant(), session).orElseThrow();
-                                assertThat(committed.sourcePresentationTime().ticks()).isEqualTo(3003L);
-                                assertThat(committed.sourcePresentationTime().timebaseDenominator()).isEqualTo(90000L);
+                                assertThat(committed.sourcePresentationTime().ticks()).isEqualTo(first.getTicks());
+                                assertThat(committed.sourcePresentationTime().timebaseDenominator()).isEqualTo(first.getDenominator());
                             }
                             long started = System.nanoTime();
                             runtime.connectStream(scope.getTenant(), session, registration.connectionToken());
@@ -611,8 +662,8 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
                             reconnectNanos.add(elapsed);
                             assertThat(elapsed).isLessThan(Duration.ofSeconds(30).toNanos());
                             var committed = runtime.stream(scope.getTenant(), session).orElseThrow();
-                            assertThat(committed.sourcePresentationTime().ticks()).isEqualTo(6006L);
-                            assertThat(committed.sourcePresentationTime().timebaseDenominator()).isEqualTo(90000L);
+                            assertThat(committed.sourcePresentationTime().ticks()).isEqualTo(second.getTicks());
+                            assertThat(committed.sourcePresentationTime().timebaseDenominator()).isEqualTo(second.getDenominator());
                             return committed.sourceCursor();
                         }));
                     }
@@ -843,8 +894,13 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
 
     private static MediaRuntime runtime(Path root, LocalAudioProvider provider,
                                         MediaRuntimeContracts.MediaConsentAuthority authority) {
+        return runtime(root, provider, authority, 1_024);
+    }
+
+    private static MediaRuntime runtime(Path root, LocalAudioProvider provider,
+                                        MediaRuntimeContracts.MediaConsentAuthority authority, int chunkBytes) {
         return new MediaRuntime(
-                new MediaRuntimeConfig(true, "local", 8093, 1_024, 1_024, 1_024,
+                new MediaRuntimeConfig(true, "local", 8093, chunkBytes, chunkBytes, chunkBytes,
                         Duration.ofSeconds(2), 1, "", "", true, false, root),
                 new LocalMediaRuntimeSupport.FileArtifactStore(root),
                 new LocalMediaRuntimeSupport.JobStore(),
@@ -859,13 +915,18 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
 
     private static MediaRuntimeContracts.StreamSessionRegistration openCanonical(
             MediaRuntime runtime, LocalAudioProvider provider, StreamKind kind) {
+        return openCanonical(runtime, provider, kind, "device-clock-v2");
+    }
+
+    private static MediaRuntimeContracts.StreamSessionRegistration openCanonical(
+            MediaRuntime runtime, LocalAudioProvider provider, StreamKind kind, String clock) {
         var sessionRequest = new StreamSessionRequest(
                 "tenant-capture", "principal-capture", "capture-source-test", kind,
-                provider.providerId(), 1024, Duration.ofSeconds(30), kind == StreamKind.MULTIMODAL
+                provider.providerId(), kind == StreamKind.VIDEO ? 64 * 1024 : 1024, Duration.ofSeconds(30), kind == StreamKind.MULTIMODAL
                         ? Map.of("capture.grpc.versionDigest", MediaDevProjectRenderRuntime.sha256Hex(
                                 "v1".getBytes(java.nio.charset.StandardCharsets.UTF_8))) : Map.of(),
                 new MediaGovernanceContext("consent-capture", "media.stream.audio.capture",
-                        "local", Set.of("local"), false, false), "device-clock-v2");
+                        "local", Set.of("local"), false, false), clock);
         return runtime.openCanonicalStreamSession(
                 new CanonicalStreamSessionOpenRequest(
                         sessionRequest, "capture://device-7/session@v4", 8),
