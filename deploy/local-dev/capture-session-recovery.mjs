@@ -123,7 +123,7 @@ export function checkCaptureSession(value, state, maximumBufferedBytes, lastSequ
   assert.equal(value.providerId, 'local-stream-diagnostic');
   assert.equal(value.streamKind, 'VIDEO');
   assert.equal(value.maximumBufferedBytes, maximumBufferedBytes);
-  assert.equal(value.clockDomainRef, id(state.binding.clock), 'Capture clock changed');
+  assert.equal(value.metadata?.['capture.grpc.clockDomainRef'], id(state.binding.clock), 'Capture clock changed');
   assert.equal(value.metadata?.['governance.consentId'], state.binding.consentId, 'Wrong capture consent');
   assert.equal(value.metadata?.['governance.purpose'], 'capture');
   assert.equal(value.metadata?.['governance.externalProcessingAllowed'], false);

@@ -3654,12 +3654,18 @@ public final class MediaHttpHandler implements HttpHandler {
     }
 
     private static StreamSessionView streamSessionView(StreamSession session) {
+        Map<String, Object> metadata = session.metadata();
+        if (MediaGrpcCapture.configuredSession(session) && session.clockDomainRef() != null) {
+            // The strict v1 session DTO carries the canonical clock in extensible metadata.
+            metadata = new LinkedHashMap<>(metadata);
+            metadata.put("capture.grpc.clockDomainRef", session.clockDomainRef());
+            metadata = Map.copyOf(metadata);
+        }
         return new StreamSessionView(session.tenantId(), session.sessionId(), session.principalId(),
                 session.streamKind(), session.providerId(), session.state(), session.lastSequence(),
                 session.bufferedBytes(), session.maximumBufferedBytes(), session.reconnectCount(),
                 session.leaseExpiresAt(), session.createdAt(), session.updatedAt(), session.closedAt(),
-                session.metadata(), session.version(), session.acknowledgementRevision(), session.finality(),
-                session.clockDomainRef());
+                metadata, session.version(), session.acknowledgementRevision(), session.finality());
     }
 
     private void registerCaptionVersion(
@@ -5784,6 +5790,5 @@ public final class MediaHttpHandler implements HttpHandler {
             Map<String, Object> metadata,
             long version,
             long acknowledgementRevision,
-            StreamFinality finality,
-            String clockDomainRef) { }
+            StreamFinality finality) { }
 }

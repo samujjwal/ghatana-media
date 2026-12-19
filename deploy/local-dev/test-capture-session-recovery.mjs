@@ -54,10 +54,11 @@ function dedicatedConsent() {
 function captureSession(binding) {
   return { tenantId: binding.tenant, principalId: binding.principal, sessionId: 'session', streamKind: 'VIDEO',
     providerId: 'local-stream-diagnostic', maximumBufferedBytes: 100, state: 'CONNECTED', lastSequence: 0,
-    version: 4, reconnectCount: 1, acknowledgementRevision: 2, finality: 'NONE', clockDomainRef: binding.clock,
+    version: 4, reconnectCount: 1, acknowledgementRevision: 2, finality: 'NONE',
     leaseExpiresAt: new Date(Date.now() + 60000).toISOString(),
     metadata: { 'governance.consentId': binding.consentId, 'governance.purpose': 'capture',
       'governance.externalProcessingAllowed': false, 'governance.biometricProcessingAllowed': false,
+      'capture.grpc.clockDomainRef': binding.clock,
       'capture.grpc.versionDigest': createHash('sha256').update(binding.version).digest('hex') } };
 }
 
@@ -70,14 +71,13 @@ test('the current host session must match the exact source, owner, scope, grant 
   const check = view => checkCaptureSession(view, state, 100, 0, ['CONNECTED', 'DEGRADED']);
   check(current);
   check({ ...current, state: 'DEGRADED' });
-  assert.throws(() => checkCaptureSession({ ...current, clockDomainRef: undefined },
+  assert.throws(() => checkCaptureSession({ ...current, metadata: { ...current.metadata, 'capture.grpc.clockDomainRef': undefined } },
     { ...state, binding: { ...state.binding, clock: undefined } }, 100, 0, ['CONNECTED']));
   for (const key of Object.keys(current)) assert.throws(() => check({ ...current, [key]: undefined }));
   for (const key of Object.keys(current.metadata)) {
     assert.throws(() => check({ ...current, metadata: { ...current.metadata, [key]: 'wrong' } }));
   }
   for (const change of [{ leaseExpiresAt: new Date(0).toISOString() }, { version: '4' }, { reconnectCount: -1 },
-    { clockDomainRef: 'foreign-clock' },
     { lastSequence: 1 }, { maximumBufferedBytes: 101 }, { finality: 'UNKNOWN' }, { sessionId: 'foreign' }]) {
     assert.throws(() => check({ ...current, ...change }));
   }
