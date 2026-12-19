@@ -54,7 +54,7 @@ function dedicatedConsent() {
 function captureSession(binding) {
   return { tenantId: binding.tenant, principalId: binding.principal, sessionId: 'session', streamKind: 'VIDEO',
     providerId: 'local-stream-diagnostic', maximumBufferedBytes: 100, state: 'CONNECTED', lastSequence: 0,
-    version: 4, reconnectCount: 1, acknowledgementRevision: 2, finality: 'NONE',
+    version: 4, reconnectCount: 1, acknowledgementRevision: 2, finality: 'NONE', clockDomainRef: binding.clock,
     leaseExpiresAt: new Date(Date.now() + 60000).toISOString(),
     metadata: { 'governance.consentId': binding.consentId, 'governance.purpose': 'capture',
       'governance.externalProcessingAllowed': false, 'governance.biometricProcessingAllowed': false,
@@ -65,15 +65,19 @@ test('the current host session must match the exact source, owner, scope, grant 
   const { state } = dedicatedConsent();
   state.sessionId = 'session';
   state.binding.version = 'version';
+  state.binding.clock = 'clock';
   const current = captureSession(state.binding);
   const check = view => checkCaptureSession(view, state, 100, 0, ['CONNECTED', 'DEGRADED']);
   check(current);
   check({ ...current, state: 'DEGRADED' });
+  assert.throws(() => checkCaptureSession({ ...current, clockDomainRef: undefined },
+    { ...state, binding: { ...state.binding, clock: undefined } }, 100, 0, ['CONNECTED']));
   for (const key of Object.keys(current)) assert.throws(() => check({ ...current, [key]: undefined }));
   for (const key of Object.keys(current.metadata)) {
     assert.throws(() => check({ ...current, metadata: { ...current.metadata, [key]: 'wrong' } }));
   }
   for (const change of [{ leaseExpiresAt: new Date(0).toISOString() }, { version: '4' }, { reconnectCount: -1 },
+    { clockDomainRef: 'foreign-clock' },
     { lastSequence: 1 }, { maximumBufferedBytes: 101 }, { finality: 'UNKNOWN' }, { sessionId: 'foreign' }]) {
     assert.throws(() => check({ ...current, ...change }));
   }
@@ -99,7 +103,7 @@ test('recovery binds each read to a single prefix, preserving ambiguity and with
   for (const failure of ['lost-open', 'wrong-session', 'double-connect', 'mixed-prefix', 'stale-terminal', 'ok']) {
     const checkpoint = join(root, failure);
     const { consent, revoked, state } = dedicatedConsent();
-    const session = { ...captureSession({ ...state.binding, version: source.version }), state: 'OPEN',
+    const session = { ...captureSession({ ...state.binding, version: source.version, clock: source.clockEpoch }), state: 'OPEN',
       version: 1, lastSequence: -1, reconnectCount: 0, acknowledgementRevision: 0 };
     let revocations = 0, pulls = 0;
     const call = async (path, method = 'GET', body, expected, headers) => {

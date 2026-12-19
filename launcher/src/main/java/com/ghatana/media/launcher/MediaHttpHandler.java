@@ -3658,7 +3658,8 @@ public final class MediaHttpHandler implements HttpHandler {
                 session.streamKind(), session.providerId(), session.state(), session.lastSequence(),
                 session.bufferedBytes(), session.maximumBufferedBytes(), session.reconnectCount(),
                 session.leaseExpiresAt(), session.createdAt(), session.updatedAt(), session.closedAt(),
-                session.metadata(), session.version(), session.acknowledgementRevision(), session.finality());
+                session.metadata(), session.version(), session.acknowledgementRevision(), session.finality(),
+                session.clockDomainRef());
     }
 
     private void registerCaptionVersion(
@@ -5783,5 +5784,6 @@ public final class MediaHttpHandler implements HttpHandler {
             Map<String, Object> metadata,
             long version,
             long acknowledgementRevision,
-            StreamFinality finality) { }
+            StreamFinality finality,
+            String clockDomainRef) { }
 }

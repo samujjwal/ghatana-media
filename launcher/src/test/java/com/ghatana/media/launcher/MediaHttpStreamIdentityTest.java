@@ -130,6 +130,7 @@ class MediaHttpStreamIdentityTest {
                 Response opened = send(client, base, "POST", open, "application/json", "subject-A", false, null, body);
                 assertThat(opened.status()).as(opened.body()).isEqualTo(201);
                 var registration = JSON.readTree(opened.body());
+                assertThat(registration.path("session").path("clockDomainRef").asString()).isEqualTo(clock);
                 String id = registration.path("session").path("sessionId").asString();
                 String token = registration.path("connectionToken").asString();
                 String path = "/api/v1/streams/" + id;
