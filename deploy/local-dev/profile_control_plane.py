@@ -720,6 +720,8 @@ def run_window(backend, lanes, count, rate):
             lane = index % len(lanes)
             if event == 0:
                 with lock:
+                    # A missed arrival cannot erase cleanup owed by an admission
+                    # still in progress. Its worker will cancel as soon as it holds a job.
                     wanted[lane] = index
                     job = lanes[lane]
                     if busy[lane] or job is None:
@@ -729,8 +731,6 @@ def run_window(backend, lanes, count, rate):
                 continue
             arrival = start + index / rate
             with lock:
-                if wanted[lane] == index:
-                    wanted[lane] = None
                 for kind in results:
                     results[kind]["offered"] += 1
                 if status_slots.acquire(blocking=False):
@@ -747,6 +747,8 @@ def run_window(backend, lanes, count, rate):
                     blocked_by[busy[lane] or "held"] += 1
                     start_admission = False
                 else:
+                    if wanted[lane] is not None and wanted[lane] <= index:
+                        wanted[lane] = None
                     busy[lane] = "admissionOrHold"
                     results["admission"]["startedWorkflows"] += 1
                     in_flight["admission"] += 1

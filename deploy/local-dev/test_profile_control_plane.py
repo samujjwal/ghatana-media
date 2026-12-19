@@ -1002,6 +1002,36 @@ class CapacityProfileTest(unittest.TestCase):
         self.assertEqual(result["admission"]["endpointInitiated"], 0)
         self.assertEqual(result["admission"]["cleanup"]["succeeded"], 1)
 
+    def test_late_admission_is_cancelled_even_after_its_cleanup_deadline_passes(self):
+        arrival = threading.Event()
+
+        class Driver:
+            halted = threading.Event()
+
+            def __init__(self):
+                self.cancelled = []
+
+            def read(self, job, index, on_dispatch=None):
+                on_dispatch()
+                if index == 2:
+                    arrival.set()
+                return 1
+
+            def cancel(self, job):
+                self.cancelled.append(job)
+
+            def submit(self, arrival_time, on_dispatch=None):
+                on_dispatch()
+                if not arrival.wait(2):
+                    raise RuntimeError("the later arrival was not offered")
+                return "replacement", 1
+
+        driver = Driver()
+        result = profile.run_window(driver, ["initial"], 3, 10)["admission"]
+        self.assertEqual(driver.cancelled, ["initial", "replacement"])
+        self.assertEqual(result["cleanup"]["succeeded"], 2)
+        self.assertGreater(result["clientShed"], 0)
+
     def test_late_dispatch_is_never_sent_or_counted_as_endpoint_latency(self):
         class Driver:
             halted = threading.Event()
