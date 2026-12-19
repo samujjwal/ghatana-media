@@ -564,6 +564,20 @@ class MediaCanonicalRenderRecoveryTest {
                         && workloadDelegationRef != null && workspaceId != null
                         ? Optional.of(new MediaJobStore.WorkloadDelegationBinding(workloadDelegationRef, workspaceId))
                         : Optional.empty();
+                case "persistWorkloadDelegationBinding" -> {
+                    if (failNextDelegationPersist) {
+                        failNextDelegationPersist = false;
+                        throw new IllegalStateException("injected reference persistence interruption");
+                    }
+                    if (!job.tenantId().equals(args[0]) || !job.jobId().equals(args[1])
+                            || !Integer.valueOf(1).equals(args[2]) || workspaceId == null) yield Optional.empty();
+                    String requestedRef = (String) args[3];
+                    if (workloadDelegationRef != null && !workloadDelegationRef.equals(requestedRef)) {
+                        throw new IllegalStateException("delegation reference changed for accepted attempt");
+                    }
+                    workloadDelegationRef = requestedRef;
+                    yield Optional.of(new MediaJobStore.WorkloadDelegationBinding(workloadDelegationRef, workspaceId));
+                }
                 case "persistWorkloadDelegationReference" -> {
                     if (failNextDelegationPersist) {
                         failNextDelegationPersist = false;

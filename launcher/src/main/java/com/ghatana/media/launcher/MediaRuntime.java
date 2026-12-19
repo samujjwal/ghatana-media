@@ -6633,13 +6633,14 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             markWorkloadDelegationNoEffect(job, "WORKLOAD_DELEGATION_" + outcome.decision().name());
             throw new WorkloadDelegationConflictException();
         }
-        measureTranscodeDelegation(job, MediaTranscodeAdmissionMetrics.Stage.DELEGATION_PERSIST, () -> {
-            jobStore.persistWorkloadDelegationReference(job.tenantId(), job.jobId(), 1, outcome.delegationRef());
-            return null;
-        });
-        // The following currentness check reads the persisted reference and workspace together.
-        // Carry the expected binding into that check so it also verifies the write's readback.
-        return new MediaJobStore.WorkloadDelegationBinding(outcome.delegationRef(), workspaceId);
+        var binding = measureTranscodeDelegation(job, MediaTranscodeAdmissionMetrics.Stage.DELEGATION_PERSIST,
+                () -> jobStore.persistWorkloadDelegationBinding(job.tenantId(), job.jobId(), 1, outcome.delegationRef()));
+        var expected = new MediaJobStore.WorkloadDelegationBinding(outcome.delegationRef(), workspaceId);
+        if (binding == null || binding.filter(expected::equals).isEmpty()) {
+            throw new WorkloadDelegationUnavailableException();
+        }
+        // The store verified the immutable workspace and reference in the committing transaction.
+        return binding.orElseThrow();
     }
 
     private Map<String, Object> prepareCanonicalWorkloadDelegation(
@@ -6681,9 +6682,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         if (attempt < 1 || !jobStore.supportsWorkloadDelegationReferences()) {
             throw new WorkloadDelegationUnavailableException();
         }
+        // A supplied binding comes only from the store's verified persistence operation.
+        // Later effect/disclosure checks still reread the binding and resolve current Shared authority.
         var binding = expected == null ? jobStore.workloadDelegationBinding(job.tenantId(), job.jobId(), attempt)
-                : measureTranscodeDelegation(job, MediaTranscodeAdmissionMetrics.Stage.DELEGATION_BINDING,
-                        () -> jobStore.workloadDelegationBinding(job.tenantId(), job.jobId(), attempt));
+                : Optional.of(expected);
         var verifiedBinding = binding
                 .orElseThrow(WorkloadDelegationUnavailableException::new);
         if (expected != null && !expected.equals(verifiedBinding)) {

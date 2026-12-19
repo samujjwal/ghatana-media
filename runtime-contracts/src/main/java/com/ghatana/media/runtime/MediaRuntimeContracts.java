@@ -4075,6 +4075,12 @@ public final class MediaRuntimeContracts {
                 String tenantId, String jobId, int attemptNumber, String delegationRef) {
             throw new UnsupportedOperationException("durable workload delegation references are not supported");
         }
+        /** Persists and verifies the immutable attempt reference and workspace before returning. */
+        default Optional<WorkloadDelegationBinding> persistWorkloadDelegationBinding(
+                String tenantId, String jobId, int attemptNumber, String delegationRef) {
+            persistWorkloadDelegationReference(tenantId, jobId, attemptNumber, delegationRef);
+            return workloadDelegationBinding(tenantId, jobId, attemptNumber);
+        }
         /** Reads an accepted snapshot from the internal job owner. Legacy transcode jobs have no snapshot. */
         default Optional<MediaTranscodeSubmissionSnapshot> findTranscodeSubmissionSnapshot(String tenantId, String jobId) {
             return Optional.empty();

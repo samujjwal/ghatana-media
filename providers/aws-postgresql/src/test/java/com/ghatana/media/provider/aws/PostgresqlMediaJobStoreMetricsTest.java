@@ -130,12 +130,12 @@ class PostgresqlMediaJobStoreMetricsTest {
             initial.create(accepted, REQUEST_FINGERPRINT, null, null, null, workspaceId);
 
             assertThat(initial.supportsWorkloadDelegationReferences()).isTrue();
-            initial.persistWorkloadDelegationReference(tenant, jobId, 1, delegationRef);
-            initial.persistWorkloadDelegationReference(tenant, jobId, 1, delegationRef);
+            var expectedBinding = new com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore.WorkloadDelegationBinding(
+                    delegationRef, workspaceId);
+            assertThat(initial.persistWorkloadDelegationBinding(tenant, jobId, 1, delegationRef)).contains(expectedBinding);
+            assertThat(initial.persistWorkloadDelegationBinding(tenant, jobId, 1, delegationRef)).contains(expectedBinding);
             assertThat(initial.workloadDelegationReference(tenant, jobId, 1)).contains(delegationRef);
-            assertThat(initial.workloadDelegationBinding(tenant, jobId, 1)).contains(
-                    new com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore.WorkloadDelegationBinding(
-                            delegationRef, workspaceId));
+            assertThat(initial.workloadDelegationBinding(tenant, jobId, 1)).contains(expectedBinding);
             assertThat(initial.workloadDelegationBinding("other-tenant", jobId, 1)).isEmpty();
             assertThat(initial.workloadDelegationBinding(tenant, "other-job", 1)).isEmpty();
             assertThat(initial.workloadDelegationBinding(tenant, jobId, 2)).isEmpty();

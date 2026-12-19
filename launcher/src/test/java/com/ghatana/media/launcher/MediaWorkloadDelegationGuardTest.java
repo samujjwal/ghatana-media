@@ -56,6 +56,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -71,6 +73,7 @@ class MediaWorkloadDelegationGuardTest {
     private static MediaJobStore workloadStore() {
         MediaJobStore store = mock(MediaJobStore.class);
         doCallRealMethod().when(store).workloadDelegationBinding(anyString(), anyString(), anyInt());
+        doCallRealMethod().when(store).persistWorkloadDelegationBinding(anyString(), anyString(), anyInt(), anyString());
         doCallRealMethod().when(store).readForFinalization(any());
         return store;
     }
@@ -99,6 +102,7 @@ class MediaWorkloadDelegationGuardTest {
                 now, null, null, Map.of(), "", 1, "sha256:" + "a".repeat(64), "b".repeat(64),
                 MediaTranscodeSubmissionSnapshot.OPERATION_REF, MediaTranscodeSubmissionSnapshot.OPERATION_VERSION);
         MediaJobStore store = mock(MediaJobStore.class);
+        doCallRealMethod().when(store).persistWorkloadDelegationBinding(anyString(), anyString(), anyInt(), anyString());
         when(store.recoverableAfter(anyInt(), any())).thenReturn(List.of());
         when(store.durable()).thenReturn(true);
         when(store.supportsWorkloadDelegationReferences()).thenReturn(true);
@@ -155,6 +159,20 @@ class MediaWorkloadDelegationGuardTest {
             assertThatThrownBy(() -> runtime.ensureCurrentWorkloadDelegation(job, "workspace-a", "user-token"))
                     .isInstanceOf(MediaRuntime.WorkloadDelegationUnavailableException.class);
             assertThat(resolveCalls).hasValue(1);
+
+            // A store can return the binding verified by its committing transaction.
+            // It still must match the requested workspace and reach the live resolver.
+            doReturn(Optional.of(new MediaJobStore.WorkloadDelegationBinding(REF, "workspace-a")))
+                    .when(store).persistWorkloadDelegationBinding(TENANT, job.jobId(), 1, REF);
+            clearInvocations(store);
+            runtime.ensureCurrentWorkloadDelegation(job, "workspace-a", "user-token");
+            verify(store, never()).workloadDelegationBinding(TENANT, job.jobId(), 1);
+            assertThat(resolveCalls).hasValue(2);
+            doReturn(Optional.of(new MediaJobStore.WorkloadDelegationBinding(REF, "other-workspace")))
+                    .when(store).persistWorkloadDelegationBinding(TENANT, job.jobId(), 1, REF);
+            assertThatThrownBy(() -> runtime.ensureCurrentWorkloadDelegation(job, "workspace-a", "user-token"))
+                    .isInstanceOf(MediaRuntime.WorkloadDelegationUnavailableException.class);
+            assertThat(resolveCalls).hasValue(2);
         }
     }
 

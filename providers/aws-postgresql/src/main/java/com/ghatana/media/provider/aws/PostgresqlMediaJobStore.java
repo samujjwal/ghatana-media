@@ -6913,6 +6913,12 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     @Override
     public void persistWorkloadDelegationReference(
             String tenantId, String jobId, int attemptNumber, String delegationRef) {
+        persistWorkloadDelegationBinding(tenantId, jobId, attemptNumber, delegationRef);
+    }
+
+    @Override
+    public Optional<WorkloadDelegationBinding> persistWorkloadDelegationBinding(
+            String tenantId, String jobId, int attemptNumber, String delegationRef) {
         ensureOpen();
         if (tenantId == null || tenantId.isBlank() || jobId == null || jobId.isBlank()
                 || attemptNumber < 1 || delegationRef == null
@@ -6945,7 +6951,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 if (postgres && insertDelegationReference(connection, tenantId, jobId, attemptNumber,
                         delegationRef, true)) {
                     connection.commit();
-                    return;
+                    return Optional.of(new WorkloadDelegationBinding(delegationRef, workspaceId));
                 }
                 try (PreparedStatement existing = connection.prepareStatement(
                         "SELECT delegation_ref FROM media_job_workload_delegation_refs "
@@ -6960,7 +6966,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                                         "Media workload delegation reference cannot change for a job attempt");
                             }
                             connection.commit();
-                            return;
+                            return Optional.of(new WorkloadDelegationBinding(delegationRef, workspaceId));
                         }
                     }
                 }
@@ -6968,7 +6974,22 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         delegationRef, false)) {
                     throw new IllegalStateException("Media workload delegation binding could not be verified");
                 }
+                // Verify the non-PostgreSQL insert on this same connection before commit.
+                try (PreparedStatement query = connection.prepareStatement("""
+                        SELECT delegation_ref FROM media_job_workload_delegation_refs
+                        WHERE tenant_id=? AND job_id=? AND attempt_number=?
+                        """)) {
+                    query.setString(1, tenantId);
+                    query.setString(2, jobId);
+                    query.setInt(3, attemptNumber);
+                    try (ResultSet row = query.executeQuery()) {
+                        if (!row.next() || !delegationRef.equals(row.getString(1)) || row.next()) {
+                            throw new IllegalStateException("Persisted Media workload delegation binding differs");
+                        }
+                    }
+                }
                 connection.commit();
+                return Optional.of(new WorkloadDelegationBinding(delegationRef, workspaceId));
             } catch (RuntimeException | SQLException failure) {
                 rollback(connection, failure);
                 if (failure instanceof RuntimeException runtime) throw runtime;
@@ -6984,14 +7005,24 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             throws SQLException {
         String sql = "INSERT INTO media_job_workload_delegation_refs "
                 + "(tenant_id,job_id,attempt_number,delegation_ref,created_at) VALUES (?,?,?,?,?)"
-                + (acceptExistingAttempt ? " ON CONFLICT (tenant_id,job_id,attempt_number) DO NOTHING" : "");
+                + (acceptExistingAttempt ? " ON CONFLICT (tenant_id,job_id,attempt_number) DO NOTHING"
+                        + " RETURNING tenant_id,job_id,attempt_number,delegation_ref" : "");
         try (PreparedStatement insert = connection.prepareStatement(sql)) {
             insert.setString(1, tenantId);
             insert.setString(2, jobId);
             insert.setInt(3, attemptNumber);
             insert.setString(4, delegationRef);
             insert.setLong(5, System.currentTimeMillis());
-            return insert.executeUpdate() == 1;
+            if (!acceptExistingAttempt) return insert.executeUpdate() == 1;
+            try (ResultSet row = insert.executeQuery()) {
+                if (!row.next()) return false;
+                if (!tenantId.equals(row.getString("tenant_id")) || !jobId.equals(row.getString("job_id"))
+                        || attemptNumber != row.getInt("attempt_number")
+                        || !delegationRef.equals(row.getString("delegation_ref")) || row.next()) {
+                    throw new IllegalStateException("Persisted Media workload delegation binding differs");
+                }
+                return true;
+            }
         }
     }
 
