@@ -6,10 +6,36 @@ import com.ghatana.media.common.InferenceError;
 import com.ghatana.media.common.ValidationError;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.StringJoiner;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class WhisperDecoderPolicyTest {
+    @Test
+    void nonSpeechMaskMatchesPinnedOpenAiTokenizerAndPreservesOrdinaryPunctuation() throws Exception {
+        StringJoiner ids = new StringJoiner(",");
+        int count = 0;
+        for (int id = 0; id < 50_257; id++) {
+            if (WhisperTokenizer.isNonSpeechToken(id)) {
+                ids.add(Integer.toString(id));
+                count++;
+            }
+        }
+        assertThat(count).isEqualTo(82);
+        // SHA-256 of comma-separated Tokenizer.non_speech_tokens from the pinned source.
+        assertThat(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(ids.toString().getBytes(StandardCharsets.US_ASCII))))
+                .isEqualTo("80b9d50b1a351742eb17064bbb20188564fa4f8eebca664b93da0b9c1722570b");
+        float[] scores = scores();
+        scores[1] = 20; // double quote
+        scores[0] = 10; // exclamation mark
+        assertThat(WhisperOnnxEngine.selectDecoderStep(scores, false).tokenId()).isZero();
+    }
+
     @Test
     void rejectsContainerLabeledBytesAtRawPcmDecoderBoundary() {
         AudioData mislabeled = new AudioData(new byte[]{0, 0}, 16_000, 1, 16,
@@ -33,26 +59,30 @@ class WhisperDecoderPolicyTest {
         firstPromptPosition[(int) WhisperTokenizer.noSpeechToken()] = 12.0f;
 
         WhisperOnnxEngine.DecoderStep result = WhisperOnnxEngine.selectDecoderStep(
-                new float[][][] {{firstPromptPosition, scores}}, true);
+                new float[][][] {{firstPromptPosition, scores(), scores(), scores}}, true);
 
         assertThat(result.tokenId()).isEqualTo(41);
-        assertThat(result.noSpeechProbability()).isLessThan(0.01d);
+        assertThat(result.noSpeechProbability()).isGreaterThan(0.99d);
     }
 
     @Test
-    void noSpeechProbabilityUsesFinalPromptPositionThatPredictsFirstGeneratedToken() {
+    void noSpeechProbabilityUsesStartOfTranscriptAndRejectsMissingPromptLogits() {
         float[] firstPromptPosition = scores();
-        firstPromptPosition[(int) WhisperTokenizer.noSpeechToken()] = 12.0f;
+        firstPromptPosition[41] = 3.0f;
+        firstPromptPosition[(int) WhisperTokenizer.noSpeechToken()] = 2.0f;
         float[] finalPromptPosition = scores();
         finalPromptPosition[41] = 3.0f;
-        finalPromptPosition[(int) WhisperTokenizer.noSpeechToken()] = 2.0f;
+        finalPromptPosition[(int) WhisperTokenizer.noSpeechToken()] = 12.0f;
 
         WhisperOnnxEngine.DecoderStep result = WhisperOnnxEngine.selectDecoderStep(
-                new float[][][] {{firstPromptPosition, finalPromptPosition}}, true);
+                new float[][][] {{firstPromptPosition, scores(), scores(), finalPromptPosition}}, true);
 
         assertThat(result.tokenId()).isEqualTo(41);
         assertThat(result.noSpeechProbability()).isCloseTo(0.2689d,
                 org.assertj.core.data.Offset.offset(0.001d));
+        assertThatThrownBy(() -> WhisperOnnxEngine.selectDecoderStep(
+                new float[][] {finalPromptPosition}, true))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("start-of-transcript");
     }
 
     @Test

@@ -36,6 +36,26 @@ final class WhisperTokenizer {
     private static final long TRANSCRIBE = 50_359L;
     private static final long NO_SPEECH = 50_362L;
     private static final long NO_TIMESTAMPS = 50_363L;
+    // OpenAI Whisper 20250625 Tokenizer.non_speech_tokens for the pinned
+    // multilingual.tiktoken asset. Source tokenizer.py SHA-256
+    // 3b48e361a7e95b4ec0356ca6d72bba635778aa10269153136ee7bc34cae30b85.
+    private static final boolean[] NON_SPEECH_TOKENS = new boolean[(int) END_OF_TEXT];
+    static {
+        int[] ids = {
+                1, 2, 7, 8, 9, 10, 14, 25, 26, 27, 28, 29, 31, 58, 59, 60, 61, 62, 63,
+                90, 91, 92, 93, 359, 503, 522, 542, 873, 893, 902, 918, 922, 931, 1350,
+                1853, 1982, 2460, 2627, 3246, 3253, 3268, 3536, 3846, 3961, 4183, 4667,
+                6585, 6647, 7273, 9061, 9383, 10428, 10929, 11938, 12033, 12331, 12562,
+                13793, 14157, 14635, 15265, 15618, 16553, 16604, 18362, 18956, 20075,
+                21675, 22520, 26130, 26161, 26435, 28279, 29464, 31650, 32302, 32470,
+                36865, 42863, 47425, 49870, 50254
+        };
+        for (int id : ids) NON_SPEECH_TOKENS[id] = true;
+    }
+
+    static boolean isNonSpeechToken(int id) {
+        return id >= 0 && id < NON_SPEECH_TOKENS.length && NON_SPEECH_TOKENS[id];
+    }
     // Keep this order in sync with OpenAI Whisper's LANGUAGES map at the pinned tokenizer source.
     private static final List<String> MULTILINGUAL_LANGUAGES = List.of(
             "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar",

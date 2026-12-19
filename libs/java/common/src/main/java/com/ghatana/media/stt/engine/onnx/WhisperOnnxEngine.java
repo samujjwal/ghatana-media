@@ -1366,14 +1366,22 @@ public final class WhisperOnnxEngine implements SttEngine {
         if (batch == null || batch.length != 1 || batch[0] == null || batch[0].length == 0) {
             throw new IllegalArgumentException("Whisper decoder logits must have a non-empty single-item batch");
         }
-        return selectDecoderStep(batch[0][batch[0].length - 1], firstGeneratedToken);
+        return selectDecoderStep(batch[0], firstGeneratedToken);
     }
 
     static DecoderStep selectDecoderStep(float[][] rows, boolean firstGeneratedToken) {
         if (rows == null || rows.length == 0) {
             throw new IllegalArgumentException("Whisper decoder logits must contain at least one token position");
         }
-        return selectDecoderStep(rows[rows.length - 1], firstGeneratedToken);
+        DecoderStep step = selectDecoderStep(rows[rows.length - 1], firstGeneratedToken);
+        if (!firstGeneratedToken) return step;
+        if (rows.length < 4 || rows[0] == null || rows[0].length != 51_865) {
+            throw new IllegalArgumentException("Whisper decoder omitted the start-of-transcript logits");
+        }
+        // The prompt begins with SOT. Whisper measures no-speech probability at
+        // that position, while the final prompt position predicts the next token.
+        return new DecoderStep(step.tokenId(), step.logProbability(),
+                softmaxProbability(rows[0], (int) WhisperTokenizer.noSpeechToken()));
     }
 
     static DecoderStep selectDecoderStep(float[] tokenScores, boolean firstGeneratedToken) {
@@ -1399,6 +1407,7 @@ public final class WhisperOnnxEngine implements SttEngine {
 
     private static boolean isSuppressedDecoderToken(int tokenId, boolean firstGeneratedToken) {
         if (tokenId >= WhisperTokenizer.endOfTextToken() + 1 && tokenId <= 51_864) return true;
+        if (WhisperTokenizer.isNonSpeechToken(tokenId)) return true;
         if (firstGeneratedToken && tokenId == WhisperTokenizer.blankTokenId()) return true;
         return firstGeneratedToken && tokenId == WhisperTokenizer.endOfTextToken();
     }
