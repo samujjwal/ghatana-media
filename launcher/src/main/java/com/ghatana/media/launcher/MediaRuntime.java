@@ -2930,7 +2930,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 try {
                     ProcessingJob delegated = accepted;
                     transcodeAdmissionMetrics.measure(MediaTranscodeAdmissionMetrics.Stage.DELEGATION, () -> {
-                        ensureCurrentWorkloadDelegation(delegated, workspaceId, userBearerToken);
+                        // Creation atomically binds the workspace; the earlier replay path checked it.
+                        // The returned delegation binding must still match before the live Shared resolve.
+                        var binding = ensureWorkloadDelegation(delegated, workspaceId, userBearerToken,
+                                () -> workspaceId);
+                        requireCurrentWorkloadDelegation(delegated, 1, binding);
                         return null;
                     });
                 } catch (WorkloadDelegationDeniedException denied) {
@@ -6600,6 +6604,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     private MediaJobStore.WorkloadDelegationBinding ensureWorkloadDelegation(
             ProcessingJob job, String requestedWorkspaceId, String userBearerToken) {
+        return ensureWorkloadDelegation(job, requestedWorkspaceId, userBearerToken,
+                () -> jobStore.lifecycleWorkspaceId(job.tenantId(), job.jobId()).orElse(null));
+    }
+
+    private MediaJobStore.WorkloadDelegationBinding ensureWorkloadDelegation(
+            ProcessingJob job, String requestedWorkspaceId, String userBearerToken,
+            java.util.function.Supplier<String> workspaceSource) {
         if (workloadDelegation == null) return null;
         if (userBearerToken == null || userBearerToken.isBlank()) {
             markWorkloadDelegationNoEffect(job, "WORKLOAD_USER_BEARER_REQUIRED");
@@ -6608,7 +6619,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         if (!jobStore.durable() || !jobStore.supportsWorkloadDelegationReferences()) {
             throw new WorkloadDelegationUnavailableException();
         }
-        String workspaceId = jobStore.lifecycleWorkspaceId(job.tenantId(), job.jobId()).orElse(null);
+        String workspaceId = workspaceSource.get();
         if (workspaceId == null || workspaceId.isBlank()) throw new WorkloadDelegationUnavailableException();
         if (requestedWorkspaceId != null && !requestedWorkspaceId.equals(workspaceId)) {
             markWorkloadDelegationNoEffect(job, "WORKLOAD_WORKSPACE_BINDING_CONFLICT");

@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.Optional;
+import java.util.Set;
 import java.util.Base64;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
@@ -58,6 +59,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.times;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -66,6 +68,100 @@ import static org.mockito.ArgumentMatchers.anyString;
 class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
     private static final String SERVICE = "META-INF/services/"
             + MediaTranscodeProfileAuthority.class.getName();
+
+    @Test
+    void newTranscodeUsesAtomicallyBoundWorkspaceButStillRequiresLiveDelegation(@TempDir Path directory)
+            throws Exception {
+        var candidate = MediaDevTranscodeProfileCatalog.PXD_291_FLAC_8KHZ_MONO;
+        var request = MediaCanonicalJobSubmitRequest.parseTranscode(JsonMapper.builder().build()
+                .writeValueAsBytes(transcodeIntent()));
+        Instant now = Instant.now();
+        var artifact = new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact(
+                "tenant-a", "principal-a", "source-1", "source-v1", "source.wav", "audio/wav", 100,
+                "a".repeat(64), "object-1", "INTERNAL", now, now.plusSeconds(300), Map.of());
+        var artifacts = mock(MediaArtifactStore.class);
+        when(artifacts.artifact("tenant-a", request.inputs().source())).thenReturn(Optional.of(artifact));
+        var jobs = mock(MediaJobStore.class);
+        when(jobs.durable()).thenReturn(true);
+        when(jobs.supportsAtomicAcceptedLifecycleEvent()).thenReturn(true);
+        when(jobs.supportsWorkloadDelegationReferences()).thenReturn(true);
+        when(jobs.recoverableAfter(anyInt(), any())).thenReturn(List.of());
+        var acceptedJob = new AtomicReference<com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob>();
+        var acceptedSnapshot = new AtomicReference<MediaTranscodeSubmissionSnapshot>();
+        var acceptedReservation = new AtomicReference<MediaTranscodeSubmissionSnapshot.ReservationFacts>();
+        when(jobs.createTranscodeJob(any(), anyString(), any(), any(), any(), anyString()))
+                .thenAnswer(call -> {
+                    acceptedJob.set(call.getArgument(0));
+                    acceptedSnapshot.set(call.getArgument(2));
+                    acceptedReservation.set(call.getArgument(3));
+                    return acceptedJob.get();
+                });
+        when(jobs.persistWorkloadDelegationBinding(anyString(), anyString(), anyInt(), anyString()))
+                .thenReturn(Optional.of(new MediaJobStore.WorkloadDelegationBinding("delegation-reference-12345", "workspace-a")));
+        var profile = mock(MediaTranscodeProfileAuthority.class);
+        when(profile.resolve(any(), any())).thenReturn(new MediaTranscodeProfileAuthority.Decision(
+                candidate.profileId(), candidate.profileVersion(), "codec@v1", "v1", "codec@v1",
+                "sha256:" + "a".repeat(64), "sha256:" + "b".repeat(64), candidate.destinationRef(),
+                candidate.destinationClassification(), "profile-decision", now.plusSeconds(300), 1024, 1024, 1, 1, 2000));
+        var rights = mock(MediaSourceAuthorizationContracts.Authority.class);
+        var evidence = mock(MediaSourceAuthorizationContracts.Evidence.class);
+        when(evidence.matches(any())).thenReturn(true);
+        when(evidence.currentAt(any())).thenReturn(true);
+        when(evidence.humanConsentDisposition()).thenReturn(MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT);
+        when(evidence.rightsDecisionId()).thenReturn("rights-decision");
+        when(evidence.policyDecisionId()).thenReturn("policy-decision");
+        when(rights.resolve(any(), any())).thenReturn(new MediaSourceAuthorizationContracts.Decision(
+                MediaSourceAuthorizationContracts.Status.ALLOWED, evidence));
+        var gateway = mock(WorkloadDelegationGateway.class);
+        when(gateway.isEnabled()).thenReturn(true);
+        when(gateway.create(any(), anyString())).thenAnswer(call -> {
+            WorkloadDelegationGateway.CreateRequest create = call.getArgument(0);
+            Instant checked = Instant.now();
+            return Optional.of(new WorkloadDelegationGateway.Outcome(WorkloadDelegationGateway.Decision.ALLOWED,
+                    "delegation-reference-12345", create.jobId(), create.attempt(), create.operationRef(),
+                    create.operationVersion(), create.operationScope(), "revision-1", checked, checked.plusSeconds(60)));
+        });
+        when(gateway.resolve(any(), anyString())).thenReturn(Optional.of(WorkloadDelegationGateway.Outcome.denied(
+                WorkloadDelegationGateway.Decision.DENIED)));
+        var delegation = new MediaJobWorkloadDelegation(gateway, new MediaJobWorkloadDelegation.WorkerTokenSource() {
+            @Override public boolean ready() { return true; }
+            @Override public String currentToken() { return "worker-token"; }
+        }, Clock.systemUTC());
+        var provider = new MediaDevFfmpegTranscodeProvider(Path.of("/bin/true"), Path.of("/bin/true"), directory, null);
+        try (var runtime = new MediaRuntime(new MediaRuntimeConfig(true, "dev", 8093, 1024, 64, 1024,
+                Duration.ofSeconds(5), 1, "", "", true, false, directory), artifacts, jobs,
+                new LocalMediaRuntimeSupport.StreamStore(), null, MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(5)),
+                MediaLifecyclePublisher.disabled(), List.of(provider), List.of(), List.of(), rights, null,
+                Clock.systemUTC(), null, MediaNativeLifecycleFeedService.unavailable(), null, profile, delegation)) {
+            var response = runtime.submitCanonicalTranscodeJob(request,
+                    new MediaSourceAuthorizationContracts.AuthenticatedPrincipal("tenant-a", "principal-a", now,
+                            MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED), "workspace-a", "user-token");
+            verify(jobs, never()).lifecycleWorkspaceId(anyString(), anyString());
+            verify(gateway, times(1)).create(any(), anyString());
+            verify(gateway, times(1)).resolve(any(), anyString());
+            assertThat(response.get("outcome")).isNotEqualTo("ACCEPTED");
+
+            when(jobs.findByRequest("tenant-a", request.requestId())).thenReturn(Optional.of(acceptedJob.get()));
+            when(jobs.findTranscodeSubmissionSnapshot("tenant-a", acceptedJob.get().jobId()))
+                    .thenReturn(Optional.of(acceptedSnapshot.get()));
+            when(jobs.findTranscodeReservationFacts("tenant-a", acceptedJob.get().jobId()))
+                    .thenReturn(Optional.of(acceptedReservation.get()));
+            when(jobs.lifecycleWorkspaceId("tenant-a", acceptedJob.get().jobId())).thenReturn(Optional.of("workspace-b"));
+            var authenticated = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                    "tenant-a", "principal-a", now, MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED);
+            var conflict = runtime.submitCanonicalTranscodeJob(request, authenticated, "workspace-a", "user-token");
+            assertThat(conflict.get("outcome")).isEqualTo("REJECTED");
+            assertThat(((Map<?, ?>) conflict.get("error")).get("code")).isEqualTo("IDEMPOTENCY_CONFLICT");
+            verify(jobs, times(1)).lifecycleWorkspaceId("tenant-a", acceptedJob.get().jobId());
+            verify(gateway, times(1)).create(any(), anyString());
+
+            when(jobs.lifecycleWorkspaceId("tenant-a", acceptedJob.get().jobId())).thenReturn(Optional.of("workspace-a"));
+            runtime.submitCanonicalTranscodeJob(request, authenticated, "workspace-a", "user-token");
+            verify(jobs, times(2)).lifecycleWorkspaceId("tenant-a", acceptedJob.get().jobId());
+            verify(gateway, times(2)).create(any(), anyString());
+            verify(gateway, times(2)).resolve(any(), anyString());
+        }
+    }
 
     @Test
     void transcodeReplayRequiresTheExactPersistedLifecycleWorkspace() {

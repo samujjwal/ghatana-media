@@ -1941,6 +1941,7 @@ class PostgresqlMediaTerminalOutputManifestTest {
             assertThat(store.createTranscodeJob(accepted, FINGERPRINT, snapshot, reservation,
                     acceptedEventFor(accepted), workspaceId))
                     .isEqualTo(accepted);
+            assertThat(store.lifecycleWorkspaceId(tenant, accepted.jobId())).contains(workspaceId);
             assertThat(store.findTranscodeSubmissionSnapshot(tenant, accepted.jobId())).contains(snapshot);
             ProcessingJob rejectedFailure = terminal(
                     accepted, JobStatus.FAILED, Map.of(), "ATTEMPT_NOT_ADMITTED");
@@ -1959,6 +1960,12 @@ class PostgresqlMediaTerminalOutputManifestTest {
                     tenant, principal, artifactId, sourceSha, at);
             var retrySnapshot = transcodeSnapshot(retry, sourceVersion, "private-destination@v1");
             try (var restarted = new PostgresqlMediaJobStore()) {
+                assertThatThrownBy(() -> restarted.createTranscodeJob(retry, FINGERPRINT, retrySnapshot, reservation,
+                        acceptedEventFor(retry), workspaceId + "-other"))
+                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("workspace");
+                assertThatThrownBy(() -> restarted.createTranscodeJob(retry, FINGERPRINT, retrySnapshot, reservation,
+                        acceptedEventFor(retry), null))
+                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("workspace");
                 assertThat(restarted.createTranscodeJob(retry, FINGERPRINT, retrySnapshot, reservation,
                         acceptedEventFor(retry), workspaceId)).isEqualTo(accepted);
                 assertThat(restarted.recoverable(1_000)).noneMatch(job -> job.jobId().equals(accepted.jobId()));
