@@ -17,7 +17,6 @@
     "test:dev-creative-outputs:browser": "node test/dev-creative-outputs-browser.mjs",
     "test:dev-audio-restoration:browser": "node test/dev-audio-restoration-browser.mjs",
     "test:dev-provider-catalog:browser": "node --test test/dev-provider-catalog-presentation-browser.mjs",
-    "test:browser-camera": "pnpm --filter @audio-video/client build && node --test test/browser-camera-host-browser.mjs",
     "test:visual-regression": "node test/run-visual-regression.mjs"
   },
   "dependencies": {
