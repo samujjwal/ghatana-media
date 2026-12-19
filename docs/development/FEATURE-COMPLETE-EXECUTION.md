@@ -20,6 +20,23 @@ The compact view reads OPEN tasks, owner paths, engineering approval scope, dire
 
 ### Current checkpoint
 
+The isolated native DEV target `9cc8a12892646e27` now has verified core service
+bindings, admission and pool telemetry, a licensed transcode source, and an
+independently decoded codec fixture. Full capacity preflight stopped before
+any load or role change because the owner policy snapshot is absent. The
+root-managed target allowlist is also absent. A generated nonhuman video was
+registered and replayed with exact byte readback after fixing Docker-hosted
+upload completion. Capture rights, expiring consent and deployment TLS remain
+unestablished. The target is running for authorized follow-up. No tier or
+capture journey has qualified.
+
+When the protected deployment inputs are available, verify their exact target
+bindings and current approvals before running the unchanged fixed-tier schedule
+or staging the video. Continue independent engineering and scoped checks in the
+meantime. The register retains all 20 open tasks and their acceptance criteria.
+
+### Earlier capacity diagnostics
+
 The packaged launcher now enables TCP_NODELAY for the JDK HTTP server. A
 loopback probe of small responses measured approximately 41 ms median before
 the option and 0.5 ms after it. The managed install succeeded and the isolated
@@ -32,7 +49,7 @@ capacity qualification.
 
 Changes through `5efcba1b9` are pushed. Native Whisper timing and the real Kokoro-to-Whisper round trip passed with scoped DEV fixture rights. The tier-1 diagnostic still served 2/30 admissions. Its final candidate recorded initial delegation creation at 55.4 ms and resolve at 62.9 ms mean across three observations. All cancellation outcomes and temporary-role restoration were verified. No tier qualified.
 
-The next engineering investigation is the authenticated delegation round trip and the durable hold-to-cancel cycle. Preserve the 20 ms arrivals, exact persisted binding, live revocation checks, terminal cancellation proof and original tier sizes. Do not overlap source revalidation across a slow delegation check without an equivalent final revocation check. Production rights, qualified providers, assigned-human review, independent custody and physical permissions remain separate authorities. Record any newly available evidence against the exact affected tasks.
+These diagnostics identified the authenticated delegation round trip and durable hold-to-cancel cycle as bottlenecks. Preserve the 20 ms arrivals, exact persisted binding, live revocation checks, terminal cancellation proof and original tier sizes. Do not overlap source revalidation across a slow delegation check without an equivalent final revocation check. Production rights, qualified providers, assigned-human review, independent custody and physical permissions remain separate authorities. Record newly available evidence against the exact affected tasks.
 
 ### Earlier checkpoint
 
