@@ -64,6 +64,41 @@ class CaptureVideoTargetTest(unittest.TestCase):
             owner.assert_not_called()
             record.assert_not_called()
 
+    @unittest.skipUnless(Path("/usr/bin/openssl").exists(), "OpenSSL required")
+    def test_local_transport_provisioning_is_restricted_and_never_replaces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            directory = state / "secrets"
+            directory.mkdir(mode=0o700)
+            with (patch.object(target, "verify_owner_target"),
+                  patch.object(target, "owner_environment", return_value=(self.owner, {})),
+                  patch.object(target.stack, "_env_values", return_value={})):
+                result = target.provision_local_tls(state, state, "owner")
+                self.assertFalse(result["rightsGranted"])
+                paths = target.require_tls(state)
+                self.assertEqual(paths["source-trust-roots"].read_bytes(), paths["grpc-trust-roots"].read_bytes())
+                self.assertNotEqual(paths["source-server-key"].read_bytes(), paths["grpc-client-key"].read_bytes())
+                wrong = subprocess.run(["/usr/bin/openssl", "verify", "-CAfile", str(paths["source-trust-roots"]),
+                                        "-purpose", "sslclient", str(paths["source-server-cert"])], capture_output=True)
+                self.assertNotEqual(wrong.returncode, 0)
+                original = paths["source-server-cert"].read_bytes()
+                with self.assertRaisesRegex(target.stack.StackError, "will not be replaced"):
+                    target.provision_local_tls(state, state, "owner")
+                self.assertEqual(original, paths["source-server-cert"].read_bytes())
+                self.assertFalse(any(p.is_dir() for p in directory.iterdir()))
+
+    def test_local_transport_provisioning_refuses_existing_configuration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "secrets").mkdir(mode=0o700)
+            with (patch.object(target, "verify_owner_target"),
+                  patch.object(target, "owner_environment", return_value=(self.owner, {})),
+                  patch.object(target.stack, "_env_values", return_value={"MEDIA_CAPTURE_SOURCE_PORT": "1234"}),
+                  patch.object(target.stack, "_openssl") as openssl):
+                with self.assertRaisesRegex(target.stack.StackError, "will not be replaced"):
+                    target.provision_local_tls(state, state, "owner")
+                openssl.assert_not_called()
+
     def test_rejects_stale_foreign_or_unbound_records(self):
         target.validate_record(self.record, self.owner, "asset", "version", "vision.track", self.measured)
         for key, value in {"revoked": True, "sourceOwner": "other", "workspace": "other",

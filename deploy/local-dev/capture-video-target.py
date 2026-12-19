@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import ssl
 import subprocess
@@ -138,6 +139,71 @@ def require_tls(state):
     return paths
 
 
+def provision_local_tls(state, shared, username):
+    """Issue transport-only DEV certificates for this bound local target."""
+    verify_owner_target(state, shared)
+    owner_environment(state, username)
+    directory = state / "secrets"
+    if (directory.is_symlink() or not directory.is_dir() or directory.stat().st_uid != os.getuid()
+            or directory.stat().st_mode & 0o077):
+        raise stack.StackError("capture TLS requires the private target secrets directory")
+    names = ("source-trust-roots", "source-server-cert", "source-server-key",
+             "grpc-trust-roots", "grpc-client-cert", "grpc-client-key")
+    destinations = {name: directory / ("media-capture-" + name + ".pem") for name in names}
+    lock_path = directory / "media-capture-install.lock"
+    fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        current = stack._env_values(state)
+        if (any(k.startswith(("MEDIA_CAPTURE_SOURCE_", "MEDIA_CAPTURE_GRPC_")) for k in current)
+                or any(path.exists() or path.is_symlink() for path in destinations.values())):
+            raise stack.StackError("existing capture TLS or configuration will not be replaced")
+        owned = []
+        try:
+            # This dedicated, short-lived CA is used only for this local transport.
+            # Its signing key is discarded after issuing the two restricted leaves.
+            with tempfile.TemporaryDirectory(prefix="capture-tls-", dir=directory) as scratch:
+                root = Path(scratch)
+                with stack._private_umask():
+                    stack._openssl(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                                    "-nodes", "-days", "90", "-subj", "/CN=Ghatana Media Local Capture DEV CA",
+                                    "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+                                    "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                                    "-keyout", str(root / "ca.key"), "-out", str(root / "ca.crt")])
+                    for role, usage in (("source-server", "serverAuth"), ("grpc-client", "clientAuth")):
+                        key, csr, cert, ext = (root / (role + suffix) for suffix in (".key", ".csr", ".crt", ".ext"))
+                        stack._openssl(["req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                                        "-nodes", "-subj", "/CN=media-local-" + role,
+                                        "-keyout", str(key), "-out", str(csr)])
+                        extension = "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                        extension += "extendedKeyUsage=" + usage + "\n"
+                        if role == "source-server":
+                            extension += "subjectAltName=IP:127.0.0.1\n"
+                        ext.write_text(extension)
+                        stack._openssl(["x509", "-req", "-in", str(csr), "-CA", str(root / "ca.crt"),
+                                        "-CAkey", str(root / "ca.key"), "-set_serial", hex(secrets.randbits(128) | 1),
+                                        "-days", "89", "-extfile", str(ext), "-out", str(cert)])
+                for name, path in destinations.items():
+                    source = root / "ca.crt"
+                    if name.endswith("-cert"):
+                        source = root / (name.removesuffix("-cert") + ".crt")
+                    elif name.endswith("-key"):
+                        source = root / (name.removesuffix("-key") + ".key")
+                    content = source.read_bytes()
+                    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    owned.append(path)
+                    with os.fdopen(descriptor, "wb") as output:
+                        output.write(content)
+                        output.flush()
+                        os.fsync(output.fileno())
+                require_tls(state)
+        except BaseException:
+            for path in owned:
+                path.unlink(missing_ok=True)
+            raise
+    return {"outcome": "PROVISIONED_LOCAL_DEV_TRANSPORT_TLS", "rightsGranted": False, "restartRequired": False}
+
+
 def preflight(state, shared, username, artifact, version, purpose, file, ffprobe, port, loopback_client):
     """Inspect local prerequisites without signing in, granting rights or staging files."""
     checks = {}
@@ -257,6 +323,7 @@ def main():
     parser.add_argument("--shared-root", type=Path, default=stack.MEDIA_ROOT.parent / "ghatana-shared")
     parser.add_argument("--owner-username", required=True)
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("provision-tls", help="issue dedicated transport certificates for this bound local DEV target")
     upload = sub.add_parser("upload", help="upload a locally generated video with measured clock metadata; grants no rights")
     upload.add_argument("file", type=Path)
     upload.add_argument("--ffprobe", type=Path, required=True)
@@ -280,16 +347,20 @@ def main():
     args = parser.parse_args()
     try:
         state, shared = args.state_dir.resolve(strict=True), args.shared_root.resolve(strict=True)
-        file, ffprobe = args.file.resolve(strict=True), args.ffprobe.resolve(strict=True)
-        if args.command == "upload":
+        if args.command == "provision-tls":
+            result = provision_local_tls(state, shared, args.owner_username)
+        elif args.command == "upload":
+            file, ffprobe = args.file.resolve(strict=True), args.ffprobe.resolve(strict=True)
             verify_owner_target(state, shared)
             _, env = owner_environment(state, args.owner_username)
             ffmpeg = args.ffmpeg.resolve(strict=True)
             result = node("capture-video-owner.mjs", ["upload", file, ffprobe, ffmpeg], env)
         elif args.command == "preflight":
+            file, ffprobe = args.file.resolve(strict=True), args.ffprobe.resolve(strict=True)
             result = preflight(state, shared, args.owner_username, args.artifact, args.version, args.purpose,
                                file, ffprobe, args.port, args.loopback_client)
         else:
+            file, ffprobe = args.file.resolve(strict=True), args.ffprobe.resolve(strict=True)
             result = install(state, shared, args.owner_username, args.artifact, args.version, args.purpose,
                              file, ffprobe, args.port, args.loopback_client)
         print(json.dumps(result, sort_keys=True))

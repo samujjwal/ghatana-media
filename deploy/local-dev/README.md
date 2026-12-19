@@ -775,10 +775,20 @@ externally provisioned root-managed allowlist for this exact target. Keep the
 OIDC token on standard input as required by the existing command. An absent
 allowlist or an owner without the required authority blocks provisioning.
 
-After both authorizations are current, provision the deployment's capture TLS
-certificates and keys through its existing authority, then stage the exact
-registered version. The source service remains stopped until the target is
-explicitly restarted.
+After both authorizations are current, provision capture TLS through the
+deployment's existing authority, then stage the exact registered version.
+For an isolated local DEV target, the following issues a dedicated, 90-day
+transport CA and separate server and client certificates. The CA signing key
+is discarded after issuance. This grants no source rights or session consent.
+
+```sh
+python3 deploy/local-dev/capture-video-target.py \
+  --state-dir /absolute/private/target --owner-username media-owner provision-tls
+```
+
+The provisioner checks the bound live target and refuses existing capture
+configuration or TLS files. The source service remains stopped until the
+target is explicitly restarted.
 
 The read-only `preflight` command accepts the same arguments as `install`.
 It checks the live target binding, local owner binding, measured video, exact
