@@ -30,6 +30,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.Tag;
@@ -60,16 +61,52 @@ class MediaProviderPolicyDeniedFinalityPostgresIT {
     private static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void policyDenialAfterRecordedProviderEffectStaysUnknownAcrossRuntimeReconstruction(
-            boolean asynchronousDenial) throws Exception {
+    @Test
+    void transcodeSourceReadbackUsesExactPersistedVersion() throws Exception {
         String runId = UUID.randomUUID().toString().replace("-", "");
-        String bucket = "media-policy-finality-" + runId;
+        String bucket = "media-source-readback-" + runId;
         try (S3Client s3 = s3()) {
             s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
         }
-        Map<String, String> environment = Map.ofEntries(
+        var installed = TestAwsStateInstall.install(environment(bucket));
+        var root = Files.createTempDirectory("media-source-readback-");
+        try (PostgresqlMediaJobStore state = new PostgresqlMediaJobStore()) {
+            assertThat(state.ready()).isTrue();
+            var provider = new LocalMediaRuntimeSupport.DiagnosticProcessor();
+            try (var runtime = runtime(root, List.of(provider))) {
+                String tenant = "tenant-" + runId;
+                String principal = "principal-" + runId;
+                var source = uploadFixture(runtime, tenant, principal, runId);
+                var job = new ProcessingJobRequest("request-" + runId, tenant, principal, "correlation-" + runId,
+                        source.artifactId(), source.version().value(), JobType.TRANSCODE, provider.providerId(),
+                        Map.of(), governance());
+                var actor = authenticated(tenant, principal);
+                var request = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Request(
+                        tenant, principal, source.artifactId(), source.version(), source.sha256(), "TRANSCODE",
+                        job.governanceContext().purpose(), provider.providerId(), provider.providerVersion(),
+                        provider.processingBoundary(), provider.processingRegion(), provider.providerDataRetention(),
+                        source.versionId());
+                var evidence = sourceAuthorizationAuthority().resolve(request, actor).evidence();
+                var readback = runtime.currentSourceAuthorization(job, source, provider, evidence, actor);
+                assertThat(readback.source().versionId()).isEqualTo(source.versionId());
+                assertThat(readback.source().sha256()).isEqualTo(source.sha256());
+                assertThat(readback.evidence()).isEqualTo(evidence);
+                var stale = new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact(
+                        tenant, principal, source.artifactId(), "other-version", source.fileName(), source.contentType(),
+                        source.sizeBytes(), source.sha256(), source.objectReference(), source.classification(),
+                        source.createdAt(), source.expiresAt(), source.metadata());
+                org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                        runtime.currentSourceAuthorization(job, stale, provider, evidence, actor))
+                        .isInstanceOf(MediaCapabilityNotAdmittedException.class);
+            }
+        } finally {
+            try { installed.close(); }
+            finally { deleteBucket(bucket); deleteDirectory(root); }
+        }
+    }
+
+    private static Map<String, String> environment(String bucket) {
+        return Map.ofEntries(
                 Map.entry("MEDIA_RUNTIME_ENVIRONMENT", "test"),
                 Map.entry("MEDIA_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl()),
                 Map.entry("MEDIA_POSTGRES_USER", POSTGRES.getUsername()),
@@ -85,6 +122,18 @@ class MediaProviderPolicyDeniedFinalityPostgresIT {
                 Map.entry("MEDIA_S3_SECRET_KEY_REFERENCE", "secret:env:MEDIA_FINALITY_S3_SECRET"),
                 Map.entry("MEDIA_FINALITY_S3_ACCESS", LOCALSTACK.getAccessKey()),
                 Map.entry("MEDIA_FINALITY_S3_SECRET", LOCALSTACK.getSecretKey()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void policyDenialAfterRecordedProviderEffectStaysUnknownAcrossRuntimeReconstruction(
+            boolean asynchronousDenial) throws Exception {
+        String runId = UUID.randomUUID().toString().replace("-", "");
+        String bucket = "media-policy-finality-" + runId;
+        try (S3Client s3 = s3()) {
+            s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
+        }
+        Map<String, String> environment = environment(bucket);
         AtomicInteger providerEffects = new AtomicInteger();
         AtomicInteger fallbackCalls = new AtomicInteger();
         MediaProcessingProvider external = externalProvider(asynchronousDenial, providerEffects);
