@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /** Prepare a byte-verified working copy of pinned historical Git blobs. */
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { lstat, mkdir, open, readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { constants, createReadStream } from "node:fs";
+import { lstat, mkdir, open, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { execFileSync, spawn } from "node:child_process";
-import { isAbsolute, relative, resolve, sep } from "node:path";
-import { finished } from "node:stream/promises";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { finished, pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
 export const MANIFEST_NAME = ".media-historical-export-manifest.json";
@@ -147,13 +147,10 @@ export async function exportPinned({ repo, destination, preservation }) {
   return manifest;
 }
 
-export async function verifyCopy({ destination, manifestPath, preservation = resolve(DEFAULT_PRESERVATION) }) {
-  const root = await realpath(destination);
-  // A restored manifest is untrusted. Compare it with the separately retained source pins.
-  const { pin, identities } = await readPreservation(preservation);
-  const manifest = JSON.parse(await readFile(manifestPath ?? resolve(root, MANIFEST_NAME), "utf8"));
+function validateManifest(manifest, pin, identities, legacy = false) {
   if (manifest.schemaVersion !== "media.historical-export-manifest/v1" || !Array.isArray(manifest.objects)) throw new Error("unsupported export manifest");
-  if (manifest.sourceCommit !== pin.sourceCommit || manifest.sourceTree !== pin.sourceTree || manifest.objects.length !== identities.size) {
+  const expectedTree = legacy ? pin.sourceCommit : pin.sourceTree;
+  if (manifest.sourceCommit !== pin.sourceCommit || manifest.sourceTree !== expectedTree || manifest.objects.length !== identities.size) {
     throw new Error("export manifest does not match pinned source inventory");
   }
   const seen = new Set();
@@ -163,6 +160,14 @@ export async function verifyCopy({ destination, manifestPath, preservation = res
         actual.gitBlobSha !== expected.gitBlobSha) throw new Error(`export manifest differs from pinned identity: ${actual.path}`);
     seen.add(actual.path);
   }
+}
+
+export async function verifyCopy({ destination, manifestPath, preservation = resolve(DEFAULT_PRESERVATION) }) {
+  const root = await realpath(destination);
+  // A restored manifest is untrusted. Compare it with the separately retained source pins.
+  const { pin, identities } = await readPreservation(preservation);
+  const manifest = JSON.parse(await readFile(manifestPath ?? resolve(root, MANIFEST_NAME), "utf8"));
+  validateManifest(manifest, pin, identities);
   for (const item of manifest.objects) {
     const rel = item.path, target = await ensureContained(root, rel);
     const st = await lstat(target);
@@ -174,6 +179,46 @@ export async function verifyCopy({ destination, manifestPath, preservation = res
     if (bytes !== item.bytes || hash.digest("hex") !== item.sha256 || sha1.digest("hex") !== item.gitBlobSha) throw new Error(`copy verification failed: ${rel}`);
   }
   return { verified: manifest.objects.length, sourceCommit: manifest.sourceCommit };
+}
+
+/** Recover an old export whose tree field incorrectly contained the commit ID. Never alter the source. */
+export async function restoreLegacyCopy({ source, destination, preservation = resolve(DEFAULT_PRESERVATION) }) {
+  const root = await realpath(source);
+  const parent = await realpath(dirname(resolve(destination)));
+  const output = resolve(parent, relative(dirname(resolve(destination)), resolve(destination)));
+  const withinSource = relative(root, output);
+  if (!withinSource || (!withinSource.startsWith(`..${sep}`) && withinSource !== ".." && !isAbsolute(withinSource))) {
+    throw new Error("recovery destination must be outside the source export");
+  }
+  const { pin, identities } = await readPreservation(preservation);
+  if (pin.sourceCommit === pin.sourceTree) throw new Error("legacy tree identity is not distinguishable");
+  const manifestPath = resolve(root, MANIFEST_NAME);
+  if (!(await lstat(manifestPath)).isFile()) throw new Error("legacy manifest is not a regular file");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  validateManifest(manifest, pin, identities, true);
+  await mkdir(output, { mode: 0o700 }); // Exclusive creation makes cleanup local to this invocation.
+  try {
+    for (const item of manifest.objects) {
+      const from = await ensureContained(root, item.path);
+      const to = await ensureContained(output, item.path, true);
+      const input = await open(from, constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        const stat = await input.stat();
+        if (!stat.isFile() || stat.size !== item.bytes) throw new Error(`legacy file size differs: ${item.path}`);
+        const target = await open(to, "wx", 0o600);
+        try { await pipeline(input.createReadStream(), target.createWriteStream()); }
+        finally { await target.close().catch(() => {}); }
+      } finally { await input.close().catch(() => {}); }
+    }
+    const restored = { schemaVersion: "media.historical-export-manifest/v1", sourceCommit: pin.sourceCommit,
+      sourceTree: pin.sourceTree, objects: manifest.objects.map(pinnedIdentity) };
+    await writeFile(resolve(output, MANIFEST_NAME), JSON.stringify(restored, null, 2) + "\n",
+      { flag: "wx", mode: 0o600 });
+    return await verifyCopy({ destination: output, preservation });
+  } catch (error) {
+    await rm(output, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 async function main(argv) {
@@ -188,7 +233,11 @@ async function main(argv) {
     const result = await verifyCopy({ destination: options.destination, manifestPath: options.manifest && resolve(options.manifest),
       preservation: resolve(repo, options.preservation ?? DEFAULT_PRESERVATION) });
     console.log(`Verified ${result.verified} copied blobs (${result.sourceCommit})`);
-  } else throw new Error("usage: prepare-media-historical-export.mjs export|verify-copy --destination DIR [--repo DIR] [--preservation FILE]");
+  } else if (mode === "restore-legacy" && options.source) {
+    const result = await restoreLegacyCopy({ source: options.source, destination: options.destination,
+      preservation: resolve(repo, options.preservation ?? DEFAULT_PRESERVATION) });
+    console.log(`Restored and verified ${result.verified} pinned blobs (${result.sourceCommit})`);
+  } else throw new Error("usage: prepare-media-historical-export.mjs export|verify-copy|restore-legacy --destination DIR [--source DIR] [--repo DIR] [--preservation FILE]");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2)).catch((error) => { console.error(error.message); process.exitCode = 1; });

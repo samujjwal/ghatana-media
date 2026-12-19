@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
-import { exportPinned, verifyCopy, MANIFEST_NAME } from "../scripts/prepare-media-historical-export.mjs";
+import { exportPinned, restoreLegacyCopy, verifyCopy, MANIFEST_NAME } from "../scripts/prepare-media-historical-export.mjs";
 
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -80,4 +80,34 @@ test("verify-copy rejects traversal and symlink escapes", async (t) => {
   await writeFile(manifestPath, JSON.stringify({ ...manifest, objects: [{ ...entry, path: "linked/file" }] }));
   await symlink(temp, join(destination, "linked"));
   await assert.rejects(verifyCopy({ destination, manifestPath, preservation }), /unsafe directory component/u);
+});
+
+test("legacy recovery copies only pinned bytes into a new verified destination", async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), "media-historical-restore-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const source = join(temp, "source"), destination = join(temp, "restored");
+  await mkdir(source);
+  const bytes = Buffer.from("original"), commit = "a".repeat(40), tree = "b".repeat(40);
+  const entry = { path: "nested/file", bytes: bytes.length, sha256: sha(bytes), gitBlobSha: blobSha(bytes) };
+  const preservation = join(temp, "pins.json");
+  await writeFile(preservation, JSON.stringify(pin(commit, [entry], tree)));
+  await mkdir(join(source, "nested"));
+  await writeFile(join(source, entry.path), bytes);
+  const legacy = JSON.stringify({ schemaVersion: "media.historical-export-manifest/v1",
+    sourceCommit: commit, sourceTree: commit, objects: [entry] });
+  await writeFile(join(source, MANIFEST_NAME), legacy);
+  await assert.rejects(verifyCopy({ destination: source, preservation }), /pinned source inventory/u);
+  await assert.rejects(restoreLegacyCopy({ source, destination: join(source, "nested-copy"), preservation }), /outside/u);
+  assert.equal((await restoreLegacyCopy({ source, destination, preservation })).verified, 1);
+  assert.equal((await verifyCopy({ destination, preservation })).verified, 1);
+  assert.equal(await readFile(join(source, MANIFEST_NAME), "utf8"), legacy);
+  await assert.rejects(restoreLegacyCopy({ source, destination, preservation }), { code: "EEXIST" });
+  await writeFile(join(source, entry.path), Buffer.from("tampered"));
+  const bad = join(temp, "bad");
+  await assert.rejects(restoreLegacyCopy({ source, destination: bad, preservation }), /copy verification failed/u);
+  await assert.rejects(readdir(bad), { code: "ENOENT" });
+  await rm(join(source, entry.path));
+  await symlink(join(destination, entry.path), join(source, entry.path));
+  await assert.rejects(restoreLegacyCopy({ source, destination: bad, preservation }));
+  await assert.rejects(readdir(bad), { code: "ENOENT" });
 });
