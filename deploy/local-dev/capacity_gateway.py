@@ -21,14 +21,7 @@ PREVIOUS_LIMIT = {**DEFAULT, "RATE_LIMIT_REQUESTS_PER_MINUTE": "60000", "RATE_LI
 
 
 def require_isolated(target):
-    project = target.get("composeProject", "")
-    images = target.get("reusedImages")
-    if (not stack.PORT_OFFSET or target.get("localPortOffset") != stack.PORT_OFFSET
-            or not re.fullmatch(r"media-local-[0-9a-f]{16}", project)
-            or project != stack.PROJECT_PREFIX + str(target.get("id", ""))
-            or not isinstance(images, list) or len(images) != 2
-            or any(not re.fullmatch(r"sha256:[0-9a-f]{64}", str(i)) for i in images)):
-        raise stack.StackError("gateway capacity requires a separately bound target with pinned images")
+    profile.require_isolated_target(target)
 
 
 def gateway_limits(state, shared, target):

@@ -17,7 +17,11 @@ class CapacityRoleLifecycleTest(unittest.TestCase):
         gate = self.state / "transcode-spool/fault-gates"
         gate.mkdir(parents=True, mode=0o700)
         gate.parent.chmod(0o700)
-        self.target = {"targetBindingRef": "sha256:" + "a" * 64}
+        target_id = "0123456789abcdef"
+        self.target = {"targetBindingRef": "sha256:" + "a" * 64, "id": target_id,
+                       "composeProject": profile.stack.PROJECT_PREFIX + target_id,
+                       "localPortOffset": 10000,
+                       "reusedImages": ["sha256:" + "b" * 64, "sha256:" + "c" * 64]}
         self.facts = {"targetBindingRef": self.target["targetBindingRef"], "tenantId": "media-local",
                       "principalId": "owner", "workspaceId": "workspace", "sha256": "b" * 64}
         for name, value in (("target.json", self.target), ("transcode-source.json", self.facts)):
@@ -32,6 +36,7 @@ class CapacityRoleLifecycleTest(unittest.TestCase):
         self.changed_binding = False
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
+        self.stack.enter_context(patch.object(profile.stack, "PORT_OFFSET", 10000))
         for name, value in (("_check_execution_target", None), ("_verify_installed_dispatch", {"media": "container"})):
             self.stack.enter_context(patch.object(profile.stack, name, return_value=value))
         self.stack.enter_context(patch.object(profile.stack, "_env_values", return_value={}))

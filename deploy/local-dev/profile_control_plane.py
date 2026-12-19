@@ -36,6 +36,22 @@ UNUSED_SLOT = b" " * (JOURNAL_SLOT - 1) + b"\n"
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
 
+def require_isolated_target(target):
+    """Require the separately initialized, image-pinned target before any mutation."""
+    if not isinstance(target, dict):
+        raise stack.StackError("capacity requires a separately bound target with pinned images")
+    project = target.get("composeProject", "")
+    images = target.get("reusedImages")
+    target_id = target.get("id")
+    if (not stack.PORT_OFFSET or target.get("localPortOffset") != stack.PORT_OFFSET
+            or not isinstance(project, str) or not re.fullmatch(r"media-local-[0-9a-f]{16}", project)
+            or not isinstance(target_id, str) or project != stack.PROJECT_PREFIX + target_id
+            or not isinstance(images, list) or len(images) != 2
+            or any(not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image)
+                   for image in images)):
+        raise stack.StackError("capacity requires a separately bound target with pinned images")
+
+
 def require_host_capacity(images=None):
     """Check the Docker host's resource floor and any exact local image identities."""
     result = stack._run(["docker", "info", "--format", "{{.NCPU}} {{.MemTotal}}"], timeout=20)
@@ -1196,6 +1212,7 @@ def pool_delta(before, after):
 
 def provision(state, shared, tier, source, policy):
     """Recreate only the pinned Media service with the selected reference limits."""
+    require_isolated_target(stack._load_json(state / "target.json"))
     stack._check_execution_target(state, shared)
     stack._verify_installed_dispatch(state, shared)
     env = stack._env_values(state)
@@ -1672,9 +1689,10 @@ def require_installed_policy(state, container, policy):
 
 def execute(state, shared):
     stack._check_execution_target(state, shared)
-    policy = require_policy_snapshot(state)
     target = stack._load_json(state / "target.json")
-    require_host_capacity(target.get("reusedImages"))
+    require_isolated_target(target)
+    policy = require_policy_snapshot(state)
+    require_host_capacity(target["reusedImages"])
     installed = stack._verify_installed_dispatch(state, shared)
     require_installed_hold(installed["media"], state)
     require_installed_policy(state, installed["media"], policy)

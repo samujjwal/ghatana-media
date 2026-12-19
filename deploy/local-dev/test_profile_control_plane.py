@@ -77,6 +77,26 @@ class CapacityProfileTest(unittest.TestCase):
         self.assertFalse(backend.owned)
         self.assertEqual(self.journal.events[-1]["state"], "CANCELLED")
 
+    def test_capacity_requires_a_separate_pinned_target_before_mutation(self):
+        target = {"id": "0123456789abcdef", "composeProject": "media-local-0123456789abcdef",
+                  "localPortOffset": 10000, "reusedImages": ["sha256:" + "a" * 64, "sha256:" + "b" * 64]}
+        with patch.object(profile.stack, "PORT_OFFSET", 10000):
+            profile.require_isolated_target(target)
+            for change in ({"localPortOffset": 0}, {"composeProject": "media-local-ffffffffffffffff"},
+                           {"reusedImages": None}, {"reusedImages": ["local", "latest"]}):
+                with self.subTest(change=change), self.assertRaises(profile.stack.StackError):
+                    profile.require_isolated_target({**target, **change})
+            with (patch.object(profile.stack, "_check_execution_target"),
+                  patch.object(profile.stack, "_load_json", return_value={**target, "reusedImages": None}),
+                  patch.object(profile, "require_policy_snapshot") as policy,
+                  patch.object(profile, "require_host_capacity") as host):
+                with self.assertRaisesRegex(profile.stack.StackError, "separately bound"):
+                    profile.execute(self.gate, self.gate)
+                policy.assert_not_called()
+                host.assert_not_called()
+        with patch.object(profile.stack, "PORT_OFFSET", 0), self.assertRaises(profile.stack.StackError):
+            profile.require_isolated_target(target)
+
     def test_host_capacity_rejects_insufficient_or_unknown_resources_before_images(self):
         for output in (b"12 8321720320\n", b"9 34359738368\n", b"unknown\n"):
             with self.subTest(output=output), patch.object(profile.stack, "_run",
