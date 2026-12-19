@@ -554,6 +554,85 @@ class MediaRuntimeGrpcAudioSourceCaptureTest {
     }
 
     @Test
+    void concurrentMutualTlsVideoCapturesKeepIndependentNativeCheckpoints(@TempDir Path dir) throws Exception {
+        issueTestIdentities(dir);
+        var file = dir.resolve("frame.jpg");
+        var image = new java.awt.image.BufferedImage(16, 8, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        assertThat(javax.imageio.ImageIO.write(image, "jpeg", file.toFile())).isTrue();
+        byte[] payload = Files.readAllBytes(file);
+        Files.write(file, payload, java.nio.file.StandardOpenOption.APPEND);
+        var timing = VideoTiming.newBuilder().setTicks(3003).setNumerator(1).setDenominator(90000)
+                .setKeyFrame(true).build();
+        var nextTiming = timing.toBuilder().setTicks(6006).build();
+        var provider = new LocalAudioProvider();
+        var sources = new java.util.concurrent.ConcurrentHashMap<Scope, CaptureGrpcProvider.Access>();
+        try (var runtime = runtime(dir, provider)) {
+            var server = CaptureGrpcProvider.start(0, dir.resolve("client.pem"), dir.resolve("server.pem"),
+                    dir.resolve("server.key"), runtime, (peer, requested) -> sources.getOrDefault(requested,
+                            new CaptureGrpcProvider.Access(Decision.Status.DENIED, null)));
+            try (var workers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                for (int count : List.of(1, 16, 64)) {
+                    var ready = new java.util.concurrent.CyclicBarrier(count);
+                    var tasks = new java.util.ArrayList<java.util.concurrent.Future<Long>>();
+                    var reconnectNanos = new java.util.concurrent.ConcurrentLinkedQueue<Long>();
+                    for (int i = 0; i < count; i++) {
+                        long cursor = 100L + i;
+                        var registration = openCanonical(runtime, provider, StreamKind.VIDEO);
+                        var session = registration.session().sessionId();
+                        var scope = scope(session, Scope.Kind.VIDEO);
+                        sources.put(scope, new CaptureGrpcProvider.Access(Decision.Status.AUTHORIZED,
+                                new CaptureGrpcProvider.Source(scope, cursor, file, List.of(segment(0, payload, timing),
+                                        segment(payload.length, payload, nextTiming)), false)));
+                        tasks.add(workers.submit(() -> {
+                            try (var client = CaptureGrpcClient.connect("127.0.0.1", server.getPort(),
+                                    dir.resolve("server.pem"), dir.resolve("client.pem"), dir.resolve("client.key"),
+                                    Duration.ofSeconds(30))) {
+                                ready.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                                runtime.connectStream(scope.getTenant(), session, registration.connectionToken());
+                                var result = runtime.captureVideoSource(scope.getTenant(), scope.getPrincipal(), session,
+                                        registration.connectionToken(), scope.getVersion(), client.video(scope.getWorkspace(), 8L, 1));
+                                assertThat(result.disposition()).as(result.toString())
+                                        .isEqualTo(GrpcVideoSourceCapture.Disposition.ACCEPTED);
+                                var committed = runtime.stream(scope.getTenant(), session).orElseThrow();
+                                assertThat(committed.sourcePresentationTime().ticks()).isEqualTo(3003L);
+                                assertThat(committed.sourcePresentationTime().timebaseDenominator()).isEqualTo(90000L);
+                            }
+                            long started = System.nanoTime();
+                            runtime.connectStream(scope.getTenant(), session, registration.connectionToken());
+                            try (var resumed = CaptureGrpcClient.connect("127.0.0.1", server.getPort(),
+                                    dir.resolve("server.pem"), dir.resolve("client.pem"), dir.resolve("client.key"),
+                                    Duration.ofSeconds(30))) {
+                                var result = runtime.captureVideoSource(scope.getTenant(), scope.getPrincipal(), session,
+                                        registration.connectionToken(), scope.getVersion(), resumed.video(scope.getWorkspace(), 9L, 1));
+                                assertThat(result.disposition()).as(result.toString())
+                                        .isEqualTo(GrpcVideoSourceCapture.Disposition.ACCEPTED);
+                            }
+                            long elapsed = System.nanoTime() - started;
+                            reconnectNanos.add(elapsed);
+                            assertThat(elapsed).isLessThan(Duration.ofSeconds(30).toNanos());
+                            var committed = runtime.stream(scope.getTenant(), session).orElseThrow();
+                            assertThat(committed.sourcePresentationTime().ticks()).isEqualTo(6006L);
+                            assertThat(committed.sourcePresentationTime().timebaseDenominator()).isEqualTo(90000L);
+                            return committed.sourceCursor();
+                        }));
+                    }
+                    for (int i = 0; i < count; i++) {
+                        assertThat(tasks.get(i).get(60, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(101L + i);
+                    }
+                    assertThat(provider.calls()).isEqualTo(2 * sources.size());
+                    var sorted = reconnectNanos.stream().mapToLong(Long::longValue).sorted().toArray();
+                    assertThat(sorted).hasSize(count);
+                    System.out.printf("VIDEO_MTLS clients=%d reconnectP95Ms=%d reconnectMaxMs=%d%n", count,
+                            java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(sorted[(int) Math.ceil(count * .95) - 1]),
+                            java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(sorted[count - 1]));
+                }
+            } finally {
+                server.shutdownNow();
+            }
+        }
+    }
+
+    @Test
     void concurrentMutualTlsCapturesKeepIndependentCanonicalCheckpoints(@TempDir Path dir) throws Exception {
         issueTestIdentities(dir);
         byte[] samples = new byte[]{0, 0, 12, 1, 42, 0, 0, 0};
