@@ -109,6 +109,42 @@ export async function selectWorkspace(owner, token, origin) {
   return { call, owner, workspace };
 }
 
+// Use the authenticated upload route. The DEV projection requires a loopback
+// peer and therefore cannot be used through Docker's published port.
+export async function registerGeneratedVideo(call, owner, workspace, principal, source) {
+  const key = 'capture-video-' + sha(workspace + ':' + source.sha256);
+  const { project } = await call('/dev/v1/projects', 'POST', {
+    selectedAuthorizedWorkspaceId: workspace, title: 'Generated capture source', requestId: key,
+  }, [200, 201]);
+  const upload = await call('/api/v1/artifacts/uploads', 'POST', { tenantId: owner.tenant, principalId: principal,
+    fileName: 'generated-capture.mp4', contentType: 'video/mp4', expectedSizeBytes: source.bytes.length,
+    expectedSha256: source.sha256, classification: 'INTERNAL', retention: 'P7D', metadata: source.metadata,
+  }, 201, { 'Idempotency-Key': key });
+  assert.equal(upload.expectedSha256, source.sha256);
+  assert.ok(upload.nextChunkIndex === 0 || upload.nextChunkIndex === 1);
+  const path = '/api/v1/artifacts/uploads/' + encodeURIComponent(id(upload.uploadId));
+  if (upload.nextChunkIndex === 0) {
+    assert.equal(upload.bytesReceived, 0);
+    await call(path + '/chunks/0', 'PUT', source.bytes, 200, { 'X-Chunk-SHA256': source.sha256 });
+  } else assert.equal(upload.bytesReceived, source.bytes.length);
+  const artifact = await call(path + '/complete', 'POST', undefined, 201);
+  assert.equal(artifact.sha256, source.sha256);
+  assert.equal(artifact.sizeBytes, source.bytes.length);
+  assert.equal(artifact.contentType, 'video/mp4');
+  assert.equal(artifact.principalId, principal);
+  const metadata = await call('/dev/v1/projects/' + encodeURIComponent(id(project.projectId))
+    + '/source-artifacts/' + encodeURIComponent(id(artifact.artifactId)) + '/metadata');
+  assert.equal(metadata.sha256, source.sha256);
+  assert.equal(metadata.sizeBytes, source.bytes.length);
+  assert.equal(metadata.contentType, 'video/mp4');
+  const artifactId = id(artifact.artifactId), version = id(metadata.artifactVersionId);
+  const query = new URLSearchParams({ versionId: version, version: 'sha256:' + source.sha256 });
+  const readback = await call('/dev/v1/artifacts/' + encodeURIComponent(artifactId) + '/content?' + query);
+  assert.deepEqual(readback, source.bytes, 'Registered video bytes differ');
+  return { artifactId, version,
+    sha256: source.sha256, metadata: source.metadata };
+}
+
 async function main() {
   const [mode, file, ffprobe, ...args] = process.argv.slice(2);
   const source = await describeVideo(file, ffprobe);
@@ -128,26 +164,7 @@ async function main() {
     } finally { await rm(scratch, { recursive: true, force: true }); }
     const { call, owner, workspace } = await session();
     const principal = id(process.env.MEDIA_CAPTURE_PRINCIPAL);
-    const key = 'capture-video-' + sha(workspace + ':' + source.sha256);
-    const base = '/api/v1/artifacts/uploads';
-    const upload = await call(base, 'POST', { tenantId: owner.tenant, principalId: principal,
-      fileName: 'generated-capture.mp4', contentType: 'video/mp4', expectedSizeBytes: source.bytes.length,
-      expectedSha256: source.sha256, classification: 'INTERNAL', retention: 'P7D', metadata: source.metadata,
-    }, 201, { 'Idempotency-Key': key });
-    assert.equal(upload.expectedSha256, source.sha256);
-    assert.ok(upload.nextChunkIndex === 0 || upload.nextChunkIndex === 1);
-    const path = base + '/' + encodeURIComponent(upload.uploadId);
-    if (upload.nextChunkIndex === 0) {
-      assert.equal(upload.bytesReceived, 0);
-      await call(path + '/chunks/0', 'PUT', source.bytes, 200, { 'X-Chunk-SHA256': source.sha256 });
-    } else assert.equal(upload.bytesReceived, source.bytes.length);
-    const completion = await call('/dev/v1/artifacts/uploads/' + encodeURIComponent(upload.uploadId) + '/completion',
-      'POST', undefined, 201);
-    assert.equal(completion.outcome, 'SUCCEEDED');
-    const output = completion.outputs.find(o => o.artifactType === 'artifact-version-reference-only-after-owner-confirmed-registration');
-    assert.ok(output);
-    console.log(JSON.stringify({ artifactId: id(output.payload.artifactId), version: id(output.payload.versionId),
-      sha256: source.sha256, metadata: source.metadata }));
+    console.log(JSON.stringify(await registerGeneratedVideo(call, owner, workspace, principal, source)));
   } else if (mode === 'inspect') {
     assert.equal(args.length, 3, 'inspect requires artifact, version and purpose');
     const [artifact, version, purpose] = args.map(id);
