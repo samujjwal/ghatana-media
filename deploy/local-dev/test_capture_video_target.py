@@ -30,6 +30,40 @@ class CaptureVideoTargetTest(unittest.TestCase):
                        "clockEvidence": "sha256:" + "b" * 64,
                        "metadata": dict(self.measured["metadata"])}
 
+    def test_preflight_checks_exact_rights_without_staging_or_authentication(self):
+        for revoked in (False, True):
+            with self.subTest(revoked=revoked), tempfile.TemporaryDirectory() as tmp:
+                state = Path(tmp)
+                with (patch.object(target, "verify_owner_target"),
+                      patch.object(target, "node", return_value=self.measured) as node,
+                      patch.object(target, "require_tls", return_value={"cert": "present"}),
+                      patch.object(target, "owner_environment", return_value=(self.owner, {})),
+                      patch.object(target.stack, "_env_values", return_value={}),
+                      patch.object(target, "read_record", return_value={**self.record, "revoked": revoked}),
+                      patch.object(target.stack, "_save_env") as save):
+                    result = target.preflight(state, state, "owner", "asset", "version", "vision.track",
+                                              state / "file.mp4", Path("/usr/bin/ffprobe"), 19451, True)
+                    self.assertEqual(result["readyForAuthenticatedInspection"], not revoked)
+                    self.assertEqual(result["checks"]["exact_source_rights"], "FAIL" if revoked else "PASS")
+                    self.assertEqual(result["checks"]["live_session_consent"], "NOT_CHECKED")
+                    self.assertEqual(node.call_args.args[1][0], "measure")
+                    save.assert_not_called()
+                    self.assertEqual(list(state.iterdir()), [])
+
+    def test_preflight_does_not_query_an_unbound_target(self):
+        with (patch.object(target, "verify_owner_target", side_effect=target.stack.StackError("unbound")),
+              patch.object(target, "node", return_value=self.measured),
+              patch.object(target, "require_tls", side_effect=OSError()),
+              patch.object(target, "owner_environment") as owner,
+              patch.object(target, "read_record") as record):
+            result = target.preflight(Path("/unused"), Path("/unused"), "owner", "asset", "version",
+                                      "vision.track", Path("/unused"), Path("/unused"), 19451, True)
+            self.assertFalse(result["readyForAuthenticatedInspection"])
+            self.assertEqual(result["checks"]["bound_live_target"], "FAIL")
+            self.assertEqual(result["checks"]["exact_source_rights"], "NOT_CHECKED")
+            owner.assert_not_called()
+            record.assert_not_called()
+
     def test_rejects_stale_foreign_or_unbound_records(self):
         target.validate_record(self.record, self.owner, "asset", "version", "vision.track", self.measured)
         for key, value in {"revoked": True, "sourceOwner": "other", "workspace": "other",
@@ -120,6 +154,9 @@ class CaptureVideoTargetTest(unittest.TestCase):
             reproduced = json.loads(run("node", str(HERE / "capture-video-source.mjs"), "generate",
                                         str(root / "reproduced"), "/usr/bin/ffmpeg", "/usr/bin/ffprobe"))
             self.assertEqual(manifest, reproduced)
+            measured = json.loads(run("node", str(HERE / "capture-video-owner.mjs"), "measure",
+                                       str(root / "generated/generated.mp4"), "/usr/bin/ffprobe"))
+            self.assertEqual(measured, {"sha256": manifest["sha256"], "metadata": manifest["metadata"]})
             self.assertEqual((root / "generated/generated.mp4").read_bytes(),
                              (root / "reproduced/generated.mp4").read_bytes())
             desc = {"kind": "VIDEO", "tenant": "tenant", "principal": "owner", "workspace": "workspace",

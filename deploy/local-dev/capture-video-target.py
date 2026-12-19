@@ -138,6 +138,59 @@ def require_tls(state):
     return paths
 
 
+def preflight(state, shared, username, artifact, version, purpose, file, ffprobe, port, loopback_client):
+    """Inspect local prerequisites without signing in, granting rights or staging files."""
+    checks = {}
+
+    def check(name, operation):
+        try:
+            value = operation()
+            checks[name] = "PASS"
+            return value
+        except (stack.StackError, OSError, ValueError, KeyError, subprocess.SubprocessError):
+            checks[name] = "FAIL"
+            return None
+
+    def arguments():
+        identity(artifact)
+        identity(version)
+        if not PURPOSE.fullmatch(purpose) or not 1 <= port <= 65535:
+            raise stack.StackError("invalid capture purpose or port")
+        if re.fullmatch(r"(?:sha256:)?[a-f0-9]{64}", version):
+            raise stack.StackError("an opaque version ID is required")
+        return True
+
+    def available_configuration():
+        current = stack._env_values(state)
+        if (any(k.startswith("MEDIA_CAPTURE_SOURCE_") for k in current)
+                or (loopback_client and any(k.startswith("MEDIA_CAPTURE_GRPC_") for k in current))
+                or (state / "capture-source").exists() or (state / "capture-source").is_symlink()):
+            raise stack.StackError("capture configuration already exists")
+        return True
+
+    valid = check("arguments", arguments)
+    target = check("bound_live_target", lambda: (verify_owner_target(state, shared), True)[1])
+    measured = check("measured_video", lambda: node("capture-video-owner.mjs", ["measure", file, ffprobe], os.environ.copy()))
+    tls = check("loopback_tls", lambda: require_tls(state))
+    available = check("unused_capture_configuration", available_configuration) if target else None
+    owner = check("local_owner_binding", lambda: owner_environment(state, username)[0]) if target else None
+
+    def source_rights():
+        validate_record(read_record(state, shared, artifact, version), owner, artifact, version, purpose, measured)
+        return True
+
+    if valid and target and owner and measured:
+        check("exact_source_rights", source_rights)
+    for name in ("unused_capture_configuration", "local_owner_binding", "exact_source_rights"):
+        checks.setdefault(name, "NOT_CHECKED")
+    # These require the authenticated owner and the separately authorized live session.
+    checks["authenticated_processing_rights"] = "NOT_CHECKED"
+    checks["live_session_consent"] = "NOT_CHECKED"
+    return {"scope": "LOCAL_PREREQUISITES_ONLY", "checks": checks,
+            "readyForAuthenticatedInspection": bool(valid and target and measured and tls and available and owner
+                                                     and checks["exact_source_rights"] == "PASS")}
+
+
 def install(state, shared, username, artifact, version, purpose, file, ffprobe, port, loopback_client):
     if not PURPOSE.fullmatch(purpose) or not 1 <= port <= 65535:
         raise stack.StackError("invalid capture purpose or port")
@@ -216,6 +269,14 @@ def main():
     stage.add_argument("--ffprobe", type=Path, required=True)
     stage.add_argument("--port", type=int, required=True)
     stage.add_argument("--loopback-client", action="store_true", help="also configure the existing Media capture client")
+    inspect = sub.add_parser("preflight", help="read-only local checks before authenticated inspection or staging")
+    inspect.add_argument("artifact")
+    inspect.add_argument("version")
+    inspect.add_argument("purpose")
+    inspect.add_argument("file", type=Path)
+    inspect.add_argument("--ffprobe", type=Path, required=True)
+    inspect.add_argument("--port", type=int, required=True)
+    inspect.add_argument("--loopback-client", action="store_true")
     args = parser.parse_args()
     try:
         state, shared = args.state_dir.resolve(strict=True), args.shared_root.resolve(strict=True)
@@ -225,10 +286,15 @@ def main():
             _, env = owner_environment(state, args.owner_username)
             ffmpeg = args.ffmpeg.resolve(strict=True)
             result = node("capture-video-owner.mjs", ["upload", file, ffprobe, ffmpeg], env)
+        elif args.command == "preflight":
+            result = preflight(state, shared, args.owner_username, args.artifact, args.version, args.purpose,
+                               file, ffprobe, args.port, args.loopback_client)
         else:
             result = install(state, shared, args.owner_username, args.artifact, args.version, args.purpose,
                              file, ffprobe, args.port, args.loopback_client)
         print(json.dumps(result, sort_keys=True))
+        if args.command == "preflight" and not result["readyForAuthenticatedInspection"]:
+            raise SystemExit(1)
     except (stack.StackError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, "Capture video preparation failed: " + str(error) + "\n")
 

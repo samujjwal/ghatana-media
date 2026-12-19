@@ -780,6 +780,12 @@ certificates and keys through its existing authority, then stage the exact
 registered version. The source service remains stopped until the target is
 explicitly restarted.
 
+The read-only `preflight` command accepts the same arguments as `install`.
+It checks the live target binding, local owner binding, measured video, exact
+source rights, TLS and unused configuration. It exits nonzero when a local
+prerequisite fails. Authenticated processing rights and live session consent
+remain unchecked until their respective authorized workflows run.
+
 ```sh
 python3 deploy/local-dev/capture-video-target.py \
   --state-dir /absolute/private/target --owner-username media-owner \

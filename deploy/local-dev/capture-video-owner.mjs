@@ -148,7 +148,10 @@ export async function registerGeneratedVideo(call, owner, workspace, principal, 
 async function main() {
   const [mode, file, ffprobe, ...args] = process.argv.slice(2);
   const source = await describeVideo(file, ffprobe);
-  if (mode === 'upload') {
+  if (mode === 'measure') {
+    assert.equal(args.length, 0, 'measure accepts only a file and ffprobe');
+    console.log(JSON.stringify({ sha256: source.sha256, metadata: source.metadata }));
+  } else if (mode === 'upload') {
     assert.equal(args.length, 1, 'upload requires the canonical FFmpeg executable');
     const manifest = JSON.parse(await readFile(join(dirname(file), 'manifest.json'), 'utf8'));
     assert.equal(manifest.schema, 'media.dev.generated-capture-video.v1');
@@ -184,7 +187,7 @@ async function main() {
       + encodeURIComponent(version) + '/attestations');
     assert.equal(rights.admission?.PROCESSING?.verdict, 'ADMITTED', 'Current processing rights required');
     console.log(JSON.stringify({ sha256: source.sha256, metadata: source.metadata }));
-  } else throw new Error('Use upload <generated.mp4> <ffprobe> <ffmpeg> or inspect <video> <ffprobe> <artifact> <version> <purpose>');
+  } else throw new Error('Use measure <video> <ffprobe>, upload <generated.mp4> <ffprobe> <ffmpeg> or inspect <video> <ffprobe> <artifact> <version> <purpose>');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => { console.error(String(error.message).slice(0, 256)); process.exitCode = 1; });
