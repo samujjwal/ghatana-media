@@ -9331,6 +9331,14 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     false, requestedAt);
         }
 
+        // The typed provider may finish synchronously when cancel is invoked. Publish the
+        // persisted cancellation signal first so its exact no-effect receipt can be
+        // reconciled even if the submit delegation has since expired.
+        boolean signalTranscodeFirst = control != null && current.jobType() == JobType.TRANSCODE
+                && MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(current.canonicalTargetOperationRef())
+                && Long.valueOf(MediaTranscodeSubmissionSnapshot.OPERATION_VERSION)
+                        .equals(current.canonicalTargetOperationVersion());
+        if (signalTranscodeFirst) control.cancellation().cancel(cancellationContext);
         CancellationOutcome providerOutcome;
         try {
             String cancellationProviderId = current.providerId();
@@ -9340,17 +9348,19 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     .map(provider -> provider.cancel(tenantId, principalId, requestId, jobId))
                     .orElse(CancellationOutcome.UNSUPPORTED);
         } catch (RuntimeException ambiguous) {
-            if (control != null) control.cancellation().cancel(cancellationContext);
+            if (control != null && !signalTranscodeFirst) control.cancellation().cancel(cancellationContext);
             ProcessingJob latest = updateCancellationProviderOutcome(
                     reserved, requestId, "UNKNOWN");
-            return cancellationResponse(latest, requestId, JobCancellationState.UNKNOWN_OUTCOME,
+            return cancellationResponse(latest, requestId, cancellationTerminal(latest.status())
+                            ? JobCancellationState.ALREADY_TERMINAL : JobCancellationState.UNKNOWN_OUTCOME,
                     false, requestedAt);
         }
 
-        if (control != null) control.cancellation().cancel(cancellationContext);
+        if (control != null && !signalTranscodeFirst) control.cancellation().cancel(cancellationContext);
         ProcessingJob latest = updateCancellationProviderOutcome(
                 reserved, requestId, providerOutcome.name());
-        return cancellationResponse(latest, requestId, JobCancellationState.CANCEL_REQUESTED,
+        return cancellationResponse(latest, requestId, cancellationTerminal(latest.status())
+                        ? JobCancellationState.ALREADY_TERMINAL : JobCancellationState.CANCEL_REQUESTED,
                 false, requestedAt);
     }
 
